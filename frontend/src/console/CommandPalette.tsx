@@ -6,8 +6,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 
-import { css } from "./css";
+import "./CommandPalette.css";
 import { ADMIN_CATS, MODULES } from "./nav";
+import { useDialogFocus } from "./useDialogFocus";
 
 interface Command {
   key: string;
@@ -16,8 +17,9 @@ interface Command {
   run: () => void;
 }
 
-const MONO = "font-family:var(--font-mono);";
-const FAINT = "color:var(--text-faint);";
+function commandOptionId(key: string): string {
+  return `command-palette-option-${encodeURIComponent(key)}`;
+}
 
 function isEditableTarget(tgt: EventTarget | null): boolean {
   return (
@@ -33,6 +35,11 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    active: open,
+    onEscape: () => setOpen(false),
+    initialFocusRef: inputRef,
+  });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -46,19 +53,11 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
           }
           return !o;
         });
-      } else if (e.key === "Escape") {
-        if (!open || e.defaultPrevented) return;
-        e.preventDefault();
-        setOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
-  useEffect(() => {
-    if (open) inputRef.current?.focus();
-  }, [open]);
+  }, []);
 
   const commands = useMemo<Command[]>(() => {
     const out: Command[] = [
@@ -89,6 +88,8 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
     return commands.filter((c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
   }, [commands, query]);
 
+  const activeIndex = filtered.length ? Math.min(sel, filtered.length - 1) : 0;
+
   if (!open) return null;
 
   const pick = (c: Command): void => {
@@ -97,18 +98,23 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
   };
 
   return (
-    <div
-      role="dialog"
-      aria-label="command palette"
-      style={css("position:fixed;inset:0;z-index:1000;background:color-mix(in srgb,var(--surface-chrome) 55%,transparent);display:flex;justify-content:center;padding-top:12vh;")}
-      onClick={() => setOpen(false)}
-    >
+    <div className="command-palette" onClick={() => setOpen(false)}>
       <div
-        style={css("width:min(560px,90vw);height:fit-content;background:var(--surface-card);border:1px solid var(--border);border-radius:4px;box-shadow:var(--bevel-raised);display:flex;flex-direction:column;overflow:hidden;")}
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="command palette"
+        tabIndex={-1}
+        className="command-palette__dialog"
         onClick={(e) => e.stopPropagation()}
       >
         <input
           ref={inputRef}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="true"
+          aria-controls="command-palette-list"
+          aria-activedescendant={filtered.length ? commandOptionId(filtered[activeIndex].key) : undefined}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -123,30 +129,31 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
               setSel((s) => Math.max(0, s - 1));
             } else if (e.key === "Enter") {
               e.preventDefault();
-              const c = filtered[sel];
+              const c = filtered[activeIndex];
               if (c) pick(c);
             }
           }}
           placeholder="jump to a page or action"
-          className="shell-text-input"
-          style={css("border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:10px 12px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);")}
+          aria-label="filter commands"
+          className="shell-text-input command-palette__input"
         />
-        <div style={css("max-height:320px;overflow:auto;display:flex;flex-direction:column;")}>
+        <div id="command-palette-list" role="listbox" aria-label="commands" className="command-palette__results">
           {filtered.length === 0 ? (
-            <div style={css(FAINT + MONO + "font-size:11px;padding:10px 12px;")}>no matching page</div>
+            <div className="command-palette__empty">no matching page</div>
           ) : (
             filtered.map((c, i) => (
               <button
+                id={commandOptionId(c.key)}
                 key={c.key}
                 type="button"
+                role="option"
+                aria-selected={i === activeIndex}
                 onMouseEnter={() => setSel(i)}
                 onClick={() => pick(c)}
-                style={css(
-                  `display:flex;align-items:baseline;gap:10px;text-align:left;border:0;padding:7px 12px;cursor:pointer;font-family:var(--font-mono);font-size:11.5px;${i === sel ? "background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);" : "background:transparent;color:var(--text-muted);"}`,
-                )}
+                className={i === activeIndex ? "command-palette__result is-selected" : "command-palette__result"}
               >
-                <span style={css("flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;")}>{c.label}</span>
-                <span style={css(FAINT + "font-size:11px;flex:0 0 auto;")}>{c.hint}</span>
+                <span className="command-palette__result-label">{c.label}</span>
+                <span className="command-palette__result-hint">{c.hint}</span>
               </button>
             ))
           )}

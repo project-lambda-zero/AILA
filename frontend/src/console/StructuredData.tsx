@@ -3,15 +3,17 @@ import type { JSX } from "react";
 import { asRecord } from "../api/parse";
 import { css } from "./css";
 
-const listCss = css("display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr);gap:5px 12px;margin:0;font-size:11px;line-height:1.45;");
+const listCss = css("display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr);gap:5px 12px;margin:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;");
 const keyCss = css("color:var(--text-muted);overflow-wrap:anywhere;");
 const valueCss = css("margin:0;min-width:0;color:var(--text-primary);overflow-wrap:anywhere;");
 const nestedCss = css("padding-left:8px;border-left:1px solid var(--border-soft);");
 const textCss = css("white-space:pre-wrap;");
-const tableCss = css("width:100%;border-collapse:collapse;font-size:11px;line-height:1.35;");
-const headerCellCss = css("padding:6px 8px;text-align:left;color:var(--text-muted);font-weight:600;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--surface-chrome);");
-const cellCss = css("padding:6px 8px;vertical-align:top;color:var(--text-primary);border-bottom:1px solid var(--border-soft);overflow-wrap:anywhere;");
-const tableWrapCss = css("max-width:100%;overflow:auto;border:1px solid var(--border-soft);border-radius:2px;");
+const numberCss = css("display:block;font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;");
+const tableCss = css("width:max-content;min-width:100%;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;color:var(--text-primary);");
+const headerCellCss = css("position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);padding:0 var(--space-3);text-align:left;color:var(--text-muted);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap;background:var(--surface-sunk);");
+const captionCss = css("caption-side:bottom;padding:var(--space-2) var(--space-3);text-align:left;color:var(--text-muted);font-size:12px;background:var(--surface-sunk);border-top:1px solid var(--border-faint);font-variant-numeric:tabular-nums;");
+const cellCss = css("box-sizing:border-box;height:var(--row-h);max-width:320px;padding:var(--space-2) var(--space-3);vertical-align:middle;color:var(--text-primary);border-bottom:1px solid var(--border-faint);overflow-wrap:anywhere;");
+const tableWrapCss = css("max-width:100%;overflow:auto;overscroll-behavior:contain;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);");
 
 const MAX_DEPTH = 8;
 const MAX_ITEMS = 50;
@@ -25,8 +27,9 @@ function fieldLabel(key: string): string {
 function Scalar({ value }: { value: unknown }): JSX.Element {
   if (value === null || value === undefined || value === "") return <span style={keyCss}>—</span>;
   if (typeof value === "boolean") return <span>{value ? "Yes" : "No"}</span>;
-  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") {
-    return <span style={textCss}>{String(value)}</span>;
+  if (typeof value === "string") return <span style={textCss}>{value}</span>;
+  if (typeof value === "number" || typeof value === "bigint") {
+    return <span style={numberCss}>{String(value)}</span>;
   }
   return <span>{String(value)}</span>;
 }
@@ -59,14 +62,18 @@ export function StructuredData({ value, label = "Structured data", depth = 0 }: 
     const records = rows.map(asRecord);
     if (records.every((item) => item !== null)) {
       const columns = [...new Set(records.flatMap((item) => Object.keys(item ?? {})))].slice(0, MAX_TABLE_COLUMNS);
+      const numericColumns = new Set(columns.filter((key) => records.some((item) => {
+        const cell = item?.[key];
+        return typeof cell === "number" || typeof cell === "bigint";
+      })));
       return (
         <div style={tableWrapCss}>
           <table aria-label={label} style={tableCss}>
-            {value.length > MAX_ITEMS ? <caption style={{ ...headerCellCss, captionSide: "bottom", textAlign: "left" }}>{MAX_ITEMS} / {value.length}</caption> : null}
-            <thead><tr>{columns.map((key) => <th key={key} scope="col" style={headerCellCss}>{fieldLabel(key)}</th>)}</tr></thead>
+            {value.length > MAX_ITEMS ? <caption style={captionCss}>{MAX_ITEMS} / {value.length}</caption> : null}
+            <thead><tr>{columns.map((key) => <th key={key} scope="col" style={numericColumns.has(key) ? { ...headerCellCss, textAlign: "right" } : headerCellCss}>{fieldLabel(key)}</th>)}</tr></thead>
             <tbody>
               {records.map((item, index) => <tr key={index}>
-                {columns.map((key) => <td key={key} style={cellCss}><StructuredData value={item?.[key]} label={`${label} ${fieldLabel(key)}`} depth={depth + 1} /></td>)}
+                {columns.map((key) => <td key={key} style={numericColumns.has(key) ? { ...cellCss, textAlign: "right" } : cellCss}><StructuredData value={item?.[key]} label={`${label} ${fieldLabel(key)}`} depth={depth + 1} /></td>)}
               </tr>)}
             </tbody>
           </table>

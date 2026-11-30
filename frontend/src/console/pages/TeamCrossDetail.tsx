@@ -48,11 +48,11 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
   });
 
   if (q.isLoading) {
-    return <div style={css(SPAN + "color:var(--text-faint);font-size:11px;font-family:var(--font-mono);")}>loading team detail{"\u2026"}</div>;
+    return <div style={css(SPAN + "color:var(--text-faint);font-size:13px;font-family:var(--font-mono);")}>loading team detail{"\u2026"}</div>;
   }
   if (q.error) {
     return (
-      <div style={css(SPAN + "color:var(--status-warn);font-size:11px;font-family:var(--font-mono);")}>
+      <div style={css(SPAN + "color:var(--status-warn);font-size:13px;font-family:var(--font-mono);")}>
         could not load team {"\u2014"} {(q.error as Error).message}
       </div>
     );
@@ -60,12 +60,12 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
   const team = q.data?.team;
   const members = q.data?.members ?? [];
   if (!team) {
-    return <div style={css(SPAN + "color:var(--text-faint);font-size:11px;font-family:var(--font-mono);")}>no detail for this team.</div>;
+    return <div style={css(SPAN + "color:var(--text-faint);font-size:13px;font-family:var(--font-mono);")}>no detail for this team.</div>;
   }
 
   return (
     <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
         <span style={css("color:var(--text-faint);")}>team</span>
         <span style={css("color:var(--text-primary);word-break:break-word;")}>{team.name}</span>
         <span style={css("color:var(--text-faint);")}>description</span>
@@ -80,18 +80,18 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
         <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{team.updated_at}</span>
       </div>
       <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <div style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>members ({members.length})</div>
+        <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>members ({members.length})</div>
         <div style={css("display:flex;flex-direction:column;gap:4px;")}>
           {members.length === 0 ? (
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>no members on this team</div>
+            <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>no members on this team</div>
           ) : (
             members.map((m) => (
               <div key={m.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;align-items:center;gap:8px;min-width:0;")}>
-                <span style={css("flex:1;min-width:0;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.username}</span>
+                <span style={css("flex:1;min-width:0;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.username}</span>
                 {m.email ? (
-                  <span style={css("flex:0 1 auto;min-width:0;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.email}</span>
+                  <span style={css("flex:0 1 auto;min-width:0;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.email}</span>
                 ) : null}
-                <span style={css("flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);border-radius:2px;padding:1px 6px;")}>{m.role}</span>
+                <span style={css("flex:0 0 auto;font-family:var(--font-mono);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);border-radius:2px;padding:1px 6px;")}>{m.role}</span>
               </div>
             ))
           )}

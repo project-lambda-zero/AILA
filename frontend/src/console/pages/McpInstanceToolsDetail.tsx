@@ -49,7 +49,7 @@ export function McpInstanceToolsDetail({
       : "unapproved";
   return (
     <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
+      <div style={css("display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
         <span style={css("color:var(--text-faint);")}>instance</span>
         <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{instanceId}</span>
         <span style={css("color:var(--text-faint);")}>approval</span>
@@ -64,26 +64,26 @@ export function McpInstanceToolsDetail({
         </span>
       </div>
       {q.isLoading ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>loading live tool schema...</div>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>loading live tool schema...</div>
       ) : null}
       {q.error ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:#ffb85f;")}>failed to load tools: {(q.error as Error).message}</div>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:#ffb85f;")}>failed to load tools: {(q.error as Error).message}</div>
       ) : null}
       {body ? (
         <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>tools ({tools.length})</div>
+          <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>tools ({tools.length})</div>
           <div style={css("display:flex;flex-direction:column;gap:4px;")}>
             {tools.length === 0 ? (
-              <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>the bridge returned no tools</div>
+              <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>the bridge returned no tools</div>
             ) : (
               tools.map((t, i) => {
                 const name = String(t["name"] ?? `tool-${i}`);
                 const desc = String(t["description"] ?? "");
                 return (
                   <div key={name + ":" + i} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;flex-direction:column;gap:2px;")}>
-                    <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>{name}</div>
+                    <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-primary);")}>{name}</div>
                     {desc ? (
-                      <div style={css("font-size:11px;color:var(--text-muted);line-height:1.4;")}>{desc}</div>
+                      <div style={css("font-size:13px;color:var(--text-muted);line-height:1.4;")}>{desc}</div>
                     ) : null}
                   </div>
                 );

@@ -22,7 +22,8 @@
  * operator gets the guided chrome + invalid-field summary (AC4).
  */
 
-import { useState, type CSSProperties, type JSX } from "react";
+import { useRef, useState, type JSX } from "react";
+import { createPortal } from "react-dom";
 
 import {
   useCreateSystem,
@@ -32,8 +33,9 @@ import {
   type SystemCreateRequest,
   type SystemUpdateRequest,
 } from "../../../api/systems";
-import { css } from "../../css";
+import { useDialogFocus } from "../../useDialogFocus";
 import { WizardShell, FieldHelp, type WizardFieldIssue } from "../../wizards";
+import "./Systems.css";
 
 const DISTRO_OPTIONS: readonly string[] = ["unknown", "ubuntu", "debian", "arch", "rhel", "alpine"];
 
@@ -124,6 +126,16 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const busy = create.isPending || update.isPending || del.isPending;
   const err = create.error ?? update.error ?? del.error;
   const errText = err instanceof Error ? err.message : null;
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const requestClose = (): void => {
+    if (!busy) props.onClose();
+  };
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    active: true,
+    onEscape: requestClose,
+    initialFocusRef: closeRef,
+    escapeDisabled: busy,
+  });
 
   const set = <K extends keyof FieldsState>(k: K, v: FieldsState[K]): void => {
     setF((prev) => ({ ...prev, [k]: v }));
@@ -177,196 +189,172 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
     ? (update.isPending ? "saving \u2026" : "save changes")
     : (create.isPending ? "creating \u2026" : "register system");
 
-  return (
-    <div
-      style={css(
-        "position:fixed;inset:0;z-index:60;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:24px;",
-      )}
-      onClick={props.onClose}
-    >
+  return createPortal(
+    <div className="systems-modal-scrim" onClick={requestClose}>
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={stepTitle}
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        style={css(
-          "width:100%;max-width:640px;height:min(720px,calc(100vh - 48px));background:var(--surface-card);border:1px solid var(--border);border-radius:4px;box-shadow:0 12px 60px rgba(0,0,0,0.6);display:flex;flex-direction:column;position:relative;",
-        )}
+        className="systems-dialog systems-dialog--form"
       >
         <button
+          ref={closeRef}
           type="button"
-          onClick={props.onClose}
+          onClick={requestClose}
+          disabled={busy}
           aria-label="close"
-          style={{
-            ...btnGhost(),
-            position: "absolute",
-            top: 8,
-            right: 8,
-            zIndex: 2,
-          }}
+          className="button-ghost systems-dialog__close"
         >
           {"\u2715"}
         </button>
-        <WizardShell
-          steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
-          current={0}
-          issues={issues}
-          onBack={() => {}}
-          backLabel="cancel"
-          onNext={() => {}}
-          onFinish={doSubmit}
-          finishLabel={finishLabel}
-          busy={busy}
-          error={errText}
-        >
-          {isEdit ? (
-            <div
-              style={css(
-                "display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--border-soft);border-radius:3px;background:var(--surface-sunk);",
-              )}
-            >
-              {confirmDelete ? (
-                <>
-                  <span style={css("font-size:11px;color:var(--status-warn);letter-spacing:0.04em;")}>
-                    delete this system?
-                  </span>
-                  <span style={css("flex:1;")} />
-                  <button type="button" onClick={doDelete} disabled={busy} style={btnDanger()}>
-                    {del.isPending ? "deleting \u2026" : "confirm delete"}
-                  </button>
-                  <button type="button" onClick={() => setConfirmDelete(false)} style={btnSecondary()}>
-                    keep
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
-                    remove this system from the registry
-                  </span>
-                  <span style={css("flex:1;")} />
-                  <button type="button" onClick={() => setConfirmDelete(true)} style={btnDanger()}>
-                    delete
-                  </button>
-                </>
-              )}
-            </div>
-          ) : null}
-
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:12px;")}>
-            {textField("name", "system name", f.name, (v) => set("name", v), true)}
-            {textField("host", "ssh host / ip", f.host, (v) => set("host", v), true)}
-            {textFieldWithHelp(
-              "username",
-              "ssh username",
-              f.username,
-              (v) => set("username", v),
-              "Account the scanner logs in as over SSH. Defaults to root.",
-            )}
-            {textFieldWithHelp(
-              "port",
-              "ssh port",
-              f.port,
-              (v) => set("port", v.replace(/[^0-9]/g, "")),
-              "TCP port sshd listens on. Standard is 22.",
-            )}
-          </div>
-
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_LABEL_ROW}>
-              <span style={FIELD_SPAN}>distribution</span>
-              <FieldHelp text="Selects the OS-specific package-manager commands the scanner runs. Pick 'unknown' if you are not sure." />
-            </span>
-            <select
-              value={f.distro}
-              onChange={(e) => set("distro", e.target.value)}
-              style={inputStyle()}
-            >
-              {DISTRO_OPTIONS.map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
-          </label>
-
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_LABEL_ROW}>
-              <span style={FIELD_SPAN}>role</span>
-              <FieldHelp text="Free-text host role or kind (e.g. vuln-scan, analysis, poc, fuzz, forensics, sandbox). Drives the role filter on the registry list. Leave blank if unspecified." />
-            </span>
-            <input
-              type="text"
-              value={f.role}
-              onChange={(e) => set("role", e.target.value)}
-              maxLength={64}
-              placeholder="unspecified"
-              style={inputStyle()}
-            />
-          </label>
-
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_SPAN}>description</span>
-            <textarea
-              value={f.description}
-              onChange={(e) => set("description", e.target.value)}
-              rows={2}
-              style={css(
-                "resize:vertical;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;line-height:1.45;border-radius:3px;",
-              )}
-            />
-          </label>
-
-          <div
-            style={css(
-              "border:1px dashed var(--border-soft);border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:9px;",
-            )}
+        <div className="systems-wizard">
+          <WizardShell
+            steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
+            current={0}
+            issues={issues}
+            onBack={requestClose}
+            backLabel="cancel"
+            onNext={() => {}}
+            onFinish={doSubmit}
+            finishLabel={finishLabel}
+            busy={busy}
+            error={errText}
           >
-            <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-              ssh secrets {isEdit ? "\u00b7 leave blank to keep existing" : ""}
-            </span>
-            <label style={FIELD_LABEL}>
-              <span style={FIELD_LABEL_ROW}>
-                <span style={FIELD_SPAN}>private key (PEM)</span>
-                <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
-              </span>
-              <textarea
-                value={f.private_key}
-                onChange={(e) => set("private_key", e.target.value)}
-                rows={4}
-                placeholder={isEdit ? "\u2014" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
-                style={css(
-                  "resize:vertical;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;line-height:1.4;border-radius:3px;white-space:pre;",
+            {isEdit ? (
+              <div className={`systems-danger-zone${confirmDelete ? " is-confirming" : ""}`}>
+                {confirmDelete ? (
+                  <>
+                    <span className="systems-danger-zone__text systems-danger-zone__text--error">delete this system?</span>
+                    <span className="systems-flex-spacer" />
+                    <button type="button" onClick={doDelete} disabled={busy} className="button-danger">
+                      {del.isPending ? "deleting \u2026" : "confirm delete"}
+                    </button>
+                    <button type="button" onClick={() => setConfirmDelete(false)} disabled={busy} className="button-ghost">keep</button>
+                  </>
+                ) : (
+                  <>
+                    <span className="systems-danger-zone__text">remove this system from the registry</span>
+                    <span className="systems-flex-spacer" />
+                    <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} className="button-danger">delete</button>
+                  </>
                 )}
-              />
-              {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
-            </label>
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:12px;")}>
-              <label style={FIELD_LABEL}>
-                <span style={FIELD_LABEL_ROW}>
-                  <span style={FIELD_SPAN}>password</span>
-                  <FieldHelp text="Optional password auth. Only used when no private key is stored; encrypted at rest." />
-                </span>
-                <input
-                  type="password"
-                  value={f.password}
-                  onChange={(e) => set("password", e.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle()}
-                />
-                {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
-              </label>
-              <label style={FIELD_LABEL}>
-                <span style={FIELD_LABEL_ROW}>
-                  <span style={FIELD_SPAN}>key passphrase</span>
-                  <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
-                </span>
-                <input
-                  type="password"
-                  value={f.private_key_passphrase}
-                  onChange={(e) => set("private_key_passphrase", e.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle()}
-                />
-                {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
-              </label>
+              </div>
+            ) : null}
+
+            <div className="systems-form__grid">
+              {textField("name", "system name", f.name, (v) => set("name", v), true)}
+              {textField("host", "ssh host / ip", f.host, (v) => set("host", v), true)}
+              {textFieldWithHelp(
+                "username",
+                "ssh username",
+                f.username,
+                (v) => set("username", v),
+                "Account the scanner logs in as over SSH. Defaults to root.",
+              )}
+              {textFieldWithHelp(
+                "port",
+                "ssh port",
+                f.port,
+                (v) => set("port", v.replace(/[^0-9]/g, "")),
+                "TCP port sshd listens on. Standard is 22.",
+              )}
             </div>
-          </div>
-        </WizardShell>
+
+            <label className="systems-field">
+              <span className="systems-field__label-row">
+                <span className="systems-field__label">distribution</span>
+                <FieldHelp text="Selects the OS-specific package-manager commands the scanner runs. Pick 'unknown' if you are not sure." />
+              </span>
+              <select value={f.distro} onChange={(e) => set("distro", e.target.value)} className="systems-input">
+                {DISTRO_OPTIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </label>
+
+            <label className="systems-field">
+              <span className="systems-field__label-row">
+                <span className="systems-field__label">role</span>
+                <FieldHelp text="Free-text host role or kind (e.g. vuln-scan, analysis, poc, fuzz, forensics, sandbox). Drives the role filter on the registry list. Leave blank if unspecified." />
+              </span>
+              <input
+                type="text"
+                value={f.role}
+                onChange={(e) => set("role", e.target.value)}
+                maxLength={64}
+                placeholder="unspecified"
+                className="systems-input"
+              />
+            </label>
+
+            <label className="systems-field">
+              <span className="systems-field__label">description</span>
+              <textarea
+                value={f.description}
+                onChange={(e) => set("description", e.target.value)}
+                rows={2}
+                className="systems-input systems-textarea"
+              />
+            </label>
+
+            <div className="systems-secrets">
+              <span className="systems-secrets__title">
+                ssh secrets {isEdit ? "\u00b7 leave blank to keep existing" : ""}
+              </span>
+              <div className="systems-field">
+                <label className="systems-field__label-row" htmlFor="system-private-key">
+                  <span className="systems-field__label">private key (PEM)</span>
+                  <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
+                </label>
+                <textarea
+                  id="system-private-key"
+                  value={f.private_key}
+                  onChange={(e) => set("private_key", e.target.value)}
+                  rows={4}
+                  placeholder={isEdit ? "Leave blank to keep the stored key" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
+                  className="systems-input systems-textarea systems-textarea--key"
+                />
+                {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
+              </div>
+              <div className="systems-form__grid">
+                <div className="systems-field">
+                  <label className="systems-field__label-row" htmlFor="system-password">
+                    <span className="systems-field__label">password</span>
+                    <FieldHelp text="Optional password auth. Only used when no private key is stored; encrypted at rest." />
+                  </label>
+                  <input
+                    id="system-password"
+                    type="password"
+                    value={f.password}
+                    onChange={(e) => set("password", e.target.value)}
+                    autoComplete="new-password"
+                    className="systems-input"
+                  />
+                  {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
+                </div>
+                <div className="systems-field">
+                  <label className="systems-field__label-row" htmlFor="system-private-key-passphrase">
+                    <span className="systems-field__label">key passphrase</span>
+                    <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
+                  </label>
+                  <input
+                    id="system-private-key-passphrase"
+                    type="password"
+                    value={f.private_key_passphrase}
+                    onChange={(e) => set("private_key_passphrase", e.target.value)}
+                    autoComplete="new-password"
+                    className="systems-input"
+                  />
+                  {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
+                </div>
+              </div>
+            </div>
+          </WizardShell>
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -378,13 +366,15 @@ function textField(
   required: boolean = false,
 ): JSX.Element {
   return (
-    <label key={name} style={FIELD_LABEL}>
-      <span style={required ? FIELD_SPAN_REQUIRED : FIELD_SPAN}>{label}</span>
+    <label className="systems-field">
+      <span className="systems-field__label">{label}</span>
       <input
         type="text"
+        name={name}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        style={inputStyle()}
+        required={required}
+        className="systems-input"
       />
     </label>
   );
@@ -398,16 +388,17 @@ function textFieldWithHelp(
   helpText: string,
 ): JSX.Element {
   return (
-    <label key={name} style={FIELD_LABEL}>
-      <span style={FIELD_LABEL_ROW}>
-        <span style={FIELD_SPAN}>{label}</span>
+    <label className="systems-field">
+      <span className="systems-field__label-row">
+        <span className="systems-field__label">{label}</span>
         <FieldHelp text={helpText} />
       </span>
       <input
         type="text"
+        name={name}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        style={inputStyle()}
+        className="systems-input"
       />
     </label>
   );
@@ -415,42 +406,15 @@ function textFieldWithHelp(
 
 function clearToggle(on: boolean, set: (v: boolean) => void, label: string): JSX.Element {
   return (
-    <label
-      style={css(
-        "display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;color:var(--text-faint);letter-spacing:0.04em;cursor:pointer;",
-      )}
-    >
-      <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+    <label className="systems-clear-toggle">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(e) => set(e.target.checked)}
+        className="systems-clear-toggle__input"
+      />
       {label}
     </label>
   );
 }
 
-const FIELD_LABEL = css("display:flex;flex-direction:column;gap:5px;");
-const FIELD_LABEL_ROW = css("display:inline-flex;align-items:center;gap:6px;position:relative;");
-const FIELD_SPAN = css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);");
-const FIELD_SPAN_REQUIRED = css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);");
-
-function inputStyle(): CSSProperties {
-  return css(
-    "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:3px;",
-  );
-}
-
-function btnSecondary(): CSSProperties {
-  return css(
-    "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
-  );
-}
-
-function btnDanger(): CSSProperties {
-  return css(
-    "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:#ff5f87;background:#ff5f871c;border:1px solid #ff5f8759;border-radius:3px;cursor:pointer;",
-  );
-}
-
-function btnGhost(): CSSProperties {
-  return css(
-    "width:24px;height:28px;display:flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-family:inherit;font-size:12px;",
-  );
-}

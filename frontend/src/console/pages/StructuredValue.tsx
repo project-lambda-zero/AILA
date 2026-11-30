@@ -25,39 +25,43 @@ const CODE_LOOK_MAX = 4000;
 
 const emDash = css("color:var(--text-faint);");
 const monoBlock = css(
-  "margin:0;padding:6px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);font-family:var(--font-mono);font-size:11px;line-height:1.4;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;",
+  "margin:0;padding:var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);font-family:var(--font-mono);font-size:13px;line-height:1.35;color:var(--text-primary);font-variant-numeric:tabular-nums;white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto;",
 );
 const chip = css(
-  "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
+  "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
 );
 const chipRow = css("display:inline-flex;flex-wrap:wrap;gap:4px;max-width:100%;");
 const boolYes = css(
-  "display:inline-block;padding:0 6px;border:1px solid var(--status-ok);border-radius:2px;font-size:11px;line-height:1.5;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-ok);background:transparent;",
+  "display:inline-block;padding:0 6px;border:1px solid var(--status-ok);border-radius:2px;font-size:13px;line-height:1.5;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-ok);background:transparent;",
 );
 const boolNo = css(
-  "display:inline-block;padding:0 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;line-height:1.5;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
+  "display:inline-block;padding:0 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:13px;line-height:1.5;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
 );
-const numberStyle = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
+const numberStyle = css(
+  "display:block;color:var(--text-primary);font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;",
+);
 const kvGrid = css(
-  "display:grid;grid-template-columns:minmax(120px,150px) 1fr;gap:4px 10px;font-size:11px;align-content:start;min-width:0;",
+  "display:grid;grid-template-columns:minmax(120px,150px) 1fr;gap:4px 10px;font-family:var(--font-sans);font-size:13px;line-height:1.35;align-content:start;min-width:0;",
 );
 const nestedBlock = css(
   "padding:6px 8px;border-left:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);border-radius:0 2px 2px 0;min-width:0;",
 );
-const kvLabel = css("color:var(--text-faint);letter-spacing:0.04em;word-break:break-word;");
+const kvLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
 const kvVal = css("color:var(--text-primary);word-break:break-word;min-width:0;");
 const tableWrap = css(
-  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);overflow:auto;max-width:100%;",
+  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);overflow:auto;overscroll-behavior:contain;max-width:100%;",
 );
-const tableEl = css("width:100%;border-collapse:collapse;font-size:11px;");
+const tableEl = css(
+  "width:max-content;min-width:100%;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;",
+);
 const thStyle = css(
-  "text-align:left;padding:4px 7px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
+  "position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);text-align:left;padding:0 var(--space-3);background:var(--surface-sunk);border-bottom:1px solid var(--border);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);white-space:nowrap;",
 );
 const tdStyle = css(
-  "padding:4px 7px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;max-width:280px;word-break:break-word;",
+  "box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:middle;max-width:280px;word-break:break-word;",
 );
 const captionStyle = css(
-  "padding:3px 7px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);background:var(--surface-chrome);border-top:1px solid var(--border-faint);",
+  "padding:var(--space-2) var(--space-3);font-family:var(--font-sans);font-size:12px;letter-spacing:0.04em;color:var(--text-faint);background:var(--surface-sunk);border-top:1px solid var(--border-faint);font-variant-numeric:tabular-nums;",
 );
 
 // Union of keys across the first N object rows, capped so a heterogeneous
@@ -139,13 +143,14 @@ export function StructuredValue({
     }
     const cols = unionKeys(rows);
     const shown = rows.slice(0, MAX_TABLE_ROWS);
+    const numericCols = new Set(cols.filter((c) => rows.some((row) => typeof row[c] === "number")));
     return (
       <div style={tableWrap}>
         <table style={tableEl}>
           <thead>
             <tr>
               {cols.map((c) => (
-                <th key={c} style={thStyle}>{c}</th>
+                <th key={c} style={numericCols.has(c) ? { ...thStyle, textAlign: "right" } : thStyle}>{c}</th>
               ))}
             </tr>
           </thead>
@@ -153,7 +158,7 @@ export function StructuredValue({
             {shown.map((row, i) => (
               <tr key={i}>
                 {cols.map((c) => (
-                  <td key={c} style={tdStyle}>
+                  <td key={c} style={numericCols.has(c) ? { ...tdStyle, textAlign: "right" } : tdStyle}>
                     <StructuredValue value={row[c]} depth={depth + 1} />
                   </td>
                 ))}

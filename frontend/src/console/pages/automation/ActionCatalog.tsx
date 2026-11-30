@@ -9,7 +9,7 @@ import { css } from "../../css";
 import { helpText } from "../../wizards";
 
 const sectionLabel = css(
-  "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
+  "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
 );
 
 export function ActionCatalog({
@@ -34,11 +34,11 @@ export function ActionCatalog({
   }, [actions]);
 
   if (loading) {
-    return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading action catalog\u2026"}</span>;
+    return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading action catalog\u2026"}</span>;
   }
   if (actions.length === 0) {
     return (
-      <span style={css("font-size:11px;color:var(--status-warn);")}>
+      <span style={css("font-size:13px;color:var(--status-warn);")}>
         {"no actions registered -- nothing to schedule"}
       </span>
     );
@@ -69,10 +69,10 @@ export function ActionCatalog({
                     `text-align:left;padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);`,
                   )}
                 >
-                  <span style={css("font-size:11.5px;color:var(--text-primary);letter-spacing:0.04em;")}>
+                  <span style={css("font-size:13px;color:var(--text-primary);letter-spacing:0.04em;")}>
                     {a.action_id}
                   </span>
-                  <span style={css("font-size:11px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
+                  <span style={css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
                     {a.description}
                   </span>
                 </button>

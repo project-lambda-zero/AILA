@@ -85,14 +85,14 @@ const familyHeader: CSSProperties = {
 };
 const familyTitle: CSSProperties = {
   fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 12,
   letterSpacing: "0.14em",
   textTransform: "uppercase",
   color: "var(--text-primary)",
 };
 const familyBlurb: CSSProperties = {
   fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 13,
   color: "var(--text-muted)",
   lineHeight: 1.5,
 };
@@ -106,7 +106,7 @@ const rowGrid: CSSProperties = {
 };
 const rowKey: CSSProperties = {
   fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 12,
   color: "var(--text-primary)",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -126,7 +126,7 @@ const rowEnvNote: CSSProperties = {
   gridColumn: "1 / -1",
   paddingTop: 4,
   fontFamily: "var(--font-mono)",
-  fontSize: 11,
+  fontSize: 13,
   color: "var(--text-faint)",
   lineHeight: 1.5,
 };

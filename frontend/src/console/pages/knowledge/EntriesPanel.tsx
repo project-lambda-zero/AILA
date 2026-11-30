@@ -92,7 +92,7 @@ export function EntriesPanel(): JSX.Element {
       </div>
       <div style={{ ...pad, display: "flex", flexDirection: "column", gap: 10, minHeight: 0, flex: 1 }}>
         <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
+          <span style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
             operator notes
           </span>
           {[
@@ -104,7 +104,7 @@ export function EntriesPanel(): JSX.Element {
               <button
                 key={qf.ns}
                 type="button"
-                style={active ? chipAccent : chip}
+                style={{ ...(active ? chipAccent : chip), minHeight: "var(--control-h)", fontSize: "13px" }}
                 onClick={() => {
                   const nf = { namespace: `${qf.ns}*`, source_type: "", q: "" };
                   setFilters(nf);
@@ -220,7 +220,7 @@ export function EntriesPanel(): JSX.Element {
             {"next \u25b6"}
           </button>
           <span style={css("flex:1;")} />
-          <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.06em;text-transform:uppercase;")}>
+          <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.06em;text-transform:uppercase;")}>
             page size {PAGE_SIZE}
           </span>
         </div>
@@ -238,13 +238,13 @@ function EntryDetail({ entry, onClose }: { entry: KnowledgeEntry; onClose: () =>
         <span style={dot} />
         <span style={css("color:var(--text-primary);")}>entry detail</span>
         <span style={css("flex:1;")} />
-        <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
+        <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.04em;")}>
           {entry.id}
         </span>
         <button
           type="button"
           onClick={onClose}
-          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:12px;margin-left:6px;")}
+          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-left:6px;")}
           title="close detail"
         >
           {"\u2715"}

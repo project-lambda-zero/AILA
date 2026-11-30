@@ -58,14 +58,14 @@ export function RecipientsEditor({
           type="button"
           onClick={add}
           style={css(
-            "padding:0 12px;height:32px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+            "padding:0 12px;min-height:var(--control-h);border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
           )}
         >
           add
         </button>
       </div>
       {invalid ? (
-        <span style={css("font-size:11px;color:var(--status-warn);")}>{"not a valid email"}</span>
+        <span style={css("font-size:13px;color:var(--status-warn);")}>{"not a valid email"}</span>
       ) : null}
       {recipients.length > 0 ? (
         <div style={css("display:flex;flex-wrap:wrap;gap:6px;")}>
@@ -73,7 +73,7 @@ export function RecipientsEditor({
             <span
               key={r}
               style={css(
-                "display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);background:var(--surface-sunk);",
+                "display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);background:var(--surface-sunk);",
               )}
             >
               {r}
@@ -82,7 +82,7 @@ export function RecipientsEditor({
                 aria-label={`remove ${r}`}
                 onClick={(): void => onChange(recipients.filter((x) => x !== r))}
                 style={css(
-                  "padding:0 4px;border:none;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;cursor:pointer;line-height:1;",
+                  "min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;padding:0;border:none;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;cursor:pointer;line-height:1;",
                 )}
               >
                 {"\u2715"}

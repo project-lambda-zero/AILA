@@ -1,7 +1,7 @@
 {
   "name": "@aila/shell",
   "private": true,
-  "version": "0.6.147",
+  "version": "0.6.148",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
@@ -18,8 +18,6 @@
     "@monaco-editor/react": "catalog:ui",
     "@xyflow/react": "catalog:ui",
     "@tanstack/react-query": "catalog:query",
-    "ag-grid-community": "catalog:ui",
-    "ag-grid-react": "catalog:ui",
     "monaco-editor": "catalog:ui",
     "react": "catalog:react19",
     "react-dom": "catalog:react19",
@@ -29,6 +27,7 @@
     "@aila/typescript-config": "workspace:*",
     "@testing-library/dom": "catalog:test",
     "@testing-library/react": "catalog:test",
+    "@testing-library/user-event": "catalog:test",
     "@types/node": "catalog:types",
     "@types/react": "catalog:react19",
     "@types/react-dom": "catalog:react19",

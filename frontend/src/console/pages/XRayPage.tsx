@@ -35,6 +35,11 @@ import { OracleView } from "./xray/vr/OracleView";
 import { OverviewView } from "./xray/vr/OverviewView";
 import { RecordsView } from "./xray/vr/RecordsView";
 import { SteeringBar } from "./xray/vr/SteeringBar";
+import type { VrControl } from "./xray/vr/TurnsPanel";
+
+// Backend InvestigationStatus lifecycle (aila.platform.contracts.enums). Page-only loading,
+// error, unknown, and unrecognized statuses are read-only and never expose run commands.
+const KNOWN_INVESTIGATION_STATUSES: readonly string[] = ["created", "running", "paused", "completed", "failed", "abandoned", "stalled"];
 
 /*
  * XRayPage -- faithful port of "VR Investigation - X-Ray.dc.html". A five-layout
@@ -55,13 +60,15 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const invId = investigationId ?? null;
 
   const inv = useInvestigation(invId);
-  const branches = useBranches(invId);
-  const hyps = useHypotheses(invId);
-  const msgs = useMessages(invId);
+  // A rejected detail must not keep fanning out requests for an investigation that may not exist.
+  const liveId = inv.isError ? null : invId;
+  const branches = useBranches(liveId);
+  const hyps = useHypotheses(liveId);
+  const msgs = useMessages(liveId);
   const post = usePostMessage(invId);
-  const dispatch = useDispatch(invId);
-  const ledgerRows = useLedger(invId);
-  const mcpCallLog = useMcpCalls(invId);
+  const dispatch = useDispatch(liveId);
+  const ledgerRows = useLedger(liveId);
+  const mcpCallLog = useMcpCalls(liveId);
   const control = useInvestigationControl(invId);
   const favorite = useToggleFavorite(invId);
   const narrative = useGenerateNarrative(invId);
@@ -73,8 +80,31 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const [hypSel, setHypSel] = useState<Hypothesis | null>(null);
   const [detail, setDetail] = useState<DetailItem | null>(null);
 
-  const invStatus = (inv.data?.status ?? "").toLowerCase();
-  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: invStatus, controllable: true, control, onNavigate });
+  // Loading, rejected, unbound, statusless, and unrecognized details are never live runs.
+  const detailStatus = inv.isError
+    ? "error"
+    : !invId
+      ? "unknown"
+      : inv.isPending
+        ? "loading"
+        : (inv.data?.status ?? "").toLowerCase() || "unknown";
+  const detailActive = KNOWN_INVESTIGATION_STATUSES.includes(detailStatus);
+  const knownLoaded = inv.isSuccess && inv.data !== undefined && detailActive;
+  const invRunning = knownLoaded && detailStatus === "running";
+  const isPaused = knownLoaded && detailStatus === "paused";
+  const guardedControl: VrControl = {
+    isPending: control.isPending,
+    isError: control.isError,
+    isSuccess: control.isSuccess,
+    error: control.error,
+    variables: control.variables,
+    data: control.data,
+    mutate: (action: string) => {
+      const allowed = action === "pause" ? invRunning : action === "resume" ? isPaused : knownLoaded;
+      if (allowed) control.mutate(action);
+    },
+  };
+  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: detailStatus, controllable: invRunning || isPaused, control: guardedControl, onNavigate });
 
   const branchList: Branch[] = useMemo(() => branches.data ?? [], [branches.data]);
   const branchMap = useMemo(() => {
@@ -108,7 +138,6 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const dispatchState: DispatchState | undefined = dispatch.data;
   const visitedSet = useMemo(() => new Set(dispatchState?.visited ?? []), [dispatchState]);
   const currentSet = useMemo(() => new Set(dispatchState?.current ?? []), [dispatchState]);
-  const invRunning = !["completed", "failed", "abandoned", "stalled"].includes(invStatus);
   const nodeState = (id: string) => nodeStateOf(id, { invRunning, visited: visitedSet, current: currentSet, branchCount: branchList.length });
 
   // Real append-only investigation ledger; oracle requests are its kind=request
@@ -132,10 +161,9 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const target = inv.data?.title ?? "investigation";
   const promoted = branchList.filter((b) => b.promoted).length;
   const turnCount = inv.data?.message_count ?? allMsgs.length;
-  const isPaused = invStatus === "paused";
 
   const doExport = (): void => {
-    if (!invId) return;
+    if (!invId || !knownLoaded) return;
     const blob = new Blob(
       [JSON.stringify({ investigation: inv.data, messages: allMsgs, ledger: ledgerData, dispatch: dispatchState }, null, 2)],
       { type: "application/json" },
@@ -148,15 +176,15 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
     URL.revokeObjectURL(url);
   };
   const doReset = (): void => {
-    if (!invId) return;
+    if (!knownLoaded) return;
     if (window.confirm("Hard-reset this investigation? This permanently deletes all messages, outcomes, and non-root branches. No undo.")) {
-      control.mutate("reset");
+      guardedControl.mutate("reset");
     }
   };
   const doReenqueue = (): void => {
-    if (!invId) return;
+    if (!knownLoaded) return;
     if (window.confirm("Re-enqueue this investigation? Clears all prior cursors, cancels queued/running tasks, and dispatches a fresh run from CREATED. No checkpoint is resumed. No undo.")) {
-      control.mutate("re-enqueue");
+      guardedControl.mutate("re-enqueue");
     }
   };
 
@@ -168,6 +196,22 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
 
   if (!invId) {
     body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>no investigation bound — open one from the console.</span></div>;
+  } else if (inv.isError) {
+    const message = inv.error instanceof Error && inv.error.message ? inv.error.message : "Request failed.";
+    body = (
+      <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}>
+        <div
+          role="alert"
+          style={css("display:flex;flex-direction:column;align-items:center;gap:12px;max-width:560px;margin:20px;padding:20px;border:1px solid color-mix(in srgb,var(--status-err) 45%,var(--border-soft));border-radius:var(--radius-sm);background:color-mix(in srgb,var(--status-err) 8%,var(--surface-card));color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;text-align:center;")}
+        >
+          <strong style={css("color:var(--status-err);")}>Could not load investigation.</strong>
+          <span style={css("overflow-wrap:anywhere;")}>{message}</span>
+          <button type="button" className="xray-action xray-action--err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>
+            Retry
+          </button>
+        </div>
+      </div>
+    );
   } else if (loading) {
     body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>loading investigation&#8230;</span></div>;
   } else if (view === "overview") {
@@ -179,10 +223,14 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
           invId,
           caseId,
           target,
-          control,
-          onNarrative: () => narrative.mutate(),
+          control: guardedControl,
+          onNarrative: () => {
+            if (knownLoaded) narrative.mutate();
+          },
           narrativePending: narrative.isPending,
-          onFavorite: () => favorite.mutate(),
+          onFavorite: () => {
+            if (knownLoaded) favorite.mutate();
+          },
           invRunning,
           isPaused,
           messageCount: allMsgs.length,
@@ -256,20 +304,24 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   // same investigation controls as the turns toolbar.
   const palCommands: PalCmd[] = shellCommands(view, VR_LAYOUT_PANES, shell, onNavigate);
   const palHasOutcome = (inv.data?.outcome_count ?? 0) > 0;
-  palCommands.push({ group: "run", label: isPaused ? "resume investigation" : "pause investigation", hint: "p", run: () => control.mutate(isPaused ? "resume" : "pause") });
-  if (palHasOutcome) {
-    palCommands.push({ group: "run", label: "generate narrative", run: () => narrative.mutate() });
-    palCommands.push({ group: "run", label: "re-verify outcome", run: () => control.mutate("verify") });
+  if (knownLoaded) {
+    if (invRunning || isPaused) {
+      palCommands.push({ group: "run", label: isPaused ? "resume investigation" : "pause investigation", hint: "p", run: () => guardedControl.mutate(isPaused ? "resume" : "pause") });
+    }
+    if (palHasOutcome) {
+      palCommands.push({ group: "run", label: "generate narrative", run: () => narrative.mutate() });
+      palCommands.push({ group: "run", label: "re-verify outcome", run: () => guardedControl.mutate("verify") });
+    }
+    palCommands.push({ group: "run", label: "export report (json)", run: doExport });
+    palCommands.push({ group: "run", label: inv.data?.is_favorite ? "unfavorite" : "favorite", run: () => favorite.mutate() });
+    palCommands.push({ group: "run", label: "reset investigation", run: doReset });
+    palCommands.push({ group: "run", label: "re-enqueue investigation", run: doReenqueue });
   }
-  palCommands.push({ group: "run", label: "export report (json)", run: doExport });
-  palCommands.push({ group: "run", label: inv.data?.is_favorite ? "unfavorite" : "favorite", run: () => favorite.mutate() });
-  palCommands.push({ group: "run", label: "reset investigation", run: doReset });
-  palCommands.push({ group: "run", label: "re-enqueue investigation", run: doReenqueue });
 
   /* -------------------------------- render ------------------------------- */
 
   const statusStrip = (
-    <StatusStrip status={inv.data?.status} view={view} onNavigate={onNavigate} shell={shell}>
+    <StatusStrip status={detailStatus} inactive={!detailActive} view={view} onNavigate={onNavigate} shell={shell}>
       <span style={{ display: "flex", alignItems: "center", padding: "0 11px", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
       <span style={{ display: "flex", alignItems: "center", padding: "0 11px", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
     </StatusStrip>
@@ -290,7 +342,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
     >
       <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         {body}
-        <SteeringBar invId={invId} post={post} />
+        <SteeringBar invId={knownLoaded ? invId : null} post={post} />
       </main>
       {shell.palette ? <CommandPalette commands={palCommands} shell={shell} /> : null}
       {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} /> : null}

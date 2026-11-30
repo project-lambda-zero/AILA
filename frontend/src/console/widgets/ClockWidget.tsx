@@ -17,7 +17,7 @@ const ROOT = css(
 );
 
 const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
   "color:var(--text-faint);",
 );
 
@@ -27,7 +27,7 @@ const BIG = css(
 );
 
 const MID = css(
-  "font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-muted);" +
+  "font-size:13px;font-variant-numeric:tabular-nums;color:var(--text-muted);" +
   "letter-spacing:0.05em;",
 );
 

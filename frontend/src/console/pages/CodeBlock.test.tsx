@@ -10,10 +10,10 @@ const probe = vi.hoisted(() => ({ monacoEvaluations: 0, editorFails: false }));
 // Monaco cannot run under jsdom. These doubles stand in at the package boundary:
 // evaluation of the monaco-editor module is counted, and the editor stub can be
 // told to fail on initialisation the way a broken Monaco install would.
-vi.mock("monaco-editor", () => {
+vi.mock("./monacoRuntime", () => {
   probe.monacoEvaluations += 1;
 
-  return {};
+  return { monaco: {} };
 });
 
 vi.mock("@monaco-editor/react", async () => {

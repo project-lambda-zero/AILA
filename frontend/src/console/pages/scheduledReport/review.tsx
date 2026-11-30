@@ -44,53 +44,53 @@ export function ReportReview({
       </p>
       <div
         style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:11.5px;",
+          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:13px;",
         )}
       >
-        <span style={css("color:var(--text-faint);")}>name</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>
         <span style={css("color:var(--text-primary);")}>{name}</span>
-        <span style={css("color:var(--text-faint);")}>report kind</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>report kind</span>
         <span style={css("color:var(--text-primary);")}>
           {selectedKind ? (
             <>
               {selectedKind.name}{" "}
-              <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{selectedKind.report_type}</span>
+              <span style={css("color:var(--text-faint);font-family:var(--font-mono);font-size:12px;")}>{selectedKind.report_type}</span>
             </>
           ) : (
             "\u2014"
           )}
         </span>
-        <span style={css("color:var(--text-faint);")}>options</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:11px;")}>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>options</span>
+        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:13px;")}>
           {optionLines.length > 0
             ? optionLines.map(([k, v]) => <span key={k}>{`${k} = ${v}`}</span>)
             : <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{"(none)"}</span>}
         </span>
-        <span style={css("color:var(--text-faint);")}>recipients</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>recipients</span>
         <span style={css("color:var(--text-primary);display:flex;flex-wrap:wrap;gap:4px;")}>
           {recipients.map((r) => (
             <span
               key={r}
               style={css(
-                "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
+                "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
               )}
             >
               {r}
             </span>
           ))}
         </span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>cron</span>
         <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>plain english</span>
         <span style={css("color:var(--text-primary);")}>{humanCron}</span>
-        <span style={css("color:var(--text-faint);")}>next runs</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>next runs</span>
         <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
           {cronRuns.length > 0
             ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
             : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
         </span>
-        <span style={css("color:var(--text-faint);")}>active</span>
-        <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>active</span>
+        <label style={css("display:flex;align-items:center;gap:7px;min-height:var(--control-h);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
           <input
             type="checkbox"
             checked={isActive}
@@ -111,23 +111,23 @@ export function CreatedPanel({ created, recipients }: { created: ScheduledReport
         "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
       )}
     >
-      <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
+      <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
         {"report created"}
       </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:11.5px;")}>
-        <span style={css("color:var(--text-faint);")}>id</span>
+      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>id</span>
         <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
-        <span style={css("color:var(--text-faint);")}>name</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>
         <span style={css("color:var(--text-primary);")}>{created.name}</span>
-        <span style={css("color:var(--text-faint);")}>report type</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>report type</span>
         <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.report_type}</span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>cron</span>
         <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.cron_expression}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>plain english</span>
         <span style={css("color:var(--text-primary);")}>{humanizeCron(created.cron_expression)}</span>
-        <span style={css("color:var(--text-faint);")}>recipients</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>recipients</span>
         <span style={css("color:var(--text-primary);")}>{recipients.length} address{recipients.length === 1 ? "" : "es"}</span>
-        <span style={css("color:var(--text-faint);")}>active</span>
+        <span style={css("color:var(--text-faint);font-size:12px;")}>active</span>
         <span style={css("color:var(--text-primary);")}>{created.is_active ? "yes" : "no"}</span>
       </div>
     </div>

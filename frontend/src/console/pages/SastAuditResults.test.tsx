@@ -13,6 +13,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function visibleRowValues(attribute: "data-skill-id" | "data-investigation-id"): string[] {
+  const table = screen.getByRole("table", { name: "SAST prepared skill results" });
+  return Array.from(table.querySelectorAll<HTMLTableRowElement>("tbody tr"), (row) => row.getAttribute(attribute) ?? "");
+}
+
+function visibleSkillTitles(): string[] {
+  const table = screen.getByRole("table", { name: "SAST prepared skill results" });
+  return Array.from(table.querySelectorAll<HTMLTableRowElement>("tbody tr"), (row) => row.querySelector(".sast-audit-results__link")?.textContent ?? "");
+}
+
+const SORT_ROWS = [
+  { skill_id: "skill-z", title: "Zulu", phase: "detection", investigation_id: "inv-z", status: "running", outcome_kind: null, summary: null },
+  { skill_id: "skill-a", title: "Alpha", phase: "analysis", investigation_id: "inv-a", status: "completed", outcome_kind: "assessment_report", confidence: "high", summary: "Alpha evidence" },
+  { skill_id: "skill-b", title: "Bravo", phase: "analysis", investigation_id: "inv-b", status: "completed", outcome_kind: "verification_report", confidence: "low", summary: "Bravo evidence" },
+  { skill_id: "skill-m", title: "Missing", phase: "report", investigation_id: "inv-m", status: "created", outcome_kind: null, summary: null },
+];
+
+function renderSortableResults(rows: Array<Record<string, unknown>> = SORT_ROWS) {
+  const fetchMock = vi.fn(async (input: string | URL) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/vr/investigations") return json([{ id: "sast-parent", kind: "sast_audit" }]);
+    if (path.endsWith("/sast-audit-aggregate")) return json({
+      parent_status: "running",
+      status_counts: {},
+      results: rows,
+    });
+    throw new Error(`Unexpected ${path}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={vi.fn()} /></QueryClientProvider>);
+  return fetchMock;
+}
+
 describe("SastAuditResults", () => {
   it("renders the staged prepared list and opens a skill investigation", async () => {
     const onOpen = vi.fn();
@@ -36,5 +70,92 @@ describe("SastAuditResults", () => {
     expect(screen.getByText("3 skills · 1 detectors")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "SQL injection" }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "sqli-1", target_id: "source-1" }));
+  });
+
+  it("shows a parent request failure instead of empty and recovers with Retry", async () => {
+    let parentRequests = 0;
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/vr/investigations") {
+        parentRequests += 1;
+        if (parentRequests === 1) throw new Error("Parent service unavailable");
+        return json([{ id: "sast-parent", kind: "sast_audit" }]);
+      }
+      if (path.endsWith("/sast-audit-aggregate")) return json({
+        parent_status: "completed",
+        status_counts: { completed: 1 },
+        results: [
+          { skill_id: "sast-analysis", title: "Recovered analysis", phase: "analysis", investigation_id: "analysis-1", status: "completed", outcome_kind: "assessment_report", confidence: "high", summary: "Retry recovered results" },
+        ],
+      });
+      throw new Error(`Unexpected ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={vi.fn()} /></QueryClientProvider>);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load prepared SAST audits: Parent service unavailable");
+    expect(screen.queryByText("No SAST prepared audit has been dispatched for this source target.")).toBeNull();
+    expect(parentRequests).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Retry recovered results")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "SAST prepared skill results" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Recovered analysis" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(parentRequests).toBe(2);
+  });
+
+  it.each([
+    { label: "Phase", ascending: ["skill-a", "skill-b", "skill-z", "skill-m"], descending: ["skill-m", "skill-z", "skill-a", "skill-b"] },
+    { label: "Skill", ascending: ["skill-a", "skill-b", "skill-m", "skill-z"], descending: ["skill-z", "skill-m", "skill-b", "skill-a"] },
+    { label: "State", ascending: ["skill-a", "skill-b", "skill-m", "skill-z"], descending: ["skill-z", "skill-m", "skill-a", "skill-b"] },
+    { label: "Outcome", ascending: ["skill-a", "skill-b", "skill-m", "skill-z"], descending: ["skill-b", "skill-a", "skill-m", "skill-z"] },
+    { label: "Evidence summary", ascending: ["skill-a", "skill-b", "skill-m", "skill-z"], descending: ["skill-b", "skill-a", "skill-m", "skill-z"] },
+  ])("sorts $label ascending, descending, and cleared without refetching", async ({ label, ascending, descending }) => {
+    const fetchMock = renderSortableResults();
+    await screen.findByRole("button", { name: "Zulu" });
+    const table = screen.getByRole("table", { name: "SAST prepared skill results" });
+    expect(table.classList.contains("dp-table")).toBe(true);
+    const sortButton = screen.getByRole("button", { name: `Sort by ${label}` });
+    expect(sortButton.classList.contains("dp-sort-button")).toBe(true);
+    const header = sortButton.closest("th");
+    const requestCount = fetchMock.mock.calls.length;
+
+    fireEvent.click(sortButton);
+    expect(visibleRowValues("data-skill-id")).toEqual(ascending);
+    expect(header?.getAttribute("aria-sort")).toBe("ascending");
+
+    fireEvent.click(sortButton);
+    expect(visibleRowValues("data-skill-id")).toEqual(descending);
+    expect(header?.getAttribute("aria-sort")).toBe("descending");
+    if (label === "Outcome" || label === "Evidence summary") {
+      expect(visibleRowValues("data-skill-id").slice(-2)).toEqual(["skill-m", "skill-z"]);
+    }
+
+    fireEvent.click(sortButton);
+    expect(visibleRowValues("data-skill-id")).toEqual(["skill-z", "skill-a", "skill-b", "skill-m"]);
+    expect(header?.getAttribute("aria-sort")).toBe("none");
+    expect(Array.from(table.querySelectorAll("th"), (cell) => cell.getAttribute("aria-sort"))).toEqual(["none", "none", "none", "none", "none"]);
+    expect(fetchMock).toHaveBeenCalledTimes(requestCount);
+  });
+
+  it("uses investigation ID and source position as deterministic tie fallbacks", async () => {
+    renderSortableResults([
+      { skill_id: "shared", title: "Same B", phase: "detection", investigation_id: "inv-b", status: "completed", outcome_kind: null, summary: null },
+      { skill_id: "shared", title: "Same A1", phase: "detection", investigation_id: "inv-a", status: "completed", outcome_kind: null, summary: null },
+      { skill_id: "shared", title: "Same A2", phase: "detection", investigation_id: "inv-a", status: "completed", outcome_kind: null, summary: null },
+    ]);
+    await screen.findByRole("button", { name: "Same B" });
+    expect(visibleSkillTitles()).toEqual(["Same B", "Same A1", "Same A2"]);
+    const sortButton = screen.getByRole("button", { name: "Sort by Phase" });
+
+    fireEvent.click(sortButton);
+    expect(visibleSkillTitles()).toEqual(["Same A1", "Same A2", "Same B"]);
+    fireEvent.click(sortButton);
+    expect(visibleSkillTitles()).toEqual(["Same A1", "Same A2", "Same B"]);
+    fireEvent.click(sortButton);
+    expect(visibleSkillTitles()).toEqual(["Same B", "Same A1", "Same A2"]);
   });
 });

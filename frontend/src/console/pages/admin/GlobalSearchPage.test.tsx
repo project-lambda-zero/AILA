@@ -115,6 +115,20 @@ describe("GlobalSearchPage result routing", () => {
     expect([moduleKey, section, label]).toEqual(["vulnerability", "findings", "vulnerability findings"]);
   });
 
+  it("uses shared result sizing with 13px operational text and 12px metadata", async () => {
+    await renderPage(vi.fn());
+    const button = resultButton("target-007");
+    expect(button.style.minHeight).toBe("var(--control-h)");
+    const spans = Array.from(button.querySelectorAll("span"));
+    const title = spans.find((el) => el.textContent === "target-007");
+    const snippet = spans.find((el) => el.textContent === "elf -- active");
+    const module = spans.find((el) => el.textContent === "malware");
+    if (!title || !snippet || !module) throw new Error("result content not rendered");
+    expect(getComputedStyle(title).fontSize).toBe("13px");
+    expect(getComputedStyle(snippet).fontSize).toBe("13px");
+    expect(getComputedStyle(module).fontSize).toBe("12px");
+  });
+
   it("renders a module-typed result without module_id as disabled and opens nothing", async () => {
     const onOpenPage = vi.fn();
     await renderPage(onOpenPage);

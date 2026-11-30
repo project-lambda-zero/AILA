@@ -7,7 +7,7 @@ import { parseRows, parseSuppression, useForensicsQuery } from "../../../../api/
 import type { Suppression } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
-import { CtlBtn, DataTable, Panel } from "../panels";
+import { CtlBtn, DataTable, Panel, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
 import { queryState } from "./shared";
 import type { TabProps } from "./shared";
@@ -17,7 +17,7 @@ const COLS: TableColumn<Suppression>[] = [
   { field: "artifact_type", label: "type", width: 140 },
   { field: "path", label: "path" },
   { field: "name", label: "name" },
-  { field: "reasons", label: "reasons", render: (r) => r.reasons.join(", ") },
+  { field: "reasons", label: "reasons", sortValue: (r) => r.reasons.join(", "), render: (r) => (r.reasons.length ? r.reasons.join(", ") : renderValue(null)) },
   { field: "suppressed_by", label: "by", width: 130 },
   { field: "suppressed_at", label: "suppressed", width: 180 },
 ];
@@ -48,14 +48,18 @@ export function SuppressionsTab({ projectId }: TabProps): JSX.Element {
         <DataTable
           rows={rows}
           columns={COLS}
-          rowActions={(r) => (
-            <CtlBtn
-              label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
-              tone="danger"
-              disabled={del.isPending}
-              onClick={() => window.confirm("Remove suppression? The row re-appears.") && del.mutate(r.id)}
-            />
-          )}
+          idOf={(row) => row.id}
+          rowActions={(r) => {
+            const recordName = r.name?.trim() || r.path?.trim() || r.fingerprint || r.id;
+            return (
+              <CtlBtn
+                label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
+                tone="danger"
+                disabled={del.isPending}
+                onClick={() => window.confirm(`Remove suppression for "${recordName}" (ID ${r.id})? The finding will reappear.`) && del.mutate(r.id)}
+              />
+            );
+          }}
         />
       )}
     </Panel>

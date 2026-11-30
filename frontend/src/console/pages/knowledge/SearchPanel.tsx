@@ -145,7 +145,7 @@ function HitCard({ hit }: { hit: KnowledgeHit }): JSX.Element {
         {hit.source_type ? <span style={chipAccent}>{hit.source_type}</span> : null}
         {hit.model_id ? <span style={chipFaint}>model {hit.model_id}</span> : null}
         <span style={css("flex:1;")} />
-        <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
+        <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.04em;")}>
           {hit.id}
         </span>
       </div>

@@ -3,11 +3,10 @@ import { useState } from "react";
 
 import { parseOccurrence, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { Occurrence } from "../../../../api/forensics";
-import { css } from "../../../css";
 import { Select } from "../formControls";
-import { DataTable, DictPanel, KV } from "../panels";
+import { DataTable, DictPanel, KV, stableRecordId } from "../panels";
 import type { TableColumn } from "../panels";
-import { CONF_OPTIONS, FilterField, TableWithDetail, detailCaption, queryState } from "./shared";
+import { CONF_OPTIONS, FilterField, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<Occurrence>[] = [
@@ -16,6 +15,8 @@ const COLS: TableColumn<Occurrence>[] = [
   { field: "description", label: "description" },
   { field: "recorded_at", label: "recorded", width: 200 },
 ];
+
+const occurrenceId = (row: Occurrence): string => stableRecordId(row);
 
 export function OccurrencesTab({ projectId }: TabProps): JSX.Element {
   const [minConf, setMinConf] = useState("medium");
@@ -26,7 +27,7 @@ export function OccurrencesTab({ projectId }: TabProps): JSX.Element {
     (raw) => parseRows(raw, parseOccurrence),
   );
   const rows = q.data ?? [];
-  const [sel, setSel] = useState<Occurrence | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, occurrenceId, !q.isLoading && !q.isError);
   const state = queryState(q, "no confident findings without event-time.", "/occurrences", rows.length === 0);
   return (
     <TableWithDetail
@@ -34,14 +35,15 @@ export function OccurrencesTab({ projectId }: TabProps): JSX.Element {
       tag={`${rows.length}`}
       right={
         <FilterField label="min confidence">
-          <Select value={minConf} onChange={setMinConf} options={CONF_OPTIONS} />
+          <Select ariaLabel="Occurrence minimum confidence" value={minConf} onChange={setMinConf} options={CONF_OPTIONS} />
         </FilterField>
       }
-      table={state ?? <DataTable rows={rows} columns={COLS} selected={sel} onSelect={(r) => setSel((c) => (c === r ? null : r))} />}
+      table={state ?? <DataTable rows={rows} columns={COLS} selectedId={selectedId} onSelect={toggleRow} idOf={occurrenceId} />}
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
       detailRenderer={(row) => (
-        <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
+        <div className="forensics-detail-body">
           <KV
             entries={[
               ["source", row.source],
@@ -53,7 +55,7 @@ export function OccurrencesTab({ projectId }: TabProps): JSX.Element {
             ]}
           />
           <div>
-            <div style={detailCaption}>data</div>
+            <div className={detailCaption}>data</div>
             <DictPanel data={row.data} initialOpen />
           </div>
         </div>

@@ -91,7 +91,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
           ))}
         </datalist>
         <div style={actionRow}>
-          <span style={css(FAINT + "font-size:11px;")}>{"requires vr.eval_suite_dataset_root + running VR workers (see eval_suites README)"}</span>
+          <span style={css(FAINT + "font-size:13px;")}>{"requires vr.eval_suite_dataset_root + running VR workers (see eval_suites README)"}</span>
           <span style={css("flex:1;")} />
           <ActButton label="start run" tone="accent" disabled={suite.trim() === ""} pending={start.isPending} onClick={startRun} />
         </div>

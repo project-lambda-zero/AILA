@@ -37,18 +37,11 @@ import {
   useTagVocabulary,
   type SystemEnriched,
 } from "../../../api/systems";
-import { css } from "../../css";
+import { SeverityBadge, StatusBadge } from "../badges";
 
 import SystemForm from "./SystemForm";
 import TagVocabularyModal from "./TagVocabularyModal";
-import {
-  SectionTitle,
-  connChipStyle,
-  normSev,
-  sevChipStyle,
-  statusChipStyle,
-} from "../vulnerability/helpers";
-import { H } from "../vulnerability/palette";
+import "./Systems.css";
 
 /** Console role ladder for gating tag controls: admins manage the vocabulary
  * and pick keys from a select; operators+ assign (free-text for non-admins)
@@ -56,6 +49,13 @@ import { H } from "../vulnerability/palette";
 const ROLE_RANK: Record<string, number> = { reader: 0, operator: 1, admin: 2 };
 const roleRank = (role: string | undefined): number =>
   role != null ? ROLE_RANK[role] ?? -1 : -1;
+
+function connectionTone(status: string | null | undefined): "ok" | "err" | "muted" {
+  const normalized = (status ?? "").trim().toLowerCase();
+  if (normalized === "online" || normalized === "reachable") return "ok";
+  if (["offline", "unreachable", "failed", "error"].includes(normalized)) return "err";
+  return "muted";
+}
 
 /* =============================== SYSTEMS ================================= */
 
@@ -88,131 +88,154 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   const selected = items.find((s) => s.id === selectedId) ?? null;
 
   const rightAction = (
-    <div style={css("display:flex;gap:8px;")}>
+    <div className="systems-actions">
       <button
         type="button"
         onClick={() => setProbe(true)}
         disabled={probe || systemsQ.isFetching}
-        style={css(
-          "padding:0 13px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
-        )}
+        className="button-ghost"
       >
-        {probe || (systemsQ.isFetching && probe) ? "probing \u2026" : "refresh connectivity"}
+        {probe ? "probing \u2026" : "refresh connectivity"}
       </button>
       {isAdmin ? (
-        <button
-          type="button"
-          onClick={() => setVocabOpen(true)}
-          style={css(
-            "padding:0 13px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
-          )}
-        >
+        <button type="button" onClick={() => setVocabOpen(true)} className="button-ghost">
           manage tags
         </button>
       ) : null}
-      <button
-        type="button"
-        onClick={() => setFormMode("create")}
-        style={css(
-          "padding:0 13px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:pointer;box-shadow:0 0 12px " + H.accent30 + ";",
-        )}
-      >
+      <button type="button" onClick={() => setFormMode("create")} className="button-primary">
         {"+ register system"}
       </button>
     </div>
   );
 
-  const gridCols = "160px 150px 110px 90px 130px 90px 80px 60px";
-
   return (
-    <section style={css("position:relative;flex:1;min-height:0;overflow:auto;padding:16px 18px;")}>
-      <SectionTitle glyph={"\u25a4"} label="Systems Registry" right={rightAction} />
+    <section className="systems-panel" aria-label="Systems registry">
+      <div className="systems-title">
+        <span className="systems-title__glyph" aria-hidden="true">{"\u25a4"}</span>
+        <h2 className="systems-title__label">Systems Registry</h2>
+        <div className="systems-title__actions">{rightAction}</div>
+      </div>
 
-      <div style={css("margin-top:12px;display:flex;align-items:center;gap:8px;")}>
-        <label style={css("display:flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>
+      <div className="systems-filter">
+        <label className="systems-filter__label">
           <span>filter by role</span>
           <input
             type="text"
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value)}
             placeholder="e.g. vuln-scan"
-            style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 8px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;min-width:180px;")}
+            className="systems-input systems-filter__input"
           />
         </label>
         {roleFilter.trim() ? (
-          <button
-            type="button"
-            onClick={() => setRoleFilter("")}
-            style={css("padding:0 8px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;")}
-          >
+          <button type="button" onClick={() => setRoleFilter("")} className="button-ghost">
             clear
           </button>
         ) : null}
       </div>
 
-      <div style={css("margin-top:14px;display:flex;gap:12px;")}>
-        <div style={css("flex:1;min-width:0;")}>
-          <div style={css("display:grid;grid-template-columns:" + gridCols + ";gap:10px;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-bottom:0;border-radius:4px 4px 0 0;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-            <span>name</span>
-            <span>host</span>
-            <span>role</span>
-            <span>distro</span>
-            <span>connectivity</span>
-            <span>last scan</span>
-            <span>top sev</span>
-            <span></span>
-          </div>
-          <div style={css("border:1px solid var(--border-soft);border-radius:0 0 4px 4px;overflow:hidden;")}>
-            {systemsQ.isLoading ? (
-              <div style={css("padding:22px;text-align:center;font-size:11px;color:var(--text-faint);")}>loading {"\u2026"}</div>
-            ) : systemsQ.isError ? (
-              <div style={css("padding:22px;text-align:center;font-size:11px;color:var(--status-warn);")}>failed to load systems.</div>
-            ) : items.length === 0 ? (
-              <div style={css("padding:26px;text-align:center;font-size:11px;color:var(--text-muted);")}>
-                no systems registered {"\u2014"} click "register system" to add one.
-              </div>
-            ) : items.map((s) => {
-              const sev = normSev(s.top_severity);
-              const isSel = selectedId === s.id;
-              const lastChecked = s.last_checked_at ? s.last_checked_at.slice(0, 19).replace("T", " ") : null;
-              return (
-                <div
-                  key={s.id}
-                  onClick={() => setSelectedId(s.id)}
-                  style={css(
-                    "display:grid;grid-template-columns:" + gridCols + ";gap:10px;padding:8px 12px;border-bottom:1px solid var(--border-faint);cursor:pointer;background:" +
-                    (isSel ? H.accent1c : "var(--surface-card)") + ";",
-                  )}
-                >
-                  <span style={css("font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;align-self:center;")}>{s.name}</span>
-                  <span style={css("font-size:11px;color:var(--text-muted);font-family:var(--font-mono);align-self:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{s.host}</span>
-                  <span style={css("font-size:11px;color:" + (s.role ? "var(--text-primary)" : "var(--text-faint)") + ";font-family:var(--font-mono);align-self:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{s.role || "\u2014"}</span>
-                  <span style={css("font-size:11px;color:var(--text-muted);align-self:center;")}>{s.distro}</span>
-                  <span style={css("align-self:center;display:flex;flex-direction:column;gap:2px;min-width:0;")}>
-                    <span style={connChipStyle(s.connectivity_status)}>{s.connectivity_status ?? "unknown"}</span>
-                    {lastChecked ? (
-                      <span style={css("font-size:11px;color:var(--text-faint);font-family:var(--font-mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{lastChecked}</span>
-                    ) : null}
-                  </span>
-                  <span style={css("font-size:11px;color:var(--text-muted);align-self:center;")}>{(s.last_scan_at ?? "\u2014").slice(0, 10) || "\u2014"}</span>
-                  <span style={css("align-self:center;")}>{sev ? <span style={sevChipStyle(sev)}>{sev}</span> : <span style={css("font-size:11px;color:var(--text-faint);")}>{"\u2014"}</span>}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => { e.stopPropagation(); setFormMode({ edit: s }); }}
-                    style={css("align-self:center;padding:0 8px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;")}
-                  >
-                    edit
-                  </button>
+      <div className={`systems-workspace${selected ? " has-detail" : ""}`}>
+        <div className="systems-list">
+          <div className="systems-table" aria-label="Registered systems">
+            <div className="systems-table__header" aria-hidden="true">
+              <span>name</span>
+              <span>host</span>
+              <span>role</span>
+              <span>distro</span>
+              <span>connectivity</span>
+              <span>last scan</span>
+              <span>top sev</span>
+              <span>actions</span>
+            </div>
+            <div className="systems-table__body">
+              {systemsQ.isLoading ? (
+                <div className="systems-state" role="status">loading {"\u2026"}</div>
+              ) : systemsQ.isError ? (
+                <div className="systems-state systems-state--error" role="alert">
+                  failed to load systems {"\u2014"} {apiErrDetail(systemsQ.error)}
                 </div>
-              );
-            })}
+              ) : items.length === 0 ? (
+                <div className="systems-state systems-state--empty">
+                  no systems registered {"\u2014"} click "register system" to add one.
+                </div>
+              ) : items.map((s) => {
+                const isSel = selectedId === s.id;
+                const lastChecked = s.last_checked_at ? s.last_checked_at.slice(0, 19).replace("T", " ") : null;
+                return (
+                  <div
+                    key={s.id}
+                    className="systems-record"
+                    data-selected={isSel ? "true" : "false"}
+                    data-system-id={s.id}
+                  >
+                    <button
+                      type="button"
+                      id={`system-record-${s.id}`}
+                      className="systems-record__select"
+                      aria-label={`select system ${s.name}`}
+                      aria-pressed={isSel}
+                      onClick={() => setSelectedId(s.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedId(s.id);
+                          return;
+                        }
+                        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                        event.preventDefault();
+                        const table = event.currentTarget.closest(".systems-table");
+                        const rows = table
+                          ? Array.from(table.querySelectorAll<HTMLButtonElement>(".systems-record__select"))
+                          : [];
+                        const index = rows.indexOf(event.currentTarget);
+                        const adjacent = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+                        adjacent?.focus();
+                      }}
+                    >
+                      <span className="systems-record__name">{s.name}</span>
+                      <span className="systems-record__mono">{s.host}</span>
+                      <span className={s.role ? "systems-record__mono" : "systems-record__mono systems-missing"}>
+                        {s.role || "Not recorded"}
+                      </span>
+                      <span className="systems-record__cell">{s.distro || "Not recorded"}</span>
+                      <span className="systems-record__connectivity">
+                        <StatusBadge
+                          value={s.connectivity_status ?? "unknown"}
+                          tone={connectionTone(s.connectivity_status)}
+                        />
+                        {lastChecked ? <span className="systems-record__metadata">{lastChecked}</span> : null}
+                      </span>
+                      <span className={s.last_scan_at ? "systems-record__cell" : "systems-record__cell systems-missing"}>
+                        {s.last_scan_at?.slice(0, 10) || "Not recorded"}
+                      </span>
+                      <span className="systems-record__cell">
+                        {s.top_severity ? <SeverityBadge value={s.top_severity} /> : <span className="systems-missing">Not recorded</span>}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormMode({ edit: s })}
+                      className="button-ghost systems-record__edit"
+                    >
+                      edit
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
 
         {selected ? (
-          <div style={css("flex:0 0 320px;border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;display:flex;flex-direction:column;gap:11px;max-height:calc(100vh - 200px);overflow:auto;")}>
-            <SystemDetailPanel id={selected.id} row={selected} onClose={() => setSelectedId(null)} onEdit={() => setFormMode({ edit: selected })} onOpenVocabulary={() => setVocabOpen(true)} />
-          </div>
+          <aside className="systems-detail" aria-label={`System details ${selected.name}`}>
+            <SystemDetailPanel
+              id={selected.id}
+              row={selected}
+              onClose={() => setSelectedId(null)}
+              onEdit={() => setFormMode({ edit: selected })}
+              onOpenVocabulary={() => setVocabOpen(true)}
+            />
+          </aside>
         ) : null}
       </div>
 
@@ -264,6 +287,23 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
   const [assign422, setAssign422] = useState<boolean>(false);
 
   const detail = detailQ.data;
+  const connectivity = connQ.isError
+    ? "probe failed"
+    : connQ.data?.status ?? (connQ.isLoading ? "loading" : "unknown");
+  const live = hbQ.isLoading
+    ? "probing \u2026"
+    : hbQ.isError
+      ? "probe failed"
+      : hbQ.data
+        ? (hbQ.data.reachable ? "reachable" : "unreachable")
+        : "Not recorded";
+  const liveTone: "ok" | "err" | "muted" = hbQ.isLoading
+    ? "muted"
+    : hbQ.isError || hbQ.data?.reachable === false
+      ? "err"
+      : hbQ.data?.reachable
+        ? "ok"
+        : "muted";
 
   const doDelete = (): void => {
     del.mutate(props.id, { onSuccess: () => props.onClose() });
@@ -292,84 +332,83 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
 
   return (
     <>
-      <div style={css("display:flex;align-items:center;gap:8px;")}>
-        <span style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
-          {"system \u00b7 " + props.row.name}
-        </span>
-        <span style={css("flex:1;")} />
-        <button type="button" onClick={props.onClose} style={css("width:22px;height:28px;display:flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;")}>
+      <div className="systems-detail__header">
+        <span className="systems-detail__title">{"system \u00b7 " + props.row.name}</span>
+        <button type="button" onClick={props.onClose} className="button-ghost" aria-label="close system detail">
           {"\u2715"}
         </button>
       </div>
 
-      <div style={css("display:grid;grid-template-columns:88px 1fr;gap:6px 10px;font-size:11px;")}>
-        <span style={css("color:var(--text-faint);letter-spacing:0.06em;")}>host</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{props.row.host}</span>
-        <span style={css("color:var(--text-faint);letter-spacing:0.06em;")}>ssh</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{props.row.username + "@" + props.row.host + ":" + (detail?.port ?? props.row.port)}</span>
-        <span style={css("color:var(--text-faint);letter-spacing:0.06em;")}>distro</span>
-        <span style={css("color:var(--text-primary);")}>{props.row.distro}</span>
+      <div className="systems-detail__grid">
+        <span className="systems-detail__label">host</span>
+        <span className="systems-detail__value systems-detail__value--mono">{props.row.host}</span>
+        <span className="systems-detail__label">ssh</span>
+        <span className="systems-detail__value systems-detail__value--mono">
+          {props.row.username + "@" + props.row.host + ":" + (detail?.port ?? props.row.port)}
+        </span>
+        <span className="systems-detail__label">distro</span>
+        <span className="systems-detail__value">{props.row.distro || "Not recorded"}</span>
         {props.row.description ? (
           <>
-            <span style={css("color:var(--text-faint);letter-spacing:0.06em;")}>notes</span>
-            <span style={css("color:var(--text-primary);white-space:pre-wrap;")}>{props.row.description}</span>
+            <span className="systems-detail__label">notes</span>
+            <span className="systems-detail__value systems-detail__value--prose">{props.row.description}</span>
           </>
         ) : null}
-        <span style={css("color:var(--text-faint);letter-spacing:0.06em;")}>scan count</span>
-        <span style={css("color:var(--text-primary);")}>{detail?.scan_count ?? "\u2014"}</span>
+        <span className="systems-detail__label">scan count</span>
+        <span className="systems-detail__value">{detail?.scan_count ?? "Not recorded"}</span>
       </div>
+      {detailQ.isError ? (
+        <div className="systems-error" role="alert">could not load system details {"\u2014"} {apiErrDetail(detailQ.error)}</div>
+      ) : null}
 
-      <div style={css("display:flex;gap:6px;")}>
-        <button type="button" onClick={props.onEdit} style={css("padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--accent);background:" + H.accent1c + ";border:1px solid " + H.accent59 + ";border-radius:2px;cursor:pointer;")}>
-          edit
-        </button>
+      <div className="systems-actions">
+        <button type="button" onClick={props.onEdit} className="button-ghost">edit</button>
         {confirmDelete ? (
           <>
-            <button type="button" onClick={doDelete} disabled={del.isPending} style={css("padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#ff5f87;background:#ff5f871c;border:1px solid #ff5f8759;border-radius:2px;cursor:pointer;")}>
+            <button type="button" onClick={doDelete} disabled={del.isPending} className="button-danger">
               {del.isPending ? "deleting \u2026" : "confirm"}
             </button>
-            <button type="button" onClick={() => setConfirmDelete(false)} style={css("padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;")}>
-              cancel
-            </button>
+            <button type="button" onClick={() => setConfirmDelete(false)} className="button-ghost">cancel</button>
           </>
         ) : (
-          <button type="button" onClick={() => setConfirmDelete(true)} style={css("padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#ff5f87;background:transparent;border:1px solid #ff5f8759;border-radius:2px;cursor:pointer;")}>
-            delete
-          </button>
+          <button type="button" onClick={() => setConfirmDelete(true)} className="button-danger">delete</button>
         )}
       </div>
+      {del.isError ? <div className="systems-error" role="alert">delete failed {"\u2014"} {apiErrDetail(del.error)}</div> : null}
 
       {canAssign ? (
-        <div style={css("border-top:1px solid var(--border-soft);padding-top:9px;")}>
-          <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>tags</div>
-          <div style={css("margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;")}>
+        <section className="systems-detail__section" aria-label="System tags">
+          <h3 className="systems-detail__section-title">tags</h3>
+          <div className="systems-tags">
             {tagsQ.isLoading ? (
-              <span style={css("font-size:11px;color:var(--text-faint);")}>loading {"\u2026"}</span>
+              <span className="systems-muted">loading {"\u2026"}</span>
             ) : tagsQ.isError ? (
-              <span style={css("font-size:11px;color:var(--status-warn);")}>could not load tags.</span>
+              <div className="systems-error" role="alert">could not load tags {"\u2014"} {apiErrDetail(tagsQ.error)}</div>
             ) : (tagsQ.data ?? []).length === 0 ? (
-              <span style={css("font-size:11px;color:var(--text-faint);")}>no tags assigned.</span>
+              <span className="systems-muted">no tags assigned.</span>
             ) : (tagsQ.data ?? []).map((t) => (
-              <span key={t.id} style={css("display:inline-flex;align-items:center;gap:5px;font-family:var(--font-mono);font-size:11px;color:var(--accent);background:" + H.accent1c + ";border:1px solid " + H.accent59 + ";border-radius:2px;padding:2px 6px;")}>
-                {t.tag_key + (t.tag_value ? "=" + t.tag_value : "")}
+              <span key={t.id} className="systems-tag">
+                <span>{t.tag_key + (t.tag_value ? "=" + t.tag_value : "")}</span>
                 <button
                   type="button"
                   title="remove tag"
                   onClick={() => delTag.mutate(t.id)}
                   disabled={delTag.isPending}
-                  style={css("background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-size:11px;line-height:1;padding:0;")}
+                  className="button-ghost systems-tag__remove"
+                  aria-label={`remove tag ${t.tag_key}`}
                 >
                   {"\u2715"}
                 </button>
               </span>
             ))}
           </div>
-          <div style={css("margin-top:8px;display:flex;gap:6px;align-items:center;")}>
+          <div className="systems-tag-form">
             {isAdmin ? (
               <select
                 value={newKey}
                 onChange={(e) => { setNewKey(e.target.value); setAssignError(null); }}
-                style={css("flex:1;min-width:0;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 7px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;")}
+                className="systems-input systems-tag-form__key"
+                aria-label="tag key"
               >
                 <option value="">select tag key {"\u2026"}</option>
                 {(vocabQ.data ?? []).map((v) => <option key={v.id} value={v.tag_key}>{v.tag_key}</option>)}
@@ -380,7 +419,8 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
                 value={newKey}
                 onChange={(e) => { setNewKey(e.target.value); setAssignError(null); }}
                 placeholder="tag key"
-                style={css("flex:1;min-width:0;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 7px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;")}
+                className="systems-input systems-tag-form__key"
+                aria-label="tag key"
               />
             )}
             <input
@@ -388,104 +428,98 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               placeholder="value (optional)"
-              style={css("width:110px;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 7px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;")}
+              className="systems-input systems-tag-form__value"
+              aria-label="tag value"
             />
             <button
               type="button"
               onClick={doAssign}
               disabled={assign.isPending || newKey.trim() === ""}
-              style={css("padding:0 10px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);background:" + H.accent1c + ";border:1px solid " + H.accent59 + ";border-radius:2px;cursor:pointer;")}
+              className="button-ghost"
             >
-              {assign.isPending ? "\u2026" : "assign"}
+              {assign.isPending ? "assigning \u2026" : "assign"}
             </button>
           </div>
           {assignError ? (
-            <div style={css("margin-top:6px;font-size:11px;color:var(--status-warn);display:flex;flex-wrap:wrap;align-items:center;gap:8px;")}>
+            <div className="systems-error" role="alert">
               <span>{assignError}</span>
               {isAdmin && assign422 ? (
-                <button
-                  type="button"
-                  onClick={props.onOpenVocabulary}
-                  style={css("padding:0 8px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);background:transparent;border:1px solid " + H.accent59 + ";border-radius:2px;cursor:pointer;")}
-                >
-                  manage vocabulary
-                </button>
+                <button type="button" onClick={props.onOpenVocabulary} className="button-ghost">manage vocabulary</button>
               ) : null}
             </div>
           ) : null}
           {delTag.isError ? (
-            <div style={css("margin-top:6px;font-size:11px;color:var(--status-warn);")}>remove failed {"\u2014"} {apiErrDetail(delTag.error)}</div>
+            <div className="systems-error" role="alert">remove failed {"\u2014"} {apiErrDetail(delTag.error)}</div>
           ) : null}
-        </div>
+        </section>
       ) : null}
 
-      <div style={css("border-top:1px solid var(--border-soft);padding-top:9px;")}>
-        <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>ssh heartbeat</div>
-        <div style={css("margin-top:6px;display:grid;grid-template-columns:88px 1fr;gap:5px 10px;font-size:11px;")}>
-          <span style={css("color:var(--text-faint);")}>connectivity</span>
-          <span style={connChipStyle(connQ.data?.status ?? null)}>{connQ.data?.status ?? (connQ.isLoading ? "loading" : "unknown")}</span>
-          <span style={css("color:var(--text-faint);")}>last probe</span>
-          <span style={css("color:var(--text-muted);")}>{connQ.data?.last_checked ?? "\u2014"}</span>
-          <span style={css("color:var(--text-faint);")}>live</span>
-          <span style={css("color:" + (hbQ.data?.reachable ? "var(--mint,#97dbbe)" : "var(--status-warn)") + ";")}>
-            {hbQ.isLoading ? "probing \u2026" : hbQ.data ? (hbQ.data.reachable ? "reachable" : "unreachable") : (hbQ.isError ? "probe failed" : "\u2014")}
+      <section className="systems-detail__section" aria-label="SSH heartbeat">
+        <h3 className="systems-detail__section-title">ssh heartbeat</h3>
+        <div className="systems-detail__grid">
+          <span className="systems-detail__label">connectivity</span>
+          <span className="systems-detail__value">
+            <StatusBadge value={connectivity} tone={connQ.isError ? "err" : connectionTone(connectivity)} />
           </span>
+          <span className="systems-detail__label">last probe</span>
+          <span className="systems-detail__value">{connQ.data?.last_checked ?? "Not recorded"}</span>
+          <span className="systems-detail__label">live</span>
+          <span className="systems-detail__value"><StatusBadge value={live} tone={liveTone} /></span>
           {hbQ.data?.latency_ms !== null && hbQ.data?.latency_ms !== undefined ? (
             <>
-              <span style={css("color:var(--text-faint);")}>latency</span>
-              <span style={css("color:var(--text-primary);")}>{hbQ.data.latency_ms.toFixed(0) + " ms"}</span>
+              <span className="systems-detail__label">latency</span>
+              <span className="systems-detail__value systems-detail__value--numeric">{hbQ.data.latency_ms.toFixed(0) + " ms"}</span>
             </>
           ) : null}
           {hbQ.data?.error ? (
             <>
-              <span style={css("color:var(--text-faint);")}>error</span>
-              <span style={css("color:var(--status-warn);white-space:pre-wrap;")}>{hbQ.data.error}</span>
+              <span className="systems-detail__label">error</span>
+              <span className="systems-detail__value systems-detail__value--error">{hbQ.data.error}</span>
             </>
           ) : null}
         </div>
-      </div>
+      </section>
 
-      <div style={css("border-top:1px solid var(--border-soft);padding-top:9px;")}>
-        <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
+      <section className="systems-detail__section" aria-label="Recent findings">
+        <h3 className="systems-detail__section-title">
           recent findings {findingsQ.data ? "(" + findingsQ.data.total + ")" : ""}
-        </div>
-        <div style={css("margin-top:6px;display:flex;flex-direction:column;gap:3px;")}>
+        </h3>
+        <div className="systems-sublist">
           {findingsQ.isLoading ? (
-            <span style={css("font-size:11px;color:var(--text-faint);")}>loading {"\u2026"}</span>
+            <span className="systems-muted">loading {"\u2026"}</span>
+          ) : findingsQ.isError ? (
+            <div className="systems-error" role="alert">could not load findings {"\u2014"} {apiErrDetail(findingsQ.error)}</div>
           ) : (findingsQ.data?.items ?? []).length === 0 ? (
-            <span style={css("font-size:11px;color:var(--text-faint);")}>no findings on this host.</span>
-          ) : (findingsQ.data?.items ?? []).slice(0, 6).map((f) => {
-            const sev = normSev(f.severity);
-            return (
-              <div key={String(f.id ?? f.cve_id)} style={css("display:grid;grid-template-columns:110px 1fr 60px;gap:6px;font-size:11px;")}>
-                <span style={css("color:var(--accent);font-family:var(--font-mono);")}>{f.cve_id ?? "\u2014"}</span>
-                <span style={css("color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{f.package ?? "\u2014"}</span>
-                <span>{sev ? <span style={sevChipStyle(sev)}>{sev}</span> : null}</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div style={css("border-top:1px solid var(--border-soft);padding-top:9px;")}>
-        <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          recent scans {scansQ.data ? "(" + scansQ.data.total + ")" : ""}
-        </div>
-        <div style={css("margin-top:6px;display:flex;flex-direction:column;gap:3px;")}>
-          {scansQ.isLoading ? (
-            <span style={css("font-size:11px;color:var(--text-faint);")}>loading {"\u2026"}</span>
-          ) : (scansQ.data?.items ?? []).length === 0 ? (
-            <span style={css("font-size:11px;color:var(--text-faint);")}>no scans against this host.</span>
-          ) : (scansQ.data?.items ?? []).slice(0, 5).map((sc, i) => (
-            <div key={sc.run_id ?? i} style={css("display:grid;grid-template-columns:1fr 68px;gap:6px;font-size:11px;")}>
-              <span style={css("color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:var(--font-mono);")}>
-                {sc.run_id ?? "\u2014"}
-              </span>
-              <span style={statusChipStyle(sc.status ?? "\u2014")}>{sc.status ?? "\u2014"}</span>
+            <span className="systems-muted">no findings on this host.</span>
+          ) : (findingsQ.data?.items ?? []).slice(0, 6).map((f) => (
+            <div key={String(f.id ?? f.cve_id)} className="systems-sublist__row systems-sublist__row--findings">
+              <span className="systems-sublist__key">{f.cve_id ?? "Not recorded"}</span>
+              <span className="systems-sublist__value">{f.package ?? "Not recorded"}</span>
+              <span>{f.severity ? <SeverityBadge value={f.severity} /> : <span className="systems-missing">Not recorded</span>}</span>
             </div>
           ))}
         </div>
-      </div>
+      </section>
+
+      <section className="systems-detail__section" aria-label="Recent scans">
+        <h3 className="systems-detail__section-title">
+          recent scans {scansQ.data ? "(" + scansQ.data.total + ")" : ""}
+        </h3>
+        <div className="systems-sublist">
+          {scansQ.isLoading ? (
+            <span className="systems-muted">loading {"\u2026"}</span>
+          ) : scansQ.isError ? (
+            <div className="systems-error" role="alert">could not load scans {"\u2014"} {apiErrDetail(scansQ.error)}</div>
+          ) : (scansQ.data?.items ?? []).length === 0 ? (
+            <span className="systems-muted">no scans against this host.</span>
+          ) : (scansQ.data?.items ?? []).slice(0, 5).map((sc, i) => (
+            <div key={sc.run_id ?? i} className="systems-sublist__row systems-sublist__row--scans">
+              <span className="systems-sublist__value systems-sublist__key">{sc.run_id ?? "Not recorded"}</span>
+              <StatusBadge value={sc.status ?? "Not recorded"} />
+            </div>
+          ))}
+        </div>
+      </section>
     </>
   );
 }

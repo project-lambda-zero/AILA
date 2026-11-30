@@ -192,7 +192,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               value={projectName}
               onChange={(e): void => setDescField("project_name", e.target.value)}
               placeholder="Project name"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             />
           </label>
           <label style={css("display:flex;flex-direction:column;gap:5px;")}>
@@ -202,7 +202,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               onChange={(e): void => setDescField("description", e.target.value)}
               placeholder={"Brief description of the investigation\u2026"}
               rows={3}
-              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:12.5px;line-height:1.45;border-radius:3px;")}
+              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.45;border-radius:3px;")}
             />
           </label>
           <label style={css("display:flex;flex-direction:column;gap:5px;")}>
@@ -210,7 +210,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
             <select
               value={machineId}
               onChange={(e): void => setDescField("analyzer_machine", e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             >
               <option value="">{"Select a system\u2026"}</option>
               {fxSystems.map((s) => (
@@ -218,7 +218,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               ))}
             </select>
             {fxSystems.length === 0 ? (
-              <span style={css("font-size:11px;color:var(--text-faint);")}>no systems registered {"\u2014"} add one on the systems page first</span>
+              <span style={css("font-size:13px;color:var(--text-faint);")}>no systems registered {"\u2014"} add one on the systems page first</span>
             ) : null}
           </label>
           <div>
@@ -240,12 +240,12 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                     )}
                   >
                     <span style={css(`font-family:var(--font-sans,system-ui);font-size:13px;color:${on ? "var(--accent)" : "var(--text-primary)"};`)}>{p.l}</span>
-                    <span style={css("font-size:11px;color:var(--text-faint);")}>{p.sub}</span>
+                    <span style={css("font-size:13px;color:var(--text-faint);")}>{p.sub}</span>
                   </button>
                 );
               })}
             </div>
-            <div style={css("margin-top:7px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
+            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
               {activePk?.l ?? ""}: {activePk?.explain ?? ""}
             </div>
           </div>
@@ -272,7 +272,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                 );
               })}
             </div>
-            <div style={css("margin-top:7px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
+            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
               {activeOs?.explain ?? ""}
             </div>
           </div>
@@ -282,7 +282,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               value={evdir}
               onChange={(e): void => setDescField("evidence_directory", e.target.value)}
               placeholder="Absolute path on the analyzer"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             />
           </label>
         </div>
@@ -290,11 +290,11 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
 
       {step === 1 && (
         <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css("font-size:11px;color:var(--text-muted);")}>
+          <div style={css("font-size:13px;color:var(--text-muted);")}>
             {fxBusy ? `creating project + checking readiness on system ${machineId} \u2014 ${evdir}` : ""}
           </div>
           {fxError ? (
-            <div style={css("padding:9px 11px;border:1px solid var(--status-err, #d64545);background:color-mix(in srgb,var(--status-err, #d64545) 8%,transparent);border-radius:3px;font-size:11px;color:var(--text-primary);")}>
+            <div style={css("padding:9px 11px;border:1px solid var(--status-err, #d64545);background:color-mix(in srgb,var(--status-err, #d64545) 8%,transparent);border-radius:3px;font-size:13px;color:var(--text-primary);")}>
               {fxError}
             </div>
           ) : null}
@@ -304,10 +304,10 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
       {step === 2 && fxResult && (
         <div style={css("display:flex;flex-direction:column;gap:9px;")}>
           <div style={css(`padding:10px 12px;border:1px solid ${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};background:color-mix(in srgb,${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"} 7%,transparent);border-radius:3px;`)}>
-            <div style={css(`font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)}>
+            <div style={css(`font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)}>
               {fxResult.ready ? "readiness passed \u00b7 case ready" : "readiness failed \u2014 project created, fix the analyzer and re-check"}
             </div>
-            <div style={css("margin-top:7px;display:grid;grid-template-columns:96px 1fr;gap:5px 10px;font-size:11px;")}>
+            <div style={css("margin-top:7px;display:grid;grid-template-columns:96px 1fr;gap:5px 10px;font-size:13px;")}>
               <span style={css("color:var(--text-faint);")}>project</span>
               <span style={css("color:var(--text-primary);")}>{projectName}</span>
               <span style={css("color:var(--text-faint);")}>kind</span>
@@ -320,21 +320,21 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               <span style={css("color:var(--text-primary);word-break:break-all;")}>{evdir}</span>
             </div>
             {fxResult.message ? (
-              <div style={css("margin-top:7px;font-size:11px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
+              <div style={css("margin-top:7px;font-size:13px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
             ) : null}
           </div>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>tool checks</div>
+          <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>tool checks</div>
           {fxResult.tools.map((t) => {
             const ok = t.status === "ok" || t.status === "present" || t.status === "available";
             const stStyle = css(
-              `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err, #d64545)" : "var(--text-muted)"};`,
+              `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err, #d64545)" : "var(--text-muted)"};`,
             );
             return (
               <div key={t.tool_name} style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}>
                 <span style={css(`width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${ok ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)} />
                 <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
-                  <span style={css("font-size:11.5px;color:var(--text-primary);")}>{t.tool_name}{t.required ? "" : " (opt)"}</span>
-                  <span style={css("font-size:11px;color:var(--text-faint);")}>{t.version || t.message || ""}</span>
+                  <span style={css("font-size:13px;color:var(--text-primary);")}>{t.tool_name}{t.required ? "" : " (opt)"}</span>
+                  <span style={css("font-size:13px;color:var(--text-faint);")}>{t.version || t.message || ""}</span>
                 </span>
                 <span style={stStyle}>{t.status}</span>
               </div>

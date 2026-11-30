@@ -9,7 +9,7 @@ import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import { apiFetch, apiFetchEnvelope } from "../../../api/client";
 import { fetchFieldOptions } from "../../../api/mutations";
 import type { FieldOption } from "../../../api/mutations";
-import { asRecord, readArray, readNum } from "../../../api/parse";
+import { asRecord, readNum } from "../../../api/parse";
 import {
   asList,
   asRange,
@@ -23,8 +23,8 @@ import {
 import type { DataRow, FilterValue, PageColumn, PageFilter, PageListConfig } from "./types";
 
 export const PAGE_SIZE = 50;
-/** Backend maximum page size, used when fetching every page. */
-const FULL_PAGE = 250;
+/** Full-scan page size; respects the malware-target and VR-disclosure caps. */
+const FULL_PAGE = 200;
 
 export interface FilterOptions {
   options: FieldOption[];
@@ -95,14 +95,18 @@ export function useDataRows(config: PageListConfig): DataRows {
         : `${config.endpoint}?${scopeFrom.param ?? "id"}=${encodeURIComponent(activeScope)}`;
   const waitingForScope = Boolean(scopeFrom) && !scopedEndpoint && scopeQ.isLoading;
 
-  // fetchAllPages pages through every page and merges the items arrays so
-  // client-side filters + pagination see the full dataset. Server pagination
-  // sends page/page_size (or offset/limit) and reads the envelope total.
-  const fetchAllPages = Boolean(config.fetchAllPages);
+  // fetchAllPages pages through every page and merges the row arrays so
+  // client-side filters + pagination see the full dataset. A server-paged
+  // config also enters this mode only while one of its client-side filters is
+  // active: without a backend param, filtering one 50-row slice would falsely
+  // present page-local matches as collection-wide results.
   const pagination = Boolean(config.pagination);
   const offsetParams = config.paginationParams === "offset";
-  const serverPaged = pagination && !fetchAllPages;
   const [page, setPage] = useState<number>(1);
+  const setScope = (id: string): void => {
+    setScopeSel(id);
+    setPage(1);
+  };
 
   // One active value per configured filter. Any change resets to page 1.
   const [filterVals, setFilterVals] = useState<Record<string, FilterValue>>(() => initialFilters(filters));
@@ -123,6 +127,9 @@ export function useDataRows(config: PageListConfig): DataRows {
     setFilterVals((cur) => ({ ...cur, [name]: { ...asRange(cur[name]), [key]: value } }));
     setPage(1);
   };
+  const clientFilterActive = filters.some((f) => !f.server && filterHasValue(f, filterVals[f.name]));
+  const fetchAllPages = Boolean(config.fetchAllPages) || (pagination && clientFilterActive);
+  const serverPaged = pagination && !fetchAllPages;
   const pageUrl = (endpoint: string, n: number, size: number): string => {
     const sep = endpoint.includes("?") ? "&" : "?";
     return offsetParams
@@ -132,7 +139,7 @@ export function useDataRows(config: PageListConfig): DataRows {
   // Server-side filters go to the endpoint as query params so the backend
   // narrows the full dataset. Inputs are debounced ~250ms so a text search
   // issues one request per pause, not one per keystroke.
-  const [debouncedVals, setDebouncedVals] = useState<Record<string, FilterValue>>({});
+  const [debouncedVals, setDebouncedVals] = useState<Record<string, FilterValue>>(() => initialFilters(filters));
   useEffect(() => {
     const t = setTimeout(() => setDebouncedVals(filterVals), 250);
     return () => clearTimeout(t);
@@ -156,22 +163,28 @@ export function useDataRows(config: PageListConfig): DataRows {
   const itemsKey = config.itemsKey ?? "items";
   const fetchPage = serverPaged ? page : 1;
   const q = useQuery({
-    queryKey: ["datapage", endpoint, fetchPage],
+    // The fourth key segment separates a 50-row server page from the full
+    // collection fetched for a client filter. Both retain the established
+    // ["datapage", endpoint, page] prefix used by live invalidation.
+    queryKey: ["datapage", endpoint, fetchPage, fetchAllPages ? "all" : "page"],
     queryFn: async () => {
       const firstUrl = pageUrl(endpoint, fetchPage, serverPaged ? PAGE_SIZE : FULL_PAGE);
       // Offset-paginated endpoints report the true total in a sibling `meta`
-      // object; apiFetch unwraps to `data` and drops it, so read the full
-      // envelope there and let toRows find rows under `data`.
-      const first = await (serverPaged && offsetParams ? apiFetchEnvelope<unknown>(firstUrl) : apiFetch<unknown>(firstUrl));
+      // object; apiFetch unwraps to `data` and drops it, so retain the full
+      // envelope for both a single page and a full-collection scan.
+      const fetchJson = offsetParams ? apiFetchEnvelope<unknown> : apiFetch<unknown>;
+      const first = await fetchJson(firstUrl);
       const firstObj = fetchAllPages ? asRecord(first) : null;
-      const pages = firstObj ? readNum(firstObj, "pages") ?? 1 : 1;
+      const reportedTotal = firstObj ? envelopeTotal(first, FULL_PAGE, offsetParams) : null;
+      const pages = firstObj
+        ? readNum(firstObj, "pages") ?? Math.max(1, Math.ceil((reportedTotal ?? 0) / FULL_PAGE))
+        : 1;
       if (!firstObj || pages <= 1) return first;
       const rest = await Promise.all(
-        Array.from({ length: pages - 1 }, (_, i) => apiFetch<unknown>(pageUrl(endpoint, i + 2, FULL_PAGE))),
+        Array.from({ length: pages - 1 }, (_, i) => fetchJson(pageUrl(endpoint, i + 2, FULL_PAGE))),
       );
-      const restObjs = rest.map((p) => asRecord(p) ?? {});
-      const items = [firstObj, ...restObjs].flatMap((p) => readArray(p, itemsKey) ?? []);
-      return { ...firstObj, ...restObjs.at(-1), [itemsKey]: items };
+      const items = [first, ...rest].flatMap((payload) => toRows(payload, itemsKey));
+      return { ...firstObj, [itemsKey]: items };
     },
     enabled: Boolean(endpoint),
     retry: false,
@@ -234,8 +247,8 @@ export function useDataRows(config: PageListConfig): DataRows {
     endpoint,
     activeScope,
     scopeParents,
-    setScope: setScopeSel,
-    isLoading: q.isLoading || waitingForScope,
+    setScope,
+    isLoading: q.isLoading || (fetchAllPages && q.isPlaceholderData) || waitingForScope,
     isError: q.isError,
     error: q.error,
     allRows,

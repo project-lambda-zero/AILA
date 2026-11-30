@@ -1,9 +1,9 @@
 /** The DataPage row table: header row, bulk-selection column, semantic cell
  * rendering, status rail, and optional groupBy sectioning. */
 
-import type { CSSProperties, JSX } from "react";
+import { useState } from "react";
+import type { CSSProperties, JSX, KeyboardEvent } from "react";
 
-import { css } from "../../css";
 import { semanticCell, statusRailColor } from "../badges";
 import { cellText, groupRows } from "./rows";
 import type { DataRow, PageColumn } from "./types";
@@ -23,66 +23,169 @@ export interface RowTableProps {
   onRowActivate?: (row: DataRow) => void;
 }
 
+type SortDirection = "ascending" | "descending";
+type SortState = { field: string; direction: SortDirection } | null;
+
+function stableRowId(row: DataRow | null, idField: string): string {
+  return row ? String(row[idField] ?? "") : "";
+}
+
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function dateLike(value: unknown): boolean {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(value.trim());
+}
+
+function timestampValue(value: unknown): number | null {
+  if (typeof value === "number") {
+    const millis = value * 1000;
+    return Number.isFinite(millis) ? millis : null;
+  }
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Compare actual row values, never their rendered React nodes. Numeric-looking
+ * values and ISO-like dates retain their natural ordering even when a derived
+ * column omitted the optional numeric/time hint. */
+function compareCells(a: unknown, b: unknown, column: PageColumn): number {
+  const aNumber = finiteNumber(a);
+  const bNumber = finiteNumber(b);
+  if (aNumber !== null && bNumber !== null) return aNumber - bNumber;
+
+  const compareAsDates = column.kind === "time" || (dateLike(a) && dateLike(b));
+  if (compareAsDates) {
+    const aTime = timestampValue(a);
+    const bTime = timestampValue(b);
+    if (aTime !== null && bTime !== null) return aTime - bTime;
+  }
+
+  return cellText(a).localeCompare(cellText(b), undefined, { numeric: true, sensitivity: "base" });
+}
+
+function sortLoadedRows(rows: DataRow[], column: PageColumn | undefined, sort: SortState, idField: string): DataRow[] {
+  if (!column || !sort) return rows;
+  const direction = sort.direction === "ascending" ? 1 : -1;
+  return rows
+    .map((row, index) => ({
+      row,
+      index,
+      id: stableRowId(row, idField),
+      value: column.sortValue ? column.sortValue(row) : row[column.field],
+    }))
+    .sort((a, b) => {
+      const aMissing = a.value === null || a.value === undefined || (typeof a.value === "string" && a.value.trim() === "");
+      const bMissing = b.value === null || b.value === undefined || (typeof b.value === "string" && b.value.trim() === "");
+      if (aMissing || bMissing) {
+        if (aMissing !== bMissing) return aMissing ? 1 : -1;
+      } else {
+        const compared = compareCells(a.value, b.value, column) * direction;
+        if (compared !== 0) return compared;
+      }
+      const idOrder = a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" });
+      if (idOrder !== 0) return idOrder;
+      if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+      return a.index - b.index;
+    })
+    .map(({ row }) => row);
+}
+
+function focusAdjacentRow(event: KeyboardEvent<HTMLTableRowElement>, offset: number): void {
+  const table = event.currentTarget.closest("table");
+  if (!table) return;
+  const dataRows = Array.from(table.querySelectorAll<HTMLTableRowElement>("tr[data-row-id]"));
+  const current = dataRows.indexOf(event.currentTarget);
+  dataRows[current + offset]?.focus();
+}
+
 export function RowTable(props: RowTableProps): JSX.Element {
   const { rows, columns, numericFields, idField, sel, setSel, selected, toggleRow, toggleAll, bulkEnabled, groupBy, onRowActivate } = props;
-  const headerCell = (numeric: boolean): CSSProperties =>
-    css(
-      `position:sticky;top:0;text-align:${numeric ? "right" : "left"};padding:8px 12px;background:var(--surface-chrome);border-bottom:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));font-family:var(--font-mono);font-size:11px;font-weight:500;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);white-space:nowrap;z-index:1;`,
-    );
+  const [sort, setSort] = useState<SortState>(null);
+  const sortColumn = sort ? columns.find((column) => column.field === sort.field) : undefined;
+  const orderedRows = sortLoadedRows(rows, sortColumn, sort, idField);
+
+  const cycleSort = (field: string): void => {
+    setSort((current) => {
+      if (!current || current.field !== field) return { field, direction: "ascending" };
+      if (current.direction === "ascending") return { field, direction: "descending" };
+      return null;
+    });
+  };
+
+  const columnWidth = (column: PageColumn, title: boolean, numeric: boolean): number => {
+    if (column.kind === "time") return 210;
+    if (column.kind === "status" || column.kind === "severity") return 140;
+    return numeric ? 120 : title ? 220 : 160;
+  };
 
   const renderRow = (row: DataRow, i: number): JSX.Element => {
-    const key = cellText(row[idField]) + i;
-    const active = sel === row;
-    // Status-toned left ribbon: a continuous vertical rail the eye follows
-    // down the table, encoding each row's state at the left edge. Rendered as
-    // an inset box-shadow (no layout shift) so hover/active are free to use a
-    // background tint. Active wins the ribbon in accent so the selected row
-    // still reads.
+    const id = stableRowId(row, idField);
+    const key = id || `row-${i}`;
+    const active = id !== "" && stableRowId(sel, idField) === id;
     const rail = active ? "var(--accent)" : statusRailColor(row["status"]) ?? "transparent";
+    const activate = (): void => {
+      if (onRowActivate) onRowActivate(row);
+      else setSel(active ? null : row);
+    };
     return (
       <tr
         key={key}
-        onClick={(e) => {
-          // SAFETY: the click target is a DOM element inside the row's own tree.
-          const target = e.target as HTMLElement;
-          if (target.tagName === "INPUT") return; // checkbox click handled by its own onChange
-          if (onRowActivate) onRowActivate(row);
-          else setSel(sel === row ? null : row);
+        className={active ? "is-active" : undefined}
+        data-row-id={id}
+        tabIndex={0}
+        aria-selected={active}
+        onClick={(event) => {
+          const target = event.target;
+          if (target instanceof Element && target !== event.currentTarget && target.closest("input,button,a,select,textarea,[role='button']")) return;
+          activate();
         }}
-        style={css(
-          `cursor:pointer;border-bottom:1px solid var(--border-faint);box-shadow:inset 3px 0 0 ${rail};${active ? "background:color-mix(in srgb,var(--accent) 16%,transparent);" : ""}`,
-        )}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            focusAdjacentRow(event, event.key === "ArrowUp" ? -1 : 1);
+            return;
+          }
+          if (event.key === "Enter" || event.key === " " || event.key === "Space" || event.key === "Spacebar") {
+            event.preventDefault();
+            activate();
+          }
+        }}
+        style={{ boxShadow: `inset 3px 0 0 ${rail}` }}
       >
         {bulkEnabled ? (
-          <td style={css("padding:6px 8px;width:28px;")}>
+          <td role="gridcell">
             <input
               type="checkbox"
-              checked={selected.has(String(row[idField] ?? ""))}
+              className="dp-selection-checkbox"
+              aria-label={`Select row ${id || i + 1}`}
+              checked={selected.has(id)}
               onChange={() => toggleRow(row)}
-              onClick={(e) => e.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
             />
           </td>
         ) : null}
-        {columns.map((c, ci) => {
-          const isNum = numericFields.has(c.field);
-          const isTitle = ci === 0 && !c.kind;
-          // Title column anchors the row (bright, semibold); numeric columns
-          // get mono tabular figures; everything else recedes to muted so the
-          // eye lands on the anchor and the status color, not a wall of even
-          // text.
-          const emphasis = isTitle
-            ? "color:var(--text-primary);font-weight:600;"
-            : isNum
-              ? "color:var(--text-muted);font-family:var(--font-mono);font-variant-numeric:tabular-nums;"
-              : "color:var(--text-muted);";
+        {columns.map((column, columnIndex) => {
+          const isNum = numericFields.has(column.field) || column.numeric === true || column.kind === "cost";
+          const isTitle = columnIndex === 0 && !column.kind;
+          const mono = isNum || column.kind === "time" || column.field === idField;
+          const cellStyle: CSSProperties = {
+            minWidth: columnWidth(column, isTitle, isNum),
+            maxWidth: isTitle ? 460 : 320,
+            textAlign: isNum ? "right" : "left",
+            fontFamily: mono ? "var(--font-mono)" : undefined,
+            fontVariantNumeric: isNum ? "tabular-nums" : undefined,
+            fontWeight: isTitle ? 600 : undefined,
+          };
           return (
-            <td
-              key={c.field}
-              style={css(
-                `padding:7px 12px;max-width:${isTitle ? 460 : 320}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:${isNum ? "right" : "left"};${emphasis}`,
-              )}
-            >
-              {c.render ? c.render(row[c.field], row) : c.kind ? semanticCell(c.kind, row[c.field]) : cellText(row[c.field])}
+            <td key={column.field} role="gridcell" data-kind={column.kind} data-numeric={isNum || undefined} style={cellStyle}>
+              {column.render ? column.render(row[column.field], row) : column.kind ? semanticCell(column.kind, row[column.field]) : cellText(row[column.field])}
             </td>
           );
         })}
@@ -95,21 +198,18 @@ export function RowTable(props: RowTableProps): JSX.Element {
   const groupField = groupBy;
   let idx = 0;
   const body = !groupField
-    ? rows.map(renderRow)
-    : groupRows(rows, groupField).map(([gk, bucket]) => {
+    ? orderedRows.map(renderRow)
+    : groupRows(rows, groupField).map(([groupKey, bucket]) => {
         const colSpan = columns.length + (bulkEnabled ? 1 : 0);
         const section = (
-          <tr key={`__group_${gk}`} style={css("background:var(--surface-chrome);")}>
-            <td
-              colSpan={colSpan}
-              style={css("padding:6px 12px;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}
-            >
-              {gk || "\u2014"}
+          <tr key={`__group_${groupKey}`} data-group-row="true" style={{ background: "var(--surface-chrome)" }}>
+            <td colSpan={colSpan} role="rowheader" className="data-panel-heading">
+              {groupKey || "\u2014"}
             </td>
           </tr>
         );
         const out: JSX.Element[] = [section];
-        for (const row of bucket) {
+        for (const row of sortLoadedRows(bucket, sortColumn, sort, idField)) {
           out.push(renderRow(row, idx));
           idx += 1;
         }
@@ -117,26 +217,44 @@ export function RowTable(props: RowTableProps): JSX.Element {
       });
 
   return (
-    <table className="dp-table" style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
+    <table className="dp-table" role="grid">
       <thead>
         <tr>
           {bulkEnabled ? (
-            <th
-              style={css("position:sticky;top:0;z-index:1;background:var(--surface-sunk);padding:6px 8px;text-align:left;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);font-weight:400;width:28px;")}
-            >
+            <th scope="col" style={{ minWidth: 44, width: 44 }}>
               <input
                 type="checkbox"
-                checked={rows.length > 0 && rows.every((r) => selected.has(String(r[idField] ?? "")))}
+                className="dp-selection-checkbox"
+                aria-label="Select all rows on this page"
+                checked={rows.length > 0 && rows.every((row) => selected.has(stableRowId(row, idField)))}
                 onChange={toggleAll}
-                title="select all rows on this page"
+                title="Select all rows on this page"
               />
             </th>
           ) : null}
-          {columns.map((c) => (
-            <th key={c.field} style={headerCell(numericFields.has(c.field))}>
-              {c.label}
-            </th>
-          ))}
+          {columns.map((column, columnIndex) => {
+            const numeric = numericFields.has(column.field) || column.numeric === true || column.kind === "cost";
+            const direction = sort?.field === column.field ? sort.direction : null;
+            return (
+              <th
+                key={column.field}
+                scope="col"
+                aria-sort={direction ?? undefined}
+                style={{ minWidth: columnWidth(column, columnIndex === 0 && !column.kind, numeric), textAlign: numeric ? "right" : "left" }}
+              >
+                <button
+                  type="button"
+                  className="dp-sort-button"
+                  aria-label={`Sort by ${column.label}`}
+                  title={direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
+                  onClick={() => cycleSort(column.field)}
+                >
+                  <span>{column.label}</span>
+                  <span aria-hidden="true">{direction === "ascending" ? "▲" : direction === "descending" ? "▼" : "↕"}</span>
+                </button>
+              </th>
+            );
+          })}
         </tr>
       </thead>
       <tbody>{body}</tbody>

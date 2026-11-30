@@ -1,5 +1,7 @@
 /** Prop contracts shared between App.tsx and the console panels. */
 
+import type { RefObject } from "react";
+
 import type { User } from "../api/types";
 
 export interface BoundInvestigation {
@@ -9,6 +11,8 @@ export interface BoundInvestigation {
 
 export interface LeftRailProps {
   moduleId: string;
+  /** Registry identity of the visible, non-minimized page window. */
+  activeRegistryKey: string | null;
   onSelectModule: (id: string) => void;
   bound: BoundInvestigation | null;
   onBind: (inv: BoundInvestigation | null) => void;
@@ -109,4 +113,5 @@ export interface SettingsOverlayProps {
   user: User | null;
   onClose: () => void;
   onOpenPage?: (moduleId: string, pageId: string, title?: string) => void;
+  invokerRef?: RefObject<HTMLElement | null>;
 }

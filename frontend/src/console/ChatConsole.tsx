@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type JSX,
   type KeyboardEvent,
 } from "react";
@@ -22,58 +21,16 @@ import { useCreateVocabEntry, useDeleteVocabEntry } from "../api/systems";
 import { useSubmitVulnScan } from "../api/vulnerability";
 import type { ChatConsoleProps } from "./contract";
 import { useChatSession } from "./chatSessionStore";
-import { css } from "./css";
+import "./ChatConsole.css";
 import { shortCaseId } from "./ids";
 import { toast } from "./toast";
 import { primaryWizardIdForModule, wizardsForModule } from "./wizards";
 
 /*
- * ChatConsole -- center panel of the console scene, ported verbatim from
- * `AILA Console.dc.html` (see renderVals: thread / suggestions / panelStyle
- * / panelBarStyle / threadStyle / composerWrapStyle / composerStyle /
- * promptStyle / sendStyle / modeBtnStyle / chip). Advanced + bound
+ * ChatConsole -- center panel of the console scene. Advanced + bound
  * investigation streams real messages from useMessages; basic (or unbound)
- * mode shows the mock's boot copy only -- no fabricated data rows.
+ * mode shows the boot copy only -- no fabricated data rows.
  */
-
-// Mock's T palette. Standalone lookups map to CSS vars so a theme swap
-// carries; alpha-suffixed uses need literal hex because `var(--x)66` is
-// invalid CSS (the color-mix trick blows up the copied strings).
-const T = {
-  pri: "var(--text-primary)",
-  mut: "var(--text-muted)",
-  fnt: "var(--text-faint)",
-  acc: "var(--accent)",
-  ok: "var(--status-ok)",
-  info: "var(--status-info)",
-  warn: "var(--status-warn)",
-  sig: "var(--status-signal)",
-  onAcc: "var(--text-on-accent)",
-} as const;
-
-const H = {
-  pri: "#ffd7af",
-  mut: "#af8c6c",
-  fnt: "#6b563f",
-  acc: "#ff5f87",
-  ok: "#97dbbe",
-  info: "#af87d7",
-  warn: "#ffb85f",
-  sig: "#f0a8c7",
-} as const;
-
-/* ------------------------------ tiny helpers ------------------------------ */
-
-type ChipTone = "info" | "ok" | "warn" | "acc" | "sig" | "mut";
-
-// Mock's chip() -- exact inline style, tone drives border/color/bg via a
-// literal hex plus alpha-suffix (see comment on H above).
-function chipStyle(tone: ChipTone): CSSProperties {
-  const c = H[tone];
-  return css(
-    `display:inline-flex;align-items:center;padding:2px 7px;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap;border:1px solid ${c}66;color:${c};background:${c}14;border-radius:2px;`,
-  );
-}
 
 /* -------------------------------- constants ------------------------------- */
 
@@ -101,6 +58,8 @@ const BASIC_SUGGESTIONS: readonly string[] = [
 
 /* --------------------------- message row rendering ------------------------ */
 
+type ChipTone = "info" | "ok" | "warn" | "acc" | "sig" | "mut";
+
 interface RowProps {
   who: "you" | "dante";
   meta: string;
@@ -119,95 +78,39 @@ interface RowRenderCtx {
 
 function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
   const you = r.who === "you";
-
-  const rowStyle = css(
-    `display:flex;flex-direction:column;align-items:${you ? "flex-end" : "flex-start"};animation:acin .32s cubic-bezier(0.22,1,0.36,1) both;`,
-  );
-  const metaStyle = css(
-    `display:flex;align-items:center;gap:8px;margin-bottom:4px;${you ? "flex-direction:row-reverse;" : ""}`,
-  );
-  const tagStyle = css(
-    `font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:700;color:${you ? T.mut : T.acc};`,
-  );
-  const bubbleStyle = css(
-    `max-width:min(680px,86%);padding:10px 13px;font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;text-wrap:pretty;border:1px solid ${you ? "var(--border-soft)" : `${H.acc}4d`};background:${you ? "var(--surface-card)" : "color-mix(in srgb,var(--accent) 7%,var(--surface-card))"};color:${you ? T.mut : T.pri};border-radius:3px;${you ? "" : "box-shadow:0 0 22px rgba(255,95,135,0.07);"}`,
-  );
-  const metaStampStyle = css(
-    "color:var(--text-faint);font-size:11px;letter-spacing:0.08em;",
-  );
-  const cardStyle = css(
-    `max-width:min(680px,86%);margin-top:8px;padding:9px 11px;border:1px solid ${H.info}59;background:var(--surface-sunk);border-left:2px solid ${T.info};border-radius:2px;`,
-  );
-  const cardBadgeStyle = css(
-    `display:inline-flex;align-items:center;padding:1px 6px;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;border:1px solid ${T.info};color:${T.info};background:${H.info}1a;border-radius:2px;`,
-  );
-  const cardIdStyle = css(
-    "font-size:11px;color:var(--text-faint);letter-spacing:0.06em;",
-  );
-  const cardConfStyle = css(
-    `font-size:11px;color:${T.mut};letter-spacing:0.04em;`,
-  );
-  const cardBodyStyle = css(
-    "margin-top:6px;font-family:var(--font-sans,system-ui);font-size:12px;line-height:1.4;color:var(--text-primary);text-wrap:pretty;",
-  );
-  const chipsRowStyle = css(
-    `display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;${you ? "justify-content:flex-end;" : ""}`,
-  );
-
-  const actionsRowStyle = css(
-    "display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;",
-  );
-  const proposalSummaryStyle = css(
-    `flex:1 1 100%;font-size:11px;line-height:1.4;color:${T.mut};margin-bottom:2px;`,
-  );
-  const actionBtnBase =
-    `padding:5px 11px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;border-radius:2px;cursor:pointer;white-space:nowrap;`;
-  const confirmBtnStyle = css(
-    `${actionBtnBase}color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);box-shadow:0 0 12px rgba(255,95,135,0.28);`,
-  );
-  const dismissBtnStyle = css(
-    `${actionBtnBase}color:${T.mut};background:var(--surface-card);border:1px solid var(--border-soft);`,
-  );
-  const inertBtnStyle = css(
-    `${actionBtnBase}color:${T.fnt};background:var(--surface-sunk);border:1px solid var(--border-soft);cursor:default;opacity:0.55;`,
-  );
-  const wizardBtnStyle = css(
-    `${actionBtnBase}color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid ${H.acc}66;`,
-  );
-
   const actions = r.actions ?? [];
   const rowIsDante = r.who === "dante";
   const isActed = Boolean(r.messageId && ctx?.acted.has(r.messageId));
 
   return (
-    <div key={key} style={rowStyle}>
-      <div style={metaStyle}>
-        <span style={tagStyle}>{r.who}</span>
-        <span style={metaStampStyle}>{r.meta}</span>
+    <div key={key} className={`chat-message chat-message--${you ? "you" : "dante"}`}>
+      <div className="chat-message__meta">
+        <span className="chat-message__tag">{r.who}</span>
+        <span className="chat-message__stamp">{r.meta}</span>
       </div>
-      <div style={bubbleStyle}>{r.body}</div>
+      <div className="chat-message__bubble">{r.body}</div>
       {r.card ? (
-        <div style={cardStyle}>
-          <div style={css("display:flex;align-items:center;gap:8px;")}>
-            <span style={cardBadgeStyle}>hypothesis</span>
-            <span style={cardIdStyle}>{r.card.id}</span>
-            <span style={css("flex:1;")} />
-            <span style={cardConfStyle}>{r.card.conf}</span>
+        <div className="chat-message__card">
+          <div className="chat-message__card-header">
+            <span className="chat-message__card-badge">hypothesis</span>
+            <span className="chat-message__card-id">{r.card.id}</span>
+            <span className="chat-message__card-spacer" />
+            <span className="chat-message__card-confidence">{r.card.conf}</span>
           </div>
-          <div style={cardBodyStyle}>{r.card.body}</div>
+          <div className="chat-message__card-body">{r.card.body}</div>
         </div>
       ) : null}
       {r.chips.length > 0 ? (
-        <div style={chipsRowStyle}>
+        <div className="chat-message__chips">
           {r.chips.map((c, i) => (
-            <span key={`${c.label}-${i}`} style={chipStyle(c.tone)}>
+            <span key={`${c.label}-${i}`} className={`chat-chip chat-chip--${c.tone}`}>
               {c.label}
             </span>
           ))}
         </div>
       ) : null}
       {rowIsDante && actions.length > 0 && ctx ? (
-        <div style={actionsRowStyle}>
+        <div className="chat-message__actions">
           {actions.map((a, i) => {
             const aKey = `${r.messageId ?? key}-a${i}`;
             if (a.kind === "open_wizard") {
@@ -217,7 +120,7 @@ function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
                   key={aKey}
                   type="button"
                   onClick={() => ctx.onAction(a, r.messageId)}
-                  style={wizardBtnStyle}
+                  className="chat-message__action chat-message__action--wizard"
                 >
                   {label}
                 </button>
@@ -227,13 +130,13 @@ function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
             // acted, the buttons flip inert (Set<messageId> in the root
             // tracks this) so a proposal can be run at most once.
             return (
-              <div key={aKey} style={actionsRowStyle}>
-                {a.summary ? <div style={proposalSummaryStyle}>{a.summary}</div> : null}
+              <div key={aKey} className="chat-message__actions">
+                {a.summary ? <div className="chat-message__proposal-summary">{a.summary}</div> : null}
                 <button
                   type="button"
                   disabled={isActed}
                   onClick={() => ctx.onAction(a, r.messageId)}
-                  style={isActed ? inertBtnStyle : confirmBtnStyle}
+                  className="chat-message__action chat-message__action--confirm"
                 >
                   {isActed ? "done" : (a.label || "confirm")}
                 </button>
@@ -241,7 +144,7 @@ function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
                   type="button"
                   disabled={isActed}
                   onClick={() => ctx.onDismiss(r.messageId)}
-                  style={isActed ? inertBtnStyle : dismissBtnStyle}
+                  className="chat-message__action chat-message__action--dismiss"
                 >
                   dismiss
                 </button>
@@ -502,72 +405,11 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
     }
   };
 
-  /* ------------------------------- styles -------------------------------- */
-
-  const panelStyle = css(
-    "flex:1;min-height:0;width:100%;max-width:820px;margin:20px auto 0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:4px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);box-shadow:0 0 46px rgba(255,95,135,0.09),inset 1px 1px 0 rgba(255,255,255,0.03),inset -1px -1px 0 rgba(0,0,0,0.5);backdrop-filter:blur(3px);",
-  );
-  const panelBarStyle = css(
-    "flex:0 0 26px;height:26px;display:flex;align-items:center;gap:9px;padding:0 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);",
-  );
-  const panelBarDot = css(
-    "width:7px;height:7px;flex:0 0 auto;background:var(--accent);box-shadow:0 0 7px var(--accent);",
-  );
-  const panelBarLabel = css(
-    "color:var(--text-primary);letter-spacing:0.14em;",
-  );
-  const panelBarHatch = css(
-    "height:2px;flex:1;background-image:repeating-linear-gradient(135deg,var(--border) 0 1px,transparent 1px 3px);",
-  );
-
-  const threadStyle = css(
-    "flex:1;min-height:0;width:100%;overflow:auto;padding:18px 18px 12px;display:flex;flex-direction:column;gap:16px;margin-top:0;",
-  );
-  const emptyStyle = css(
-    `color:${T.mut};font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;`,
-  );
-
-  const composerWrapStyle = css(
-    "flex:0 0 auto;width:100%;padding:10px 14px 12px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);" +
-      (dockOpen ? "padding-bottom:52px;" : ""),
-  );
-  const suggestionsRow = css(
-    "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px;",
-  );
-  const suggestionBtn = css(
-    `padding:5px 10px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:${T.mut};background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;white-space:nowrap;`,
-  );
-  const newInvBtn = css(
-    `padding:5px 10px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid ${H.acc}66;border-radius:2px;cursor:pointer;white-space:nowrap;`,
-  );
-  const xrayBtnStyle = css(
-    `flex:0 0 auto;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--accent);background:transparent;border:0;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;padding:0 4px;`,
-  );
-  const composerStyle = css(
-    `display:flex;align-items:center;gap:9px;padding:6px 8px 6px 12px;background:var(--surface-card);border:1px solid ${H.acc}59;border-radius:3px;box-shadow:0 0 30px rgba(255,95,135,0.12),var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));`,
-  );
-  const promptStyle = css(
-    "flex:0 0 auto;color:var(--accent);font-size:13px;font-weight:700;",
-  );
-  const inputStyle = css(
-    "flex:1;min-width:0;background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.01em;",
-  );
-  const modeBtnStyle = css(
-    `flex:0 0 auto;padding:0 10px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${adv ? T.acc : T.mut};background:transparent;border:1px solid ${adv ? `${H.acc}66` : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-  );
-  const sendBase =
-    "flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:2px;cursor:pointer;box-shadow:0 0 16px rgba(255,95,135,0.3);";
-  const sendStyle = css(
-    canSend ? sendBase : `${sendBase}opacity:0.45;cursor:not-allowed;`,
-  );
-  const sendLabelStyle = css("letter-spacing:0.1em;");
-  const sendArrowStyle = css("font-size:11px;");
-
   /* ------------------------------- thread -------------------------------- */
 
   let threadContent: JSX.Element | JSX.Element[];
   if (sessionMessagesQ.isLoading && !sessionMessagesQ.data) {
-    threadContent = <div key="_load" style={emptyStyle}>connecting to assistant session...</div>;
+    threadContent = <div key="_load" className="chat-console__empty">connecting to assistant session...</div>;
   } else if (sessionMessages.length === 0) {
     threadContent = [];
   } else {
@@ -577,66 +419,50 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
   /* -------------------------------- render ------------------------------- */
 
   return (
-    <div style={panelStyle}>
-      <div style={panelBarStyle}>
-        <span style={panelBarDot} />
-        <span style={panelBarLabel}>dante</span>
-        <span aria-hidden="true" style={panelBarHatch} />
+    <div className="chat-console">
+      <div className="chat-console__bar">
+        <span className="chat-console__bar-dot" />
+        <span className="chat-console__bar-label">dante</span>
+        <span aria-hidden="true" className="chat-console__bar-hatch" />
         <button
           type="button"
           onClick={handleNewChat}
           title="Start a fresh chat session"
-          style={{
-            background: "transparent",
-            border: "1px solid var(--border-soft)",
-            borderRadius: "2px",
-            color: "var(--text-muted)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 11,
-            letterSpacing: "0.1em",
-            textTransform: "uppercase",
-            padding: "2px 7px",
-            cursor: "pointer",
-          }}
+          className="chat-console__new-chat"
         >
           + new chat
         </button>
         {adv && investigationId && onOpenXray ? (
-          <button type="button" onClick={onOpenXray} style={xrayBtnStyle}>
+          <button type="button" onClick={onOpenXray} className="chat-console__xray">
             x-ray {"\u25b8"}
           </button>
         ) : null}
       </div>
 
-      <div ref={threadRef} style={threadStyle} onScroll={onThreadScroll}>
+      <div ref={threadRef} className="chat-console__thread" onScroll={onThreadScroll}>
         {threadContent}
       </div>
 
-      <div style={composerWrapStyle}>
-        <div style={suggestionsRow}>
+      <div className={dockOpen ? "chat-console__composer-wrap chat-console__composer-wrap--docked" : "chat-console__composer-wrap"}>
+        <div className="chat-console__suggestions">
           {!adv ? (
-            <button key="_new" type="button" onClick={() => onOpenIntake()} style={newInvBtn}>
+            <button key="_new" type="button" onClick={() => onOpenIntake()} className="chat-console__suggestion chat-console__suggestion--accent">
               {"\uff0b new investigation"}
             </button>
           ) : null}
           {wizardsForModule(moduleId).length > 0 ? (
-            <span key="_wizpick" style={{ position: "relative", display: "inline-flex" }}>
+            <span key="_wizpick" className="chat-console__wizard-picker">
               <button
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={pickerOpen}
                 onClick={() => setPickerOpen((v) => !v)}
-                style={newInvBtn}
+                className="chat-console__suggestion chat-console__suggestion--accent"
               >
                 {"\uff0b open wizard \u25be"}
               </button>
               {pickerOpen ? (
-                <div
-                  role="menu"
-                  style={css(
-                    "position:absolute;left:0;top:calc(100% + 4px);z-index:6;min-width:260px;padding:5px;background:var(--surface-chrome);border:1px solid var(--border);border-radius:3px;box-shadow:0 10px 30px rgba(0,0,0,0.55);display:flex;flex-direction:column;gap:2px;",
-                  )}
-                >
+                <div role="menu" className="chat-console__wizard-menu">
                   {wizardsForModule(moduleId).map((w) => (
                     <button
                       key={w.id}
@@ -646,12 +472,10 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
                         setPickerOpen(false);
                         onOpenWizard(w.id);
                       }}
-                      style={css(
-                        "display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 9px;background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;letter-spacing:0.02em;cursor:pointer;text-align:left;border-radius:2px;",
-                      )}
+                      className="chat-console__wizard-option"
                     >
-                      <span style={{ color: "var(--accent)", letterSpacing: "0.06em" }}>{w.label}</span>
-                      <span style={{ color: "var(--text-muted)", fontSize: 11, letterSpacing: "0.02em" }}>{w.purpose}</span>
+                      <span className="chat-console__wizard-label">{w.label}</span>
+                      <span className="chat-console__wizard-purpose">{w.purpose}</span>
                     </button>
                   ))}
                 </div>
@@ -663,14 +487,14 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
               key={s}
               type="button"
               onClick={() => setDraft(s)}
-              style={suggestionBtn}
+              className="chat-console__suggestion"
             >
               {s}
             </button>
           ))}
         </div>
-        <div style={composerStyle}>
-          <span style={promptStyle}>{promptGlyph}</span>
+        <div className="chat-console__composer">
+          <span className="chat-console__prompt">{promptGlyph}</span>
           <input
             value={draft}
             onChange={(e: ChangeEvent<HTMLInputElement>) =>
@@ -678,20 +502,23 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
             }
             onKeyDown={onKey}
             placeholder={placeholder}
-            className="shell-text-input"
-            style={inputStyle}
+            className="shell-text-input chat-console__input"
           />
-          <button type="button" onClick={onToggleMode} style={modeBtnStyle}>
+          <button
+            type="button"
+            onClick={onToggleMode}
+            className={adv ? "chat-console__mode chat-console__mode--advanced" : "chat-console__mode"}
+          >
             {modeLabel}
           </button>
           <button
             type="button"
             onClick={doSend}
             disabled={!canSend}
-            style={sendStyle}
+            className="chat-console__send"
           >
-            <span style={sendLabelStyle}>{sending ? "sending..." : "send"}</span>
-            <span style={sendArrowStyle}>{"\u25b8"}</span>
+            <span className="chat-console__send-label">{sending ? "sending..." : "send"}</span>
+            <span className="chat-console__send-arrow">{"\u25b8"}</span>
           </button>
         </div>
       </div>

@@ -309,7 +309,7 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
               type="button"
               onClick={onBack}
               style={css(
-                "padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
+                "padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
               )}
             >
               close

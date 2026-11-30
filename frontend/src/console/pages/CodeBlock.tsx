@@ -1,8 +1,8 @@
 import Editor, { loader } from "@monaco-editor/react";
-import * as monaco from "monaco-editor";
 import { Component, type JSX, type ReactNode } from "react";
 
 import { css } from "../css";
+import { monaco } from "./monacoRuntime";
 
 // Self-host Monaco: use the bundled instance instead of the default CDN loader
 // so the editor works with no network access. Read-only rendering + Monarch
@@ -20,7 +20,7 @@ if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
 }
 
 const preStyle = css(
-  "margin:0;padding:8px 10px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
+  "margin:0;padding:8px 10px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
 );
 
 // If Monaco fails to initialise, fall back to a plain <pre> so the code stays
@@ -73,8 +73,8 @@ export default function CodeBlock({ code, language }: { code: string; language?:
             readOnly: true,
             domReadOnly: true,
             minimap: { enabled: false },
-            fontSize: 11,
-            fontFamily: "'Spline Sans Mono', ui-monospace, monospace",
+            fontSize: 13,
+            fontFamily: "var(--font-mono)",
             lineNumbers: "on",
             scrollBeyondLastLine: false,
             renderLineHighlight: "none",

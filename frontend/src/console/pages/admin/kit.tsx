@@ -36,7 +36,7 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
     <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0;")}>
       <header style={css("display:flex;align-items:center;gap:9px;")}>
         <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
-        <span style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
+        <span style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
         <span style={css("flex:1;")} />
         {aside}
       </header>
@@ -47,15 +47,15 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
 
 /** Loading / error / empty line for a query; renders nothing once data is ready. */
 export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
-  if (loading) return <div style={css(FAINT + MONO + "font-size:11px;")}>loading{"…"}</div>;
-  if (error) return <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>{apiErrDetail(error)}</div>;
-  if (empty) return <div style={css(FAINT + "font-size:11px;font-style:italic;")}>{emptyText}</div>;
+  if (loading) return <div style={css(FAINT + MONO + "font-size:13px;")}>loading{"…"}</div>;
+  if (error) return <div style={css("color:var(--status-warn);font-size:13px;" + MONO)}>{apiErrDetail(error)}</div>;
+  if (empty) return <div style={css(FAINT + "font-size:13px;font-style:italic;")}>{emptyText}</div>;
   return null;
 }
 
 export function KvGrid({ rows }: { rows: readonly (readonly [label: string, value: ReactNode])[] }): JSX.Element {
   return (
-    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline;")}>
+    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:13px;align-items:baseline;")}>
       {rows.map(([label, value]) => (
         <div key={label} style={css("display:contents;")}>
           <span style={css(FAINT)}>{label}</span>
@@ -79,12 +79,12 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey }: {
   selectedKey?: string | null;
 }): JSX.Element {
   return (
-    <div style={css("overflow:auto;border:1px solid var(--border-soft);border-radius:2px;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;" + MONO)}>
+    <div style={css("overflow:auto;overscroll-behavior:contain;max-width:100%;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);")}>
+      <table style={css("width:100%;min-width:640px;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;font-variant-numeric:tabular-nums;")}>
         <thead>
           <tr>
             {columns.map((c) => (
-              <th key={c.label} style={css("text-align:left;padding:6px 8px;font-weight:400;letter-spacing:0.08em;text-transform:uppercase;background:var(--surface-sunk);border-bottom:1px solid var(--border-soft);white-space:nowrap;" + FAINT)}>
+              <th key={c.label} style={css("position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);text-align:left;padding:0 var(--space-3);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;background:var(--surface-sunk);border-bottom:1px solid var(--border);white-space:nowrap;color:var(--text-muted);")}>
                 {c.label}
               </th>
             ))}
@@ -99,11 +99,11 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey }: {
                 key={k}
                 onClick={onRowClick ? () => onRowClick(r) : undefined}
                 style={css(
-                  `border-bottom:1px solid var(--border-soft);${onRowClick ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 10%,transparent);" : ""}`,
+                  `height:var(--row-h);border-bottom:1px solid var(--border-faint);${onRowClick ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 14%,var(--surface-card));box-shadow:inset 3px 0 0 var(--accent-interactive);" : ""}`,
                 )}
               >
                 {columns.map((c) => (
-                  <td key={c.label} style={css("padding:6px 8px;color:var(--text-primary);vertical-align:top;word-break:break-word;")}>
+                  <td key={c.label} style={css("box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);color:var(--text-primary);vertical-align:middle;word-break:break-word;")}>
                     {c.cell(r)}
                   </td>
                 ))}
@@ -126,7 +126,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-/** Submit button for the lookup forms; 28px tall to match the action row. */
+/** Submit button for the lookup forms; matches the shared action-row field sizing. */
 export function SubmitButton({ label, disabled, pending = false }: { label: string; disabled: boolean; pending?: boolean }): JSX.Element {
   return (
     <button

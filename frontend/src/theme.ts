@@ -1,16 +1,13 @@
 /**
- * Theme registry + runtime theme switching.
- *
- * The canonical theme list lives here so the Settings UI and the load-time
- * applier never drift. Each theme name maps to a slug that selects a
- * `[data-theme="<slug>"]` block in styles/globals.css; that block overrides the
- * base design-system tokens, so switching the slug on <html> restyles the whole
- * app. The default (`:root`) equals the first theme, Midnight Cloud 8.
+ * Theme registry and runtime switching. Theme names map to slugs consumed by
+ * globals.css; Sentinel Ops is the operational default and all other themes
+ * remain explicit opt-in choices.
  */
 
 export type Theme = readonly [name: string, sub: string, mode: string, gradient: string];
 
 export const THEMES: readonly Theme[] = [
+  ["Sentinel Ops", "quiet security operations. cyan on navy.", "dark", "linear-gradient(135deg,#070d16,#0593c6)"],
   ["Midnight Cloud 8", "istanbul at dusk. cream on charcoal.", "dark", "linear-gradient(135deg,#0d0d0d,#2a1a20)"],
   ["Frutiger Aero", "bliss sky + wet glass. 2006 is back.", "light", "linear-gradient(135deg,#bfe6ff,#e9f7e0)"],
   ["Synthwave", "1984 neon grid. chromatic horizon.", "dark", "linear-gradient(160deg,#1a0a2a 30%,#ff5f87)"],
@@ -28,7 +25,11 @@ export const THEMES: readonly Theme[] = [
 export const THEME_NAMES: readonly string[] = THEMES.map((t) => t[0]);
 
 const DEFAULT_THEME_NAME = THEMES[0][0];
+const LEGACY_DEFAULT_SLUG = "midnight-cloud-8";
 const STORAGE_KEY = "aila-theme";
+const MODE_STORAGE_KEY = "aila-mode";
+const MIGRATION_STORAGE_KEY = "aila-theme-migration";
+const SENTINEL_MIGRATION = "sentinel-ops";
 
 /**
  * Theme name -> data-theme slug. "PlayStation 1" -> "playstation-1",
@@ -43,22 +44,30 @@ export function slugifyTheme(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/**
- * Apply a theme immediately: set the slug on <html> (so the matching
- * `[data-theme]` token block wins the cascade) and persist the name.
- */
+/** Apply the palette, color-scheme metadata, and canonical persisted values. */
 export function applyTheme(name: string): void {
+  const theme = THEMES.find(([candidate]) => candidate === name);
+  const mode = theme?.[2] ?? "dark";
   document.documentElement.dataset.theme = slugifyTheme(name);
+  document.documentElement.dataset.mode = mode;
+  document.documentElement.classList.toggle("dark", mode === "dark");
   localStorage.setItem(STORAGE_KEY, name);
+  localStorage.setItem(MODE_STORAGE_KEY, mode);
+  localStorage.setItem(MIGRATION_STORAGE_KEY, SENTINEL_MIGRATION);
 }
 
 /**
- * Resolve the persisted theme (falling back to the default when absent or
- * unknown), apply it, and return the resolved name. Call once at startup.
+ * Resolve the persisted theme and migrate the former default once. Recording
+ * the migration lets an operator explicitly select Midnight Cloud 8 later.
  */
 export function loadTheme(): string {
   const stored = localStorage.getItem(STORAGE_KEY);
-  const name = stored && THEME_NAMES.includes(stored) ? stored : DEFAULT_THEME_NAME;
+  const storedSlug = stored ? slugifyTheme(stored) : null;
+  const migrationDone = localStorage.getItem(MIGRATION_STORAGE_KEY) === SENTINEL_MIGRATION;
+  const name = !migrationDone && storedSlug === LEGACY_DEFAULT_SLUG
+    ? DEFAULT_THEME_NAME
+    : THEMES.find(([candidate]) => candidate === stored || slugifyTheme(candidate) === storedSlug)?.[0]
+      ?? DEFAULT_THEME_NAME;
   applyTheme(name);
   return name;
 }

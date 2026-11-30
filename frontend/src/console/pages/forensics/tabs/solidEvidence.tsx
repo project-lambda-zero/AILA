@@ -1,5 +1,4 @@
 import type { JSX } from "react";
-import { useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -7,11 +6,10 @@ import { apiFetch } from "../../../../api/client";
 import { parseRows, parseSolidEvidence, useForensicsQuery } from "../../../../api/forensics";
 import type { SolidEvidence } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { CtlBtn, DataTable, KV, VerdictBadge } from "../panels";
 import type { TableColumn } from "../panels";
-import { TableWithDetail, queryState } from "./shared";
+import { TableWithDetail, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<SolidEvidence>[] = [
@@ -24,11 +22,13 @@ const COLS: TableColumn<SolidEvidence>[] = [
   { field: "tagged_at", label: "tagged", width: 170 },
 ];
 
+const solidEvidenceId = (row: SolidEvidence): string => row.id;
+
 export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
   const qc = useQueryClient();
   const q = useForensicsQuery(projectId, ["solid-evidence"], `/forensics/projects/${projectId}/solid-evidence`, (raw) => parseRows(raw, parseSolidEvidence));
   const rows = q.data ?? [];
-  const [sel, setSel] = useState<SolidEvidence | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, solidEvidenceId, !q.isLoading && !q.isError);
   const state = queryState(q, "no analyst-tagged evidence.", "/solid-evidence", rows.length === 0);
   const del = useMutation({
     mutationFn: async (id: string): Promise<void> => {
@@ -36,7 +36,7 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["forensics", projectId, "solid-evidence"] });
-      setSel(null);
+      close();
     },
     onError: (e) => toast.fail("delete solid evidence", apiErrDetail(e)),
   });
@@ -49,23 +49,25 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
           <DataTable
             rows={rows}
             columns={COLS}
-            selected={sel}
-            onSelect={(r) => setSel((c) => (c === r ? null : r))}
+            selectedId={selectedId}
+            onSelect={toggleRow}
+            idOf={solidEvidenceId}
             rowActions={(r) => (
               <CtlBtn
                 label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
                 tone="danger"
                 disabled={del.isPending}
-                onClick={() => window.confirm("Remove this solid-evidence row?") && del.mutate(r.id)}
+                onClick={() => window.confirm(`Remove solid evidence "${r.question.trim() || r.id}" (ID ${r.id})? This cannot be undone.`) && del.mutate(r.id)}
               />
             )}
           />
         )
       }
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
       detailRenderer={(row) => (
-        <div style={css("padding:11px 13px;")}>
+        <div className="forensics-detail-body">
           <KV
             entries={[
               ["question", row.question],
@@ -76,7 +78,7 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
               ["from investigation", row.source_investigation_id],
               ["tagged by", row.tagged_by],
               ["tagged at", row.tagged_at],
-              ["notes", row.notes || "\u2014"],
+              ["notes", row.notes],
               ["corroboration", row.corroboration],
             ]}
           />

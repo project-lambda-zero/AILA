@@ -88,14 +88,14 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
 
         {result ? (
           <div style={{ ...pad, ...stack, overflow: "auto" }}>
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-ok);")}>
+            <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-ok);")}>
               note {result.operation} &mdash; entry #{result.entry_id ?? "?"}
             </div>
             <label style={labelStyle}>
               landed namespace
               <span style={chipAccent}>{result.namespace}</span>
             </label>
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);line-height:1.55;")}>
+            <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);line-height:1.55;")}>
               agents in this scope recall it on their next turn.
             </div>
             <div style={css("display:flex;gap:8px;")}>
@@ -204,7 +204,7 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
             </label>
 
             {ingest.isError ? (
-              <div style={css("font-family:var(--font-mono);font-size:11px;color:#ffb85f;line-height:1.5;")}>
+              <div style={css("font-family:var(--font-mono);font-size:13px;color:#ffb85f;line-height:1.5;")}>
                 {ingest.error instanceof Error ? ingest.error.message : "ingest failed"}
               </div>
             ) : null}

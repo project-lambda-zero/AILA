@@ -1,15 +1,31 @@
-/** The DataPage detail panel: header actions (edit/delete/row viewer/row
- * actions), the action error strip, and the field grid with detail links and
- * the optional event timeline. */
+/** DataPage record detail: persistent identity, mobile focus management,
+ * grouped actions and danger zone, action errors, field grid with detail
+ * links, and the optional bespoke body or event timeline. */
 
-import type { JSX, ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
+import type { JSX, KeyboardEvent, ReactNode } from "react";
 
-import { css } from "../../css";
+import { inertOutside } from "../../useDialogFocus";
 import { StatusBadge } from "../badges";
 import { EventTimeline } from "../EventTimeline";
 import StructuredValue from "../StructuredValue";
-import { actionBtn, H_WARN, PANEL_BOX, panelTitle, dot } from "./styles";
 import type { DataRow, PageAction, PageDetailConfig } from "./types";
+
+const FOCUSABLE = [
+  "button:not([disabled])",
+  "a[href]",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+  "[contenteditable='true']",
+].join(",");
+
+function existingText(value: unknown): string | null {
+  if (typeof value === "string" && value.trim() !== "") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return null;
+}
 
 export interface DetailPanelProps {
   row: DataRow;
@@ -19,7 +35,6 @@ export interface DetailPanelProps {
   rowActions: PageAction[];
   onAction: (a: PageAction, row: DataRow) => void;
   actionPending: boolean;
-  actionError: Error | null;
   canEdit: boolean;
   onEdit: () => void;
   canDelete: boolean;
@@ -31,94 +46,194 @@ export interface DetailPanelProps {
 
 export function DetailPanel(props: DetailPanelProps): JSX.Element {
   const {
-    row: sel, detail, detailBody, rowActions, onAction, actionPending, actionError,
+    row: sel, detail, detailBody, rowActions, onAction, actionPending,
     canEdit, onEdit, canDelete, onDelete, onOpenViewer, onOpenPage, onClose,
   } = props;
+  const panelRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const titleId = useId();
+  const dangerTitleId = useId();
+  const [isMobile, setIsMobile] = useState(false);
+  // DataPage passes its complete PageConfig here; the narrower public detail
+  // contract deliberately does not require list-only fields from other callers.
+  const idField = (detail as PageDetailConfig & { idField?: string }).idField ?? "id";
+  const recordId = existingText(sel[idField]);
+  let recordName: string | null = null;
+  for (const field of ["display_name", "name", "title"]) {
+    recordName = existingText(sel[field]);
+    if (recordName) break;
+  }
+
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, [recordId, recordName]);
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 900px)");
+    const update = (): void => setIsMobile(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (!isMobile || !panelRef.current) return;
+    return inertOutside(panelRef.current);
+  }, [isMobile]);
+
+  const routineActions = rowActions.filter((a) => !a.destructive && (a.download || a.method === "GET"));
+  const stateActions = rowActions.filter((a) => !a.destructive && !a.download && a.method !== "GET");
+  const dangerActions = rowActions.filter((a) => a.destructive);
+  const hasRoutineActions = Boolean(detail.rowViewer) || routineActions.length > 0;
+  const hasStateActions = canEdit || stateActions.length > 0;
+  const hasDangerActions = canDelete || dangerActions.length > 0;
+
+  const renderAction = (a: PageAction, className: string): JSX.Element => (
+    <button
+      key={a.label}
+      type="button"
+      className={className}
+      onClick={() => onAction(a, sel)}
+      disabled={actionPending}
+    >
+      {a.label}
+    </button>
+  );
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (!isMobile || event.key !== "Tab") return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (element) =>
+        !element.hasAttribute("hidden") &&
+        element.getAttribute("aria-hidden") !== "true" &&
+        (element.offsetWidth > 0 || element.offsetHeight > 0 || element.getClientRects().length > 0),
+    );
+    if (focusable.length === 0) {
+      event.preventDefault();
+      panel.focus();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !panel.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
-    <div style={css("flex:1 1 38%;min-width:0;" + PANEL_BOX)}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);font-family:var(--font-display);font-weight:400;")}>detail</span>
-        {sel["status"] != null ? <StatusBadge value={sel["status"]} /> : null}
-        <span style={css("flex:1;")} />
-        {canEdit ? (
-          <button
-            type="button"
-            onClick={onEdit}
-            style={css("min-height:28px;padding:3px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;")}
-          >
-            edit
-          </button>
-        ) : null}
-        {canDelete ? (
-          <button
-            type="button"
-            onClick={() => onDelete(sel)}
-            style={css(`min-height:28px;padding:3px 10px;border:1px solid ${H_WARN}66;border-radius:2px;background:transparent;color:${H_WARN};font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;`)}
-          >
-            delete
-          </button>
-        ) : null}
-        {detail.rowViewer ? (
-          <button
-            type="button"
-            onClick={() => onOpenViewer(sel)}
-            style={css("min-height:28px;padding:3px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;")}
-          >
-            {detail.rowViewer.actionLabel}
-          </button>
-        ) : null}
-        {rowActions.map((a) => (
-          <button
-            key={a.label}
-            type="button"
-            onClick={() => onAction(a, sel)}
-            disabled={actionPending}
-            style={actionBtn(a, "3px 10px")}
-          >
-            {a.label}
-          </button>
-        ))}
-        <button type="button" onClick={onClose} style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:13px;margin-left:4px;")}>
-          {"\u2715"}
+    <section
+      ref={panelRef}
+      className="data-detail-panel"
+      role={isMobile ? "dialog" : undefined}
+      aria-modal={isMobile ? true : undefined}
+      aria-labelledby={titleId}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+    >
+      <div className="data-panel-title">
+        <div className="detail-identity">
+          <h2 id={titleId} className="data-panel-heading">{recordName ?? recordId ?? "Record details"}</h2>
+          <span>ID {recordId ?? "Not recorded"}</span>
+          {sel["status"] != null ? <StatusBadge value={sel["status"]} /> : null}
+        </div>
+        <button
+          ref={closeRef}
+          type="button"
+          className="button-ghost"
+          onClick={onClose}
+          title="Close detail (Escape)"
+        >
+          Back to list
         </button>
       </div>
-      {actionError ? (
-        <div style={css("padding:6px 12px;border-bottom:1px solid #d64545;background:color-mix(in srgb,#d64545 10%,transparent);color:#d64545;font-family:var(--font-mono);font-size:11px;letter-spacing:0.02em;text-transform:none;word-break:break-word;")}>
-          {actionError.message}
+
+      {hasRoutineActions || hasStateActions ? (
+        <div className="detail-actions">
+          {hasRoutineActions ? (
+            <div className="detail-action-group" role="group" aria-label="Routine actions">
+              <span>View</span>
+              {detail.rowViewer ? (
+                <button type="button" className="button-ghost" onClick={() => onOpenViewer(sel)}>
+                  {detail.rowViewer.actionLabel}
+                </button>
+              ) : null}
+              {routineActions.map((a) => renderAction(a, "button-ghost"))}
+            </div>
+          ) : null}
+          {hasStateActions ? (
+            <div className="detail-action-group" role="group" aria-label="State-changing actions">
+              <span>State changes</span>
+              {canEdit ? (
+                <button type="button" className="button-primary" onClick={onEdit} disabled={actionPending}>
+                  edit
+                </button>
+              ) : null}
+              {stateActions.map((a) => renderAction(a, "button-ghost"))}
+            </div>
+          ) : null}
         </div>
       ) : null}
-      <div style={css("flex:1;min-height:0;overflow:auto;padding:12px 14px;display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:11px;align-content:start;")}>
+
+      {hasDangerActions ? (
+        <section className="detail-danger-zone" aria-labelledby={dangerTitleId}>
+          <h3 id={dangerTitleId}>Danger zone</h3>
+          <div className="detail-action-group" role="group" aria-label="Destructive actions">
+            {dangerActions.map((a) => renderAction(a, "button-danger"))}
+            {canDelete ? (
+              <button type="button" className="button-danger" onClick={() => onDelete(sel)} disabled={actionPending}>
+                delete
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      <div className="detail-grid">
         {detailBody ? (
           detailBody(sel)
         ) : (
           <>
             {Object.entries(sel).map(([k, v]) => {
               const link = detail.detailLinks?.[k];
-              const linkVal = link && v != null && String(v) !== "" ? String(v) : null;
+              const hasValue = v !== null && v !== undefined && v !== "";
+              const linkVal = link && hasValue ? String(v) : null;
               return (
-                <span key={k} style={{ display: "contents" }}>
-                  <span style={css("color:var(--text-faint);letter-spacing:0.04em;word-break:break-word;")}>{k}</span>
-                  <span style={css("color:var(--text-primary);word-break:break-word;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
-                    {detail.detailRenderers?.[k]?.(v, sel) ?? <StructuredValue value={v} />}
+                <Fragment key={k}>
+                  <span>{k}</span>
+                  <span>
+                    {!hasValue ? "Not recorded" : detail.detailRenderers?.[k]?.(v, sel) ?? <StructuredValue value={v} />}
                     {linkVal ? (
                       <button
                         type="button"
+                        className="button-ghost"
                         onClick={() => link && onOpenPage?.(link.module ?? "vr", link.section, link.label ?? link.section, linkVal)}
                         title={`open ${link?.section ?? ""} ${linkVal}`}
-                        style={css("min-height:28px;padding:2px 7px;border:1px solid var(--accent)55;border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;")}
                       >
                         {"open \u25b8"}
                       </button>
                     ) : null}
                   </span>
-                </span>
+                </Fragment>
               );
             })}
             {detail.detailEvents ? (
-              <span style={{ display: "contents" }}>
-                <span style={css("color:var(--text-faint);letter-spacing:0.04em;")}>events</span>
-                <span style={css("min-width:0;")}>
+              <>
+                <span>events</span>
+                <span>
                   <EventTimeline
                     endpoint={detail.detailEvents.endpoint.replace(/{([a-zA-Z0-9_]+)}/g, (_m: string, f: string) =>
                       encodeURIComponent(String(sel[f] ?? "")),
@@ -126,11 +241,11 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
                     itemsKey={detail.detailEvents.itemsKey}
                   />
                 </span>
-              </span>
+              </>
             ) : null}
           </>
         )}
       </div>
-    </div>
+    </section>
   );
 }

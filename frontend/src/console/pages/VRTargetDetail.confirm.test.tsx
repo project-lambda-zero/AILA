@@ -186,7 +186,9 @@ describe("VRTargetDetail delete and availability are unchanged", () => {
     await flush();
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy).toHaveBeenCalledWith("Delete this target? This cannot be undone.");
+    expect(confirmSpy).toHaveBeenCalledWith(
+      'Delete target "sample.apk"? This permanently deletes the target and dependent non-evidence records. The request is refused if investigations or findings still reference it.',
+    );
     expect(requests).toEqual([]);
   });
 
@@ -207,5 +209,61 @@ describe("VRTargetDetail delete and availability are unchanged", () => {
     expect(buttonNamed("apk static audit")).toBeUndefined();
     expect(buttonNamed("masvs audit")).toBeUndefined();
     expect(buttonNamed("re-rank")).toBeDefined();
+  });
+});
+
+describe("VRTargetDetail operational value typography", () => {
+  it("keeps KV labels at 12px and timestamps, language, and provenance values at 13px", async () => {
+    await renderDetail({
+      ...ROW,
+      analysis_started_at: "2026-11-29T10:00:00Z",
+      created_at: "2026-11-28T09:00:00Z",
+    });
+
+    const expectKV = (labelText: string, valueText: string): void => {
+      const label = Array.from(container.querySelectorAll("span")).find((span) => span.textContent === labelText);
+      expect(label).toBeDefined();
+      expect(label?.style.fontSize).toBe("12px");
+      const value = label?.nextElementSibling;
+      expect(value).toBeInstanceOf(HTMLSpanElement);
+      expect((value as HTMLSpanElement).style.fontSize).toBe("13px");
+      expect(value?.textContent).toBe(valueText);
+    };
+
+    expectKV("analysis started", "2026-11-29T10:00:00Z");
+
+    const details = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.endsWith("details"));
+    expect(details).toBeDefined();
+    await act(async () => {
+      details?.click();
+    });
+    expectKV("primary language", "java");
+    expectKV("created", "2026-11-28T09:00:00Z");
+  });
+});
+
+describe("VRTargetDetail absent values", () => {
+  it("uses Not recorded instead of em-dash placeholders", async () => {
+    await renderDetail({
+      ...ROW,
+      status: null,
+      analysis_state: null,
+      analysis_started_at: null,
+      analysis_completed_at: null,
+      workspace_name: null,
+      primary_language: null,
+      created_at: null,
+      updated_at: null,
+    });
+
+    const details = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.endsWith("details"));
+    expect(details).toBeDefined();
+    await act(async () => {
+      details?.click();
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("Not recorded");
+    expect(text).not.toContain("\u2014");
   });
 });

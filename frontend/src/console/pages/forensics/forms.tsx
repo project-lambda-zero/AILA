@@ -23,6 +23,7 @@ import {
 } from "../../../api/forensics";
 import type { Directive, ForensicsFinding, InvestigationSummary, SolidEvidence, Suppression } from "../../../api/forensics";
 import {
+  Checkbox,
   ChipInput,
   Field,
   FormBox,
@@ -172,6 +173,7 @@ export function DirectiveCreateForm({
       </Field>
       <Field label="scope" hint="Leave empty for project-wide. Otherwise pin to one investigation.">
         <Select
+          ariaLabel="Directive scope"
           value={investigationId}
           onChange={(v) => setInvestigationId(v)}
           options={[
@@ -271,7 +273,7 @@ export function SuppressFindingForm({
       error={err}
     >
       <Field label="fingerprint" hint="Identity hash of the finding (from row).">
-        <TextInput value={fingerprint} onChange={() => {}} placeholder={"\u2014"} />
+        <TextInput value={fingerprint} onChange={() => {}} placeholder="Not recorded" />
       </Field>
       <Field label="artifact type"><TextInput value={artifactType} onChange={setArtifactType} /></Field>
       <Field label="executable"><TextInput value={executable} onChange={setExecutable} /></Field>
@@ -280,22 +282,13 @@ export function SuppressFindingForm({
       <Field label="finding user"><TextInput value={findingUser} onChange={setFindingUser} /></Field>
       <Field label="reasons" hint="Free-form tags. Press Enter or , to add. Presets suggested below.">
         <ChipInput values={reasons} onChange={setReasons} placeholder={"reason\u2026"} />
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 4 }}>
+        <div className="forensics-chip-presets">
           {REASON_PRESETS.map((r) => (
             <button
               key={r}
               type="button"
+              className="forensics-chip-preset"
               onClick={() => reasons.includes(r) || setReasons([...reasons, r])}
-              style={{
-                background: "transparent",
-                border: "1px dashed var(--border-soft)",
-                color: "var(--text-muted)",
-                fontFamily: "var(--font-mono)",
-                fontSize: 11,
-                padding: "1px 6px",
-                borderRadius: 2,
-                cursor: "pointer",
-              }}
             >
               + {r}
             </button>
@@ -381,13 +374,14 @@ export function TagInvestigationForm({
       </Field>
       <Field label="bind to answer" hint="Optional. When set, the tag binds to a specific answer candidate.">
         <Select
+          ariaLabel="Answer candidate binding"
           value={answerId}
           onChange={(v) => setAnswerId(v)}
           options={[
             { value: "", label: "use investigation final_answer" },
             ...answers.map((a) => ({
               value: a.id,
-              label: `${(a.question_text || "\u2014").slice(0, 40)} \u2192 ${a.answer_text.slice(0, 40)}`,
+              label: `${(a.question_text || "Not recorded").slice(0, 40)} \u2192 ${a.answer_text.slice(0, 40)}`,
             })),
           ]}
         />
@@ -450,17 +444,11 @@ export function RerunForm({
       error={err}
     >
       <Field label="question override" hint="Optional. Leave off to reuse the original question.">
-        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-          <input type="checkbox" checked={useOverride} onChange={(e) => setUseOverride(e.target.checked)} />
-          override question
-        </label>
+        <Checkbox checked={useOverride} onChange={setUseOverride} label="override question" />
         {useOverride ? <TextArea value={override} onChange={setOverride} rows={4} /> : null}
       </Field>
       <Field label="max attempts" hint="Optional. Overrides the original attempt budget.">
-        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-          <input type="checkbox" checked={useMax} onChange={(e) => setUseMax(e.target.checked)} />
-          override max attempts
-        </label>
+        <Checkbox checked={useMax} onChange={setUseMax} label="override max attempts" />
         {useMax ? <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} /> : null}
       </Field>
     </FormBox>

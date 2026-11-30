@@ -7,7 +7,6 @@ import { apiFetch } from "../../../../api/client";
 import { parseDirective, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { Directive } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { DirectiveCreateForm } from "../forms";
 import { CtlBtn, DataTable, Panel, VerdictBadge } from "../panels";
@@ -56,7 +55,7 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
         tag={`${rows.length}`}
         right={
           <>
-            <label style={css("display:inline-flex;gap:6px;align-items:center;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
+            <label className="forensics-checkbox-label">
               <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
               include inactive
             </label>
@@ -73,13 +72,14 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
           <DataTable
             rows={rows}
             columns={COLS}
+            idOf={(row) => row.id}
             rowActions={(r) =>
               r.active ? (
                 <CtlBtn
                   label={del.isPending && del.variables === r.id ? "deactivating\u2026" : "deactivate"}
                   tone="danger"
                   disabled={del.isPending}
-                  onClick={() => window.confirm("Soft-delete this directive?") && del.mutate(r.id)}
+                  onClick={() => window.confirm(`Deactivate directive "${r.text.trim() || r.id}" (ID ${r.id})?`) && del.mutate(r.id)}
                 />
               ) : null
             }

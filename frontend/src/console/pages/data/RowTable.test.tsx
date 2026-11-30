@@ -1,0 +1,337 @@
+// @vitest-environment jsdom
+
+import { readFileSync } from "node:fs";
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { PAGE_CONFIGS } from "../configs";
+import { RowTable } from "./RowTable";
+import type { RowTableProps } from "./RowTable";
+
+const ROWS = [
+  { id: "row-b", name: "Bravo", score: 10, seen: "2026-01-01T00:30:00+02:00" },
+  { id: "row-a", name: "Alpha", score: 2, seen: "2025-12-31T23:45:00Z" },
+  { id: "row-c", name: "Charlie", score: 10, seen: "2026-01-02T00:00:00Z" },
+];
+
+const COLUMNS: RowTableProps["columns"] = [
+  { field: "name", label: "Name" },
+  { field: "score", label: "Score", numeric: true },
+  { field: "seen", label: "Seen", kind: "time" },
+];
+
+interface ConfiguredSortScenario {
+  label: string;
+  configKey: keyof typeof PAGE_CONFIGS;
+  field: string;
+  columnLabel: string;
+  rows: RowTableProps["rows"];
+  ascending: string[];
+  descending: string[];
+}
+
+const CONFIGURED_SORT_SCENARIOS: ConfiguredSortScenario[] = [
+  {
+    label: "automation humanized cron",
+    configKey: "admin:automation",
+    field: "cron_human",
+    columnLabel: "schedule",
+    rows: [
+      { id: "hourly", cron_expression: "0 * * * *", cron_human: "aaa raw decoy" },
+      { id: "missing" },
+      { id: "daily", cron_expression: "0 9 * * *", cron_human: "zzz raw decoy" },
+    ],
+    ascending: ["daily", "hourly", "missing"],
+    descending: ["hourly", "daily", "missing"],
+  },
+  {
+    label: "scheduled-report humanized cron",
+    configKey: "admin:scheduled-reports",
+    field: "cron_human",
+    columnLabel: "schedule",
+    rows: [
+      { id: "hourly", cron_expression: "0 * * * *", cron_human: "aaa raw decoy" },
+      { id: "missing" },
+      { id: "daily", cron_expression: "0 9 * * *", cron_human: "zzz raw decoy" },
+    ],
+    ascending: ["daily", "hourly", "missing"],
+    descending: ["hourly", "daily", "missing"],
+  },
+  {
+    label: "scheduled-report next run",
+    configKey: "admin:scheduled-reports",
+    field: "next_run",
+    columnLabel: "next run",
+    rows: [
+      { id: "next-day", cron_expression: "0 0 * * *" },
+      { id: "missing", cron_expression: "not a cron" },
+      { id: "next-hour", cron_expression: "0 1 * * *" },
+      { id: "next-half-hour", cron_expression: "30 0 * * *" },
+    ],
+    ascending: ["next-half-hour", "next-hour", "next-day", "missing"],
+    descending: ["next-day", "next-hour", "next-half-hour", "missing"],
+  },
+  {
+    label: "audit severity rank",
+    configKey: "admin:audit-logs",
+    field: "severity",
+    columnLabel: "severity",
+    rows: [
+      { id: "high", action: "read", status: "FAILED" },
+      { id: "low", action: "read", status: "succeeded" },
+      { id: "medium", action: "create_api_key", status: "succeeded" },
+    ],
+    ascending: ["low", "medium", "high"],
+    descending: ["high", "medium", "low"],
+  },
+  {
+    label: "calibration ECE delta",
+    configKey: "admin:eval-calibrators",
+    field: "ece_delta",
+    columnLabel: "\u0394 ece",
+    rows: [
+      { id: "delta-010", ece_before: 0.2, ece_after: 0.1 },
+      { id: "missing", ece_before: "invalid", ece_after: 0.1 },
+      { id: "delta-008", ece_before: 0.2, ece_after: 0.12 },
+    ],
+    ascending: ["delta-008", "delta-010", "missing"],
+    descending: ["delta-010", "delta-008", "missing"],
+  },
+  {
+    label: "investigation linked-finding count",
+    configKey: "vr:investigations",
+    field: "linked_finding_ids",
+    columnLabel: "findings",
+    rows: [
+      { id: "ten", linked_finding_ids: ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10"] },
+      { id: "missing" },
+      { id: "two", linked_finding_ids: ["f1", "f2"] },
+      { id: "one", linked_finding_ids: ["f1"] },
+    ],
+    ascending: ["one", "two", "ten", "missing"],
+    descending: ["ten", "two", "one", "missing"],
+  },
+  {
+    label: "disclosure track display name",
+    configKey: "vr:disclosures",
+    field: "track_info",
+    columnLabel: "track",
+    rows: [
+      { id: "charlie", track_info: { display_name: "Charlie" } },
+      { id: "missing", track_info: null },
+      { id: "alpha", track_info: { display_name: "Alpha" } },
+      { id: "bravo", track_info: { display_name: "Bravo" } },
+    ],
+    ascending: ["alpha", "bravo", "charlie", "missing"],
+    descending: ["charlie", "bravo", "alpha", "missing"],
+  },
+  {
+    label: "VR workflow-state default",
+    configKey: "vr:findings",
+    field: "workflow_state",
+    columnLabel: "state",
+    rows: [
+      { id: "new", workflow_state: null },
+      { id: "verified", workflow_state: "verified" },
+      { id: "investigating", workflow_state: "investigating" },
+    ],
+    ascending: ["investigating", "new", "verified"],
+    descending: ["verified", "new", "investigating"],
+  },
+  {
+    label: "malware workflow-state default",
+    configKey: "malware:findings",
+    field: "workflow_state",
+    columnLabel: "state",
+    rows: [
+      { id: "new", workflow_state: null },
+      { id: "verified", workflow_state: "verified" },
+      { id: "investigating", workflow_state: "investigating" },
+    ],
+    ascending: ["investigating", "new", "verified"],
+    descending: ["verified", "new", "investigating"],
+  },
+  {
+    label: "investigation verdict badge",
+    configKey: "vr:investigations",
+    field: "primary_outcome_polarity",
+    columnLabel: "verdict",
+    rows: [
+      { id: "no-finding", primary_outcome_polarity: "no_finding" },
+      { id: "missing" },
+      { id: "finding", primary_outcome_polarity: "finding" },
+      { id: "inconclusive", primary_outcome_polarity: "inconclusive" },
+    ],
+    ascending: ["finding", "inconclusive", "no-finding", "missing"],
+    descending: ["no-finding", "inconclusive", "finding", "missing"],
+  },
+  {
+    label: "investigation outcome text",
+    configKey: "vr:investigations",
+    field: "primary_outcome_kind",
+    columnLabel: "outcome",
+    rows: [
+      { id: "reproduction", primary_outcome_kind: "reproduction" },
+      { id: "missing" },
+      { id: "crash", primary_outcome_kind: "crash" },
+    ],
+    ascending: ["crash", "reproduction", "missing"],
+    descending: ["reproduction", "crash", "missing"],
+  },
+];
+
+const sharedCss = readFileSync("src/styles/globals.css", "utf8");
+let injectedStyle: HTMLStyleElement | null = null;
+
+function tableProps(overrides: Partial<RowTableProps> = {}): RowTableProps {
+  return {
+    rows: ROWS,
+    columns: COLUMNS,
+    numericFields: new Set(["score"]),
+    idField: "id",
+    sel: null,
+    setSel: vi.fn(),
+    selected: new Set(),
+    toggleRow: vi.fn(),
+    toggleAll: vi.fn(),
+    bulkEnabled: false,
+    ...overrides,
+  };
+}
+
+function visibleRowIds(container: HTMLElement): string[] {
+  return Array.from(container.querySelectorAll<HTMLTableRowElement>("tr[data-row-id]"), (row) => row.dataset.rowId ?? "");
+}
+
+afterEach(() => {
+  cleanup();
+  injectedStyle?.remove();
+  injectedStyle = null;
+  vi.useRealTimers();
+});
+
+describe("RowTable", () => {
+  it("cycles ascending, descending, and cleared loaded-page sorting with stable ID ties", () => {
+    const { container } = render(<RowTable {...tableProps()} />);
+    const sortScore = screen.getByRole("button", { name: "Sort by Score" });
+    const scoreHeader = sortScore.closest("th");
+
+    fireEvent.click(sortScore);
+    expect(visibleRowIds(container)).toEqual(["row-a", "row-b", "row-c"]);
+    expect(scoreHeader?.getAttribute("aria-sort")).toBe("ascending");
+    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(1);
+
+    fireEvent.click(sortScore);
+    expect(visibleRowIds(container)).toEqual(["row-b", "row-c", "row-a"]);
+    expect(scoreHeader?.getAttribute("aria-sort")).toBe("descending");
+    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(1);
+
+    fireEvent.click(sortScore);
+    expect(visibleRowIds(container)).toEqual(["row-b", "row-a", "row-c"]);
+    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(0);
+  });
+
+  it("sorts timestamps chronologically and preserves explicit source offsets", () => {
+    const first = "2026-01-01T00:30:00+02:00";
+    const second = "2025-12-31T23:45:00Z";
+    const props = tableProps({
+      rows: [
+        { id: "later", seen: second },
+        { id: "earlier", seen: first },
+      ],
+      columns: [{ field: "seen", label: "Seen", kind: "time" }],
+      numericFields: new Set(),
+    });
+    const { container } = render(<RowTable {...props} />);
+
+    expect(screen.getByText(first)).toBeTruthy();
+    expect(screen.getByText(second)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sort by Seen" }));
+    expect(visibleRowIds(container)).toEqual(["earlier", "later"]);
+  });
+
+  it("activates rows by keyboard, moves focus, names selection controls, and selects by stable ID", () => {
+    const onRowActivate = vi.fn();
+    const selectedRow = { ...ROWS[0] };
+    const { container } = render(<RowTable {...tableProps({ sel: selectedRow, selected: new Set(["row-b"]), bulkEnabled: true, onRowActivate })} />);
+    const firstRow = container.querySelector<HTMLTableRowElement>('tr[data-row-id="row-b"]');
+    const secondRow = container.querySelector<HTMLTableRowElement>('tr[data-row-id="row-a"]');
+    if (!firstRow || !secondRow) throw new Error("Expected stable-ID data rows");
+
+    expect(screen.getByRole("grid")).toBeTruthy();
+    expect(firstRow.getAttribute("aria-selected")).toBe("true");
+    expect(secondRow.getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: "Select all rows on this page" })).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "Select row row-b" }) as HTMLInputElement).checked).toBe(true);
+
+    firstRow.focus();
+    fireEvent.keyDown(firstRow, { key: "Enter" });
+    fireEvent.keyDown(firstRow, { key: " " });
+    expect(onRowActivate).toHaveBeenCalledTimes(2);
+    expect(onRowActivate).toHaveBeenNthCalledWith(1, ROWS[0]);
+    expect(onRowActivate).toHaveBeenNthCalledWith(2, ROWS[0]);
+
+    fireEvent.keyDown(firstRow, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(secondRow);
+    fireEvent.keyDown(secondRow, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(firstRow);
+  });
+
+  it.each(CONFIGURED_SORT_SCENARIOS)("sorts the real configured $label", (scenario) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    const configuredColumns: RowTableProps["columns"] = PAGE_CONFIGS[scenario.configKey].columns;
+    const column = configuredColumns.find((candidate) => candidate.field === scenario.field);
+    if (!column) throw new Error(`Expected configured ${scenario.field} column`);
+
+    const { container } = render(<RowTable {...tableProps({ rows: scenario.rows, columns: [column], numericFields: new Set() })} />);
+    const sortButton = screen.getByRole("button", { name: `Sort by ${scenario.columnLabel}` });
+
+    fireEvent.click(sortButton);
+    expect(visibleRowIds(container)).toEqual(scenario.ascending);
+    fireEvent.click(sortButton);
+    expect(visibleRowIds(container)).toEqual(scenario.descending);
+  });
+
+  it("uses configured subsystem names as stable non-empty health row IDs", () => {
+    const health = PAGE_CONFIGS["admin:health"];
+    const rows = [{ name: "redis", status: "ok" }, { name: "postgres", status: "ok" }];
+    const props = tableProps({ rows, columns: [{ field: "name", label: "Name" }], idField: health.idField });
+    const { container, rerender } = render(<RowTable {...props} />);
+
+    expect(health.idField).toBe("name");
+    expect(visibleRowIds(container)).toEqual(["redis", "postgres"]);
+    expect(visibleRowIds(container).every(Boolean)).toBe(true);
+
+    rerender(<RowTable {...tableProps({ ...props, rows: [...rows].reverse() })} />);
+    expect(visibleRowIds(container)).toEqual(["postgres", "redis"]);
+  });
+
+  it.each([
+    { coarse: false, size: "32px" },
+    { coarse: true, size: "44px" },
+  ])("renders $size native selection targets when coarse=$coarse", ({ coarse, size }) => {
+    injectedStyle = document.createElement("style");
+    // jsdom has no pointer device. Enable the real coarse-pointer block rather
+    // than substituting a test-only sizing rule.
+    injectedStyle.textContent = coarse ? sharedCss.replace("@media (pointer: coarse)", "@media all") : sharedCss;
+    document.head.append(injectedStyle);
+    render(<RowTable {...tableProps({ bulkEnabled: true })} />);
+
+    const controls = [
+      screen.getByRole("checkbox", { name: "Select all rows on this page" }),
+      screen.getByRole("checkbox", { name: "Select row row-b" }),
+    ];
+    for (const control of controls) {
+      if (!(control instanceof HTMLInputElement)) throw new Error("Expected a native checkbox input");
+      expect(control.type).toBe("checkbox");
+      expect(control.classList.contains("dp-selection-checkbox")).toBe(true);
+      const style = window.getComputedStyle(control);
+      expect(style.width).toBe(size);
+      expect(style.minWidth).toBe(size);
+      expect(style.height).toBe(size);
+      expect(style.minHeight).toBe(size);
+    }
+  });
+});

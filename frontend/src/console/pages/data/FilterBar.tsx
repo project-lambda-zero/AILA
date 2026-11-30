@@ -4,10 +4,8 @@
 
 import type { ChangeEvent, JSX, ReactNode } from "react";
 
-import { css } from "../../css";
 import type { FilterOptions } from "./useDataRows";
 import { asList, asRange, asScalar } from "./rows";
-import { actionBtn, FILTER_CTL } from "./styles";
 import type { FilterValue, PageAction, PageFilter } from "./types";
 
 export interface FilterBarProps {
@@ -40,132 +38,154 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       const r = asRange(filterVals[f.name]);
       const inputType = f.type === "date-range" ? "date" : "number";
       return (
-        <span key={f.name} style={css("display:inline-flex;align-items:center;gap:4px;")}>
-          <input
-            type={inputType}
-            aria-label={`${f.label} from`}
-            value={r.lo}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", e.target.value)}
-            style={css(FILTER_CTL + "max-width:130px;")}
-          />
-          <span style={css("color:var(--text-faint);font-size:11px;")}>{"\u2013"}</span>
-          <input
-            type={inputType}
-            aria-label={`${f.label} to`}
-            value={r.hi}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", e.target.value)}
-            style={css(FILTER_CTL + "max-width:130px;")}
-          />
-        </span>
+        <div key={f.name} className="data-filter-range data-filter-range-stacked" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          <div className="data-filter-range-endpoints">
+            <label className="data-filter-label">
+              <span>From</span>
+              <input
+                className="data-filter-control"
+                type={inputType}
+                aria-label={`${f.label} from`}
+                value={r.lo}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", event.target.value)}
+              />
+            </label>
+            <span className="data-filter-range-separator" aria-hidden="true">{"\u2013"}</span>
+            <label className="data-filter-label">
+              <span>To</span>
+              <input
+                className="data-filter-control"
+                type={inputType}
+                aria-label={`${f.label} to`}
+                value={r.hi}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", event.target.value)}
+              />
+            </label>
+          </div>
+        </div>
       );
     }
     if (f.type === "segmented") {
       const { options } = optionsFor(f);
       const cur = asScalar(filterVals[f.name]);
       return (
-        <span key={f.name} role="group" aria-label={f.label} style={css("display:inline-flex;border:1px solid var(--border-soft);border-radius:2px;overflow:hidden;")}>
-          {options.map((o) => {
-            const on = cur === o.value;
+        <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          {options.map((option) => {
+            const on = cur === option.value;
             return (
               <button
-                key={o.value}
+                key={option.value}
                 type="button"
+                className={`data-filter-control ${on ? "button-primary" : "button-ghost"}`}
                 aria-pressed={on}
-                onClick={() => setFilter(f.name, on ? "" : o.value)}
-                style={css(`min-height:28px;padding:3px 9px;border:0;border-right:1px solid var(--border-soft);background:${on ? "var(--accent)" : "transparent"};color:${on ? "var(--surface-sunk)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;text-transform:none;cursor:pointer;`)}
+                onClick={() => setFilter(f.name, on ? "" : option.value)}
               >
-                {o.label}
+                {option.label}
               </button>
             );
           })}
-        </span>
+        </div>
       );
     }
     if (f.type === "multi-select") {
       const { options, loading } = optionsFor(f);
       const sel = asList(filterVals[f.name]);
       return (
-        <span key={f.name} role="group" aria-label={f.label} style={css("display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;")}>
-          <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>{f.label}</span>
-          {loading ? <span style={css("font-size:11px;color:var(--text-faint);")}>loading{"\u2026"}</span> : null}
-          {options.map((o) => {
-            const on = sel.includes(o.value);
+        <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          {loading ? <span className="data-filter-label">Loading{"\u2026"}</span> : null}
+          {options.map((option) => {
+            const on = sel.includes(option.value);
             return (
               <button
-                key={o.value}
+                key={option.value}
                 type="button"
+                className={`data-filter-control ${on ? "button-primary" : "button-ghost"}`}
                 aria-pressed={on}
-                onClick={() => toggleFilter(f.name, o.value)}
-                style={css(`min-height:28px;padding:2px 7px;border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;background:${on ? "color-mix(in srgb,var(--accent) 18%,transparent)" : "var(--surface-sunk)"};color:${on ? "var(--accent)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.03em;text-transform:none;cursor:pointer;`)}
+                onClick={() => toggleFilter(f.name, option.value)}
               >
-                {o.label}
+                {option.label}
               </button>
             );
           })}
-        </span>
+        </div>
       );
     }
     if (f.type === "select") {
       const { options, loading } = optionsFor(f);
       return (
-        <select
-          key={f.name}
-          aria-label={f.label}
-          value={asScalar(filterVals[f.name])}
-          onChange={(e: ChangeEvent<HTMLSelectElement>) => setFilter(f.name, e.target.value)}
-          style={css(FILTER_CTL + "max-width:180px;cursor:pointer;")}
-        >
-          <option value="">{loading ? "loading\u2026" : f.label}</option>
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+        <label key={f.name} className="data-filter-label">
+          <span>{f.label}</span>
+          <select
+            className="data-filter-control"
+            aria-label={f.label}
+            value={asScalar(filterVals[f.name])}
+            onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(f.name, event.target.value)}
+          >
+            <option value="">{loading ? "Loading\u2026" : `All ${f.label}`}</option>
+            {options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
       );
     }
     return (
-      <input
-        key={f.name}
-        type="text"
-        aria-label={f.label}
-        value={asScalar(filterVals[f.name])}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => setFilter(f.name, e.target.value)}
-        placeholder={f.label}
-        style={css(FILTER_CTL + "max-width:160px;")}
-      />
+      <label key={f.name} className="data-filter-label">
+        <span>{f.label}</span>
+        <input
+          className="data-filter-control"
+          type="text"
+          aria-label={f.label}
+          value={asScalar(filterVals[f.name])}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => setFilter(f.name, event.target.value)}
+          placeholder={f.label}
+        />
+      </label>
     );
   };
 
   return (
-    <div style={css("display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--border-soft);flex-wrap:wrap;")}>
-      {filters.length > 0 ? (
-        <span style={css("font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>filter</span>
-      ) : null}
+    <div className="data-filter-bar">
+      {filters.length > 0 ? <span className="data-filter-label">Filter</span> : null}
       {filters.map(renderFilter)}
-      <span style={css("flex:1;")} />
+      <span aria-hidden="true" style={{ flex: 1 }} />
       {toolbarExtra}
-      {pageActions.map((a) => (
+      {pageActions.map((action) => (
         <button
-          key={a.label}
+          key={action.label}
           type="button"
-          onClick={() => onPageAction(a)}
+          className={`data-filter-control ${action.destructive ? "button-danger" : "button-ghost"}`}
+          onClick={() => onPageAction(action)}
           disabled={actionPending}
-          style={actionBtn(a, "4px 10px")}
         >
-          {a.label}
+          {action.label}
         </button>
       ))}
       {pagination ? (
-        <span style={css("display:inline-flex;align-items:center;gap:6px;")}>
-          <button type="button" onClick={() => setPage(Math.max(1, page - 1))} disabled={page <= 1} style={css("border:0;background:transparent;color:var(--text-muted);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:11px;")}>
-            {"\u25c0"}
+        <span className="data-pagination">
+          <button
+            type="button"
+            className="data-filter-control button-ghost"
+            onClick={() => setPage(Math.max(1, page - 1))}
+            disabled={page <= 1}
+          >
+            Previous
           </button>
-          <span style={css("font-size:11px;color:var(--text-faint);text-transform:none;letter-spacing:0.03em;")}>
-            page {page} / {pageCount} {"\u00b7"} {total} total
+          <span>
+            Page {page} of {pageCount} {"\u00b7"} {total} {total === 1 ? "record" : "records"}
           </span>
-          <button type="button" onClick={() => setPage(page + 1)} disabled={page >= pageCount} style={css("border:0;background:transparent;color:var(--text-muted);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:11px;")}>
-            {"\u25b6"}
+          <button
+            type="button"
+            className="data-filter-control button-ghost"
+            onClick={() => setPage(page + 1)}
+            disabled={page >= pageCount}
+          >
+            Next
           </button>
         </span>
       ) : null}

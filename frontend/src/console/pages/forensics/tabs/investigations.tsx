@@ -3,9 +3,8 @@ import { useState } from "react";
 
 import { parseInvestigationSummary, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { InvestigationSummary } from "../../../../api/forensics";
-import { css } from "../../../css";
 import { InvestigateForm } from "../forms";
-import { CtlBtn, DataTable, H, Panel, StatusBadge } from "../panels";
+import { CtlBtn, DataTable, Panel, StatusBadge } from "../panels";
 import type { TableColumn } from "../panels";
 import { queryState } from "./shared";
 import type { TabProps } from "./shared";
@@ -17,6 +16,7 @@ const COLS: TableColumn<InvestigationSummary>[] = [
     field: "attempts_used",
     label: "attempts",
     width: 90,
+    numeric: true,
     render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}`,
   },
   { field: "confidence", label: "confidence", width: 110 },
@@ -27,9 +27,9 @@ const COLS: TableColumn<InvestigationSummary>[] = [
     width: 70,
     render: (r) =>
       r.needs_reap ? (
-        <span style={css(`color:${H.warn};font-size:11px;letter-spacing:0.08em;text-transform:uppercase;`)}>needs reap</span>
+        <StatusBadge value="needs reap" tone="warn" />
       ) : (
-        "\u2014"
+        "no"
       ),
   },
 ];
@@ -53,7 +53,7 @@ export function InvestigationsTab({ projectId, onOpenInvestigation }: TabProps):
         right={<CtlBtn label="+ ask a question" tone="accent" onClick={() => setOpenForm(true)} />}
       >
         {state ?? (
-          <DataTable rows={rows} columns={COLS} onSelect={(r) => onOpenInvestigation(r.id)} empty="no investigations yet." />
+          <DataTable rows={rows} columns={COLS} idOf={(row) => row.id} onSelect={(r) => onOpenInvestigation(r.id)} empty="no investigations yet." />
         )}
       </Panel>
       {openForm ? (

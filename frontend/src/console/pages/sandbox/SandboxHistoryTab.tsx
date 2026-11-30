@@ -15,7 +15,7 @@ export function SandboxHistoryTab(): JSX.Element {
   return (
     <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;")}>
       <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;")}>
-        <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
+        <span style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
           Recent executions dispatched across the platform ({rows.length} records):
         </span>
         <button type="button" onClick={() => void q.refetch()} style={btnGhost}>
@@ -24,9 +24,9 @@ export function SandboxHistoryTab(): JSX.Element {
       </div>
 
       <div style={css("border:1px solid var(--border);border-radius:3px;background:var(--surface-card);overflow:hidden;")}>
-        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px;")}>
+        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:13px;")}>
           <thead>
-            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:11px;text-transform:uppercase;letter-spacing:0.06em;")}>
+            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:12px;text-transform:uppercase;letter-spacing:0.06em;")}>
               <th style={css("padding:8px 12px;")}>Time</th>
               <th style={css("padding:8px 12px;")}>Command (argv)</th>
               <th style={css("padding:8px 12px;")}>Exit</th>

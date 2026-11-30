@@ -123,7 +123,7 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
           padding: "8px 14px",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
-          fontSize: 11,
+          fontSize: 13,
           letterSpacing: "0.12em",
           textTransform: "uppercase",
           color: "var(--text-muted)",

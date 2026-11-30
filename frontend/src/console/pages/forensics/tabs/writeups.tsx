@@ -1,5 +1,4 @@
 import type { JSX } from "react";
-import { useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -7,11 +6,10 @@ import { apiFetch } from "../../../../api/client";
 import { parseRows, parseWriteUp, useForensicsQuery } from "../../../../api/forensics";
 import type { WriteUp } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { CtlBtn, DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
-import { DownloadBtn, TableWithDetail, detailCaption, queryState } from "./shared";
+import { DownloadBtn, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<WriteUp>[] = [
@@ -21,16 +19,20 @@ const COLS: TableColumn<WriteUp>[] = [
     field: "artifacts_referenced",
     label: "artifacts",
     width: 90,
+    numeric: true,
+    sortValue: (r) => r.artifacts_referenced.length,
     render: (r) => String(r.artifacts_referenced.length),
   },
   { field: "created_at", label: "created", width: 170 },
 ];
 
+const writeupId = (row: WriteUp): string => row.id;
+
 export function WriteupsTab({ projectId }: TabProps): JSX.Element {
   const qc = useQueryClient();
   const q = useForensicsQuery(projectId, ["writeups"], `/forensics/projects/${projectId}/writeups`, (raw) => parseRows(raw, parseWriteUp));
   const rows = q.data ?? [];
-  const [sel, setSel] = useState<WriteUp | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, writeupId, !q.isLoading && !q.isError);
   const state = queryState(q, "no write-ups yet.", "/writeups", rows.length === 0);
   const del = useMutation({
     mutationFn: async (id: string): Promise<void> => {
@@ -38,7 +40,7 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["forensics", projectId, "writeups"] });
-      setSel(null);
+      close();
     },
     onError: (e) => toast.fail("delete write-up", apiErrDetail(e)),
   });
@@ -58,16 +60,17 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
           <DataTable
             rows={rows}
             columns={COLS}
-            selected={sel}
-            onSelect={(r) => setSel((c) => (c === r ? null : r))}
+            selectedId={selectedId}
+            onSelect={toggleRow}
+            idOf={writeupId}
             rowActions={(r) => (
-              <div style={css("display:inline-flex;gap:5px;")}>
+              <div className="forensics-row-actions">
                 <DownloadBtn path={`/forensics/projects/${projectId}/writeups/${r.id}.md`} filename={`${r.title || r.id}.md`} label="download" />
                 <CtlBtn
                   label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
                   tone="danger"
                   disabled={del.isPending}
-                  onClick={() => window.confirm("Delete write-up?") && del.mutate(r.id)}
+                  onClick={() => window.confirm(`Delete write-up "${r.title.trim() || r.id}" (ID ${r.id})? This cannot be undone.`) && del.mutate(r.id)}
                 />
               </div>
             )}
@@ -75,15 +78,14 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
         )
       }
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
       detailRenderer={(row) => (
-        <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
+        <div className="forensics-detail-body">
           <KV entries={[["title", row.title], ["methodology", row.methodology], ["investigation", row.investigation_id], ["created", row.created_at], ["artifacts referenced", row.artifacts_referenced]]} />
           <div>
-            <div style={detailCaption}>content</div>
-            <pre style={css("margin:0;padding:10px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto;")}>
-              {row.content_markdown}
-            </pre>
+            <div className={detailCaption}>content</div>
+            <pre className="forensics-writeup-content">{row.content_markdown || "Not recorded"}</pre>
           </div>
         </div>
       )}

@@ -20,11 +20,11 @@ const ROOT = css(
 );
 
 const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
   "color:var(--text-faint);",
 );
 
-const MUTED = css("font-size:11px;color:var(--text-muted);");
+const MUTED = css("font-size:13px;color:var(--text-muted);");
 
 function fmtUsd(v: number): string {
   return `$${v.toFixed(2)}`;
@@ -89,7 +89,7 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
       <div style={{ display: "flex", alignItems: "baseline", gap: 6, fontVariantNumeric: "tabular-nums" }}>
         <span style={{ fontSize: 18, color: spendColor }}>{fmtUsd(spend)}</span>
         {capValid ? (
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{` / ${fmtUsd(cap)}`}</span>
+          <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{` / ${fmtUsd(cap)}`}</span>
         ) : (
           <span style={{ ...MUTED, marginLeft: 4 }}>no cap set</span>
         )}

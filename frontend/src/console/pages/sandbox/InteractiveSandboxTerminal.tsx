@@ -165,7 +165,7 @@ export function InteractiveSandboxTerminal({
         )}
       >
         <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);text-transform:uppercase;letter-spacing:0.06em;")}>
+          <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:0.06em;")}>
             quick exec:
           </span>
           <button type="button" onClick={() => void runCommand("uname -a")} style={btnGhost} disabled={execMut.isPending}>
@@ -186,7 +186,7 @@ export function InteractiveSandboxTerminal({
         </div>
 
         <div style={css("display:flex;align-items:center;gap:10px;")}>
-          <label style={css("display:flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);cursor:pointer;")}>
+          <label style={css("display:flex;align-items:center;gap:4px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
             <input
               type="checkbox"
               checked={networkEgress}
@@ -204,14 +204,14 @@ export function InteractiveSandboxTerminal({
       <div
         ref={terminalScrollRef}
         style={css(
-          "flex:1;min-height:0;padding:12px 14px;overflow-y:auto;font-family:var(--font-mono, monospace);font-size:12px;line-height:1.45;color:#d4d4d4;",
+          "flex:1;min-height:0;padding:12px 14px;overflow-y:auto;font-family:var(--font-mono, monospace);font-size:13px;line-height:1.45;color:#d4d4d4;",
         )}
       >
         {/* Dynamic Reactive Banner Header */}
         <div style={css("color:#50fa7b;font-weight:700;padding-bottom:2px;")}>
           AILA Platform Sandbox Isolation Terminal
         </div>
-        <div style={css("color:#888;font-size:11px;padding-bottom:8px;border-bottom:1px solid #1a1a1a;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;")}>
+        <div style={css("color:#888;font-size:12px;padding-bottom:8px;border-bottom:1px solid #1a1a1a;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;")}>
           <div>
             Backend: <span style={css("color:#fff;font-weight:600;")}>{status?.backend || "none"}</span>
             {" \u00b7 "}
@@ -305,7 +305,7 @@ export function InteractiveSandboxTerminal({
             <div
               key={entry.id}
               style={css(
-                `color:${entry.exitCode === 0 ? "#50fa7b" : entry.exitCode !== undefined ? "#ff5555" : "#666"};font-size:11px;padding:2px 0 6px;`,
+                `color:${entry.exitCode === 0 ? "#50fa7b" : entry.exitCode !== undefined ? "#ff5555" : "#666"};font-size:13px;padding:2px 0 6px;`,
               )}
             >
               {entry.text}

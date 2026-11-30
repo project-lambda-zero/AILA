@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.148] - 2026-11-30 -- Overhauled the cybersecurity operations frontend
+
+### Changed
+- Rebuilt the console around the Sentinel Operations design system with brand-aligned surfaces, locally hosted fonts, readable typography, semantic statuses, consistent controls, and responsive navigation.
+- Standardized native and AG Grid tables, filtering, sorting, stable selection, pagination, detail views, loading and recovery states, destructive confirmations, and keyboard interactions across operational modules.
+- Improved mobile containment, coarse-pointer targets, contrast, focus management, command navigation, dialog behavior, reduced motion, and forced-colors support.
+- Reduced initial loading and idle overhead through lazy operational surfaces, shared Monaco loading, bounded rendering, stable table behavior, and removal of decorative runtime work.
+
+### Upgrade notes
+- No database migration is required. Rebuild and restart the frontend so the redesigned shell and local font assets are served.
+
 ## [0.6.147] - 2026-11-30 -- Hardened live pentest planning and execution
 
 ### Fixed

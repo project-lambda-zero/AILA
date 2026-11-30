@@ -63,7 +63,7 @@ const CrossTeamHeatmapPage = lazy(() => import("./admin/CrossTeamHeatmapPage"));
 /** Shared lazy fallback: the console's standard centered loading note
  * (matches the DataPage empty/loading note style). */
 function PageLoading(): JSX.Element {
-  return <div style={css("flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;")}>loading&#8230;</div>;
+  return <div style={css("flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;")}>loading&#8230;</div>;
 }
 
 // Bespoke pages: the rich per-investigation X-Rays (VR + malware), the guided

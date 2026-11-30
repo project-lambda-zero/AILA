@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { aggregateCarvedFileTypes, parseArtifactPage } from "../../../../api/forensics";
@@ -125,6 +125,43 @@ describe("ArtifactsTab carved file-type strip", () => {
     await screen.findByText("no artifacts match.");
     await waitFor(() => expect(client.getQueryState(["forensics", "p1", "artifacts", "carved_file_types"])?.status).toBe("success"));
     expect(screen.queryByText("carved file types")).toBeNull();
+    client.clear();
+  });
+
+  it("uses named page controls and resets to page one when a filter changes", async () => {
+    const calls: string[] = [];
+    const items = Array.from({ length: 100 }, (_, i) => ({
+      ...summaryItem(`a${i}`, { evidence_path: `capture-${i}.pcap`, rows: [], total_carved: 0 }),
+      artifact_type: "autorun_entry",
+    }));
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const params = new URL(url, "http://test.local").searchParams;
+      if (params.get("artifact_type") === "carved_file_types") return artifactsResponse(url, []);
+      const page = Number(params.get("page") ?? "1");
+      const pageSize = Number(params.get("page_size") ?? "50");
+      const start = (page - 1) * pageSize;
+      return new Response(JSON.stringify({ data: { items: items.slice(start, start + pageSize), total: items.length } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }));
+    const client = renderTab();
+
+    expect(await screen.findByText("page 1 \u00b7 50 rows \u00b7 total 100")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Previous page" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(await screen.findByText("page 2 \u00b7 50 rows \u00b7 total 100")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Next page" }).hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("type"), { target: { value: "prefetch" } });
+
+    expect(await screen.findByText("page 1 \u00b7 50 rows \u00b7 total 100")).toBeTruthy();
+    expect(calls.some((call) => {
+      const params = new URL(call, "http://test.local").searchParams;
+      return params.get("artifact_type") === "prefetch" && params.get("page") === "1";
+    })).toBe(true);
     client.clear();
   });
 });

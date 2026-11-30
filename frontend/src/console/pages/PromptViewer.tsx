@@ -32,22 +32,22 @@ const wrapStyle = css(
 );
 
 const chipStrip = css(
-  "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:11px;"
+  "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:13px;"
 );
 
 const chip = css(
   "display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:var(--surface-subtle);border:1px solid var(--border-soft);border-radius:2px;"
 );
 
-const labelText = css("color:var(--text-faint);text-transform:uppercase;font-size:11px;letter-spacing:0.06em;");
+const labelText = css("color:var(--text-faint);text-transform:uppercase;font-size:12px;letter-spacing:0.06em;");
 const valueText = css("color:var(--text-primary);font-weight:500;");
 
 const btnStyle = css(
-  "padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
+  "padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
 );
 
 const bodyBox = css(
-  "flex:1;min-height:0;overflow:auto;margin:0;padding:12px 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
+  "flex:1;min-height:0;overflow:auto;margin:0;padding:12px 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
 );
 
 function Chip({ label, value }: { label: string; value: ReactNode }): JSX.Element {
@@ -108,12 +108,12 @@ export function AgentPromptViewer({
       </div>
 
       {isLoading ? (
-        <div style={css("padding:24px;text-align:center;color:var(--text-muted);font-size:11px;")}>
+        <div style={css("padding:24px;text-align:center;color:var(--text-muted);font-size:13px;")}>
           loading prompt body from store...
         </div>
       ) : isError ? (
         <div style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <div style={css("padding:8px 12px;background:color-mix(in srgb,#d64545 10%,transparent);border:1px solid #d6454566;border-radius:2px;color:#d64545;font-size:11px;")}>
+          <div style={css("padding:8px 12px;background:color-mix(in srgb,#d64545 10%,transparent);border:1px solid #d6454566;border-radius:2px;color:#d64545;font-size:13px;")}>
             {error instanceof Error ? error.message : "prompt body not found in version store"}
           </div>
           {description ? (
@@ -171,7 +171,7 @@ export function PromptBodyDetail({ body }: { body: string }): JSX.Element {
       <div style={css("display:flex;justify-content:flex-end;")}>
         <CopyButton text={body} />
       </div>
-      <pre style={css("margin:0;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
+      <pre style={css("margin:0;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
         {body}
       </pre>
     </div>

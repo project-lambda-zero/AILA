@@ -222,11 +222,11 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
 
   const step2 = (() => {
     if (systemsQ.isLoading) {
-      return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
+      return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
     }
     if (systemRows.length === 0) {
       return (
-        <span style={css("font-size:11px;color:var(--status-warn);")}>
+        <span style={css("font-size:13px;color:var(--status-warn);")}>
           {"no systems registered -- add one from admin \u00b7 systems first, then return here."}
         </span>
       );
@@ -352,7 +352,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
               type="button"
               onClick={onBack}
               style={css(
-                "padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
+                "padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
               )}
             >
               close

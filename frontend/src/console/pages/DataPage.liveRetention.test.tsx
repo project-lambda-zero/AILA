@@ -15,7 +15,7 @@ import { PAGE_CONFIGS } from "./configs";
 
 const TOTAL = 250;
 const PAGE_SIZE = 50;
-const NEXT = "\u25b6";
+const NEXT = "Next";
 const POLL_MS = 15000;
 
 function pad(n: number): string {

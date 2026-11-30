@@ -88,7 +88,7 @@ export function turnDetail(m: Message): ReactNode {
       {toolName ? (
         <div style={css("display:flex;align-items:center;gap:7px;padding:3px 7px;background:color-mix(in srgb,var(--status-ok) 9%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 26%,transparent);")}>
           <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;")} />
-          <span style={css("font-size:11px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{toolName}</span>
+          <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{toolName}</span>
         </div>
       ) : null}
       {toolArgs.map(([k, v]) => (
@@ -100,8 +100,8 @@ export function turnDetail(m: Message): ReactNode {
       {code ? (
         <div style={css("border:1px solid var(--border-soft);overflow:hidden;")}>
           <div style={codeHeadStyle}>
-            <span style={css("font-size:11px;font-family:var(--font-mono);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{code.file}</span>
-            <span style={css("font-size:11px;font-family:var(--font-mono);letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);flex:0 0 auto;")}>{code.lang}</span>
+            <span style={css("font-size:12px;font-family:var(--font-mono);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{code.file}</span>
+            <span style={css("font-size:12px;font-family:var(--font-mono);letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);flex:0 0 auto;")}>{code.lang}</span>
           </div>
           {code.lang === "text" ? (
             <pre style={codePreStyle}>{code.text}</pre>

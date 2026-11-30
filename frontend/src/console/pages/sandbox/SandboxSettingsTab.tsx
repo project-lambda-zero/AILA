@@ -47,14 +47,14 @@ export function SandboxSettingsTab(): JSX.Element {
 
   return (
     <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;")}>
-      <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
+      <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
         Platform isolation limits, execution timeouts, and guest binary paths:
       </div>
 
       <div style={css("border:1px solid var(--border);border-radius:3px;background:var(--surface-card);overflow:hidden;")}>
-        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px;")}>
+        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:13px;")}>
           <thead>
-            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:11px;text-transform:uppercase;letter-spacing:0.06em;")}>
+            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:12px;text-transform:uppercase;letter-spacing:0.06em;")}>
               <th style={css("padding:8px 12px;")}>Setting Key</th>
               <th style={css("padding:8px 12px;")}>Effective Value</th>
               <th style={css("padding:8px 12px;")}>Source</th>
@@ -73,7 +73,7 @@ export function SandboxSettingsTab(): JSX.Element {
                       type="text"
                       value={editVal}
                       onChange={(e) => setEditVal(e.target.value)}
-                      style={css("background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);padding:3px 6px;border-radius:2px;width:100%;")}
+                      style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:3px 6px;border-radius:2px;width:100%;")}
                     />
                   ) : (
                     <span>{r.effective_value || r.value || "\u2014"}</span>

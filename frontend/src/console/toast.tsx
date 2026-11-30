@@ -67,7 +67,7 @@ function snapshot(): readonly Toast[] {
 const TONE_COLOR = {
   info: "var(--status-info)",
   success: "var(--status-ok)",
-  error: "var(--accent)",
+  error: "var(--status-err)",
 } satisfies Record<ToastTone, string>;
 
 export function ToastViewport() {
@@ -112,8 +112,8 @@ export function ToastViewport() {
             aria-label="dismiss"
             onClick={() => dismissToast(t.id)}
             style={{
-              minWidth: 28,
-              minHeight: 28,
+              minWidth: "var(--control-h)",
+              minHeight: "var(--control-h)",
               background: "transparent",
               border: 0,
               color: "var(--text-muted)",

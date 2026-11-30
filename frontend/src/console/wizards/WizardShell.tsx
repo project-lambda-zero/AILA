@@ -35,20 +35,20 @@ const footStyle = css(
   "flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-chrome) 60%,transparent);",
 );
 const headingStyle = css(
-  "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-primary);",
+  "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-primary);",
 );
 const stepLineStyle = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
 );
-const purposeStyle = css("font-size:11.5px;letter-spacing:0.02em;color:var(--text-faint);");
+const purposeStyle = css("font-size:13px;letter-spacing:0.02em;color:var(--text-faint);");
 const segRowStyle = css("display:flex;align-items:center;gap:5px;");
 const backStyleBase =
-  "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;background:transparent;border:1px solid var(--border-soft);border-radius:2px;";
+  "padding:0 12px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;background:transparent;border:1px solid var(--border-soft);border-radius:2px;";
 const helpBtnStyle = css(
-  "width:28px;height:28px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft);border-radius:50%;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;line-height:1;cursor:pointer;padding:0;",
+  "min-width:var(--control-h);min-height:var(--control-h);flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft);border-radius:50%;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1;cursor:pointer;padding:0;",
 );
 const helpPopStyle = css(
-  "position:absolute;left:0;top:20px;z-index:5;max-width:280px;padding:8px 10px;background:var(--surface-chrome);border:1px solid var(--border);border-radius:3px;box-shadow:0 8px 24px rgba(0,0,0,0.5);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.01em;line-height:1.4;text-transform:none;white-space:normal;",
+  "position:absolute;left:0;top:20px;z-index:5;max-width:280px;padding:8px 10px;background:var(--surface-chrome);border:1px solid var(--border);border-radius:3px;box-shadow:0 8px 24px rgba(0,0,0,0.5);color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.01em;line-height:1.4;text-transform:none;white-space:normal;",
 );
 
 function segStyle(state: "done" | "active" | "pending"): CSSProperties {
@@ -59,7 +59,7 @@ function segStyle(state: "done" | "active" | "pending"): CSSProperties {
 
 function primaryStyle(enabled: boolean): CSSProperties {
   return css(
-    `padding:0 16px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${
+    `padding:0 16px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:${
       enabled ? "var(--text-on-accent)" : "var(--text-faint)"
     };background:${enabled ? "var(--accent)" : "var(--surface-card)"};border:1px solid ${
       enabled ? "var(--accent)" : "var(--border-soft)"
@@ -145,7 +145,7 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
             "flex:0 0 auto;margin:0 18px 4px;padding:9px 11px;border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--accent) 10%,transparent);display:flex;align-items:center;gap:12px;",
           )}
         >
-          <span style={css("flex:1;min-width:0;font-size:11px;letter-spacing:0.01em;color:var(--text-primary);text-transform:none;")}>
+          <span style={css("flex:1;min-width:0;font-size:13px;letter-spacing:0.01em;color:var(--text-primary);text-transform:none;")}>
             {error}
           </span>
           {onRetry ? (
@@ -153,7 +153,7 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
               type="button"
               onClick={onRetry}
               style={css(
-                "flex:0 0 auto;padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:2px;cursor:pointer;",
+                "flex:0 0 auto;padding:0 12px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:2px;cursor:pointer;",
               )}
             >
               retry
@@ -171,13 +171,13 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
 
         {!canPrimary && issues.length > 0 ? (
           <div style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;")}>
-            <span style={css("font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-warn);")}>
+            <span style={css("font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-warn);")}>
               {issues.length === 1 ? "1 field needs attention" : `${issues.length} fields need attention`}
             </span>
             {issues.map((f, i) => (
               <span
                 key={`${f.label}-${i}`}
-                style={css("font-size:11px;letter-spacing:0.01em;text-transform:none;color:var(--text-muted);")}
+                style={css("font-size:13px;letter-spacing:0.01em;text-transform:none;color:var(--text-muted);")}
               >
                 <span style={{ color: "var(--text-primary)" }}>{f.label}</span>
                 {` \u2014 ${f.reason}`}
