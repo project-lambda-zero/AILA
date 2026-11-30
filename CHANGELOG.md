@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.147] - 2026-11-30 -- Hardened live pentest planning and execution
+
+### Fixed
+- Preserved validated URL queries through follow-up planning and supported execution builders while retaining path-only scope authority, strict DNS answers, bounded retries, and active-goal validation.
+- Normalized structured probe options and bounded growing planner context without removing semantic retrieval, token fitting, output limits, or evidence requirements.
+- Corrected HTTP probe, Dalfox, SQLMap, BBOT, ZAP, Schemathesis, SSLyze, Smugglex, GraphQL, CATS, and RESTler manifest behavior, with fail-closed parsing and strict finding severity rules.
+- Target-bound and audited runtime credentials now receive correct capability, approval, and auth-attempt accounting. Browser state and HAR output are isolated and redacted before evidence collection.
+- Corrected measured and unknown traffic settlement, bounded effectiveness windows, guard tool normalization, and byte-identical evidence reuse.
+
+### Upgrade notes
+- No database migration is required. Rebuild the backend and pentest images so the updated runners and manifest builders are present, then restart the backend and pentest workers.
+
 ## [0.6.146] - 2026-11-26 -- Reviewed wordlist defaults for pentest actions
 
 ### Added
