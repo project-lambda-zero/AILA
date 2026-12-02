@@ -15,7 +15,13 @@ from aila.modules.vr.db_models import (
     VRTargetRecord,
     VRWorkspaceRecord,
 )
-from aila.platform.services.investigation_cost import accrue_investigation_cost
+from aila.platform.services.investigation_cost import (
+    accrue_investigation_cost,
+    accrue_mcp_call_cost,
+    compute_live_investigation_cost,
+    investigation_cost_cap_exceeded,
+    replace_investigation_cost_stream,
+)
 from aila.platform.uow import UnitOfWork
 
 
@@ -99,3 +105,80 @@ async def test_accrue_unknown_run_id_touches_nothing(test_db) -> None:
         await accrue_investigation_cost(uow.session, "inv-135-absent", 9.0)
         await uow.session.commit()
     assert await _cost(inv) == (0.0, 0.0)
+
+
+async def test_non_llm_streams_update_total_and_live_gauge(test_db) -> None:
+    inv = "inv-301-streams"
+    await _seed_investigation(inv)
+    async with UnitOfWork() as uow:
+        await accrue_investigation_cost(uow.session, inv, 1.0)
+
+        class _McpPricing:
+            async def get(self, namespace: str, key: str) -> float:
+                assert (namespace, key) == ("platform", "mcp_cost_per_call_usd")
+                return 0.25
+
+        await accrue_mcp_call_cost(uow.session, inv, _McpPricing())
+        await accrue_investigation_cost(
+            uow.session, inv, 2.0, stream="fuzz_infra",
+        )
+        await uow.session.commit()
+
+    async with UnitOfWork() as uow:
+        row = (await uow.session.exec(
+            select(VRInvestigationRecord).where(VRInvestigationRecord.id == inv),
+        )).one()
+        assert row.cost_actual_usd == 3.25
+        assert row.llm_tokens_cost_usd == 1.0
+        assert row.mcp_calls_cost_usd == 0.25
+        assert row.fuzz_infra_cost_usd == 2.0
+        assert await compute_live_investigation_cost(uow, inv) == 3.25
+
+
+async def test_replacing_recomputed_fuzz_stream_is_idempotent(test_db) -> None:
+    inv = "inv-301-replace"
+    await _seed_investigation(inv)
+    async with UnitOfWork() as uow:
+        await accrue_investigation_cost(uow.session, inv, 1.0)
+        await accrue_investigation_cost(
+            uow.session, inv, 2.0, stream="fuzz_infra",
+        )
+        await replace_investigation_cost_stream(
+            uow.session, inv, "fuzz_infra", 4.0,
+        )
+        await replace_investigation_cost_stream(
+            uow.session, inv, "fuzz_infra", 4.0,
+        )
+        await uow.session.commit()
+
+    async with UnitOfWork() as uow:
+        row = (await uow.session.exec(
+            select(VRInvestigationRecord).where(VRInvestigationRecord.id == inv),
+        )).one()
+        assert row.cost_actual_usd == 5.0
+        assert row.llm_tokens_cost_usd == 1.0
+        assert row.fuzz_infra_cost_usd == 4.0
+
+
+async def test_investigation_dollar_cap_is_synchronous_and_fail_closed(test_db) -> None:
+    inv = "inv-301-cap"
+    await _seed_investigation(inv)
+    async with UnitOfWork() as uow:
+        row = (await uow.session.exec(
+            select(VRInvestigationRecord).where(VRInvestigationRecord.id == inv),
+        )).one()
+        # Exercise the synchronous predicate without dirtying the UoW: these
+        # are test inputs, not persisted cost mutations.
+        uow.session.expunge(row)
+        row.cost_budget_usd = 50.0
+        row.cost_actual_usd = 49.99
+        assert not investigation_cost_cap_exceeded(row)
+        row.cost_actual_usd = 50.0
+        assert investigation_cost_cap_exceeded(row)
+        row.cost_budget_usd = 0.0
+        assert investigation_cost_cap_exceeded(row)
+        row.cost_budget_usd = float("nan")
+        assert investigation_cost_cap_exceeded(row)
+        row.cost_budget_usd = 50.0
+        row.cost_actual_usd = -1.0
+        assert investigation_cost_cap_exceeded(row)

@@ -28,11 +28,16 @@ x-aila-env: &aila-env
   AILA_API_HOST: 0.0.0.0
   AILA_API_PORT: "8000"
   AILA_PLATFORM_FRONTEND_URL: http://localhost:3000
+  AILA_VR_SOURCE_STAGING_DIR: /data/vr-sources
+  AILA_VR_AUDIT_MCP_CLONE_DIR: /data/vr-sources/git-clones
+  AUDIT_MCP_URL: http://audit-mcp:18822
 
 x-aila-backend-volumes: &aila-backend-volumes
   - aila_data:/app/data
   - aila_reports:/app/reports
   - aila_backups:/app/backups
+  - vr_source_staging:/data/vr-sources
+  - ${AILA_ENTERPRISE_CA_HOST_DIR:-./certs}:/etc/aila/ca:ro
 
 services:
   postgres:
@@ -70,6 +75,27 @@ services:
       timeout: 3s
       retries: 10
 
+  audit-mcp:
+    build:
+      context: ${AUDIT_MCP_BUILD_CONTEXT:-../../../audit-mcp}
+    image: ${AUDIT_MCP_IMAGE:-aila/audit-mcp:local}
+    restart: unless-stopped
+    environment:
+      AUDIT_MCP_HOST: 0.0.0.0
+      AUDIT_MCP_PORT: "18822"
+      AUDIT_MCP_CLONE_DIR: /data/vr-sources/git-clones
+    expose:
+      - "18822"
+    volumes:
+      - vr_source_staging:/data/vr-sources
+      - ${AILA_ENTERPRISE_CA_HOST_DIR:-./certs}:/etc/aila/ca:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18822/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
   api:
     build:
       context: ../..
@@ -83,6 +109,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      audit-mcp:
         condition: service_healthy
     expose:
       - "8000"
@@ -123,6 +151,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      audit-mcp:
         condition: service_healthy
     volumes: *aila-backend-volumes
     command: ["worker", "-q", "vr"]
@@ -274,6 +304,8 @@ services:
       - api
 
 volumes:
+  vr_source_staging:
+    name: vr_source_staging
   aila_data:
     name: aila_data
   aila_reports:

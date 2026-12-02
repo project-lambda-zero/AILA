@@ -42,6 +42,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Any
 from uuid import uuid4
@@ -84,6 +85,7 @@ from aila.platform.agents.outcome_dispatcher import (
     OutcomeDispatcherError,
     OutcomeDispatchResult,
 )
+from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
 from aila.platform.services.branch_cleanup import close_orphan_branches_on_terminal
 from aila.platform.services.knowledge import KnowledgeService
@@ -98,6 +100,7 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
+_cfg = ModuleConfigReader("vr")
 
 
 # Accepted ways for an agent to declare it has exhausted the variant
@@ -1089,109 +1092,30 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         investigation_id: str,
         payload: dict[str, Any],
     ) -> OutcomeDispatchResult:
-        """VARIANT_HUNT_ORDER → spawn child investigation.
-
-        The child investigation inherits the parent's target by default
-        but can override via payload.target_id. Default budget is 50%
-        of parent's budget per D-43 GA-28.
-        """
+        """VARIANT_HUNT_ORDER → spawn one ceiling-checked child investigation."""
         target_row, parent = await self._load_target_for_investigation(investigation_id)
-
-        child_target_id = str(payload.get("target_id") or target_row.id)
-        if child_target_id != target_row.id:
-            async with UnitOfWork() as uow:
-                child_target = (await uow.session.exec(
-                    _select(VRTargetRecord).where(VRTargetRecord.id == child_target_id)
-                )).first()
-                if child_target is None:
-                    return OutcomeDispatchResult(
-                        outcome_id=outcome_id,
-                        outcome_kind=OutcomeKind.VARIANT_HUNT_ORDER,
-                        dispatch_status=OutcomeDispatchStatus.FAILED,
-                        dispatch_target=None,
-                        reason=f"override_target_id_not_found:{child_target_id}",
-                    )
-
-        child_title = str(payload.get("title") or f"Variant hunt: {parent.title}")
-        child_question = str(
-            payload.get("question") or payload.get("hypothesis")
-            or f"Find variants of the issue identified in {parent.title}",
-        )
-        # fix §234 -- parent.cost_budget_usd is sometimes None (legacy
-        # rows or operator-set ad-hoc investigations); `None * 0.5`
-        # raised TypeError outside the narrow except filter, which
-        # blew up dispatch with no result row. Use $5 as parent floor
-        # and ensure the child gets at least $5 to do meaningful work.
-        parent_budget = float(parent.cost_budget_usd or 5.0)
-        child_budget = float(
-            payload.get("cost_budget_usd") or (parent_budget * 0.5),
-        )
-        if child_budget < 5.0:
-            child_budget = 5.0
-
-        async with UnitOfWork() as uow:
-            child = VRInvestigationRecord(
-                target_id=child_target_id,
-                team_id=parent.team_id,
-                parent_investigation_id=parent.id,
-                kind=InvestigationKind.VARIANT_HUNT.value,
-                title=child_title[:255],
-                initial_question=child_question,
-                status=InvestigationStatus.CREATED.value,
-                auto_pilot=parent.auto_pilot,
-                strategy_family="vulnerability_research.variant_hunt",
-                cost_budget_usd=child_budget,
-            )
-            uow.session.add(child)
-            await uow.session.flush()
-
-            primary_branch = VRInvestigationBranchRecord(
-                investigation_id=child.id,
-                status="active",
-                fork_reason="primary",
-            )
-            uow.session.add(primary_branch)
-            await uow.session.commit()
-            await uow.session.refresh(child)
-            child_id = child.id
-            child_team_id = child.team_id
-
-        # fix §233 -- enqueue the run_vr_investigate task. Without this
-        # the child sits in status=CREATED forever; the canonical
-        # VARIANT_HUNT_ORDER outcome path produced zombie investigations
-        # whereas the bundled _spawn_variant_child path correctly enqueued.
-        # Same enqueue shape as _spawn_variant_child (commit 6d7cab1).
-        enqueue_error: str | None = None
         try:
-            from aila.modules.vr.workflow.task import run_vr_investigate
-            task_queue = default_task_queue()
-            await task_queue.submit(
-                track="vr",
-                fn=run_vr_investigate,
-                kwargs={"investigation_id": child_id},
-                user_id="system",
-                group_id="vr_variant_hunt_order",
-                team_id=child_team_id,
+            child_id = await self._spawn_variant_child(
+                parent=parent,
+                parent_target_id=target_row.id,
+                payload=payload,
+                queue_factory=default_task_queue,
+                enqueue_group="vr_variant_hunt_order",
             )
-        except (OSError, RuntimeError, TimeoutError, ImportError) as exc:
-            enqueue_error = f"{type(exc).__name__}:{exc}"
-            _log.warning(
-                "_dispatch_variant_hunt_order: enqueue failed child=%s err=%s",
-                child_id, exc,
+        except ValueError as exc:
+            return OutcomeDispatchResult(
+                outcome_id=outcome_id,
+                outcome_kind=OutcomeKind.VARIANT_HUNT_ORDER,
+                dispatch_status=OutcomeDispatchStatus.FAILED,
+                dispatch_target=None,
+                reason=str(exc),
             )
-
-        reason_parts = [
-            f"target_id={child_target_id}",
-            f"budget=${child_budget:.2f}",
-        ]
-        if enqueue_error:
-            reason_parts.append(f"enqueue_error={enqueue_error[:120]}")
         return OutcomeDispatchResult(
             outcome_id=outcome_id,
             outcome_kind=OutcomeKind.VARIANT_HUNT_ORDER,
             dispatch_status=OutcomeDispatchStatus.DISPATCHED,
             dispatch_target=f"vr_investigation:{child_id}",
-            reason=" ".join(reason_parts),
+            reason=f"child_spawned parent={investigation_id}",
         )
 
     async def _spawn_variant_child(
@@ -1200,68 +1124,197 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         parent: VRInvestigationRecord,
         parent_target_id: str,
         payload: dict[str, Any],
+        queue_factory: Any | None = None,
+        enqueue_group: str = "vr_variant_child",
     ) -> str:
         """Create a child variant-hunt investigation row + primary branch.
 
-        Shared between two paths:
-          - Standalone ``VARIANT_HUNT_ORDER`` outcome (one variant
-            per outcome row)
-          - Bundled ``variant_hunt_orders`` list inside a
-            ``DIRECT_FINDING`` payload (one outcome row spawns N
-            children atomically -- needed because the reasoning loop
-            terminates on the first submit)
+        Shared by standalone/bundled variant outcomes and variant-typed
+        ``SUB_INVESTIGATION`` orders, including the reasoning path that
+        terminates on the first submit.
 
-        Returns the new investigation id. Raises ``ValueError`` when
-        the payload references a missing override target.
+        Returns the new investigation id. Every spawn locks the persisted
+        tree root, derives depth from ancestry rather than agent payload,
+        checks direct/aggregate ceilings, and debits the child allocation
+        from the parent's unspent budget in the same transaction.
         """
-        child_target_id = str(payload.get("target_id") or parent_target_id)
-        if child_target_id != parent_target_id:
-            async with UnitOfWork() as uow:
-                child_target = (await uow.session.exec(
-                    _select(VRTargetRecord).where(VRTargetRecord.id == child_target_id),
-                )).first()
-                if child_target is None:
-                    raise ValueError(f"override_target_id_not_found:{child_target_id}")
+        max_children = await _cfg.get_int("variant_max_children_per_parent")
+        max_descendants = await _cfg.get_int("variant_max_descendants")
+        tree_budget_cap = await _cfg.get_float("variant_tree_budget_cap_usd")
+        if (
+            max_children <= 0
+            or max_descendants <= 0
+            or not math.isfinite(tree_budget_cap)
+            or tree_budget_cap <= 0.0
+        ):
+            raise ValueError("variant_fanout_config_invalid")
 
+        child_target_id = str(payload.get("target_id") or parent_target_id)
         child_title = str(payload.get("title") or f"Variant hunt: {parent.title}")[:255]
         child_question = str(
             payload.get("question") or payload.get("hypothesis")
             or f"Find variants of the issue identified in {parent.title}",
         )
-        # fix §237 -- fork-time guards. depth from payload (default 1 =
-        # spawning level; child operates at depth+1). Refuse if either
-        # the depth limit OR the minimum budget would be violated.
-        # Defensive None handling for parent.cost_budget_usd (fix §234).
-        depth = int(payload.get("depth") or 1)
-        if depth + 1 > MAX_VARIANT_DEPTH:
-            raise ValueError(
-                f"variant_depth_exceeded:depth={depth} max={MAX_VARIANT_DEPTH}",
-            )
-        parent_budget = float(parent.cost_budget_usd or VARIANT_MIN_BUDGET_USD)
-        child_budget = float(
-            payload.get("cost_budget_usd") or (parent_budget * 0.5),
-        )
-        if child_budget < VARIANT_MIN_BUDGET_USD:
-            raise ValueError(
-                f"variant_budget_below_floor:${child_budget:.2f} "
-                f"min=${VARIANT_MIN_BUDGET_USD:.2f}",
-            )
-        child_depth = depth + 1
-        # Stamp the depth marker into initial_question so the agent (and
-        # downstream variant_hunt_orders emitter) can read it back and
-        # propagate `depth=child_depth` into each grandchild order.
-        child_question = f"[variant-depth={child_depth}] {child_question}"
 
         async with UnitOfWork() as uow:
+            parent_row = (await uow.session.exec(
+                _select(VRInvestigationRecord).where(
+                    VRInvestigationRecord.id == parent.id,
+                ),
+            )).first()
+            if parent_row is None:
+                raise ValueError(f"variant_parent_not_found:{parent.id}")
+
+            # Find the root before taking the common lock. Parent links are
+            # immutable through every production creation path, so the lock
+            # ordering stays root-first for concurrent variant dispatches.
+            depth = 0
+            root_id = parent_row.id
+            seen: set[str] = {parent_row.id}
+            ancestor = parent_row
+            while ancestor.parent_investigation_id:
+                ancestor_id = ancestor.parent_investigation_id
+                if ancestor_id in seen:
+                    raise ValueError("variant_parent_cycle_detected")
+                seen.add(ancestor_id)
+                ancestor = (await uow.session.exec(
+                    _select(VRInvestigationRecord).where(
+                        VRInvestigationRecord.id == ancestor_id,
+                    ),
+                )).first()
+                if ancestor is None:
+                    raise ValueError(f"variant_ancestor_not_found:{ancestor_id}")
+                depth += 1
+                root_id = ancestor.id
+
+            root = (await uow.session.exec(
+                _select(VRInvestigationRecord)
+                .where(VRInvestigationRecord.id == root_id)
+                .with_for_update()
+                .execution_options(populate_existing=True),
+            )).first()
+            if root is None:
+                raise ValueError(f"variant_root_not_found:{root_id}")
+            # Re-read after the root lock so a serialized sibling spawn's
+            # budget debit is visible before this allocation is calculated.
+            parent_row = (await uow.session.exec(
+                _select(VRInvestigationRecord)
+                .where(VRInvestigationRecord.id == parent.id)
+                .execution_options(populate_existing=True),
+            )).first()
+            if parent_row is None:
+                raise ValueError(f"variant_parent_not_found:{parent.id}")
+
+            child_depth = depth + 1
+            if child_depth > MAX_VARIANT_DEPTH:
+                raise ValueError(
+                    f"variant_depth_exceeded:depth={depth} max={MAX_VARIANT_DEPTH}",
+                )
+            if child_target_id != parent_target_id:
+                child_target = (await uow.session.exec(
+                    _select(VRTargetRecord).where(
+                        VRTargetRecord.id == child_target_id,
+                    ),
+                )).first()
+                if child_target is None:
+                    raise ValueError(f"override_target_id_not_found:{child_target_id}")
+
+            descendants: list[VRInvestigationRecord] = []
+            frontier = [root_id]
+            visited = {root_id}
+            while frontier:
+                remaining = max_descendants + 1 - len(descendants)
+                rows = (await uow.session.exec(
+                    _select(VRInvestigationRecord)
+                    .where(
+                        VRInvestigationRecord.parent_investigation_id.in_(frontier),
+                    )
+                    .limit(remaining),
+                )).all()
+                if not rows:
+                    break
+                for row in rows:
+                    if row.id in visited:
+                        raise ValueError("variant_descendant_cycle_detected")
+                    visited.add(row.id)
+                    descendants.append(row)
+                if len(descendants) > max_descendants:
+                    raise ValueError(
+                        f"variant_descendant_cap_exceeded:max={max_descendants}",
+                    )
+                frontier = [row.id for row in rows]
+
+            direct_variant_count = sum(
+                row.parent_investigation_id == parent.id
+                and row.kind == InvestigationKind.VARIANT_HUNT.value
+                for row in descendants
+            )
+            if direct_variant_count >= max_children:
+                raise ValueError(
+                    f"variant_parent_cap_exceeded:parent={parent.id} "
+                    f"max={max_children}",
+                )
+            if len(descendants) >= max_descendants:
+                raise ValueError(
+                    f"variant_descendant_cap_exceeded:max={max_descendants}",
+                )
+
+            try:
+                descendant_budget = sum(
+                    float(row.cost_budget_usd) for row in descendants
+                )
+                parent_budget = float(parent_row.cost_budget_usd)
+                parent_actual = float(parent_row.cost_actual_usd)
+            except (TypeError, ValueError):
+                raise ValueError("variant_tree_budget_invalid") from None
+            if (
+                not math.isfinite(descendant_budget)
+                or descendant_budget < 0.0
+                or not math.isfinite(parent_budget)
+                or not math.isfinite(parent_actual)
+                or parent_budget < 0.0
+                or parent_actual < 0.0
+            ):
+                raise ValueError("variant_tree_budget_invalid")
+            remaining_budget = parent_budget - parent_actual
+            requested_budget = payload.get("cost_budget_usd")
+            try:
+                child_budget = (
+                    remaining_budget * 0.5
+                    if requested_budget is None
+                    else float(requested_budget)
+                )
+            except (TypeError, ValueError):
+                raise ValueError("variant_child_budget_invalid") from None
+            if not math.isfinite(child_budget) or child_budget < VARIANT_MIN_BUDGET_USD:
+                raise ValueError(
+                    f"variant_budget_below_floor:${child_budget:.2f} "
+                    f"min=${VARIANT_MIN_BUDGET_USD:.2f}",
+                )
+            if child_budget > remaining_budget:
+                raise ValueError(
+                    f"variant_parent_budget_exceeded:requested=${child_budget:.2f} "
+                    f"remaining=${remaining_budget:.2f}",
+                )
+            if descendant_budget + child_budget > tree_budget_cap:
+                raise ValueError(
+                    f"variant_tree_budget_exceeded:requested=${child_budget:.2f} "
+                    f"descendants=${descendant_budget:.2f} cap=${tree_budget_cap:.2f}",
+                )
+
+            parent_row.cost_budget_usd = parent_budget - child_budget
+            uow.session.add(parent_row)
+            child_question = f"[variant-depth={child_depth}] {child_question}"
             child = VRInvestigationRecord(
                 target_id=child_target_id,
-                team_id=parent.team_id,
-                parent_investigation_id=parent.id,
+                team_id=parent_row.team_id,
+                project_id=parent_row.project_id,
+                parent_investigation_id=parent_row.id,
                 kind=InvestigationKind.VARIANT_HUNT.value,
                 title=child_title,
                 initial_question=child_question,
                 status=InvestigationStatus.CREATED.value,
-                auto_pilot=parent.auto_pilot,
+                auto_pilot=parent_row.auto_pilot,
                 strategy_family="vulnerability_research.variant_hunt",
                 cost_budget_usd=child_budget,
             )
@@ -1274,23 +1327,18 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
             )
             uow.session.add(primary_branch)
             await uow.session.commit()
-            await uow.session.refresh(child)
             child_id = child.id
             child_team_id = child.team_id
 
-        # Enqueue the run_vr_investigate task so the child actually
-        # executes -- without this the child investigation sits in
-        # status=CREATED forever waiting for someone to drive it.
-        # Same pattern as the API's create_investigation endpoint.
         try:
             from aila.modules.vr.workflow.task import run_vr_investigate
-            task_queue = default_task_queue()
+            task_queue = (queue_factory or self._task_queue_factory)()
             await task_queue.submit(
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": child_id},
                 user_id="system",
-                group_id="vr_variant_child",
+                group_id=enqueue_group,
                 team_id=child_team_id,
             )
         except (OSError, RuntimeError, TimeoutError, ImportError) as exc:
@@ -2124,7 +2172,7 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
               }
             }
         """
-        _, parent = await self._load_target_for_investigation(investigation_id)
+        parent_target, parent = await self._load_target_for_investigation(investigation_id)
 
         # Depth guard. parent_depth = ancestor hops above spawning
         # parent; the child sits at parent_depth + 1. Refuse when the
@@ -2182,13 +2230,26 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
             )
 
         try:
-            child_id = await self._spawn_sub_investigation_child(
-                parent=parent,
-                child_target_id=child_target_id,
-                child_kind=child_kind,
-                child_title=child_title,
-                spec=spec,
-            )
+            if child_kind == InvestigationKind.VARIANT_HUNT.value:
+                variant_spec = dict(spec)
+                variant_spec.update({
+                    "target_id": child_target_id,
+                    "title": child_title,
+                    "question": spec.get("initial_question") or spec.get("question"),
+                })
+                child_id = await self._spawn_variant_child(
+                    parent=parent,
+                    parent_target_id=parent_target.id,
+                    payload=variant_spec,
+                )
+            else:
+                child_id = await self._spawn_sub_investigation_child(
+                    parent=parent,
+                    child_target_id=child_target_id,
+                    child_kind=child_kind,
+                    child_title=child_title,
+                    spec=spec,
+                )
         except (
             ValueError, RuntimeError, OSError, TimeoutError,
             SQLAlchemyError,

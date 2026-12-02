@@ -227,7 +227,7 @@ class FunctionRankingDispatcher:
         _loop = asyncio.get_running_loop()
         _deadline_monotonic = _loop.time() + tracker.stage_timeout_s
         poll_attempts = 0
-        while resp.get("status") == "pending":
+        while resp.get("status") in ("pending", "queued", "running"):
             task_id = resp.get("task_id") or resp.get("id")
             if not task_id:
                 # 'pending' without a task_id is a contract violation
@@ -246,7 +246,7 @@ class FunctionRankingDispatcher:
             await asyncio.sleep(poll_interval_s)
             resp = await self._audit_mcp.forward(action="poll_task", task_id=task_id)
 
-        if resp.get("status") not in {"ready", None}:
+        if resp.get("status") not in ("ready", "completed", "ok", None):
             err = resp.get("error") or f"audit-mcp returned status={resp.get('status')!r}"
             raise FunctionRankerError(f"audit-mcp fuzzing_targets failed: {err}")
 

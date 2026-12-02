@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.149] - 2026-12-03 -- Resolved pentest and VR compilation defects
+
+### Added
+- Added secure source-archive intake with shared staging, provenance, revision-aware follow-up scheduling, direct Git commit fetching, server-owned credentials, and enterprise CA provisioning.
+- Added redacted HTTP response-body previews, observation drill-down, explicit current-runner reruns, external URL ingestion, campaign trash and restore, server-side campaign filters, and accurate totals.
+- Added MCP response replay and economy telemetry, investigation lifetime recovery state, unified execution caps, non-LLM cost streams, and bounded variant fan-out.
+
+### Changed
+- Removed count-based planner and finding-admission fences while retaining explicit operator policy, scope validation, bounded process retries, and evidence verification.
+- Made browser crawling failure-aware and resource-bounded, with per-page recovery, heartbeat summaries, capped HAR handling, proxy pinning, and page-derived execution budgets.
+- Consolidated VR outcome deduplication, statement review, synthesis, verification, aggregation, cancellation, and terminal cleanup around durable state.
+
+### Fixed
+- Corrected Katana empty-output and traffic diagnostics, stale-action recovery, BBOT and pphack runtime paths, and legacy sealed-manifest compatibility.
+- Prevented paused or terminal investigations from being resurrected by recovery, preserved continuation counters and lifetime clocks, and reconciled branchless queued ghosts.
+- Preserved actionable shared-ledger evidence and action contracts during model-window-aware prompt fitting and context-overflow retries.
+
+### Upgrade notes
+- Apply Alembic migrations through `178_llm_context_calibration`. Rebuild and restart the backend, workers, frontend, pentest images, and audit-mcp. Configure shared source staging and enterprise trust anchors where direct source ingestion is used.
+- Live private-CA, pinned-image BBOT/Playwright, and recreated Linux OCI acceptance remain deployment verification steps.
+
 ## [0.6.148] - 2026-11-30 -- Overhauled the cybersecurity operations frontend
 
 ### Changed

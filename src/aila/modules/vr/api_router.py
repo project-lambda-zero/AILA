@@ -50,6 +50,7 @@ from aila.platform.services.investigation_summaries import (
     build_message_summary,
     build_outcome_summary,
 )
+from aila.platform.services.runtime import run_blocking_io
 from aila.platform.services.ssrf import SSRFBlockedError, endpoint_of
 from aila.platform.uow import UnitOfWork
 from aila.storage.db_models import WorkflowStateCursor
@@ -132,6 +133,11 @@ from .contracts import (
     WorkspaceStatus,
     WorkspaceTheme,
 )
+from .contracts.target import (
+    normalize_source_descriptor,
+    public_target_descriptor,
+    source_descriptor_generation,
+)
 from .db_models import (
     VRInvestigationBranchRecord,
     VRInvestigationMessageRecord,
@@ -200,7 +206,17 @@ def _descriptor_from_spec(spec: Any) -> str:
         value = getattr(spec, field, None)
         if value is not None:
             descriptor[field] = value
+    if _infer_target_kind(spec) == TargetKind.SOURCE_REPO:
+        descriptor = normalize_source_descriptor(descriptor)
     return _json.dumps(descriptor)
+
+
+def _target_summary(record: Any) -> VRTargetSummary:
+    """Project public target metadata without staging paths or URL userinfo."""
+    summary = build_target_summary(record)
+    return summary.model_copy(
+        update={"descriptor": public_target_descriptor(summary.descriptor)},
+    )
 
 
 __all__ = ["DisclosureUpdate", "FindingUpdate", "create_vr_router"]
@@ -975,6 +991,19 @@ def create_vr_router() -> APIRouter:
                     detail=f"System {sys_id} not found.",
                 )
 
+        try:
+            primary_descriptor = _descriptor_from_spec(body.target)
+            patched_descriptor = (
+                _descriptor_from_spec(body.patched_target)
+                if body.patched_target
+                else None
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
         async with UnitOfWork() as uow:
             await _require_system(uow.session, body.analysis_system_id, auth)
             if body.poc_system_id is not None:
@@ -985,7 +1014,7 @@ def create_vr_router() -> APIRouter:
                 team_id=auth.team_id,
                 display_name=body.name,
                 kind=_infer_target_kind(body.target).value,
-                descriptor_json=_descriptor_from_spec(body.target),
+                descriptor_json=primary_descriptor,
                 primary_language=None,
                 secondary_languages_json="[]",
                 status="active",
@@ -1002,7 +1031,7 @@ def create_vr_router() -> APIRouter:
                     team_id=auth.team_id,
                     display_name=f"{body.name} (patched)",
                     kind=_infer_target_kind(body.patched_target).value,
-                    descriptor_json=_descriptor_from_spec(body.patched_target),
+                    descriptor_json=patched_descriptor,
                     primary_language=None,
                     secondary_languages_json="[]",
                     status="active",
@@ -2045,6 +2074,16 @@ def create_vr_router() -> APIRouter:
 
         from .db_models import VRTargetRecord, VRWorkspaceRecord
 
+        descriptor = body.descriptor
+        if body.kind == TargetKind.SOURCE_REPO:
+            try:
+                descriptor = normalize_source_descriptor(descriptor)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from exc
+
         async with UnitOfWork() as uow:
             workspace = (await uow.session.exec(
                 _team_filter(
@@ -2062,7 +2101,7 @@ def create_vr_router() -> APIRouter:
                 team_id=auth.team_id,
                 display_name=body.display_name,
                 kind=body.kind.value,
-                descriptor_json=_json.dumps(body.descriptor),
+                descriptor_json=_json.dumps(descriptor),
                 primary_language=body.primary_language,
                 secondary_languages_json=_json.dumps(list(body.secondary_languages)),
                 tags_json=_json.dumps(
@@ -2076,6 +2115,14 @@ def create_vr_router() -> APIRouter:
             await uow.session.refresh(record)
             target_id = record.id
 
+        if (
+            body.kind == TargetKind.SOURCE_REPO
+            and descriptor.get("source_type") == "pending"
+        ):
+            return DataEnvelope(
+                data=_target_summary(record),
+                meta={"status": "awaiting_source_archive"},
+            )
 
         # Auto-enqueue backend ingestion (v0.4.5). Operator does not
         # have to click anything -- the dispatch starts immediately.
@@ -2107,7 +2154,7 @@ def create_vr_router() -> APIRouter:
                     uow.session.add(row)
                     await uow.session.commit()
 
-        return DataEnvelope(data=build_target_summary(record))
+        return DataEnvelope(data=_target_summary(record))
 
     @router.get(
         "/targets",
@@ -2148,7 +2195,7 @@ def create_vr_router() -> APIRouter:
                 base.order_by(VRTargetRecord.created_at.desc()).offset(offset).limit(limit)
             )).all()
 
-        items = [build_target_summary(r) for r in rows]
+        items = [_target_summary(r) for r in rows]
         return DataEnvelope(
             data=items,
             meta=PaginatedMeta(total=int(total), offset=offset, limit=limit).model_dump(),
@@ -2183,7 +2230,7 @@ def create_vr_router() -> APIRouter:
                     detail=f"Target {target_id} not found.",
                 )
 
-        summary = build_target_summary(row)
+        summary = _target_summary(row)
         return DataEnvelope(data={
             **summary.model_dump(mode="json"),
             "capability_profile": _json.loads(row.capability_profile_json or "{}"),
@@ -2254,7 +2301,7 @@ def create_vr_router() -> APIRouter:
                 await uow.session.commit()
                 await uow.session.refresh(row)
 
-        return DataEnvelope(data=build_target_summary(row))
+        return DataEnvelope(data=_target_summary(row))
 
     @router.delete(
         "/targets/{target_id}",
@@ -2799,11 +2846,9 @@ def create_vr_router() -> APIRouter:
         response_model=DataEnvelope[dict],
         status_code=status.HTTP_202_ACCEPTED,
         summary=(
-            "Upload a binary artifact for a native_binary / kernel_image / "
-            "hypervisor_image / apk / ipa / jar / dotnet_assembly target. "
-            "AILA stages the bytes on the local disk (REA opens targets by "
-            "absolute local path), stores the staged path in the target, "
-            "and re-triggers analysis."
+            "Upload a binary artifact or a source_repo archive (.zip, "
+            ".tar, .tar.gz, .tgz). Archives are validated and extracted "
+            "into a new shared source generation before analysis is scheduled."
         ),
     )
     @limiter.limit("10/minute")
@@ -2826,6 +2871,7 @@ def create_vr_router() -> APIRouter:
         upload_kinds = {
             "native_binary", "kernel_image", "kernel_module",
             "hypervisor_image", "ipa", "jar", "dotnet_assembly",
+            TargetKind.SOURCE_REPO.value,
         }
         async with UnitOfWork() as uow:
             row = (await uow.session.exec(
@@ -2844,6 +2890,7 @@ def create_vr_router() -> APIRouter:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Target kind {row.kind!r} does not accept uploads.",
                 )
+            is_source_archive = row.kind == TargetKind.SOURCE_REPO.value
 
         # 2) Buffer + stage the bytes on the LOCAL disk. REA opens targets
         #    by absolute local path, so unlike the retired HTTP-bridge flow
@@ -2855,65 +2902,235 @@ def create_vr_router() -> APIRouter:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="file.filename is required.",
             )
+        import hashlib as _hashlib
+        import shutil
         from pathlib import Path
+        from uuid import uuid4
 
         from aila.api.uploads import read_upload_bounded
+        from aila.platform.services.source_archive import (
+            SourceArchiveError,
+            extract_source_archive,
+            is_supported_source_archive,
+        )
 
         from .services.target_staging import VR_UPLOAD_STAGING
 
+        if is_source_archive and not is_supported_source_archive(file.filename):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="source_repo uploads must be a .zip, .tar.gz, .tgz, or .tar archive.",
+            )
+
         upload_cap = await _cfg.get_int("upload_max_bytes")
         contents = await read_upload_bounded(file, upload_cap)
-
-        staging_dir = VR_UPLOAD_STAGING / target_id
-        try:
-            staging_dir.mkdir(parents=True, exist_ok=True)
+        upload_sha256 = _hashlib.sha256(contents).hexdigest()
+        staged_path: Path
+        source_staging_root: Path | None = None
+        candidate_dir: Path | None = None
+        candidate_extraction: Path | None = None
+        source_relative_root = Path()
+        if is_source_archive:
+            configured_root = (await _cfg.get_str("source_staging_dir")).strip()
+            if not configured_root:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="vr.source_staging_dir is not configured.",
+                )
+            source_staging_root = Path(configured_root).expanduser()
+            candidate_dir = source_staging_root / target_id / f".upload-{uuid4().hex}"
+            candidate_extraction = candidate_dir / "src"
+            staged_path = candidate_dir / Path(file.filename).name
+        else:
+            staging_dir = VR_UPLOAD_STAGING / target_id
             staged_path = staging_dir / Path(file.filename).name
-            staged_path.write_bytes(contents)
+
+        try:
+            staged_path.parent.mkdir(parents=True, exist_ok=True)
+            await run_blocking_io(staged_path.write_bytes, contents)
+            if is_source_archive:
+                if candidate_extraction is None:
+                    raise RuntimeError("source archive extraction path was not initialized")
+                extracted_root = await run_blocking_io(
+                    extract_source_archive,
+                    staged_path,
+                    candidate_extraction,
+                    max_uncompressed_bytes=await _cfg.get_int(
+                        "source_archive_max_uncompressed_bytes",
+                    ),
+                    max_members=await _cfg.get_int("source_archive_max_members"),
+                )
+                source_relative_root = extracted_root.relative_to(candidate_extraction)
+        except SourceArchiveError as exc:
+            if candidate_dir is not None:
+                shutil.rmtree(candidate_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
         except OSError as exc:
+            if candidate_dir is not None:
+                shutil.rmtree(candidate_dir, ignore_errors=True)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to stage upload on local disk: {exc}",
             ) from exc
 
-        # 3) Persist the staged path + upload metadata into the internal
-        #    handles (operators only see "Ready" -- they don't see the path).
-        import hashlib as _hashlib
+        # 3) Atomically publish the new source generation and its provenance.
         import json as _json
 
-        async with UnitOfWork() as uow:
-            row = (await uow.session.exec(
-                select(VRTargetRecord).where(VRTargetRecord.id == target_id),
-            )).first()
-            if row is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Target {target_id} vanished mid-upload.",
-                )
-            handles = _json.loads(row.mcp_handles_json or "{}")
-            handles.update({
-                "target_path": str(staged_path),
-                "uploaded_filename": file.filename,
-                "uploaded_sha256": _hashlib.sha256(contents).hexdigest(),
-            })
-            row.mcp_handles_json = _json.dumps(handles)
-            uow.session.add(row)
-            await uow.session.commit()
+        from aila.platform.contracts.target_stages import StageState
+        from aila.platform.services.stage_tracker import _apply_stages_to_row
 
-        # 4) Re-enqueue analysis so capability profile + ranking refresh.
+        from .services.stage_tracker import parse_stages
+        from .services.target_analysis import source_transition_handles
+
+        active_source_ingestion = False
+        source_generation: int | None = None
+        final_generation_dir: Path | None = None
+        try:
+            async with UnitOfWork() as uow:
+                row = (await uow.session.exec(
+                    _team_filter(
+                        select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                        VRTargetRecord,
+                        auth,
+                    ).with_for_update(),
+                )).first()
+                if row is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Target {target_id} vanished mid-upload.",
+                    )
+
+                if is_source_archive:
+                    if source_staging_root is None:
+                        raise RuntimeError("source archive staging root was not initialized")
+                    if candidate_extraction is None:
+                        raise RuntimeError("source archive extraction path was not initialized")
+                    current_descriptor = _json.loads(row.descriptor_json or "{}")
+                    if not isinstance(current_descriptor, dict):
+                        raise ValueError("target descriptor_json must contain an object")
+                    source_generation = (
+                        source_descriptor_generation(current_descriptor) + 1
+                    )
+                    final_generation_dir = (
+                        source_staging_root / target_id / str(source_generation)
+                    )
+                    while final_generation_dir.exists():
+                        source_generation += 1
+                        final_generation_dir = (
+                            source_staging_root / target_id / str(source_generation)
+                        )
+                    final_extraction = final_generation_dir / "src"
+                    source_root = final_extraction / source_relative_root
+                    descriptor = normalize_source_descriptor(
+                        current_descriptor,
+                        source_type="archive",
+                        generation=source_generation,
+                        archive={
+                            "source_archive_name": Path(file.filename).name,
+                            "source_archive_sha256": upload_sha256,
+                            "source_archive_size_bytes": len(contents),
+                            "source_path": str(source_root),
+                        },
+                    )
+                    handles = source_transition_handles(descriptor)
+
+                    stages = parse_stages(row.analysis_stages_json)
+                    active_source_ingestion = (
+                        stages.ingestion.state == StageState.RUNNING
+                    )
+                    for stage_name, status_obj in stages.all_stages():
+                        if status_obj.state == StageState.RUNNING:
+                            continue
+                        status_obj.state = StageState.PENDING
+                        status_obj.error = None
+                        status_obj.started_at = None
+                        status_obj.completed_at = None
+                        stages.set(stage_name, status_obj)
+                    if not any(
+                        status_obj.state == StageState.RUNNING
+                        for _stage_name, status_obj in stages.all_stages()
+                    ):
+                        row.analysis_started_at = None
+                    row.analysis_completed_at = None
+                    row.descriptor_json = _json.dumps(descriptor)
+                    _apply_stages_to_row(
+                        row,
+                        stages,
+                        {"mcp_handles_json": _json.dumps(handles)},
+                    )
+
+                    final_generation_dir.parent.mkdir(parents=True, exist_ok=True)
+                    final_generation_dir.mkdir(exist_ok=False)
+                    await run_blocking_io(
+                        candidate_extraction.rename,
+                        final_extraction,
+                    )
+                else:
+                    handles = _json.loads(row.mcp_handles_json or "{}")
+                    handles.update({
+                        "target_path": str(staged_path),
+                        "uploaded_filename": file.filename,
+                        "uploaded_sha256": upload_sha256,
+                    })
+                    row.mcp_handles_json = _json.dumps(handles)
+                    from .services.stage_tracker import (
+                        load_target_stages,
+                        save_target_stages,
+                    )
+
+                    stages = await load_target_stages(target_id)
+                    for stage_name, status_obj in stages.all_stages():
+                        if status_obj.state == StageState.RUNNING:
+                            continue
+                        status_obj.state = StageState.PENDING
+                        status_obj.error = None
+                        status_obj.started_at = None
+                        status_obj.completed_at = None
+                        stages.set(stage_name, status_obj)
+                    await save_target_stages(target_id, stages)
+
+                uow.session.add(row)
+                await uow.session.commit()
+        except (OSError, ValueError) as exc:
+            if is_source_archive:
+                if final_generation_dir is not None:
+                    shutil.rmtree(final_generation_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Failed to publish source archive: {exc}",
+                ) from exc
+            raise
+        finally:
+            if candidate_dir is not None and candidate_dir.exists():
+                shutil.rmtree(candidate_dir, ignore_errors=True)
+
         task_queue = get_task_queue("vr", request)
-        handle = await task_queue.submit(
-            track="vr",
-            fn=run_target_analysis,
-            kwargs={"target_id": target_id},
-            user_id=auth.user_id,
-            group_id=auth.role,
-            team_id=auth.team_id,
-        )
+        task_id: str | None = None
+        follow_up: str | None = None
+        if active_source_ingestion:
+            # The active worker checks the generation after ingestion and after
+            # stage commit. It resets stale state and submits the latest source.
+            follow_up = "after_active_ingestion"
+        else:
+            handle = await task_queue.submit(
+                track="vr",
+                fn=run_target_analysis,
+                kwargs={"target_id": target_id},
+                user_id=auth.user_id,
+                group_id=auth.role,
+                team_id=auth.team_id,
+            )
+            task_id = handle.task_id
         return DataEnvelope(
             data={
-                "task_id": handle.task_id,
+                "task_id": task_id,
                 "target_id": target_id,
                 "uploaded_filename": file.filename,
+                "source_generation": source_generation,
+                "follow_up": follow_up,
             },
         )
 
@@ -3235,7 +3452,7 @@ def create_vr_router() -> APIRouter:
                     ),
                 )
 
-            target_summary = build_target_summary(target)
+            target_summary = _target_summary(target)
             apk_overview = target_summary.apk_overview
             static_summary: dict[str, Any] = {}
             if isinstance(apk_overview, dict):
@@ -3591,7 +3808,7 @@ def create_vr_router() -> APIRouter:
                     ),
                 )
 
-            target_summary = build_target_summary(target)
+            target_summary = _target_summary(target)
             apk_overview = target_summary.apk_overview
             static_summary: dict[str, Any] = {}
             if isinstance(apk_overview, dict):
@@ -5426,6 +5643,67 @@ def create_vr_router() -> APIRouter:
         return DataEnvelope(data=_investigation_summary(inv))
 
     @router.post(
+        "/investigations/{investigation_id}/cancel",
+        response_model=DataEnvelope[VRInvestigationSummary],
+        summary="Cancel an investigation and abandon its active branches.",
+    )
+    @limiter.limit("30/minute")
+    async def cancel_investigation_route(
+        request: Request,
+        investigation_id: str,
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[VRInvestigationSummary]:
+        del request
+        from aila.platform.services.audit import AuditActor
+        from aila.platform.services.investigation_lifecycle import (
+            CancelInvestigationError,
+            cancel_investigation,
+        )
+
+        async with UnitOfWork() as uow:
+            inv_check = (await uow.session.exec(
+                _team_filter(
+                    select(VRInvestigationRecord).where(
+                        VRInvestigationRecord.id == investigation_id,
+                    ),
+                    VRInvestigationRecord,
+                    auth,
+                ),
+            )).first()
+            if inv_check is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Investigation {investigation_id} not found.",
+                )
+
+        try:
+            summary = await cancel_investigation(
+                investigation_id,
+                inv_model=VRInvestigationRecord,
+                branch_model=VRInvestigationBranchRecord,
+                branch_table="vr_investigation_branches",
+                track="vr",
+                actor=AuditActor(
+                    stage="vr",
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                ),
+            )
+        except CancelInvestigationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+        async with UnitOfWork() as uow:
+            inv = (await uow.session.exec(
+                select(VRInvestigationRecord).where(
+                    VRInvestigationRecord.id == investigation_id,
+                ),
+            )).first()
+        return DataEnvelope(data=_investigation_summary(inv), meta=dict(summary))
+
+    @router.post(
         "/investigations/{investigation_id}/resume",
         response_model=DataEnvelope[VRInvestigationSummary],
         summary="Operator-initiated resume (D-43 GA-21).",
@@ -6803,6 +7081,10 @@ def create_vr_router() -> APIRouter:
                 "http_status": r.http_status,
                 "latency_ms": r.latency_ms,
                 "error_excerpt": r.error_excerpt,
+                "args": r.args,
+                "result_bytes": r.result_bytes,
+                "error_kind": r.error_kind,
+                "cached": r.cached,
                 "branch_id": r.branch_id,
                 "turn_number": r.turn_number,
                 "called_at": r.called_at.isoformat() if r.called_at else None,

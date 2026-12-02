@@ -19,6 +19,9 @@ Pydantic contract bases and re-declares ``outcome_kind`` with its own StrEnum.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, ClassVar
 from uuid import uuid4
@@ -37,7 +40,24 @@ __all__ = [
     "OutcomeRecordBase",
     "OutcomeSummaryBase",
     "active_outcomes",
+    "outcome_content_signature",
 ]
+
+
+def outcome_content_signature(payload: Mapping[str, Any]) -> str:
+    """Return the stable SHA-256 identity of an outcome's semantic payload.
+
+    Callers remove row-specific provenance (for example a ledger sequence
+    number) before hashing. Canonical JSON makes key order and insignificant
+    whitespace irrelevant while preserving every content-bearing value.
+    """
+    encoded = json.dumps(
+        dict(payload),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 class OutcomeRecordBase(TableDerivedConstraintsMixin, SQLModel):
@@ -60,6 +80,7 @@ class OutcomeRecordBase(TableDerivedConstraintsMixin, SQLModel):
 
     outcome_kind: str = Field(max_length=32, index=True)
     payload_json: str = Field(default="{}", sa_type=Text, sa_column_kwargs={"nullable": True})
+    content_signature: str | None = Field(default=None, max_length=64)
     confidence: str = Field(max_length=16)
     evidence_refs_json: str = Field(default="[]", sa_type=Text, sa_column_kwargs={"nullable": True})
 

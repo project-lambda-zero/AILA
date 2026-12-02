@@ -39,12 +39,15 @@ audit rows to the catalog row on this key.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -93,6 +96,121 @@ _SOURCE_ENV = "env"
 _SOURCE_CONFIG = "config"
 _SOURCE_CATALOG = "catalog"
 _SOURCE_DEFAULT = "default"
+
+_ARGS_LOG_MAX_CHARS = 16 * 1024
+_ERROR_EXCERPT_MAX = 400
+_SENSITIVE_ARG_KEY_PARTS = (
+    "password", "token", "secret", "api_key", "apikey", "authorization",
+    "credential", "cookie", "private_key",
+)
+_URL_USERINFO_RE = re.compile(
+    r"^(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<userinfo>[^/\s@]+)@",
+)
+
+
+def _redact_logged_args(value: Any, *, key: str = "") -> Any:
+    lowered = key.lower()
+    if any(part in lowered for part in _SENSITIVE_ARG_KEY_PARTS):
+        return "[REDACTED]"
+    if isinstance(value, dict):
+        return {
+            str(child_key): _redact_logged_args(child, key=str(child_key))
+            for child_key, child in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_logged_args(child) for child in value]
+    if isinstance(value, str):
+        return _URL_USERINFO_RE.sub(
+            lambda match: f"{match.group('scheme')}[REDACTED]@", value,
+        )
+    return value
+
+
+def _canonical_args_json(
+    payload: dict[str, Any], *, max_chars: int | None = _ARGS_LOG_MAX_CHARS,
+    redact: bool = True,
+) -> str:
+    """Return stable JSON for cache keys and bounded audit-log arguments.
+
+    Cache keys use ``max_chars=None`` and ``redact=False``. Persisted arguments
+    redact credentials, and retain a digest plus prefix when unusually large so
+    the text column cannot grow with an unbounded source archive or prompt.
+    """
+    safe_payload = _redact_logged_args(payload) if redact else payload
+    try:
+        canonical = json.dumps(
+            safe_payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        canonical = json.dumps({
+            "unserializable_args": type(exc).__name__,
+        }, sort_keys=True, separators=(",", ":"))
+    if max_chars is not None and len(canonical) > max_chars:
+        canonical = json.dumps({
+            "truncated": True,
+            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "prefix": canonical[:max_chars - 256],
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return canonical
+
+
+def _payload_bytes(payload: Any) -> int:
+    """Measure the normalized JSON response without persisting its body."""
+    try:
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, default=str,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        encoded = str(payload).encode("utf-8", errors="replace")
+    return len(encoded)
+
+
+def _payload_error_excerpt(payload: Any) -> str | None:
+    """Extract useful diagnostics from string, mapping, or list error bodies."""
+    if not isinstance(payload, dict):
+        if payload is None:
+            return None
+        return str(payload)[:_ERROR_EXCERPT_MAX]
+    for key in ("error", "detail", "message", "reason", "errors"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:_ERROR_EXCERPT_MAX]
+        if isinstance(value, dict):
+            nested = _payload_error_excerpt(value)
+            if nested:
+                return nested
+        if isinstance(value, list) and value:
+            try:
+                return json.dumps(value, ensure_ascii=False, default=str)[:_ERROR_EXCERPT_MAX]
+            except (TypeError, ValueError):
+                return str(value)[:_ERROR_EXCERPT_MAX]
+    try:
+        return json.dumps(payload, ensure_ascii=False, default=str)[:_ERROR_EXCERPT_MAX]
+    except (TypeError, ValueError):
+        return str(payload)[:_ERROR_EXCERPT_MAX]
+
+
+def _classify_error_kind(excerpt: str | None, default: str = "upstream_error") -> str:
+    """Classify failures into a small deterministic audit vocabulary."""
+    text = (excerpt or "").lower()
+    if "poll loop" in text or "poll_loop" in text:
+        return "poll_loop_blocked"
+    if "file not found" in text or "unknown index" in text:
+        return "not_found"
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "cannot reach" in text or "connect" in text:
+        return "connect_error"
+    if "non-json" in text or "invalid json" in text:
+        return "invalid_response"
+    if any(marker in text for marker in (
+        "missing required", "unknown kwarg", "unknown parameter",
+        "invalid range", "must be integers", "rejected:",
+    )):
+        return "validation_error"
+    return default
 
 
 @dataclass(frozen=True)
@@ -413,6 +531,9 @@ class McpClient:
         self._resolver = resolver
         self._timeout = timeout
         self._recorder = recorder
+        self._recorder_scope: ContextVar[
+            tuple[str, dict[str, Any]] | None
+        ] = ContextVar(f"mcp_recorder_scope_{id(self)}", default=None)
         self._resolved: ResolvedInstance | None = None
         self._spec_cache: list[dict[str, Any]] | None = None
         # ``persistent_pool`` reuses one httpx client across calls
@@ -620,18 +741,26 @@ class McpClient:
         return self._spec_cache
 
     @asynccontextmanager
-    async def recorder_context(self, action: str):
+    async def recorder_context(self, action: str, *, reentrant: bool = False):
         """Open the single audit-log envelope for one ``forward`` call.
 
         Resolves the instance (for ``base_url`` + ``instance_id``) then
         delegates to :func:`build_recorder_context`. A middleware wraps
         its whole ``forward`` in one ``recorder_context`` and threads the
         yielded ``ctx`` into the primary :meth:`post` so exactly one row
-        is written per call with the final outcome -- pending-poll
-        retries and fan-out calls run through :meth:`post` WITHOUT a
-        ``ctx`` and add no rows, byte-identical to the pre-Tier-C
-        bridges.
+        is written per call with the final outcome. Secondary poll, prewarm,
+        and fallback calls use :meth:`post` without a ``ctx``. ``reentrant=True``
+        lets audit middleware share this envelope between its outer local/cache
+        path and nested transport section; the default preserves independent
+        rows for concurrent fan-out in other middleware.
         """
+        active = self._recorder_scope.get()
+        if reentrant and active is not None and active[0] == action:
+            # Middleware may wrap local validation/cache handling around the
+            # transport's recorded section. Reuse the task-local envelope so
+            # one logical tool call still produces exactly one audit row.
+            yield active[1]
+            return
         resolved = await self.resolve()
         async with build_recorder_context(
             self._recorder,
@@ -640,7 +769,17 @@ class McpClient:
             action=action,
             instance_id=resolved.instance_id,
         ) as ctx:
-            yield ctx
+            ctx.setdefault("http_status", None)
+            ctx.setdefault("error_excerpt", None)
+            ctx.setdefault("args", None)
+            ctx.setdefault("result_bytes", None)
+            ctx.setdefault("error_kind", None)
+            ctx.setdefault("cached", False)
+            token = self._recorder_scope.set((action, ctx))
+            try:
+                yield ctx
+            finally:
+                self._recorder_scope.reset(token)
 
     async def _pooled_client(self) -> httpx.AsyncClient:
         """Return the reused pool client, creating it on first use.
@@ -712,8 +851,9 @@ class McpClient:
         retries, prewarm, fallbacks). Network failures and non-JSON
         responses collapse into the uniform ``{"status": "error",
         "error": "..."}`` envelope so the caller never branches on the
-        transport layer. Status classification is byte-identical to the
-        pre-Tier-C bridge dispatch.
+        transport layer. Every recorded call is annotated with bounded
+        canonical arguments, normalized result size, and a deterministic
+        error kind; structured in-payload errors always feed the excerpt.
 
         Wrapped in a GenAI ``execute_tool`` span (RFC #160) so the
         outbound httpx call carries this span's W3C ``traceparent`` --
@@ -725,15 +865,55 @@ class McpClient:
             "gen_ai.tool.name": action,
             "aila.mcp.server_id": self.server_id,
         }
+        if ctx is not None:
+            ctx["args"] = _canonical_args_json(payload)
+            ctx["cached"] = bool(ctx.get("cached", False))
         with gen_ai_span(
             GEN_AI_OPERATION_EXECUTE_TOOL,
             attributes=span_attrs,
         ) as _span:
             started = time.perf_counter()
             try:
-                return await self._post_impl(
+                body = await self._post_impl(
                     action, payload, timeout=timeout, ctx=ctx, span=_span,
                 )
+                if ctx is not None:
+                    ctx["result_bytes"] = _payload_bytes(body)
+                    status = body.get("status") if isinstance(body, dict) else None
+                    http_status = ctx.get("http_status")
+                    failed = (
+                        ctx.get("status") == "error"
+                        or status in ("error", "unsupported")
+                        or (
+                            status is not None
+                            and status not in (
+                                "ready", "completed", "ok",
+                                "pending", "queued", "running",
+                            )
+                        )
+                        or (isinstance(http_status, int) and http_status >= 400)
+                    )
+                    if failed:
+                        excerpt = _payload_error_excerpt(body)
+                        if excerpt and not ctx.get("error_excerpt"):
+                            ctx["error_excerpt"] = excerpt
+                        ctx["status"] = "error"
+                        supplied_kind = body.get("error_kind") if isinstance(body, dict) else None
+                        ctx["error_kind"] = (
+                            supplied_kind
+                            if isinstance(supplied_kind, str) and supplied_kind
+                            else ctx.get("error_kind")
+                            or _classify_error_kind(ctx.get("error_excerpt"))
+                        )
+                        if isinstance(body, dict) and isinstance(http_status, int) and http_status >= 400:
+                            body["status"] = "error"
+                    else:
+                        ctx["error_kind"] = None
+                        if status in ("ready", "completed", "ok"):
+                            ctx["status"] = "ready"
+                        elif status in ("pending", "queued", "running"):
+                            ctx["status"] = "pending"
+                return body
             finally:
                 _span.set_attribute(
                     "aila.mcp.latency_ms",

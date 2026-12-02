@@ -58,6 +58,10 @@ from aila.platform.tasks.constants import (
     QUEUE_DRAINING_KEY,
 )
 from aila.platform.tasks.models import TaskHandle, TaskRecord, TaskStatus
+from aila.platform.workflows.types import (
+    RESERVED_PAUSED,
+    RESERVED_TERMINAL_STATES,
+)
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import WorkflowStateCursor
 
@@ -231,41 +235,35 @@ async def _drop_arq_in_progress_key(task_id: str, redis_url: str) -> bool:
 
 
 async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool:
-    """Re-run an existing tracked run under its OWN job id (never a fresh uuid).
+    """Resume one live checkpoint under its original tracked job id.
 
-    The single "make this checkpointed run run again" primitive (RFC-07
-    reconcile wave, L1.2). ARQ dedup refuses a re-enqueue while a job or
-    its retained result for ``_job_id`` still lives in Redis
-    (``keep_result=3600s``), so a same-id resume must first clear that
-    stale debris; and the ``TaskRecord`` must be reset to QUEUED so the
-    row finalizes normally when the resumed worker finishes. The
-    ``workflow_state_cursor`` row keyed by ``run_id == task_id`` is
-    intentionally NOT touched: the engine picks the checkpoint back up
-    on the next execute, which is the entire point of reusing the id.
-
-    Ordering preserves the enqueue-first invariant (every
-    ``status='queued'`` row is backed by a live ARQ job) that
-    ``requeue_failed`` also maintains: the row is only reset after the
-    enqueue returned a live job. A missing TaskRecord, a missing Redis
-    URL, an empty ``fn_path`` / ``track``, malformed ``kwargs_json``, or
-    a refused enqueue all return ``False`` with the row untouched.
-
-    Args:
-        task_id: TaskRecord.id == ARQ job_id == workflow_state_cursor.run_id.
-        track: ARQ queue track. Defaults to the row's own ``track``.
-
-    Returns:
-        True when a live ARQ job was enqueued under ``task_id`` AND the
-        row was reset to QUEUED in the same call; False otherwise (caller
-        leaves the row alone / retries later).
+    The workflow cursor is locked first and the TaskRecord second, matching
+    pause/cancel/re-enqueue ownership order. Both locks remain held through
+    the ARQ enqueue and TaskRecord reset, so concurrent resumers have one
+    winner and a pause/cancel either lands entirely before this operation or
+    entirely after it. Paused/terminal cursors and non-RUNNING TaskRecords
+    are never resurrected. A present ARQ in-progress lock is authoritative;
+    this primitive never deletes one.
     """
     async with async_session_scope() as session:
-        record = await session.get(TaskRecord, task_id)
-        if record is None:
-            _log.info(
-                "queue.requeue_same_job_id(%s): no TaskRecord -- nothing "
-                "to resume under this id", task_id,
-            )
+        cursor = (await session.exec(
+            select(WorkflowStateCursor)
+            .where(WorkflowStateCursor.run_id == task_id)
+            .with_for_update()
+        )).first()
+        if (
+            cursor is None
+            or cursor.current_state == RESERVED_PAUSED
+            or cursor.current_state in RESERVED_TERMINAL_STATES
+        ):
+            return False
+
+        record = (await session.exec(
+            select(TaskRecord)
+            .where(TaskRecord.id == task_id)
+            .with_for_update()
+        )).first()
+        if record is None or record.status != TaskStatus.RUNNING.value:
             return False
         effective_track = track or record.track
         if not effective_track or not record.fn_path:
@@ -290,86 +288,69 @@ async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool
             )
             return False
 
-    # 1. Clear stale ARQ debris for the id so dedup accepts it: the job
-    #    blob, the retained result, the retry counter, and any dangling
-    #    in-progress worker slot. Best-effort: a failed clear just makes
-    #    the enqueue below come back refused (False), which is the same
-    #    leave-alone outcome.
-    client = aioredis.Redis.from_url(redis_url, socket_connect_timeout=2.0)
-    try:
-        await client.delete(
-            f"{ARQ_JOB_PREFIX}{task_id}",
-            f"{ARQ_RESULT_PREFIX}{task_id}",
-            f"{ARQ_RETRY_PREFIX}{task_id}",
-            f"{ARQ_IN_PROGRESS_PREFIX}{task_id}",
-        )
-    except (OSError, TimeoutError, RuntimeError) as exc:
-        _log.warning(
-            "queue.requeue_same_job_id(%s): ARQ debris clear failed: %s",
-            task_id, exc,
-        )
-    finally:
+        client = aioredis.Redis.from_url(redis_url, socket_connect_timeout=2.0)
         try:
-            await client.aclose()
-        except (OSError, RuntimeError) as close_exc:
-            _log.debug(
-                "queue.requeue_same_job_id(%s) client.aclose() failed: %s",
-                task_id, close_exc,
+            if await client.exists(f"{ARQ_IN_PROGRESS_PREFIX}{task_id}"):
+                _log.info(
+                    "queue.requeue_same_job_id(%s): in-progress lock appeared; "
+                    "the live worker owns the run", task_id,
+                )
+                return False
+            # Clear only retained enqueue debris. The in-progress key was
+            # absent above and is never a cleanup target for this primitive.
+            await client.delete(
+                f"{ARQ_JOB_PREFIX}{task_id}",
+                f"{ARQ_RESULT_PREFIX}{task_id}",
+                f"{ARQ_RETRY_PREFIX}{task_id}",
             )
+        except (OSError, TimeoutError, RuntimeError) as exc:
+            _log.warning(
+                "queue.requeue_same_job_id(%s): ARQ debris clear failed: %s",
+                task_id, exc,
+            )
+        finally:
+            try:
+                await client.aclose()
+            except (OSError, RuntimeError) as close_exc:
+                _log.debug(
+                    "queue.requeue_same_job_id(%s) client.aclose() failed: %s",
+                    task_id, close_exc,
+                )
 
-    # 2+3. Enqueue first (live job under the same id), then reset the row.
-    enqueued = await _enqueue_arq_job(
-        track=effective_track,
-        task_id=task_id,
-        fn_name=record.fn_path,
-        kwargs=task_kwargs,
-        redis_url=redis_url,
-    )
-    if not enqueued:
-        _log.warning(
-            "queue.requeue_same_job_id(%s): enqueue refused -- row left "
-            "unchanged", task_id,
+        enqueued = await _enqueue_arq_job(
+            track=effective_track,
+            task_id=task_id,
+            fn_name=record.fn_path,
+            kwargs=task_kwargs,
+            redis_url=redis_url,
         )
-        return False
-
-    async with async_session_scope() as session:
-        current = await session.get(TaskRecord, task_id)
-        if current is None:
-            # Row vanished between the enqueue and this reset (a parallel
-            # canceled/delete raced us); the ARQ job will pick up nothing
-            # and finish quietly. Nothing left to reset.
-            _log.info(
-                "queue.requeue_same_job_id(%s): row vanished after "
-                "enqueue; job will no-op", task_id,
+        if not enqueued:
+            _log.warning(
+                "queue.requeue_same_job_id(%s): enqueue refused -- row left "
+                "unchanged", task_id,
             )
             return False
-        current.status = TaskStatus.QUEUED.value
-        current.started_at = None
-        current.heartbeat_at = None
-        current.completed_at = None
-        current.error = (
-            (current.error or "")
+
+        record.status = TaskStatus.QUEUED.value
+        record.started_at = None
+        record.heartbeat_at = None
+        record.completed_at = None
+        record.error = (
+            (record.error or "")
             + f"[requeue_same_job_id: resumed under original job id {task_id}]\n"
         )
-        current.updated_at = datetime.now(UTC)
-        session.add(current)
+        record.updated_at = datetime.now(UTC)
+        session.add(record)
         try:
             await session.commit()
         except IntegrityError:
-            # §72 partial UNIQUE index on input_hash (status IN queued/
-            # running/waiting) rejected the reset: another active row with
-            # the same fn+kwargs is already queued/running. Resetting this
-            # row to QUEUED would create a second active duplicate. Roll
-            # back and treat the requeue as a no-op -- the live twin owns
-            # the work. The ARQ job enqueued above will find a non-runnable
-            # row and quietly no-op.
             await session.rollback()
             _log.info(
                 "queue.requeue_same_job_id(%s): reset skipped -- active "
-                "duplicate input_hash already present; leaving row as-is",
-                task_id,
+                "duplicate input_hash already present", task_id,
             )
             return False
+
     _log.info(
         "queue.requeue_same_job_id(%s): re-enqueued under same id track=%s",
         task_id, effective_track,

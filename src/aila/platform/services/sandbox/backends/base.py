@@ -78,13 +78,17 @@ async def probe_binary(ssh: SSHService, host_payload, binary: str) -> str:
     """Return the absolute path of ``binary`` on the host, or raise.
 
     Uses ``command -v`` and fallback search locations so custom and
-    system paths (/usr/local/bin, /usr/bin) resolve properly.
+    system paths resolve even when a non-login SSH PATH excludes sbin.
     """
     quoted = shlex.quote(binary)
+    fallbacks = " ".join(
+        f"{directory}/{quoted}"
+        for directory in ("/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin", "/bin", "/sbin")
+    )
     try:
         stdout, stderr, exit_code = await ssh.run_command_full(
             host_payload,
-            f"command -v {quoted} || which {quoted} || ls -1 /usr/local/bin/{quoted} /usr/bin/{quoted} 2>/dev/null | head -n 1",
+            f"command -v {quoted} || which {quoted} || ls -1 {fallbacks} 2>/dev/null | head -n 1",
             timeout_seconds=15.0,
             connect_timeout=8.0,
         )

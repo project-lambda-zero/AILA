@@ -804,6 +804,16 @@ HONESTY_WHITELIST = [
      "noqa_inline",
      "documented justification"),
 
+    # Deferred imports in these platform modules break storage/config/cost
+    # initialization cycles. Each call site catches concrete infrastructure
+    # errors; top-level imports would reintroduce partially initialized modules.
+    ("platform/config.py", "noqa_inline", "documented justification"),
+    ("platform/agents/outcome_dispatcher.py", "noqa_inline", "documented justification"),
+    ("platform/services/investigation_caps.py", "noqa_inline", "documented justification"),
+    # Audit middleware owns the bounded virtual-tool protocol dispatch. Heavy
+    # operations already live in focused helpers; this is not module-domain logic.
+    ("platform/mcp/middleware/audit.py", "_forward_impl", "action-dispatch branches"),
+
     # Native pentest children intentionally bootstrap before ConfigRegistry and
     # AILA platform imports. They receive a scrubbed environment and must read
     # only interpreter paths and isolated runtime locations. PyRIT's blocking

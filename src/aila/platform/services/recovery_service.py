@@ -95,6 +95,7 @@ __all__ = [
     "DEFAULT_STUCK_IDLE_GRACE_S",
     "DEFAULT_STUCK_MAX_HEALS_PER_TICK",
     "LIVE_TASK_STATUSES",
+    "MAX_STALLED_RECOVERY_ATTEMPTS",
     "NON_RESUMABLE_CURSOR_STATES",
     "PlatformRecoveryService",
     "RecoveryBinding",
@@ -103,6 +104,7 @@ __all__ = [
     "RecoveryStrategy",
     "StallBinding",
     "StallRecoveryResult",
+    "StalledRecoveryClaim",
     "StuckBinding",
     "StuckHealSummary",
     "SubmitFn",
@@ -142,6 +144,10 @@ LIVE_TASK_STATUSES: tuple[str, ...] = ("queued", "running", "waiting")
 # overrides: ``<PREFIX>_IDLE_MIN`` and ``<PREFIX>_LIMIT``.
 DEFAULT_STALL_IDLE_MIN: int = 15
 DEFAULT_STALL_RATE_PER_TICK: int = 6
+# A STALLED investigation gets a bounded lifetime number of automatic
+# resurrections. This lives in the row update, not process/task kwargs, so
+# every worker and every restart observes the same give-up decision.
+MAX_STALLED_RECOVERY_ATTEMPTS: int = 3
 
 # STUCK_HEAL defaults + config keys. Generous idle grace so a legitimately
 # slow turn is never mistaken for a stall; small per-tick cap so a mass
@@ -192,6 +198,15 @@ class RecoveryStrategy(enum.StrEnum):
 
     STALL_REENQUEUE = "stall_reenqueue"
     STUCK_HEAL = "stuck_heal"
+
+
+class StalledRecoveryClaim(enum.StrEnum):
+    """Atomic result of claiming one STALLED investigation."""
+
+    CLAIMED = "claimed"
+    GIVEN_UP = "given_up"
+    RACE = "race"
+    ERROR = "error"
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +293,7 @@ class RecoveryCandidate:
     team_id: str | None = None
     seen_updated_at: datetime | None = None
     seen_timestamp: datetime | None = None
+    branchless_ghost: bool = False
 
 
 @dataclass
@@ -494,24 +510,38 @@ async def _execute_stall(
     seen_updated_at = candidate.seen_updated_at
 
     if inv_status == "stalled":
-        flip = await PlatformRecoveryService.try_stalled_status_flip(
+        claim = await PlatformRecoveryService.try_stalled_status_flip(
             investigations_table=investigations_table,
+            branches_table=binding.branches_table,
             inv_id=inv_id,
         )
-        if flip is None:
+        if claim is StalledRecoveryClaim.ERROR:
             return RecoveryOutcome(
                 inv_id=inv_id, strategy=RecoveryStrategy.STALL_REENQUEUE,
                 status="skipped_error", kind=inv_kind,
             )
-        if not flip:
+        if claim is StalledRecoveryClaim.RACE:
             _log.info(
-                "recovery_service[stall]: inv=%s stalled->running flip "
-                "lost to concurrent claim; skipping",
-                inv_id,
+                "recovery_service[stall]: inv=%s stalled claim lost to "
+                "concurrent owner; skipping", inv_id,
             )
             return RecoveryOutcome(
                 inv_id=inv_id, strategy=RecoveryStrategy.STALL_REENQUEUE,
                 status="skipped_race", kind=inv_kind,
+            )
+        if claim is StalledRecoveryClaim.GIVEN_UP:
+            await get_default_resilience_layer().emit_recovery_event(
+                investigation_id=inv_id,
+                action="stalled_recovery_give_up",
+                detail={
+                    "max_attempts": MAX_STALLED_RECOVERY_ATTEMPTS,
+                    "reason": "lifetime_recovery_attempt_cap",
+                },
+                source="stall_recovery",
+            )
+            return RecoveryOutcome(
+                inv_id=inv_id, strategy=RecoveryStrategy.STALL_REENQUEUE,
+                status="given_up", kind=inv_kind,
             )
         _log.info(
             "recovery_service[stall]: flipped stalled->running inv=%s",
@@ -532,12 +562,22 @@ async def _execute_stall(
                 inv_id=inv_id, strategy=RecoveryStrategy.STALL_REENQUEUE,
                 status="skipped_error", kind=inv_kind,
             )
-        if not await PlatformRecoveryService.try_claim(
-            inv_table=investigations_table,
-            timestamp_column="updated_at",
-            inv_id=inv_id,
-            seen_timestamp=seen_updated_at,
-        ):
+        claimed = (
+            await PlatformRecoveryService.try_branchless_ghost_claim(
+                investigations_table=investigations_table,
+                branches_table=binding.branches_table,
+                inv_id=inv_id,
+                seen_updated_at=seen_updated_at,
+            )
+            if candidate.branchless_ghost
+            else await PlatformRecoveryService.try_claim(
+                inv_table=investigations_table,
+                timestamp_column="updated_at",
+                inv_id=inv_id,
+                seen_timestamp=seen_updated_at,
+            )
+        )
+        if not claimed:
             _log.info(
                 "recovery_service[stall]: inv=%s lost claim to concurrent "
                 "recovery sweep; skipping",
@@ -649,6 +689,7 @@ async def _execute_stuck(
             prepare_submit=binding.prepare_submit,
             branch_model=binding.branch_model,
             branch_status_active=binding.branch_status_active,
+            allowed_prior_statuses=("running",),
         )
     except ReenqueueInvestigationError as exc:
         # Investigation row vanished between SELECT and lock. Log and
@@ -755,6 +796,7 @@ class PlatformRecoveryService:
     async def fetch_stall_candidates(
         *,
         investigations_table: str,
+        branches_table: str,
         sweepable_kinds: tuple[str, ...],
         cutoff: datetime,
         limit: int,
@@ -780,22 +822,51 @@ class PlatformRecoveryService:
         """
         stmt = _sql_text(
             f"""
-            SELECT inv.id::text AS id,
-                   inv.kind AS kind,
-                   inv.status AS status,
-                   inv.team_id::text AS team_id,
-                   inv.updated_at AS updated_at
-            FROM {investigations_table} inv
+            SELECT * FROM (
+                SELECT inv.id::text AS id,
+                       inv.kind AS kind,
+                       inv.status AS status,
+                       inv.pause_reason AS pause_reason,
+                       inv.team_id::text AS team_id,
+                       inv.updated_at AS updated_at,
+                       (
+                           inv.status = 'running'
+                           AND NOT EXISTS (
+                               SELECT 1 FROM {branches_table} b
+                               WHERE b.investigation_id = inv.id
+                           )
+                           AND NOT EXISTS (
+                               SELECT 1 FROM workflow_state_cursor c
+                               WHERE c.investigation_id = inv.id
+                           )
+                           AND EXISTS (
+                               SELECT 1 FROM taskrecord t
+                               WHERE t.kwargs_json::jsonb->>'investigation_id'
+                                     = inv.id::text
+                                 AND t.status = 'queued'
+                           )
+                           AND NOT EXISTS (
+                               SELECT 1 FROM taskrecord t
+                               WHERE t.kwargs_json::jsonb->>'investigation_id'
+                                     = inv.id::text
+                                 AND t.status IN ('running', 'waiting')
+                           )
+                       ) AS branchless_ghost
+                FROM {investigations_table} inv
+            ) inv
             WHERE inv.status IN ('created', 'running', 'stalled')
               AND inv.pause_reason IS NULL
               AND inv.kind = ANY(:kinds)
               AND (inv.status = 'stalled' OR inv.updated_at < :cutoff)
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM taskrecord t
-                  WHERE t.kwargs_json::jsonb->>'investigation_id'
-                        = inv.id::text
-                    AND t.status = ANY(:live_task_statuses)
+              AND (
+                  NOT EXISTS (
+                      SELECT 1
+                      FROM taskrecord t
+                      WHERE t.kwargs_json::jsonb->>'investigation_id'
+                            = inv.id::text
+                        AND t.status = ANY(:live_task_statuses)
+                  )
+                  OR inv.branchless_ghost
               )
             ORDER BY inv.updated_at ASC
             LIMIT :limit
@@ -900,46 +971,143 @@ class PlatformRecoveryService:
         )
 
     @staticmethod
-    async def try_stalled_status_flip(
+    async def try_branchless_ghost_claim(
         *,
         investigations_table: str,
+        branches_table: str,
         inv_id: str,
-    ) -> bool | None:
-        """Atomic ``status='stalled' -> 'running'`` flip.
+        seen_updated_at: datetime,
+    ) -> bool:
+        """Cancel an aged queued ghost and return its branch-less row to CREATED.
 
-        Returns ``True`` when this caller flipped the row (owns the
-        recovery), ``False`` when a concurrent racer beat us to the
-        flip (skip this tick), and ``None`` on a transport-layer error
-        (also skip -- the caller logs and continues). The
-        ``WHERE status='stalled'`` clause matches at most one racer, so
-        ``rowcount == 1`` is the winning-claim signal.
-
-        Only relevant to :attr:`RecoveryStrategy.STALL_REENQUEUE` rows
-        whose ``status='stalled'`` -- the stalled state needs its
-        status flipped before the setup handler will accept a fresh
-        submit, and the flip itself doubles as the mutual-exclusion
-        claim for that path.
+        The branch/cursor absence and queued-only task population are part of
+        the UPDATE predicate, so a branch or worker appearing concurrently
+        revokes eligibility instead of being overwritten by this recovery.
         """
         stmt = _sql_text(
             f"""
-            UPDATE {investigations_table}
-            SET status = 'running',
-                updated_at = NOW()
-            WHERE id = :inv_id
-              AND status = 'stalled'
+            UPDATE {investigations_table} inv
+            SET status = 'created', updated_at = NOW()
+            WHERE inv.id = :inv_id
+              AND inv.status = 'running'
+              AND inv.updated_at = :seen_updated_at
+              AND NOT EXISTS (
+                  SELECT 1 FROM {branches_table} b
+                  WHERE b.investigation_id = inv.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM workflow_state_cursor c
+                  WHERE c.investigation_id = inv.id
+              )
+              AND EXISTS (
+                  SELECT 1 FROM taskrecord t
+                  WHERE t.kwargs_json::jsonb->>'investigation_id' = inv.id::text
+                    AND t.status = 'queued'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM taskrecord t
+                  WHERE t.kwargs_json::jsonb->>'investigation_id' = inv.id::text
+                    AND t.status IN ('running', 'waiting')
+              )
             """,
-        ).bindparams(inv_id=inv_id)
+        ).bindparams(inv_id=inv_id, seen_updated_at=seen_updated_at)
+        cancel_stmt = _sql_text(
+            "UPDATE taskrecord "
+            "SET status = 'cancelled', completed_at = NOW(), "
+            "    error = COALESCE(error, '') || :marker "
+            "WHERE kwargs_json::jsonb->>'investigation_id' = :inv_id "
+            "  AND status = 'queued'",
+        ).bindparams(
+            inv_id=inv_id, marker="branchless_ghost_reconcile\n",
+        )
         try:
             async with async_session_scope() as session:
                 result = await session.execute(stmt)
+                if result.rowcount:
+                    await session.execute(cancel_stmt)
+                await session.commit()
+                return bool(result.rowcount or 0)
+        except (OSError, RuntimeError, SQLAlchemyError):
+            _log.warning(
+                "recovery_service: branch-less ghost claim failed inv=%s",
+                inv_id, exc_info=True,
+            )
+            return False
+
+    @staticmethod
+    async def try_stalled_status_flip(
+        *,
+        investigations_table: str,
+        branches_table: str,
+        inv_id: str,
+        max_attempts: int = MAX_STALLED_RECOVERY_ATTEMPTS,
+    ) -> StalledRecoveryClaim:
+        """Claim one STALLED resurrection or atomically give up for life.
+
+        The durable counter and the status transition are one statement. On
+        the attempt beyond ``max_attempts`` the investigation becomes FAILED,
+        live/paused branches become ABANDONED, and live cursors become
+        ``__failed__`` before any submitter can run.
+        """
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be at least one")
+        stmt = _sql_text(
+            f"""
+            WITH claimed AS (
+                UPDATE {investigations_table}
+                SET recovery_attempt_count = recovery_attempt_count + 1,
+                    status = CASE
+                        WHEN recovery_attempt_count + 1 > :max_attempts
+                        THEN 'failed' ELSE 'running'
+                    END,
+                    stopped_at = CASE
+                        WHEN recovery_attempt_count + 1 > :max_attempts
+                        THEN NOW() ELSE stopped_at
+                    END,
+                    updated_at = NOW()
+                WHERE id = :inv_id AND status = 'stalled'
+                RETURNING id, status, recovery_attempt_count
+            ), abandoned AS (
+                UPDATE {branches_table} b
+                SET status = 'abandoned',
+                    closed_reason = 'stalled_recovery_attempt_cap',
+                    closed_at = NOW(), updated_at = NOW()
+                FROM claimed
+                WHERE b.investigation_id = claimed.id
+                  AND claimed.status = 'failed'
+                  AND b.status IN ('active', 'paused')
+                RETURNING b.id
+            ), terminalized AS (
+                UPDATE workflow_state_cursor c
+                SET current_state = '__failed__', archived_state = NULL,
+                    updated_at = NOW(), version = version + 1
+                FROM claimed
+                WHERE c.investigation_id = claimed.id
+                  AND claimed.status = 'failed'
+                  AND c.current_state NOT IN (
+                      '__crashed__', '__failed__',
+                      '__cancelled__', '__succeeded__'
+                  )
+                RETURNING c.run_id
+            )
+            SELECT status, recovery_attempt_count FROM claimed
+            """,
+        ).bindparams(inv_id=inv_id, max_attempts=max_attempts)
+        try:
+            async with async_session_scope() as session:
+                row = (await session.execute(stmt)).mappings().first()
                 await session.commit()
         except (OSError, RuntimeError, SQLAlchemyError):
             _log.warning(
-                "recovery_service: stalled->running flip failed inv=%s",
+                "recovery_service: stalled recovery claim failed inv=%s",
                 inv_id, exc_info=True,
             )
-            return None
-        return bool(result.rowcount or 0)
+            return StalledRecoveryClaim.ERROR
+        if row is None:
+            return StalledRecoveryClaim.RACE
+        if str(row["status"]) == "failed":
+            return StalledRecoveryClaim.GIVEN_UP
+        return StalledRecoveryClaim.CLAIMED
 
     # ---- Unified dispatcher -------------------------------------------
 
@@ -1120,6 +1288,7 @@ class PlatformRecoveryService:
                     status=inv_status,
                     team_id=row["team_id"],
                     seen_updated_at=row["updated_at"],
+                    branchless_ghost=bool(row.get("branchless_ghost")),
                 )
                 remaining = stall_cap - summary.stall.enqueued
                 outcome = await PlatformRecoveryService.recover(
@@ -1184,6 +1353,7 @@ async def _prepare_stall_fetch(
     try:
         rows = await PlatformRecoveryService.fetch_stall_candidates(
             investigations_table=binding.investigations_table,
+            branches_table=b.branches_table,
             sweepable_kinds=b.sweepable_kinds,
             cutoff=cutoff,
             limit=max(cap * 3, 30),

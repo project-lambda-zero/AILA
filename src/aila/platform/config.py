@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata as _importlib_metadata
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Protocol, runtime_checkable
@@ -10,10 +11,12 @@ from pydantic import BaseModel, Field
 from ..storage.registry import DynamicKeyFamily
 
 _AILA_VERSION: str = _importlib_metadata.version("aila")
+DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS = 1_000_000
 
 
 __all__ = [
     "ApplicationSettings",
+    "DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS",
     "PlatformSettings",
     "PlatformSettingsSource",
     "PlatformConfigSchema",
@@ -63,6 +66,100 @@ def _cfg_from_resolved(
     return default
 
 
+def _validate_boot_model_pricing(
+    resolved_config: dict[str, dict[str, object]] | None,
+) -> None:
+    """Fail startup when any configured model lacks usable dynamic pricing.
+
+    The first settings build happens before config registration and has no
+    ``resolved_config``. The post-registration build supplies it; at that point
+    the database is initialized and dynamic model/pricing rows can be read.
+    Environment values are overlaid exactly as ConfigRegistry would resolve
+    them, so a deployment cannot boot with an unpriced env-selected model while
+    a stale DB price makes the configuration look valid.
+    """
+    platform = (resolved_config or {}).get("platform")
+    if not platform or not bool(platform.get("llm_require_configured_pricing")):
+        return
+
+    # Deferred: storage and LLM cost modules resolve platform config during import.
+    from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
+    from sqlmodel import select  # noqa: PLC0415
+
+    from ..storage.database import session_scope  # noqa: PLC0415
+    from ..storage.db_models import ConfigEntryRecord  # noqa: PLC0415
+    from .llm.cost import (  # noqa: PLC0415
+        MissingModelPricingError,
+        _normalize_model_id,
+        validate_model_pricing_values,
+    )
+
+    try:
+        with session_scope() as session:
+            rows = session.exec(
+                select(ConfigEntryRecord).where(
+                    ConfigEntryRecord.namespace == "platform",
+                ),
+            ).all()
+    except (OSError, RuntimeError, SQLAlchemyError) as exc:
+        raise RuntimeError(
+            "Startup config validation failed: enforced LLM pricing could not "
+            f"be read from the platform config store: {exc}",
+        ) from exc
+
+    values: dict[str, object] = {row.key: row.value for row in rows}
+    values.update(platform)
+    dynamic_prefixes = (
+        "AILA_PLATFORM_LLM_MODEL_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_PROMPT_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_COMPLETION_",
+        "AILA_PLATFORM_LLM_PIPELINE_VERIFY_MODEL_",
+        "AILA_PLATFORM_LLM_PIPELINE_GATE_CONSENSUS_MODEL_",
+    )
+    for env_key, env_value in os.environ.items():
+        upper = env_key.upper()
+        if upper.startswith(dynamic_prefixes):
+            values[upper[len("AILA_PLATFORM_"):].lower()] = env_value
+
+    model_ids: set[str] = set()
+    default_model = str(values.get("llm_default_model") or "").strip()
+    if default_model:
+        model_ids.add(default_model)
+    model_prefixes = (
+        "llm_model_",
+        "llm_pipeline_verify_model_",
+        "llm_pipeline_gate_consensus_model_",
+    )
+    for key, raw in values.items():
+        if not key.startswith(model_prefixes) or raw is None:
+            continue
+        for model_id in str(raw).split(","):
+            model_id = model_id.strip()
+            if model_id:
+                model_ids.add(model_id)
+
+    failures: list[str] = []
+    for model_id in sorted(model_ids):
+        slug = _normalize_model_id(model_id)
+        prompt_key = f"llm_cost_per_1k_prompt_{slug}"
+        completion_key = f"llm_cost_per_1k_completion_{slug}"
+        try:
+            validate_model_pricing_values(
+                model_id,
+                values.get(prompt_key),
+                values.get(completion_key),
+            )
+        except MissingModelPricingError as exc:
+            failures.append(str(exc))
+    if failures:
+        detail = "\n".join(f"- {failure}" for failure in failures)
+        raise RuntimeError(
+            "Startup config validation failed: "
+            "platform.llm_require_configured_pricing=true but one or more "
+            f"configured models are unpriced:\n{detail}",
+        )
+
+
 def build_platform_settings(
     source: PlatformSettingsSource,
     resolved_config: dict[str, dict[str, object]] | None = None,
@@ -71,7 +168,8 @@ def build_platform_settings(
     user_agent = _cfg_from_resolved(resolved_config, "user_agent", schema_defaults.user_agent)
     routing_min_confidence = _cfg_from_resolved(resolved_config, "routing_min_confidence", schema_defaults.routing_min_confidence)
     routing_decision_cache_ttl_hours = _cfg_from_resolved(resolved_config, "routing_decision_cache_ttl_hours", schema_defaults.routing_decision_cache_ttl_hours)
-    # Pure factory -- no side effects.  init_directories() in config.py is the sole
+    _validate_boot_model_pricing(resolved_config)
+    # No filesystem side effects. init_directories() in config.py is the sole
     # directory creation point (STD-09).  Callers must invoke init_directories() before
     # writing to report_dir or secret_keyring_path.
     return PlatformSettings(
@@ -107,9 +205,11 @@ _PLATFORM_DYNAMIC_FAMILIES: tuple[DynamicKeyFamily, ...] = (
     # 'anthropic/claude-sonnet-4-6' registers as
     # 'llm_cost_per_1k_prompt_anthropic_claude-sonnet-4-6'. Declared here so
     # ``ConfigRegistry.set()`` accepts operator writes via PUT /config
-    # (issue #38). Missing suffix => calculate_cost_usd returns (0.0, False)
-    # and the caller warns; a non-numeric value is rejected at set-time by
-    # the family's ``float`` cast.
+    # (issue #38). With pricing enforcement enabled, a missing or invalid
+    # price fails startup/preflight before provider dispatch. Explicitly
+    # disabling enforcement retains the unpriced (0.0, False) accounting
+    # result and warning; a non-numeric value is rejected at set-time by the
+    # family's ``float`` cast.
     DynamicKeyFamily(
         "llm_cost_per_1k_prompt_", float,
         description="Per-model USD per 1k prompt/input tokens (normalized model slug).",
@@ -288,9 +388,22 @@ class PlatformConfigSchema(BaseModel):
     llm_seal_hmac_key: str = ""              # Empty = auto-generate on first use (D-04)
     llm_seal_retention_days: int = 90        # Default 90-day retention (D-12)
 
-    # Budget ceiling per task_type (Phase 122). 0 = unlimited.
+    # Budget ceiling per task_type (Phase 122). Every investigation has a
+    # finite ceiling; zero, negative, and malformed dynamic overrides are
+    # rejected by CostTracker rather than disabling enforcement.
     # Per-task-type overrides via PUT /config: llm_budget_max_total_tokens_{task_type}
-    llm_budget_max_total_tokens_default: int = 0
+    llm_budget_max_total_tokens_default: int = Field(
+        default=DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS,
+        gt=0,
+    )
+    # Cost-bearing model calls fail before provider dispatch unless both
+    # normalized dynamic pricing keys resolve to finite, non-negative values.
+    # Explicitly disabling this is reserved for non-cost-enforcing deployments.
+    llm_require_configured_pricing: bool = True
+    # Operator accounting rate for one delegated MCP invocation. Zero declares
+    # the deployment's MCP infrastructure free; a positive value is materialized
+    # into the owning investigation's mcp_calls stream after every logged call.
+    mcp_cost_per_call_usd: float = Field(default=0.0, ge=0.0)
 
     # Data Posture Modes (Phase 173 -- DPM-01)
     data_posture_mode: str = "standard"  # transparent | standard | paranoid

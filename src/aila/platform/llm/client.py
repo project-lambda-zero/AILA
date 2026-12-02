@@ -42,7 +42,7 @@ from ..config_base import _shared_registry
 from ..exceptions import AILAError
 from ..observability import GEN_AI_OPERATION_CHAT, gen_ai_span
 from .cancellation import LLMCancelledError, is_run_cancelled
-from .config import LLMConfigProvider
+from .config import LLMConfigProvider, LLMRouting
 from .correlation import current_module_id, resolve_run_id
 from .errors import LLMError, LLMTruncationError
 from .pipeline import PipelineRunner
@@ -300,6 +300,23 @@ def _clean_and_repair_json(content: str) -> str:
     return cleaned
 
 
+def _prompt_value_chars(value: Any) -> int:
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(len(str(key)) + _prompt_value_chars(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return sum(_prompt_value_chars(item) for item in value)
+    if value is None:
+        return 0
+    return len(str(value))
+
+
+def _prompt_chars(messages: list[dict[str, Any]]) -> int:
+    """Measure provider-bound message content without copying or persisting secrets."""
+    return sum(4 + _prompt_value_chars(message) for message in messages)
+
+
 @dataclass(frozen=True, slots=True)
 class LLMResponse:
     """Structured response from an LLM call.
@@ -537,6 +554,34 @@ def _is_retryable(exc: BaseException) -> bool:
     return True
 
 
+_CONTEXT_WINDOW_OVERFLOW_MARKERS: tuple[str, ...] = (
+    "contextwindowexceeded", "context window exceeded", "maximum context length",
+    "context length exceeded", "prompt is too long", "input is too long",
+    "too many input tokens", "max_input_tokens", "reduce the length of the messages",
+    "request too large for the model",
+)
+
+
+def is_context_window_overflow(exc: BaseException) -> bool:
+    """Recognize structural prompt-window rejections without retrying generic 400s."""
+    current: BaseException | None = exc
+    for _ in range(6):
+        if current is None:
+            break
+        message = str(current).lower()
+        compact = re.sub(r"[^a-z0-9]", "", f"{type(current).__name__} {message}")
+        if "contextwindowexceeded" in compact:
+            return True
+        status = getattr(current, "status_code", None)
+        nonretryable_wrapper = isinstance(current, LLMError) and not current.retryable
+        if (status in {400, 413} or nonretryable_wrapper) and any(
+            marker in message for marker in _CONTEXT_WINDOW_OVERFLOW_MARKERS
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class _ClientKey:
     api_key_hash: str
@@ -670,6 +715,10 @@ class AilaLLMClient:
         prompt selection -- sees exactly what the turn will run on.
         """
         return await self._config.resolve_model(task_type)
+
+    async def resolve_routing(self, task_type: str) -> LLMRouting:
+        """Resolve model, output and context-window capabilities before fitting a prompt."""
+        return await self._config.resolve_routing(task_type)
 
     # ----- async primary API -----
 
@@ -1146,6 +1195,10 @@ class AilaLLMClient:
         Transient errors: APIConnectionError, APITimeoutError, RateLimitError.
         Everything else is permanent and surfaces immediately.
         """
+        # Standalone and pinned routes must carry explicit pricing before any provider dispatch.
+        from aila.platform.llm.cost import validate_model_pricing
+        await validate_model_pricing(routing.model_id, self._config._registry)
+
         # Budget check BEFORE retry loop (Phase 122)
         if self.cost_tracker is not None and run_id is not None:
             await self.cost_tracker.check_budget_async(run_id, routing.task_type)
@@ -1555,6 +1608,27 @@ class AilaLLMClient:
             structlog.get_logger(__name__).warning(
                 "cost_persistence_failed", run_id=run_id, model=routing.model_id,
             )
+
+        # Estimator calibration uses only counts and the existing content hash.
+        # Skip tool loops because their merged usage covers multiple differently
+        # shaped prompts and would not be a valid chars/token sample.
+        try:
+            from aila.platform.llm.correlation import current_prompt_content_hash, current_prompt_version
+            prompt_version = current_prompt_version()
+            if prompt_version and not tools and prompt_tokens > 0:
+                from aila.platform.llm.cost_record import record_context_calibration
+                chars = _prompt_chars(messages)
+                await record_context_calibration(
+                    model_id=routing.model_id,
+                    task_type=routing.task_type,
+                    prompt_version=prompt_version,
+                    prompt_content_hash=current_prompt_content_hash(),
+                    prompt_chars=chars,
+                    estimated_prompt_tokens=max(1, chars // 4),
+                    actual_prompt_tokens=prompt_tokens,
+                )
+        except _COST_TELEMETRY_ERRORS:
+            logger.debug("context calibration persistence failed", exc_info=True)
 
         if journal_bodies:
             # #39 replay-grade capture: LLMCostRecord stores only 200-char

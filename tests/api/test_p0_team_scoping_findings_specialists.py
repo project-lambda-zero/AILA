@@ -343,10 +343,14 @@ async def test_sp_list_hides_other_teams_but_shows_globals() -> None:
     await _seed_team_specialist("vr", "b-secret", "exploit-dev", "team-b")
 
     list_ep = _sp_endpoint(_SP_LIST, "GET")
-    env = await list_ep(
-        request=_req(), module_id="vr", enabled_only=False,
-        auth=_auth("team-a"),
-    )
+    auth = _auth("team-a")
+    # Match request middleware: the handler runs with the caller's ambient
+    # TeamContext, which previously double-filtered the NULL-team global.
+    with team_context_scope(TeamContext.from_auth(auth)):
+        env = await list_ep(
+            request=_req(), module_id="vr", enabled_only=False,
+            auth=auth,
+        )
     names = {row.name for row in env.data}
     assert "global-x" in names, "team-a must see NULL-team built-in"
     assert "a-secret" in names, "team-a must see its own row"

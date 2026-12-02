@@ -167,15 +167,6 @@ class VRConfigSchema(ModuleConfigBase):
             "the pre-widening behaviour."
         ),
     )
-    investigation_total_turn_cap: int = Field(
-        default=200,
-        ge=50,
-        description=(
-            "Total turn cap per audit child investigation (sum across "
-            "branches). Children whose sum exceeds this are force-closed "
-            "by the parent reconciler."
-        ),
-    )
     stale_branch_frozen_min: int = Field(
         default=30,
         ge=1,
@@ -389,32 +380,18 @@ class VRConfigSchema(ModuleConfigBase):
         ),
     )
 
-    # --- Cap-exceeded reaper (operator-tunable) --------------------------
-    # The four caps below drive aila.modules.vr.services.investigation_reaper
-    # (which now routes through ConfigRegistry so PUT /config overrides land
-    # on the next tick without a worker restart). The prior code read raw
-    # VR_* env vars and ignored operator overrides; those names are
-    # retired, replaced by the standard AILA_VR_<KEY> env form.
-    overall_turn_cap: int = Field(
-        default=500,
-        ge=10,
-        le=10000,
-        description=(
-            "Per-branch cap on cumulative turns across task boundaries. "
-            "The emit auto-continue stops re-enqueuing a branch once its "
-            "turn_count reaches this. Read live via ConfigRegistry "
-            "(env AILA_VR_OVERALL_TURN_CAP -> DB -> this default), "
-            "replacing the retired module-load VR_OVERALL_TURN_CAP env."
-        ),
-    )
+    # --- Investigation-wide execution caps (operator-tunable) -----------
+    # One cumulative turn ceiling is shared by the synchronous per-turn loop,
+    # emit/finalize paths, recovery sweeps, and audit-child reconciliation.
     investigation_turn_cap: int = Field(
         default=300,
         ge=10,
         le=10000,
         description=(
-            "Investigation-wide cap on cumulative reasoning turns "
-            "(sum across branches). Trips the cap-exceeded path in the "
-            "periodic reaper + workflow finalize chokepoint."
+            "Investigation-wide cap on cumulative reasoning turns across "
+            "live branches. Enforced synchronously before every turn and by "
+            "emit/finalize/recovery sweeps, including audit children. Env: "
+            "AILA_VR_INVESTIGATION_TURN_CAP."
         ),
     )
     investigation_message_cap: int = Field(
@@ -447,6 +424,36 @@ class VRConfigSchema(ModuleConfigBase):
             "killed for a slow turn."
         ),
     )
+    variant_max_children_per_parent: int = Field(
+        default=4,
+        ge=1,
+        le=100,
+        description=(
+            "Maximum direct variant-hunt children one investigation may "
+            "create. Enforced under the variant-tree root lock before every "
+            "child insert. Env: AILA_VR_VARIANT_MAX_CHILDREN_PER_PARENT."
+        ),
+    )
+    variant_max_descendants: int = Field(
+        default=16,
+        ge=1,
+        le=1000,
+        description=(
+            "Maximum aggregate descendants in one variant-investigation "
+            "tree, including mixed child kinds so indirection cannot reset "
+            "the ceiling. Env: AILA_VR_VARIANT_MAX_DESCENDANTS."
+        ),
+    )
+    variant_tree_budget_cap_usd: float = Field(
+        default=200.0,
+        gt=0.0,
+        description=(
+            "Maximum sum of budgets allocated to descendants in one variant "
+            "tree. Child budgets are debited from the parent's remaining "
+            "budget, so descendants never receive fresh unlimited caps. "
+            "Env: AILA_VR_VARIANT_TREE_BUDGET_CAP_USD."
+        ),
+    )
 
     # --- Filesystem paths for MCP output storage (RFC-04 C11e) ------------
     # Previously read from raw ``VR_TARGET_ARTIFACT_DIR`` /
@@ -462,6 +469,16 @@ class VRConfigSchema(ModuleConfigBase):
             "Empty string falls back to ``~/.aila/vr_target_artifacts``; "
             "set to a shared path when multiple workers must resolve the "
             "same artifact pointers stored in ``mcp_handles_json``."
+        ),
+    )
+    source_staging_dir: str = Field(
+        default="/data/vr-sources",
+        min_length=1,
+        description=(
+            "Absolute source-archive extraction root shared at the same path "
+            "by the API, VR workers, and audit-mcp. Env: "
+            "AILA_VR_SOURCE_STAGING_DIR. Named volume vr_source_staging "
+            "mounts /data/vr-sources in compose."
         ),
     )
     android_mcp_workdir: str = Field(
@@ -490,7 +507,30 @@ class VRConfigSchema(ModuleConfigBase):
             "AILA_VR_UPLOAD_MAX_BYTES."
         ),
     )
-
+    source_archive_max_uncompressed_bytes: int = Field(
+        default=2 * 1024 * 1024 * 1024,
+        ge=1024 * 1024,
+        le=16 * 1024 * 1024 * 1024,
+        description=(
+            "Total uncompressed byte budget for a source-repository archive "
+            "uploaded to POST /vr/targets/{id}/upload (.zip, .tar.gz, .tgz, "
+            ".tar). Extraction aborts with HTTP 400 once the declared member "
+            "sizes exceed this budget, so a decompression bomb cannot fill "
+            "the shared staging volume. Env: "
+            "AILA_VR_SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES."
+        ),
+    )
+    source_archive_max_members: int = Field(
+        default=200_000,
+        ge=1,
+        le=5_000_000,
+        description=(
+            "Maximum number of archive entries (files and directories) "
+            "accepted from a source-repository archive upload. Extraction "
+            "aborts with HTTP 400 past this count. Env: "
+            "AILA_VR_SOURCE_ARCHIVE_MAX_MEMBERS."
+        ),
+    )
 
     # --- RFC-07 #31 stuck-investigation healer ---------------------------
     stuck_healer_idle_grace_s: int = Field(
@@ -516,6 +556,18 @@ class VRConfigSchema(ModuleConfigBase):
     )
 
     # --- Fuzz -> source-investigation feedback loop (#173/#148) ----------
+    fuzz_infra_cost_per_hour_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description=(
+            "Operator accounting rate for fuzzer workstation wall-clock "
+            "usage. Zero explicitly declares fuzz infrastructure free. A "
+            "positive rate is recomputed from campaign start/stop timestamps "
+            "and materialized into the source investigation's fuzz_infra cost "
+            "stream on launch, progress, and terminal status writes. Env: "
+            "AILA_VR_FUZZ_INFRA_COST_PER_HOUR_USD."
+        ),
+    )
     fuzz_coverage_emit_delta_pct: float = Field(
         default=5.0,
         ge=0.1,

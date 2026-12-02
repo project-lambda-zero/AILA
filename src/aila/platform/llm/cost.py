@@ -17,11 +17,13 @@ Phase 175 additions (D-02, D-04a, D-05):
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import TYPE_CHECKING
 
 import sqlalchemy.exc
 
+from ..config import DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS
 from .errors import BudgetExceededError
 from .run_memory import RunMemory
 
@@ -60,6 +62,80 @@ def _normalize_model_id(model_id: str) -> str:
     """
     slug = _MODEL_SLUG_RX.sub("_", (model_id or "").strip()).strip("_")
     return (slug or "unknown").lower()
+
+
+class MissingModelPricingError(BudgetExceededError):
+    """A cost-enforcing call selected a model without a valid price pair."""
+
+
+def validate_model_pricing_values(
+    model_id: str,
+    prompt_price_raw: object,
+    completion_price_raw: object,
+) -> tuple[float, float]:
+    """Validate one normalized dynamic-price pair and return numeric rates.
+
+    Zero is valid and explicitly represents a free model. Missing,
+    non-numeric, non-finite, and negative values are configuration failures,
+    never silent zero-cost readings.
+    """
+    slug = _normalize_model_id(model_id)
+    prompt_key = f"llm_cost_per_1k_prompt_{slug}"
+    completion_key = f"llm_cost_per_1k_completion_{slug}"
+    try:
+        if prompt_price_raw is None or completion_price_raw is None:
+            raise ValueError("missing")
+        prompt_price = float(prompt_price_raw)
+        completion_price = float(completion_price_raw)
+        if (
+            not math.isfinite(prompt_price)
+            or not math.isfinite(completion_price)
+            or prompt_price < 0.0
+            or completion_price < 0.0
+        ):
+            raise ValueError("invalid")
+    except (TypeError, ValueError):
+        raise MissingModelPricingError(
+            f"Model pricing is missing or invalid for {model_id!r}. Configure "
+            f"finite non-negative platform/{prompt_key} and "
+            f"platform/{completion_key} values (USD per 1k tokens), or disable "
+            "platform/llm_require_configured_pricing explicitly for a "
+            "non-cost-enforcing deployment.",
+        ) from None
+    return prompt_price, completion_price
+
+
+async def _pricing_required(registry: ConfigRegistry) -> bool:
+    raw = await registry.get("platform", "llm_require_configured_pricing")
+    # An unregistered test/registry double has no schema default. Production
+    # always resolves the declared PlatformConfigSchema default (True).
+    return bool(raw) if raw is not None else False
+
+
+async def _read_model_pricing(
+    model_id: str,
+    registry: ConfigRegistry,
+) -> tuple[float, float]:
+    slug = _normalize_model_id(model_id)
+    try:
+        prompt_raw = await registry.get(
+            "platform", f"llm_cost_per_1k_prompt_{slug}",
+        )
+        completion_raw = await registry.get(
+            "platform", f"llm_cost_per_1k_completion_{slug}",
+        )
+    except sqlalchemy.exc.SQLAlchemyError as exc:
+        raise MissingModelPricingError(
+            f"Model pricing for {model_id!r} could not be read; refusing "
+            f"the enforced LLM call: {exc}",
+        ) from exc
+    return validate_model_pricing_values(model_id, prompt_raw, completion_raw)
+
+
+async def validate_model_pricing(model_id: str, registry: ConfigRegistry) -> None:
+    """Preflight a routed model before any provider request is dispatched."""
+    if await _pricing_required(registry):
+        await _read_model_pricing(model_id, registry)
 
 
 class CostTracker:
@@ -125,7 +201,8 @@ class CostTracker:
         """Raise BudgetExceededError if the run's token usage exceeds ceiling.
 
         Skips enforcement for standalone calls (``_no_run``).
-        Skips enforcement when ceiling is 0 (unlimited).
+        The ceiling is always finite and positive. Routed model pricing is
+        validated separately by the client before provider dispatch.
 
         Args:
             run_id: The run identifier, or None for standalone calls.
@@ -139,9 +216,6 @@ class CostTracker:
             return
 
         ceiling = self._resolve_ceiling(task_type)
-        if ceiling <= 0:
-            return
-
         usage = self.get_usage(run_id)
         total = usage["total_tokens"]
         if total >= ceiling:
@@ -175,9 +249,6 @@ class CostTracker:
         await self._mem.ensure_cost_seeded(rid)
 
         ceiling = await self._resolve_ceiling_async(task_type)
-        if ceiling <= 0:
-            return
-
         usage = self.get_usage(run_id)
         total = usage["total_tokens"]
         if total >= ceiling:
@@ -192,10 +263,10 @@ class CostTracker:
         Looks up ``llm_budget_max_total_tokens_{task_type}`` in the
         ``platform`` namespace. When that per-task-type key is unset,
         falls back to the declared static key
-        ``llm_budget_max_total_tokens_default`` (schema default 0 =
-        unlimited) so an operator can set a global cap without writing
-        one row per task_type. Returns 0 (unlimited) when neither key
-        resolves or the value cannot be converted to int.
+        ``llm_budget_max_total_tokens_default`` so an operator can set a
+        global cap without writing one row per task_type. Missing config uses
+        the finite schema default; malformed or non-positive values fail
+        closed instead of disabling enforcement.
 
         Sync twin used by :meth:`check_budget`. The async LLM path uses
         :meth:`_resolve_ceiling_async` so no per-call sync psycopg pool
@@ -231,18 +302,23 @@ class CostTracker:
 
 
 def _coerce_ceiling(raw: object | None) -> int:
-    """Coerce a ConfigRegistry ceiling value to a non-negative int.
-
-    None or a value that fails ``int(...)`` returns 0 (unlimited),
-    matching the schema default so a malformed row leaves budget
-    enforcement disabled rather than raising into the LLM hot path.
-    """
+    """Resolve a finite positive token ceiling or refuse the LLM call."""
     if raw is None:
-        return 0
+        return DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS
     try:
-        return int(raw)
+        ceiling = int(str(raw))
     except (ValueError, TypeError):
-        return 0
+        raise BudgetExceededError(
+            "LLM token budget is malformed. Configure a positive integer for "
+            "platform/llm_budget_max_total_tokens_default or the task-specific "
+            "override; non-positive values never disable enforcement.",
+        ) from None
+    if ceiling <= 0:
+        raise BudgetExceededError(
+            f"LLM token budget must be positive; got {ceiling}. Configure a "
+            "finite positive ceiling instead of using zero as unlimited.",
+        )
+    return ceiling
 
 
 # ---------------------------------------------------------------------------
@@ -269,33 +345,17 @@ async def calculate_cost_usd(
         registry: ConfigRegistry instance for pricing key lookups.
 
     Returns:
-        Tuple of (cost_usd, pricing_configured):
-          - cost_usd: Dollar amount, or 0.0 when pricing is unconfigured.
-          - pricing_configured: True when both keys were found and valid;
-            False when either key was missing, non-numeric, or negative
-            (T-175-01 mitigation -- reject negative prices).
+        Tuple of (cost_usd, pricing_configured). An explicitly configured
+        pair of zero prices is valid. Missing or invalid prices return
+        (0.0, False) only when enforcement is explicitly disabled; otherwise
+        :class:`MissingModelPricingError` is raised before cost accounting.
     """
-    slug = _normalize_model_id(model_id)
-    prompt_key = f"llm_cost_per_1k_prompt_{slug}"
-    completion_key = f"llm_cost_per_1k_completion_{slug}"
-
+    required = await _pricing_required(registry)
     try:
-        prompt_price_raw = await registry.get("platform", prompt_key)
-        completion_price_raw = await registry.get("platform", completion_key)
-    except sqlalchemy.exc.SQLAlchemyError:
-        return (0.0, False)
-
-    if prompt_price_raw is None or completion_price_raw is None:
-        return (0.0, False)
-
-    try:
-        prompt_price = float(prompt_price_raw)
-        completion_price = float(completion_price_raw)
-    except (ValueError, TypeError):
-        return (0.0, False)
-
-    # T-175-01: reject negative prices (operator config tampering guard)
-    if prompt_price < 0 or completion_price < 0:
+        prompt_price, completion_price = await _read_model_pricing(model_id, registry)
+    except MissingModelPricingError:
+        if required:
+            raise
         return (0.0, False)
 
     cost = (prompt_tokens / 1000.0) * prompt_price + (completion_tokens / 1000.0) * completion_price

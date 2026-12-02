@@ -140,6 +140,63 @@ The audit-mcp server provides:
 - Function reading (by name or file:line range)
 - Cross-reference analysis
 
+#### Private Git credentials, refs, and enterprise CA trust
+
+Use a repository's clone URL, never its browser URL or a credential-bearing
+URL. GitHub `/blob/`/`/tree/`, GitLab `/-/blob/`/`/-/tree/`, Bitbucket
+`/projects/<project>/repos/<repo>[/browse]`, URL queries/fragments, and HTTPS
+userinfo are rejected before Git runs. Do not configure a global `insteadOf`
+rewrite to disguise a browse URL. Branches, tags, `HEAD`, and full 40-hex
+commit ids are supported. `clone_repo` returns `pending` + `task_id`; poll
+`poll_task` and unwrap `completed.result`, whose success payload includes the
+exact `resolved_ref` commit. `ref_unavailable`, `authentication_failed`, and
+`tls_ca_untrusted` remain separate error kinds.
+
+Credentials are provisioned only on the Git server/workstation. Mount a
+mode-0600 per-host credential store and set
+`AUDIT_MCP_GIT_CREDENTIAL_FILE=/run/secrets/git-credentials`, or install an
+executable askpass program and set `AUDIT_MCP_GIT_ASKPASS`. Store-format
+usernames/tokens must be percent-encoded. Neither the store contents nor an
+askpass secret may appear in `repo_url`, target descriptors, MCP kwargs,
+command arguments, logs, or reports. SSH keys and known-host trust are also
+server-owned. Terminal credential prompts are disabled.
+
+To import an enterprise CA:
+
+1. Capture the chain and authenticate the trust anchor by an out-of-band
+   fingerprint from the PKI owner:
+
+   ```bash
+   openssl s_client -servername git.example.test \
+     -connect git.example.test:443 -showcerts </dev/null
+   ```
+
+2. Select the issuing/root anchor, not the leaf server certificate, and save
+   it as `certs/internal-root-ca.pem`. Prefer the root; use an intermediate
+   only when that is the explicit deployment trust policy.
+3. Mount the directory read-only at `/etc/aila/ca` in the API, every worker,
+   and audit-mcp. The AILA and audit-mcp image entrypoints import `.pem` and
+   `.crt` files with `update-ca-certificates`, persist Git `http.sslCAInfo`,
+   and configure the process CA bundle. Recreate containers after changing
+   anchors; manual `git config` in an ephemeral container is not persistent.
+4. For rotation, add the new anchor beside the old one, recreate, and verify.
+   Remove the old anchor and recreate again after all clients work. Never use
+   `sslVerify=false` as a workaround.
+5. Verify inside audit-mcp with credentials already configured:
+
+   ```bash
+   git ls-remote https://git.example.test/acme/widgets.git HEAD
+   ```
+
+   `tls_ca_untrusted` identifies a missing/untrusted CA and names the trust
+   input; it is not an authentication diagnosis.
+
+For container deployments, `vr_source_staging` is mounted at the identical
+absolute path `/data/vr-sources` in the API, VR worker, and audit-mcp. The
+Git clone cache is `/data/vr-sources/git-clones`. Source archives and clone
+paths are invalid if any service uses a different mount path. See
+`docs/DEPLOYMENT.md` for the deployment checklist.
+
 ### 3.2 rea + reverser_belt (optional -- for binary targets)
 
 Only needed if you analyze compiled binaries (ELF, PE, Mach-O).
@@ -392,6 +449,13 @@ The investigation detail page shows:
 | `AUDIT_MCP_TOOL_CAP_<NAME>` | per-tool default | Per-tool concurrency cap; name uppercased |
 | `AUDIT_MCP_TIMEOUT_<NAME>` | per-tool default | Per-tool wall-clock cap (seconds); name uppercased |
 | `AUDIT_MCP_SEMBLE_BUILD_TIMEOUT_S` | `7200` | Hard ceiling for semble cold-build subprocess |
+| `AUDIT_MCP_CLONE_DIR` | `/data/vr-sources/git-clones` in containers | audit-mcp server-side Git checkout cache |
+| `AILA_VR_AUDIT_MCP_CLONE_DIR` | same shared path in containers | VR reporting's view of the audit-mcp clone cache |
+| `AUDIT_MCP_GIT_CREDENTIAL_FILE` | _(unset)_ | Server-owned per-host credential-store file; never a tool kwarg |
+| `AUDIT_MCP_GIT_ASKPASS` | _(unset)_ | Server-owned executable askpass program |
+| `AUDIT_MCP_ENTERPRISE_CA_DIR` | `/etc/aila/ca` in containers | Read-only trust-anchor directory imported at startup |
+| `AUDIT_MCP_GIT_CA_FILE` | OS CA bundle | Explicit Git CA bundle persisted by the entrypoint |
+| `AILA_ENTERPRISE_CA_DIR` | `/etc/aila/ca` in containers | API/worker trust-anchor directory imported at startup |
 | `REA_MCP_COMMAND` | _(see `start.sh`)_ | REA stdio spawn argv (shlex-split, forward slashes) |
 | `GHIDRA_INSTALL_DIR` / `JAVA_HOME` / `REA_ANALYSIS_PROVIDER` | _(see `start.sh`)_ | Ghidra provider environment for REA |
 | `ANDROID_MCP_URL` | `http://127.0.0.1:18823` | android-mcp server URL |

@@ -144,6 +144,7 @@ class InvestigationStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     ABANDONED = "abandoned"
+    CANCELLED = "cancelled"
     STALLED = "stalled"
 
 

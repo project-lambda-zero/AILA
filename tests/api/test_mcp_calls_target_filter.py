@@ -61,6 +61,42 @@ async def test_target_id_filter_returns_only_that_target(
 
 
 @pytest.mark.asyncio
+async def test_call_projection_includes_economy_fields_and_defaults(
+    async_client: AsyncClient, admin_token: str, test_db,
+) -> None:
+    del test_db
+    hdr = {"Authorization": f"Bearer {admin_token}"}
+    scope = f"mcpeconomy-{uuid4().hex[:8]}"
+    enriched = _row(scope, "target-economy", "read_lines")
+    enriched.args = '{"file_path":"src/app.py","index_id":"idx-1"}'
+    enriched.result_bytes = 4096
+    enriched.error_kind = "not_found"
+    enriched.cached = True
+    defaulted = _row(scope, "target-economy", "search_functions")
+    async with async_session_scope() as session:
+        session.add(enriched)
+        session.add(defaulted)
+        await session.commit()
+
+    response = await async_client.get(
+        "/platform/mcp/calls", params={"module_scope": scope}, headers=hdr,
+    )
+
+    assert response.status_code == 200, response.text
+    items = {row["action"]: row for row in response.json()["data"]}
+    replay = items["read_lines"]
+    assert replay["args"] == '{"file_path":"src/app.py","index_id":"idx-1"}'
+    assert replay["result_bytes"] == 4096
+    assert replay["error_kind"] == "not_found"
+    assert replay["cached"] is True
+    original = items["search_functions"]
+    assert original["args"] is None
+    assert original["result_bytes"] is None
+    assert original["error_kind"] is None
+    assert original["cached"] is False
+
+
+@pytest.mark.asyncio
 async def test_without_target_id_returns_all_scope_rows(
     async_client: AsyncClient, admin_token: str, test_db,
 ) -> None:

@@ -6,6 +6,7 @@ exercised in integration tests (separate) that stand up a real DB row.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -290,5 +291,55 @@ class TestRankBinaryViaBinarySurvey:
         assert ranking.top_k == []
         assert ranking.total_candidates == 0
         assert "no address-tagged functions" in ranking.notes
+
+
+class TestRankSourcePending:
+    @pytest.mark.asyncio
+    async def test_pending_running_and_completed_use_existing_task(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        polls = iter([
+            {"status": "running", "task_id": "rank-1"},
+            {
+                "status": "completed",
+                "task_id": "rank-1",
+                "targets": [{
+                    "function_name": "parse_packet",
+                    "complexity": 12,
+                    "blast_radius": 8,
+                }],
+                "total_candidates": 1,
+            },
+        ])
+
+        def _poll(**kwargs: Any) -> dict[str, Any]:
+            assert kwargs == {"task_id": "rank-1"}
+            return next(polls)
+
+        bridge = _FakeMcp({
+            "fuzzing_targets": {"status": "pending", "task_id": "rank-1"},
+            "poll_task": _poll,
+        })
+
+        async def _no_sleep(_seconds: float) -> None:
+            return None
+
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        dispatcher = FunctionRankingDispatcher(
+            reverser_belt=_FakeMcp({}), audit_mcp=bridge, top_k=5,
+        )
+        tracker = type("Tracker", (), {"stage_timeout_s": 120.0})()
+
+        ranking = await dispatcher._rank_source(
+            "target-1", {"audit_mcp_index_id": "idx1"}, tracker,
+        )
+
+        assert ranking.total_candidates == 1
+        assert [entry.name for entry in ranking.top_k] == ["parse_packet"]
+        assert [call[0] for call in bridge.calls] == [
+            "fuzzing_targets", "poll_task", "poll_task",
+        ]
+        assert bridge.calls[0][1] == {"index_id": "idx1", "limit": 5}
+        assert all(call[1] == {"task_id": "rank-1"} for call in bridge.calls[1:])
 
 

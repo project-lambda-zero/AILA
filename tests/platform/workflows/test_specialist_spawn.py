@@ -9,10 +9,12 @@ is the specialist name (which setup resolves back to _branch_capability).
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlmodel import select
 
+from aila.api.auth import TeamContext
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
     VRInvestigationRecord,
@@ -26,6 +28,8 @@ from aila.modules.vr.workflow.states.investigation_setup import (
 )
 from aila.platform.services.ledger import LedgerPermissionError, LedgerService
 from aila.platform.services.oracle import Oracle
+from aila.platform.services.specialist_registry import SpecialistAgentRegistry
+from aila.platform.services.team_scope import team_context_scope
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.persona_spawn import spawn_specialist_branch
 
@@ -66,13 +70,13 @@ async def test_request_specialist_ratified_by_critic(test_db) -> None:
     assert await oracle.ratified_specialist_capabilities(inv) == ["binary-audit"]
 
 
-async def _seed_primary() -> tuple[str, str]:
+async def _seed_primary(team_id: str = "admin") -> tuple[str, str]:
     async with UnitOfWork() as uow:
-        ws = VRWorkspaceRecord(name="sp", slug="sp", description="", theme="custom", team_id="admin")
+        ws = VRWorkspaceRecord(name="sp", slug="sp", description="", theme="custom", team_id=team_id)
         uow.session.add(ws)
         await uow.session.flush()
         tgt = VRTargetRecord(
-            workspace_id=ws.id, team_id="admin", display_name="t", kind="native_binary",
+            workspace_id=ws.id, team_id=team_id, display_name="t", kind="native_binary",
             descriptor_json=json.dumps({"path": "/tmp/x"}),  # noqa: S108
             primary_language=None, secondary_languages_json="[]", tags_json="[]",
             mcp_handles_json="{}", status="active", capability_profile_json="{}",
@@ -80,7 +84,7 @@ async def _seed_primary() -> tuple[str, str]:
         uow.session.add(tgt)
         await uow.session.flush()
         inv = VRInvestigationRecord(
-            target_id=tgt.id, team_id="admin", kind="discovery", title="t",
+            target_id=tgt.id, team_id=team_id, kind="discovery", title="t",
             initial_question="q", status="running", auto_pilot=False,
             strategy_family="vulnerability_research.discovery_research",
             cost_budget_usd=50.0,
@@ -130,6 +134,37 @@ async def test_spawn_specialist_branch_is_idempotent(test_db) -> None:
     assert re_branches[0].fork_reason == "specialist_request:re"
     assert re_branches[0].status == "active"
     # One enqueue for the first spawn; the idempotent second does not re-enqueue.
+    assert len(queue.calls) == 1
+
+
+async def test_team_scoped_spawn_uses_global_registry_specialist(
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ratified capability lookup and spawn work with ambient team scope."""
+    del test_db
+    inv_id, _primary_id = await _seed_primary(team_id="team-a")
+    await SpecialistAgentRegistry().seed_defaults("vr")
+    queue = _FakeQueue()
+    monkeypatch.setattr(
+        Oracle,
+        "ratified_specialist_capabilities",
+        AsyncMock(return_value=["binary-audit"]),
+    )
+    monkeypatch.setattr(
+        "aila.modules.vr.workflow.states.investigation_setup.default_task_queue",
+        lambda: queue,
+    )
+
+    with team_context_scope(TeamContext(team_id="team-a", is_admin=False)):
+        await _spawn_ratified_specialists(inv_id)
+
+    snake = [
+        branch for branch in await _branches(inv_id)
+        if branch.persona_voice == "snake"
+    ]
+    assert len(snake) == 1
+    assert snake[0].fork_reason == "specialist_request:snake"
     assert len(queue.calls) == 1
 
 

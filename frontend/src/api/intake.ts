@@ -142,14 +142,17 @@ export function useCreateVrTarget(): UseMutationResult<
 }
 
 export interface VRUploadResult {
-  task_id?: string;
+  task_id?: string | null;
   target_id: string;
   uploaded_filename: string;
+  source_generation?: number | null;
+  follow_up?: "queued" | "after_active_ingestion" | null;
 }
 
-/** POST /vr/targets/{id}/upload -- attach a binary to an existing target row
- * (native_binary, kernel_image, kernel_module, hypervisor_image, ipa, jar,
- * dotnet_assembly). The APK path is a single-shot endpoint, `useUploadApkTarget`.
+/** POST /vr/targets/{id}/upload -- attach a binary or source archive to an
+ * existing target. Source archives return their committed source generation;
+ * an active older ingestion reports `follow_up=after_active_ingestion`.
+ * The APK path is a single-shot endpoint, `useUploadApkTarget`.
  */
 export function useUploadVrBinary(): UseMutationResult<
   VRUploadResult,

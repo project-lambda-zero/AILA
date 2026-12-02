@@ -228,7 +228,37 @@ export AILA_PLATFORM_SANDBOX_OCI_BIN=docker
 
 The SSH identity must be unprivileged and allowed to run the selected Docker or Podman binary. Pre-pull the module's approved live `image@sha256:<digest>` on that host; the current pentest reference is `ghcr.io/project-lambda-zero/aila-pentest@sha256:af654f2b355aa5edf5c2236f87c954ca224603daa29641df6884212c4247b2c0` (tag `0.6.144-arm64`, ARM64-only). Execution never pulls an image automatically. Runs use that identity's numeric UID/GID inside the container, an owner-only workspace, a read-only root filesystem, dropped capabilities, no-new-privileges, and explicit CPU, memory, PID, timeout, and output ceilings.
 
-Network-disabled runs use `--network none`. Every networked OCI run requires an exact `SandboxEgressPolicy`; there is no shared unrestricted bridge setting. The remote host must provide Docker or Podman bridge networking, `ip`, `nft`, and a narrowly pre-provisioned passwordless `sudo -n` rule allowing the sandbox identity to install and delete AILA's per-run nftables table. AILA creates one bridge per run, verifies its expected interface, allows only the policy's resolved IP/CIDR and port/protocol destinations, drops other forwarding and bridge-to-host input, and removes the table and bridge afterward. Missing tools, privilege, bridge verification, or firewall installation fails closed. Exact resolved hostname-to-IP mappings also become container `--add-host` entries, so name resolution and firewall identity share the same bindings.
+Network-disabled runs use `--network none`. Every networked OCI run requires an exact `SandboxEgressPolicy`; there is no shared unrestricted bridge setting. The remote host must provide Docker or Podman bridge networking, `ip`, `nft`, `timeout`, and `conntrack-tools`. Executable discovery covers bin and sbin locations even when a non-login SSH PATH omits `/usr/sbin` and `/sbin`. Pre-provision exact absolute-path passwordless `sudo -n` rules for the sandbox identity covering only `nft`, `ip`, the bounded `conntrack` event collector, and `kill` for that collector's per-run PID. AILA creates one bridge per run, verifies its expected interface, allows only the policy's resolved IP/CIDR and port/protocol destinations, drops other forwarding and bridge-to-host input, and removes the table and bridge afterward. Missing tools, privilege, bridge verification, or firewall installation fails closed. Exact resolved hostname-to-IP mappings also become container `--add-host` entries, so name resolution and firewall identity share the same bindings.
+
+#### Reproducible disposable nested-DinD host
+
+`tools/pentest/acceptance/Dockerfile` and its entrypoint are the reusable host artifact used by CI and by `infra/utilities/docker-compose.sandbox-host.yml`. The compose service is behind the `sandbox-host-disposable` profile, binds SSH to loopback by default, and never mounts the production host Docker socket. Use it only on an authorized disposable Linux VM: privileged nested DinD and QEMU binfmt registration affect the VM kernel. Supply an immutable `AILA_SANDBOX_BINFMT_IMAGE=image@sha256:<digest>` for production-shaped acceptance. The inner Docker volume is disposable; remove it explicitly with `down -v`.
+
+Every start fails before SSH readiness unless all of these pass: root-owned mode-0440 sudoers, deterministic non-root home and shadow state, valid authorized-key installation and modes, effective sshd policy, enabled binfmt, a non-threaded domain cgroup beneath the configured parent, all four sudo command classes, and an actual non-root inner container with PID/memory/CPU limits. The outer launch must use both `cgroupns: host` and the same `cgroup_parent` exposed as `ACCEPT_CGROUP_PARENT`. The default `system.slice` suits Docker's systemd cgroup driver; use `/docker` for cgroupfs. If the outer VM or container quota is smaller than an action's request, lower `AILA_PLATFORM_SANDBOX_PIDS_LIMIT`, `AILA_PLATFORM_SANDBOX_MEM_MB`, `AILA_PLATFORM_SANDBOX_VCPU`, or the module's per-action limits to fit the parent; never bypass the cgroup checks.
+
+From `infra/utilities`, recreate the disposable host:
+
+```bash
+export AILA_SANDBOX_SSH_PUBLIC_KEY="$(cat /path/to/id_ed25519.pub)"
+export AILA_SANDBOX_BINFMT_IMAGE='tonistiigi/binfmt@sha256:<64-hex-digest>'
+docker compose -f docker-compose.sandbox-host.yml \
+  --profile sandbox-host-disposable up --build --force-recreate -d
+docker compose -f docker-compose.sandbox-host.yml \
+  --profile sandbox-host-disposable ps
+```
+
+Then run the real remote acceptance from the repository root, with a trusted host-key entry and an immutable DinD reference:
+
+```bash
+PYTHONPATH=src python tools/pentest/smoke_live_oci.py \
+  --host 127.0.0.1 --port 2222 --user aila \
+  --private-key /path/to/id_ed25519 --known-hosts /path/to/known_hosts \
+  --runtime docker --cgroup-parent "${AILA_SANDBOX_CGROUP_PARENT:-system.slice}" \
+  --dind-image 'docker@sha256:<64-hex-digest>' \
+  --output live-oci-smoke.json
+```
+
+The smoke independently launches nested DinD with the host cgroup namespace and parent, executes a limited inner container before target readiness, then proves positive and denied-port OCI execution. Static/script tests do not start Docker or create cgroups. Live acceptance remains incomplete until this command passes against a freshly recreated Linux host and its JSON plus host logs are retained. Finish with `docker compose -f infra/utilities/docker-compose.sandbox-host.yml --profile sandbox-host-disposable down -v`.
 
 Live pentest actions use one module-curated immutable image and fixed argv; planners cannot supply images, commands, targets, or firewall policy. OCI connectivity is never treated as campaign authorization. There is no local Docker fallback and no Docker socket mount. The runtime force-removes its named container after completion, cancellation, callback failure, or transport failure.
 
@@ -476,6 +506,84 @@ audit trail to reconstruct who triggered what across modules.
 
 ---
 
+## 11. Private Git and Enterprise CA Trust
+
+The backend and audit-mcp images accept non-secret enterprise trust anchors at
+startup. This is a deployment-wide input: configure it for the API and every
+worker as well as audit-mcp, not only for the container where a TLS failure
+was first observed.
+
+### Trust-anchor capture and installation
+
+1. Capture the server chain:
+
+   ```bash
+   openssl s_client -servername git.example.test \
+     -connect git.example.test:443 -showcerts </dev/null
+   ```
+
+2. With the PKI owner, authenticate the certificate fingerprint out of band.
+   Save the issuing/root anchor, not the leaf server certificate, as
+   `certs/internal-root-ca.pem`. Prefer a root CA; pin an issuing intermediate
+   only when that is the explicit trust policy.
+3. Mount the host directory read-only at `/etc/aila/ca` for API, workers, and
+   audit-mcp. The image entrypoints import all `.pem`/`.crt` files using
+   `update-ca-certificates`, persist Git `http.sslCAInfo`, and export the
+   trusted bundle to OpenSSL/curl/Python/Node consumers. The entrypoint then
+   drops to the unprivileged service account before starting the server.
+4. Recreate every affected container. Startup fails if a configured CA
+   directory or explicit bundle is absent; an empty default directory is
+   valid for public-CA-only deployments.
+5. Verify from audit-mcp after configuring its server-owned credentials:
+
+   ```bash
+   git ls-remote https://git.example.test/acme/widgets.git HEAD
+   ```
+
+   `clone_repo` reports an untrusted chain as `error_kind=tls_ca_untrusted`;
+   `authentication_failed` and `ref_unavailable` are distinct outcomes.
+
+For rotation, add the new anchor beside the old one and recreate all affected
+containers. Verify internal Git and other internal HTTPS clients, then remove
+the old anchor and recreate again. This provides an overlap window. Never use
+`sslVerify=false`, an `insteadOf` rewrite, or a one-time interactive
+`git config` command as a substitute for rotation.
+
+### Server-owned Git credentials
+
+Do not put usernames/tokens in `repo_url` or target descriptors. Mount a
+mode-0600 Git credential store and set `AUDIT_MCP_GIT_CREDENTIAL_FILE` on
+audit-mcp (or `AILA_GIT_CREDENTIAL_FILE` for local Git/report fetches in the
+backend image). Store entries are per host and use percent-encoded
+username/token values. An executable askpass program can instead be selected
+with `AUDIT_MCP_GIT_ASKPASS` / `AILA_GIT_ASKPASS`. SSH keys and known-hosts
+are likewise provisioned outside MCP kwargs. Credential prompts are disabled.
+
+Only clone URLs are accepted. Known GitHub, GitLab, and Bitbucket browse forms
+return `url_form_invalid` before subprocess execution. Branch, tag, `HEAD`,
+and full 40-hex commit refs use the same explicit fetch + detached-checkout
+path, and successful clone results carry `resolved_ref`.
+
+### Shared source staging
+
+The API, VR worker, and audit-mcp mount the same `vr_source_staging` volume at
+`/data/vr-sources`. audit-mcp sets
+`AUDIT_MCP_CLONE_DIR=/data/vr-sources/git-clones`; VR reporting uses that same
+path. Do not copy container-local paths between services without this shared
+mount. When using the standalone audit-mcp Compose project, create the volume
+with `docker volume create vr_source_staging` before startup.
+
+Production checklist additions:
+
+- [ ] Internal root/issuing anchors mounted at `/etc/aila/ca` on every API,
+      worker, and audit-mcp replica, with an authenticated fingerprint
+- [ ] Rotation and post-rotation clone verification completed
+- [ ] Git credentials mounted as a server-owned store/askpass, never in URLs
+- [ ] `vr_source_staging` mounted at `/data/vr-sources` on API, VR workers,
+      and audit-mcp
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -490,4 +598,4 @@ audit trail to reconstruct who triggered what across modules.
 
 ---
 
-*Last updated: 2026-06-21. Check the current Alembic head with `cd src/aila && alembic heads`.*
+*Last updated: 2026-12-02. Check the current Alembic head with `cd src/aila && alembic heads`.*

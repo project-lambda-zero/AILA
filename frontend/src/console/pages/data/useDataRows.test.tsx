@@ -24,6 +24,19 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (input: string) => {
     const url = new URL(input);
     requested.push(url);
+    if (url.pathname === "/vr/fuzz/campaigns") {
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? String(PAGE_SIZE));
+      const rows = Array.from({ length: 205 }, (_, index) => ({
+        id: `fuzz-${String(index + 1).padStart(3, "0")}`,
+        name: `Fuzz ${String(index + 1).padStart(3, "0")}`,
+        status: "created",
+      }));
+      return jsonResponse({
+        data: rows.slice(offset, offset + limit),
+        meta: { total: rows.length, offset, limit },
+      });
+    }
     if (url.pathname === "/malware/targets") {
       return jsonResponse({
         data: [
@@ -87,5 +100,34 @@ describe("useDataRows scope", () => {
     expect(scopedRequests.at(-1)?.searchParams.get("offset")).toBe("0");
     expect(scopedRequests.at(-1)?.searchParams.get("limit")).toBe(String(PAGE_SIZE));
     expect(scopedRequests.some((url) => url.searchParams.get("offset") === String(PAGE_SIZE))).toBe(false);
+  });
+});
+
+describe("useDataRows fuzz campaigns", () => {
+  it("uses offset pages and fetches every page only when a client filter needs the full collection", async () => {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result } = renderHook(() => useDataRows(PAGE_CONFIGS["vr:fuzz-campaigns"]), { wrapper });
+
+    await waitFor(() => expect(result.current.rows[0]?.["id"]).toBe("fuzz-001"));
+    expect(result.current.allRows).toHaveLength(PAGE_SIZE);
+    expect(result.current.total).toBe(205);
+    expect(result.current.pageCount).toBe(5);
+    expect(requested.filter((url) => url.pathname === "/vr/fuzz/campaigns").map((url) => url.searchParams.get("offset"))).toEqual(["0"]);
+
+    act(() => result.current.setPage(2));
+    await waitFor(() => expect(result.current.rows[0]?.["id"]).toBe("fuzz-051"));
+    expect(result.current.rows).toHaveLength(PAGE_SIZE);
+    expect(requested.filter((url) => url.pathname === "/vr/fuzz/campaigns").map((url) => url.searchParams.get("offset"))).toEqual(["0", "50"]);
+
+    act(() => result.current.setFilter("name", "Fuzz 205"));
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    expect(result.current.allRows).toHaveLength(205);
+    expect(result.current.rows[0]?.["id"]).toBe("fuzz-205");
+    expect(result.current.total).toBe(1);
+    expect(result.current.page).toBe(1);
+    const offsets = requested.filter((url) => url.pathname === "/vr/fuzz/campaigns").map((url) => Number(url.searchParams.get("offset")));
+    expect(offsets).toContain(200);
   });
 });

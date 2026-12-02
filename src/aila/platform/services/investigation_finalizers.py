@@ -79,6 +79,13 @@ _INFRA_DEATH_CLASSIFIER: InfraDeathClassifier = (
 
 _log = logging.getLogger(__name__)
 
+# Pause blocks new agent/LLM work, not deterministic review settlement or
+# terminal cascades based on rows already persisted.
+_FINALIZABLE_INVESTIGATION_STATUSES = (
+    InvestigationStatus.RUNNING.value,
+    InvestigationStatus.PAUSED.value,
+)
+
 __all__ = [
     "abandon_stale_branches",
     "abandon_stale_branches_impl",
@@ -181,7 +188,7 @@ async def synthesize_no_finding_outcomes(
         )
         .select_from(inv)
         .join(branch, branch.investigation_id == inv.id, isouter=True)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .group_by(inv.id)
     )
     if only_id is not None:
@@ -303,7 +310,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             select(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .with_for_update(),
         )
     ).first()
@@ -320,7 +327,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=InvestigationStatus.COMPLETED.value,
                 stopped_at=now,
@@ -364,7 +371,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -408,7 +415,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -441,7 +448,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -530,7 +537,7 @@ async def _synthesize_one_no_finding(
     await uow.session.exec(
         update(inv)
         .where(inv.id == inv_id)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .values(
             primary_outcome_id=outcome_id,
             status=InvestigationStatus.COMPLETED.value,
@@ -586,7 +593,7 @@ async def close_rejected_outcomes(
     candidate_stmt = (
         select(inv.id, inv.primary_outcome_id, out.branch_id)
         .join(out, out.id == inv.primary_outcome_id)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .where(out.state.in_(("rejected", "refuted")))
     )
     if only_id is not None:
@@ -638,7 +645,7 @@ async def close_rejected_outcomes(
             await uow.session.exec(
                 select(inv)
                 .where(inv.id == inv_id)
-                .where(inv.status == InvestigationStatus.RUNNING.value)
+                .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
                 .with_for_update(),
             )
         ).first()
@@ -650,7 +657,10 @@ async def close_rejected_outcomes(
         await uow.session.exec(
             update(branch)
             .where(branch.investigation_id == inv_id)
-            .where(branch.status == BranchStatus.ACTIVE.value)
+            .where(branch.status.in_((
+                BranchStatus.ACTIVE.value,
+                BranchStatus.PAUSED.value,
+            )))
             .values(
                 status=BranchStatus.ABANDONED.value,
                 closed_reason="outcome_rejected_by_quorum",

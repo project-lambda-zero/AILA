@@ -16,7 +16,9 @@ retryable-path test runs at CPU speed rather than backoff speed.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -39,7 +41,10 @@ from aila.platform.llm.cancellation import (
     clear_for_investigation,
     get_cancellation_token,
 )
-from aila.platform.llm.client import AilaLLMClient, _AsyncOpenAIPool, _is_retryable
+from aila.platform.llm.client import (
+    AilaLLMClient, _AsyncOpenAIPool, _is_retryable, is_context_window_overflow,
+)
+from aila.platform.llm.cost import MissingModelPricingError
 from aila.platform.llm.errors import LLMError
 
 # --------------------------------------------------------------------
@@ -214,6 +219,21 @@ class TestIsRetryable:
         assert _is_retryable(exc) is True
 
 
+@pytest.mark.parametrize("message", [
+    "Non-retryable provider error (400): maximum context length exceeded",
+    "Non-retryable provider error (400): ContextWindowExceeded",
+    "Non-retryable provider error (413): prompt is too long",
+])
+def test_context_window_overflow_classification(message: str) -> None:
+    assert is_context_window_overflow(LLMError(message, retryable=False)) is True
+
+
+def test_context_window_overflow_rejects_generic_bad_request() -> None:
+    assert is_context_window_overflow(LLMError(
+        "Non-retryable provider error (400): invalid response schema", retryable=False,
+    )) is False
+
+
 # --------------------------------------------------------------------
 # _call_with_retry -- loop-level driven by a counting fake pipeline
 # --------------------------------------------------------------------
@@ -247,6 +267,11 @@ class _FakeRouting:
         self.max_tokens = 100
 
 
+class _UnenforcedPricingRegistry:
+    async def get(self, namespace: str, key: str) -> None:
+        return None
+
+
 def _make_stub_client(pipeline: _CountingPipeline) -> AilaLLMClient:
     """Build an ``AilaLLMClient`` without touching ConfigRegistry or SecretStore.
 
@@ -259,6 +284,7 @@ def _make_stub_client(pipeline: _CountingPipeline) -> AilaLLMClient:
     client._pipeline = pipeline  # type: ignore[attr-defined]
     client.cost_tracker = None
     client.bus = None
+    client._config = SimpleNamespace(_registry=_UnenforcedPricingRegistry())
     # __init__ is bypassed here, so the pool that _call_with_retry reads must
     # be stubbed in explicitly (added with the AsyncOpenAI pool in #44).
     client._client_pool = _AsyncOpenAIPool()  # type: ignore[attr-defined]
@@ -282,6 +308,29 @@ class TestCallWithRetryLoop:
     exception on every call; assertions check the call counter and the
     raised exception's ``retryable`` flag.
     """
+
+    @pytest.mark.asyncio
+    async def test_pricing_validation_precedes_provider_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        pipeline = _CountingPipeline(AssertionError("provider must not run"))
+        client = _make_stub_client(pipeline)
+        validate = AsyncMock(side_effect=MissingModelPricingError("pricing missing"))
+        monkeypatch.setattr("aila.platform.llm.cost.validate_model_pricing", validate)
+
+        with pytest.raises(MissingModelPricingError, match="pricing missing"):
+            await client._call_with_retry(
+                routing=_FakeRouting(),
+                messages=[{"role": "user", "content": "hello"}],
+                response_format=None,
+                tools=None,
+                tool_executor=None,
+                run_id=None,
+                team_id=None,
+            )
+
+        assert pipeline.calls == 0
+        validate.assert_awaited_once_with("test/model", client._config._registry)
 
     @pytest.mark.asyncio
     async def test_non_retryable_auth_error_fails_fast_after_one_call(
@@ -358,8 +407,9 @@ class TestCallWithRetryLoop:
                 tool_executor=None,
             )
 
-        assert pipeline.calls == client_mod._MAX_RETRIES, (
-            f"retryable error must exhaust _MAX_RETRIES={client_mod._MAX_RETRIES}, "
+        max_retries = client_mod._resolve_retry_budget()[0]
+        assert pipeline.calls == max_retries, (
+            f"retryable error must exhaust max_retries={max_retries}, "
             f"saw {pipeline.calls} calls"
         )
         # Final wrap is the retryable "API failed after N retries" LLMError,
@@ -387,7 +437,7 @@ class TestCallWithRetryLoop:
                 tool_executor=None,
             )
 
-        assert pipeline.calls == client_mod._MAX_RETRIES
+        assert pipeline.calls == client_mod._resolve_retry_budget()[0]
 
     @pytest.mark.asyncio
     async def test_non_retryable_llm_error_bypasses_retry(

@@ -29,6 +29,7 @@ from aila.platform.tasks.constants import (
     ARQ_JOB_TIMEOUT_S,
     ARQ_QUEUE_KEY_TEMPLATE,
     ARQ_RETRY_PREFIX,
+    HEARTBEAT_INTERVAL_S,
     REAPER_HEARTBEAT_THRESHOLD_S,
     REAPER_ZOMBIE_THRESHOLD_S,
 )
@@ -38,6 +39,7 @@ from aila.platform.tasks.cursor_reaper import (
 )
 from aila.platform.tasks.hooks import _on_job_end, _on_job_start
 from aila.platform.tasks.models import TaskRecord, TaskStatus
+from aila.platform.tasks.queue import requeue_same_job_id
 from aila.platform.tasks.state_reconciler import _extract_investigation_id
 from aila.platform.tasks.sweeps import all_periodic_sweeps
 from aila.platform.tasks.template import _REGISTRY
@@ -66,8 +68,8 @@ __all__ = ["WorkerSettings", "reaper", "replica_health_check_key"]
 # are intentionally not accepted -- the layered lookup only recognises
 # ``AILA_<NAMESPACE>_<KEY>`` and operators must set the new spelling.
 # Defaults preserve historical values (600s cron grace, 10-min
-# heartbeat, 5000 cursor rows per tick). Boot path in ``_on_startup``
-# still hard-codes its own 30s grace for legitimate reasons.
+# heartbeat, 5000 cursor rows per tick). Boot uses three full heartbeat
+# intervals and never treats a present lock as orphan evidence.
 def _resolve_reaper_cron_grace_s() -> int:
     """Return the cron-reaper heartbeat grace in seconds."""
     try:
@@ -310,14 +312,11 @@ async def reaper(ctx: dict[str, object]) -> None:
         # ~5-min audit_mcp HTTP request) end up with lock_missing +
         # heartbeat=None mid-flight even though the worker is still
         # healthily awaiting the response. Killing them there destroyed
-        # the firefox ranking task multiple times today. Boot path
-        # still uses defaults (30s grace, reap_null_heartbeat=True)
-        # because heartbeat=None before boot is unambiguous zombie
-        # evidence.
+        # ranking task multiple times today. Boot path uses defaults
+        # (three heartbeat intervals, reap_null_heartbeat=True).
         await _sweep_orphan_running_tasks(
             grace_seconds=_resolve_reaper_cron_grace_s(),
             reap_null_heartbeat=False,
-            trust_present_lock=True,
         )
     except Exception as exc:
         _log.warning("reaper: orphan running-task sweep failed: %s", exc, exc_info=True)
@@ -734,18 +733,8 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
     await _sweep_orphan_running_tasks()
 
 
-async def _workflow_cursor_is_resumable(session: Any, task_id: str) -> bool:
-    """Return True iff a workflow_state_cursor row exists for ``task_id``
-    AND its ``current_state`` is not a reserved terminal state.
-
-    Workflow tasks store their resumable position in workflow_state_cursor
-    keyed by run_id == task_id. If the cursor exists and the state is
-    non-terminal, the next worker pickup can resume the workflow from
-    that state -- reaping the TaskRecord would defeat the durability
-    contract (D-86). Terminal states (__succeeded__/__failed__/
-    __cancelled__/__crashed__) mean the workflow already completed
-    one way or another; the TaskRecord SHOULD be reaped in that case.
-    """
+async def _workflow_cursor_state(session: Any, task_id: str) -> str | None:
+    """Return the durable cursor state for a task, if one exists."""
     from sqlalchemy import text as _sql_text
 
     row = (await session.exec(
@@ -753,19 +742,14 @@ async def _workflow_cursor_is_resumable(session: Any, task_id: str) -> bool:
             "SELECT current_state FROM workflow_state_cursor WHERE run_id = :rid"
         ).bindparams(rid=task_id),
     )).first()
-    if row is None:
-        return False
-    current = str(row[0]) if row[0] is not None else ""
-    return current not in (
-        "__succeeded__", "__failed__", "__cancelled__", "__crashed__",
-    )
+    if row is None or row[0] is None:
+        return None
+    return str(row[0])
 
 
 async def _sweep_orphan_running_tasks(
-    grace_seconds: int = 30,
+    grace_seconds: int = HEARTBEAT_INTERVAL_S * 3,
     reap_null_heartbeat: bool = True,
-    *,
-    trust_present_lock: bool = False,
 ) -> None:
     """Reap orphan tasks at startup using the same rules as the cron reaper,
     PLUS a reverse sweep that catches tasks whose ARQ lock was already
@@ -776,13 +760,9 @@ async def _sweep_orphan_running_tasks(
     flips rows whose ARQ in-progress lock is missing. If a peer worker is
     genuinely running the job, its lock is alive and we leave it alone.
     """
-    try:
-        await _reconcile_orphan_arq_locks()
-    except Exception:
-        _log.warning("worker.startup_sweep reconciliation failed", exc_info=True)
-
-    # Reverse sweep at startup: TaskRecord rows claiming RUNNING that cannot
-    # possibly be owned by any live worker.
+    # Present locks are never boot cleanup candidates. The cron has a
+    # separate, much older orphan-lock reconciler; startup only examines
+    # RUNNING rows whose lock is absent after the heartbeat grace.
     redis_url = os.environ.get("AILA_PLATFORM_REDIS_URL", "").strip()
     if not redis_url:
         return
@@ -809,15 +789,10 @@ async def _sweep_orphan_running_tasks(
             if not running:
                 return
             reaped = 0
-            # Healthy workers write a heartbeat every few seconds. Any task
-            # whose heartbeat is older than (now - grace_seconds) is
-            # considered orphan-evidence. ``grace_seconds`` is 30s at boot
-            # (no live worker can have touched anything older than itself,
-            # narrow window OK) and longer (300s) when called periodically
-            # by the cron -- a freshly-claimed task may sit at
-            # status=RUNNING with heartbeat=NULL for several seconds before
-            # the worker's first heartbeat lands, and a 30s window risks
-            # killing it before it gets a chance to write one.
+            resumable_task_ids: list[tuple[str, str, str | None]] = []
+            # Healthy workers write a heartbeat every few seconds. Boot uses
+            # three complete heartbeat intervals; cron uses its wider resolved
+            # grace so freshly claimed jobs can write their first heartbeat.
             stale_cutoff = now - timedelta(seconds=grace_seconds)
             for rec in running:
                 hb = rec.heartbeat_at
@@ -831,153 +806,33 @@ async def _sweep_orphan_running_tasks(
                 #   (2) heartbeat older than startup cutoff → prior worker died
                 #   (3) no heartbeat AND started_at older than the same cutoff
                 lock_exists = await client.exists(f"{ARQ_IN_PROGRESS_PREFIX}{rec.id}")
-                if lock_exists and trust_present_lock:
-                    # Cron mode: a present ARQ in-progress lock means arq
-                    # still owns this job. Because heartbeat_at updates only
-                    # per workflow state transition (engine._commit_transition),
-                    # a job parked in one long state -- a multi-minute
-                    # reasoning turn or a slow decode -- looks stale even
-                    # though it keeps running. Reaping such a job drops its
-                    # lock and re-enqueues it, letting arq run the same job
-                    # id twice (a KeyError on arq's own cleanup). The
-                    # reverse sweep handles lock-absent orphans only; a
-                    # leaked lock expires at the arq job timeout and a later
-                    # sweep reaps it once the lock has gone. Lock-present
-                    # staleness stays with _reconcile_orphan_arq_locks (24h
-                    # threshold).
-                    continue
-                if lock_exists and hb is not None and hb > stale_cutoff:
-                    # Lock present AND heartbeat is fresh -- legit, peer owns it.
+                if lock_exists:
+                    # A present lock is authoritative ownership in both boot
+                    # and cron modes. This reverse sweep never deletes it;
+                    # only the separate long-age orphan-lock reconciler may
+                    # clean a genuinely leaked slot.
                     continue
                 if hb is not None and hb > stale_cutoff:
                     # Lock missing but heartbeat is brand-new: very unlikely
                     # edge case, skip to avoid false positives.
                     continue
-                # D-86: DurableStateMachine workflows persist via
-                # workflow_state_cursor. Reaping such a task on stale
-                # heartbeat is wrong -- the cursor still carries the live
-                # state and the next worker run can resume from it. Only
-                # reap workflow tasks if the cursor itself reached a
-                # terminal reserved state.
-                if await _workflow_cursor_is_resumable(session, rec.id):
-                    # Three-state reconciliation:
-                    #   (a) arq:in-progress:<id>  -- delete to free the
-                    #       worker slot (3-source-of-truth drift root
-                    #       cause; throttles max_jobs by N for 1hr)
-                    #   (b) TaskRecord.status      -- transition to
-                    #       CANCELLED so consumers asking 'is this
-                    #       task active?' get a consistent NO. The
-                    #       cursor (current_state) is the live source
-                    #       of truth for resumption; TaskRecord is
-                    #       just the audit log.
-                    #   (c) workflow_state_cursor -- untouched, owns
-                    #       the next-resume position.
-                    try:
-                        await client.delete(f"{ARQ_IN_PROGRESS_PREFIX}{rec.id}")
-                    except (OSError, TimeoutError, RuntimeError) as exc:
-                        _log.warning(
-                            "worker.reverse_sweep: failed to delete leaked "
-                            "in-progress key for %s: %s", rec.id, exc,
-                        )
-                    rec.status = TaskStatus.CANCELLED.value
-                    rec.completed_at = utc_now()
-                    session.add(rec)
-                    _log.info(
-                        "worker.reverse_sweep: task_id=%s SKIPPED -- workflow "
-                        "cursor is resumable (D-86); status -> CANCELLED, "
-                        "in-progress lock cleared",
-                        rec.id,
-                    )
-                    # Re-enqueue a fresh ARQ job with the same fn+kwargs so
-                    # the workflow engine actually picks the resumable cursor
-                    # back up. Without this step the cursor sits resumable
-                    # forever and the investigation visibly stalls: the
-                    # sweep clears the in-progress lock, but no code path
-                    # ever schedules the next turn.
-                    try:
-                        # issue #98: ARQ registers functions by their
-                        # fully-qualified registry name (see
-                        # ``_Registry.all_functions`` passing
-                        # ``name=t.name`` = ``{fn.__module__}.{fn.__qualname__}``).
-                        # Enqueuing by the bare tail (``rsplit(".", 1)[-1]``)
-                        # never resolves against ARQ's function map, so the
-                        # re-enqueue silently fails and the investigation
-                        # stalls with a resumable cursor and no worker to
-                        # pick it up. Pass ``rec.fn_path`` verbatim, matching
-                        # ``queue.py`` and ``_enqueue_dependents``.
-                        fn_path = rec.fn_path or None
-                        try:
-                            re_kwargs = (
-                                json.loads(rec.kwargs_json)
-                                if rec.kwargs_json else {}
-                            )
-                        except (TypeError, ValueError) as kw_exc:
-                            _log.warning(
-                                "worker.reverse_sweep: kwargs_json malformed "
-                                "for %s (%s); re-enqueue skipped",
-                                rec.id, kw_exc,
-                            )
-                            fn_path = None
-                            re_kwargs = None
-                        queue_key = (
-                            ARQ_QUEUE_KEY_TEMPLATE.format(track=rec.track)
-                            if rec.track else None
-                        )
-                        if fn_path and queue_key and re_kwargs is not None:
-                            from uuid import uuid4 as _uuid4
-
-                            from arq import create_pool as _create_pool
-                            from arq.connections import RedisSettings as _RedisSettings
-                            arq_pool = await _create_pool(
-                                _RedisSettings.from_dsn(redis_url)
-                            )
-                            try:
-                                new_job_id = str(_uuid4())
-                                await arq_pool.enqueue_job(
-                                    fn_path,
-                                    _queue_name=queue_key,
-                                    _job_id=new_job_id,
-                                    **re_kwargs,
-                                )
-                                _log.info(
-                                    "worker.reverse_sweep: re-enqueued "
-                                    "resumable workflow %s as %s "
-                                    "(fn=%s queue=%s)",
-                                    rec.id, new_job_id, fn_path, queue_key,
-                                )
-                                healed_events.append((
-                                    "orphan_task_reenqueue",
-                                    rec.id,
-                                    _extract_investigation_id(
-                                        rec.kwargs_json,
-                                    ),
-                                    {
-                                        "task_id": rec.id,
-                                        "new_job_id": new_job_id,
-                                        "fn": fn_path,
-                                        "queue": queue_key,
-                                        "track": rec.track,
-                                    },
-                                ))
-                            finally:
-                                try:
-                                    await arq_pool.close()
-                                except (OSError, TimeoutError, RuntimeError) as close_exc:
-                                    _log.debug(
-                                        "worker.reverse_sweep: arq pool close "
-                                        "failed for %s: %s",
-                                        rec.id, close_exc,
-                                    )
-                    except (OSError, TimeoutError, RuntimeError) as enq_exc:
-                        _log.warning(
-                            "worker.reverse_sweep: re-enqueue failed for %s: %s",
-                            rec.id, enq_exc,
-                        )
+                # Durable checkpoints are resumed under the original tracked
+                # job id after this read transaction closes. Paused cursors
+                # are operator-owned and are neither failed nor resumed.
+                cursor_state = await _workflow_cursor_state(session, rec.id)
+                if cursor_state == "__paused__":
                     continue
-                reason = (
-                    "lock_missing_or_stale_heartbeat"
-                    if lock_exists else "lock_missing"
-                )
+                if cursor_state is not None and cursor_state not in (
+                    "__succeeded__", "__failed__", "__cancelled__", "__crashed__",
+                ):
+                    if rec.track:
+                        resumable_task_ids.append((
+                            rec.id,
+                            rec.track,
+                            _extract_investigation_id(rec.kwargs_json),
+                        ))
+                    continue
+                reason = "lock_missing"
                 if not reap_null_heartbeat and hb is None:
                     # Periodic mode: tasks with heartbeat=None cannot be
                     # safely judged as zombies WITHIN the ARQ job timeout
@@ -1057,20 +912,30 @@ async def _sweep_orphan_running_tasks(
                         "grace_seconds": grace_seconds,
                     },
                 ))
-            # Always commit -- the D-86 resumable-workflow path also
-            # mutates rec.status (-> CANCELLED) and re-enqueues, but
-            # never increments `reaped`. Without an unconditional
-            # commit those cancellations got rolled back at session
-            # close, leaving the same task in RUNNING for the next
-            # cron pass and the same D-86 cancel-then-rollback cycle.
-            # Observed live: task 7ca90d7d survived 174 min of cron
-            # passes before manual kill.
+            # Close the read/mutation transaction before same-job resume;
+            # the queue primitive owns its own TaskRecord reset and ARQ
+            # enqueue ordering. A refused resume leaves RUNNING untouched.
             await session.commit()
             if reaped:
                 _log.warning(
                     "worker.reverse_sweep: reaped %d orphan running task(s)",
                     reaped,
                 )
+        for task_id, track, inv_id in resumable_task_ids:
+            requeued = await requeue_same_job_id(task_id, track=track)
+            if not requeued:
+                _log.warning(
+                    "worker.reverse_sweep: tracked resume refused for %s; "
+                    "leaving RUNNING for the next pass", task_id,
+                )
+                continue
+            healed_events.append((
+                "orphan_task_resume_same_job",
+                task_id,
+                inv_id,
+                {"task_id": task_id, "job_id": task_id, "track": track},
+            ))
+
         # After the mutation commit, journal each heal. Best-effort: a
         # ledger write failure never propagates, matching the contract
         # ResilienceLayer.emit_recovery_event owns internally.

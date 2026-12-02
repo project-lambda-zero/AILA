@@ -1036,6 +1036,20 @@ class AgentTurnRunnerBase:
         del outcome_id
         raise NotImplementedError
 
+    def _resolve_live_hypotheses_on_terminal(
+        self,
+        *,
+        case_state: ReasoningCaseState,
+        turn_number: int,
+        outcome_kind: str,
+    ) -> None:
+        """Close remaining live hypotheses using the module's terminal semantics."""
+        auto_resolve_live_on_terminal(
+            case_state,
+            turn=turn_number,
+            outcome_kind=outcome_kind,
+        )
+
     async def _handle_edit_outcome(self, decision: Any) -> str | None:
         """Apply an ``edit_outcome`` action, returning an edit-state label.
 
@@ -1499,6 +1513,10 @@ class AgentTurnRunnerBase:
                 "action": "reasoning",
                 "command": "",
                 "script_content": "",
+                "payload": {
+                    **(decision.payload or {}),
+                    "_loop_gate_no_op": True,
+                },
             })
 
         # Recall durable-history backing. When the agent recalls a key
@@ -1659,16 +1677,13 @@ class AgentTurnRunnerBase:
                 outcome_kind = self._terminal_outcome_kind(decision)
                 new_payload = self._outcome_payload(decision)
                 new_confidence = to_outcome_confidence(decision).value
-                # Auto-reject any hypothesis still in `hypotheses` at
-                # submit time. The agent had every prior turn to call
-                # reject_hypothesis manually; whatever survives to the
-                # terminal turn is "unresolved" and stays "live" in the
-                # frontend forever unless we close it here. Carries an
-                # explicit reason so the audit trail shows it was
-                # auto-closed rather than reasoned-through.
-                auto_resolve_live_on_terminal(
-                    new_case_state,
-                    turn=persisted_turn,
+                # Close any hypothesis still in `hypotheses` at submit
+                # time. The module hook records negative closes as explicit
+                # disproofs and retains neutral resolution for other kinds,
+                # so no claim remains live after the terminal transition.
+                self._resolve_live_hypotheses_on_terminal(
+                    case_state=new_case_state,
+                    turn_number=persisted_turn,
                     outcome_kind=outcome_kind.value,
                 )
                 outcome_id = await self._upsert_canonical_outcome(

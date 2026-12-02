@@ -402,6 +402,8 @@ export const PAGE_CONFIGS = {
   "vr:fuzz-campaigns": {
     title: "vr \u00b7 fuzz campaigns",
     endpoint: "/vr/fuzz/campaigns",
+    pagination: true,
+    paginationParams: "offset",
     columns: [c("name"), c("engine_id", "engine"), c("status"), c("coverage_pct", "coverage %"), c("crashes_found", "crashes"), c("total_execs", "execs"), c("execs_per_sec", "exec/s")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }],
     actions: [

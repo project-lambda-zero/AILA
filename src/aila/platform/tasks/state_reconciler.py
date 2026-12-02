@@ -44,9 +44,9 @@ operators can heal one runaway task without waiting a minute for the
 next cron tick or reasoning through the three tables in the admin
 console.
 
-Reuse, not reimplementation: the classification predicates delegate to
-:func:`aila.platform.tasks.worker._should_drop_lock` and
-:func:`aila.platform.tasks.worker._workflow_cursor_is_resumable`. The
+Reuse, not reimplementation: lock-drop classification delegates to
+:func:`aila.platform.tasks.worker._should_drop_lock`; cursor resumability
+uses the shared non-resumable state set below. The
 delete-cursor path delegates to the same reserved-terminal set the
 periodic reaper uses (:mod:`aila.platform.tasks.cursor_reaper`). The
 resumable-cursor re-enqueue on the D-86 SKIP path goes through
@@ -282,6 +282,7 @@ _OPERATOR_TERMINAL_INVESTIGATION_STATUSES: frozenset[str] = frozenset({
     InvestigationStatus.COMPLETED.value,
     InvestigationStatus.FAILED.value,
     InvestigationStatus.ABANDONED.value,
+    InvestigationStatus.CANCELLED.value,
     InvestigationStatus.STALLED.value,
 })
 
@@ -299,6 +300,7 @@ _INVESTIGATION_STATUS_TO_CURSOR_TERMINAL: dict[str, str] = {
     InvestigationStatus.COMPLETED.value: RESERVED_SUCCEEDED,
     InvestigationStatus.FAILED.value: RESERVED_FAILED,
     InvestigationStatus.ABANDONED.value: RESERVED_CANCELLED,
+    InvestigationStatus.CANCELLED.value: RESERVED_CANCELLED,
 }
 
 # Cursor states the terminal-cursor reconciliation MUST NOT rewrite: the
@@ -488,6 +490,16 @@ class StateReconciler:
 
         signals = await self.read_signals(task_id)
         actions: list[ReconcileAction] = []
+
+        if signals.cursor_state == RESERVED_PAUSED:
+            _log.info(
+                "state_reconciler.reconcile task_id=%s cursor=__paused__ "
+                "-- operator-owned checkpoint, no-op", task_id,
+            )
+            return ReconcileReport(
+                task_id=task_id, signals=signals,
+                healed=False, actions=(),
+            )
 
         # Never resurrect an operator-terminated task.
         if signals.task_status in _OPERATOR_TERMINAL_STATUSES:
@@ -1102,6 +1114,10 @@ class StateReconciler:
                         prepare_submit=binding.prepare_submit,
                         branch_model=binding.branch_model,
                         branch_status_active=binding.branch_status_active,
+                        allowed_prior_statuses=(
+                            InvestigationStatus.RUNNING.value,
+                            InvestigationStatus.CREATED.value,
+                        ),
                     )
                     investigation_action = "reenqueued"
                 except (
@@ -1282,13 +1298,13 @@ class StateReconciler:
     def _cursor_is_resumable(self, cursor_state: str | None) -> bool:
         """Return True when a cursor row is present and non-terminal.
 
-        Mirrors :func:`aila.platform.tasks.worker._workflow_cursor_is_resumable`
-        without needing a live session, so ``read_signals`` can decide
-        the heal path from the pre-fetched snapshot.
+        Uses the shared non-resumable state set without needing a live
+        session, so ``read_signals`` can decide the heal path from the
+        pre-fetched snapshot.
         """
         if cursor_state is None:
             return False
-        return cursor_state not in _TERMINAL_CURSOR_STATES
+        return cursor_state not in _NON_RESUMABLE_CURSOR_STATES
 
     def _reap_reason(self, signals: TaskSignals) -> str | None:
         """Return the reap reason string when the row is a stale zombie.
@@ -1378,6 +1394,7 @@ class StateReconciler:
             stmt = (
                 _delete(WorkflowStateCursor)
                 .where(WorkflowStateCursor.run_id == task_id)
+                .where(WorkflowStateCursor.current_state != RESERVED_PAUSED)
                 .execution_options(synchronize_session=False)
             )
             await session.exec(stmt)

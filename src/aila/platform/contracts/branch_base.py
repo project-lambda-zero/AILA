@@ -1,6 +1,7 @@
 """Branch record + contract bases shared by the investigation engine (RFC-01).
 
-Zero-domain table: the vr and malware branch tables carry the same 14 columns.
+Zero-domain table: concrete branch tables share lifecycle, cost, and durable
+execution-recovery columns.
 A concrete module branch collapses to::
 
     class VRInvestigationBranchRecord(BranchRecordBase, table=True):
@@ -60,6 +61,20 @@ class BranchRecordBase(TableDerivedConstraintsMixin, SQLModel):
     case_state_json: str = Field(default="{}", sa_type=Text, sa_column_kwargs={"nullable": True})
     branch_cost_usd: float = Field(default=0.0)
     turn_count: int = Field(default=0)
+
+    # Durable execution brakes. Task kwargs are only a transport between
+    # states; these columns are the authority when any recovery path
+    # resubmits the branch with bare investigation/branch identifiers.
+    auto_continue_count: int = Field(default=0, nullable=False)
+    stagnation_count: int = Field(default=0, nullable=False)
+    stagnation_prev_signature: str = Field(
+        default="", sa_type=Text, sa_column_kwargs={"nullable": False},
+    )
+    dispatch_visited_json: str = Field(
+        default="[]", sa_type=Text, sa_column_kwargs={"nullable": False},
+    )
+    index_wait_count: int = Field(default=0, nullable=False)
+    reserve_verify_attempt: int = Field(default=0, nullable=False)
 
     closed_reason: str = Field(default="", sa_type=Text, sa_column_kwargs={"nullable": True})
     promoted: bool = Field(default=False)

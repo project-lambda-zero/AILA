@@ -23,6 +23,10 @@ from sqlmodel import select as _select
 
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
+from aila.platform.services.investigation_lifecycle import (
+    branch_recovery_kwargs,
+    merge_branch_recovery_state,
+)
 from aila.platform.services.specialist_registry import SpecialistAgentRegistry
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.types import StateResult
@@ -58,6 +62,8 @@ _STATUS_LOCKED: frozenset[str] = frozenset({
     InvestigationStatus.PAUSED.value,
     InvestigationStatus.COMPLETED.value,
     InvestigationStatus.FAILED.value,
+    InvestigationStatus.ABANDONED.value,
+    InvestigationStatus.CANCELLED.value,
 })
 _FAILURE_ESCALATION_THRESHOLD: int = 5
 # Per-worker-process consecutive-failure counter for the best-effort
@@ -336,6 +342,13 @@ def state_investigation_setup(
         dispatch_visited_pass_through = list(input.get("_dispatch_visited") or [])
         auto_continue_count_pass_through = int(input.get("_auto_continue_count") or 0)
         index_wait_count_pass_through = int(input.get("_index_wait_count") or 0)
+        stagnation_count_pass_through = int(input.get("_stagnation_count") or 0)
+        stagnation_prev_signature_pass_through = str(
+            input.get("_stagnation_prev_signature") or "",
+        )
+        reserve_verify_attempt_pass_through = int(
+            input.get("_reserve_verify_attempt") or 0,
+        )
 
         async with UnitOfWork() as uow:
             inv = (await uow.session.exec(
@@ -389,6 +402,10 @@ def state_investigation_setup(
                         # reset the dispatch walk / cycle counter.
                         "_dispatch_visited": dispatch_visited_pass_through,
                         "_auto_continue_count": auto_continue_count_pass_through,
+                        "_index_wait_count": index_wait_count_pass_through,
+                        "_stagnation_count": stagnation_count_pass_through,
+                        "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                        "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
                     },
                 )
 
@@ -431,6 +448,10 @@ def state_investigation_setup(
                             "outcome_id": None,
                             "_dispatch_visited": dispatch_visited_pass_through,
                             "_auto_continue_count": auto_continue_count_pass_through,
+                            "_index_wait_count": index_wait_count_pass_through,
+                            "_stagnation_count": stagnation_count_pass_through,
+                            "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                            "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
                         },
                     )
             else:
@@ -488,6 +509,10 @@ def state_investigation_setup(
                         case_state_json=inherited_case_state,
                         turn_count=inherited_turn_count,
                     )
+                    if prior_primary is not None:
+                        merge_branch_recovery_state(
+                            branch, branch_recovery_kwargs(prior_primary),
+                        )
                     uow.session.add(branch)
                     await uow.session.flush()
 
@@ -558,6 +583,19 @@ def state_investigation_setup(
                     branch.strategy_family = inv.strategy_family
                     uow.session.add(branch)
 
+            recovery_state = merge_branch_recovery_state(branch, input)
+            dispatch_visited_pass_through = recovery_state["_dispatch_visited"]
+            auto_continue_count_pass_through = recovery_state["_auto_continue_count"]
+            index_wait_count_pass_through = recovery_state["_index_wait_count"]
+            stagnation_count_pass_through = recovery_state["_stagnation_count"]
+            stagnation_prev_signature_pass_through = recovery_state[
+                "_stagnation_prev_signature"
+            ]
+            reserve_verify_attempt_pass_through = recovery_state[
+                "_reserve_verify_attempt"
+            ]
+            uow.session.add(branch)
+
             # fix §296 -- whitelist allowable prior status before flipping
             # to RUNNING. The prior unconditional flip silently overrode
             # operator-paused investigations that re-entered setup via a
@@ -579,6 +617,8 @@ def state_investigation_setup(
                 )
             else:
                 inv.status = InvestigationStatus.RUNNING.value
+                if inv.first_started_at is None:
+                    inv.first_started_at = inv.started_at or now
                 if inv.started_at is None:
                     inv.started_at = now
             inv.updated_at = now
@@ -899,6 +939,9 @@ def state_investigation_setup(
                 "_dispatch_visited": dispatch_visited_pass_through,
                 "_auto_continue_count": auto_continue_count_pass_through,
                 "_index_wait_count": index_wait_count_pass_through,
+                "_stagnation_count": stagnation_count_pass_through,
+                "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
             },
         )
 

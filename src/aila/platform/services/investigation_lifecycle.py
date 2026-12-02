@@ -31,6 +31,7 @@ own reason vocabulary) and the already-coerced string is passed in.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -41,7 +42,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import select
 
 from aila.platform.contracts import utc_now
-from aila.platform.contracts.enums import InvestigationStatus
+from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
 from aila.platform.llm.cancellation import (
     cancel_for_investigation,
     clear_for_investigation,
@@ -51,18 +52,27 @@ from aila.platform.tasks.arq_purge import purge_arq_jobs_for_investigation
 from aila.platform.tasks.models import TaskStatus
 from aila.platform.tasks.queue import qualified_task_name
 from aila.platform.uow import UnitOfWork
-from aila.platform.workflows.types import RESERVED_PAUSED
+from aila.platform.workflows.types import (
+    RESERVED_CANCELLED,
+    RESERVED_PAUSED,
+    RESERVED_TERMINAL_STATES,
+)
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "CancelInvestigationError",
     "PauseInvestigationError",
     "PrepareSubmit",
     "PreparedSubmit",
     "ReenqueueInvestigationError",
     "ResumeInvestigationError",
+    "branch_recovery_kwargs",
+    "cancel_investigation",
     "cancel_investigation_tasks",
+    "load_branch_recovery_kwargs",
     "mark_investigation_completed",
+    "merge_branch_recovery_state",
     "pause_investigation",
     "purge_investigation_cursors",
     "reenqueue_investigation",
@@ -81,6 +91,93 @@ __all__ = [
 # transaction commits.
 PreparedSubmit = Callable[[], Awaitable[None]]
 PrepareSubmit = Callable[[str, str | None], Awaitable[PreparedSubmit]]
+
+
+def branch_recovery_kwargs(branch: Any) -> dict[str, Any]:
+    """Read the durable execution brakes carried by one branch.
+
+    A malformed persisted dispatch list is an error, not an empty recovery
+    state: silently replacing it would reset the very brake this contract
+    exists to preserve.
+    """
+    visited = json.loads(branch.dispatch_visited_json or "[]")
+    if not isinstance(visited, list) or not all(
+        isinstance(item, str) for item in visited
+    ):
+        raise ValueError(
+            f"Branch {branch.id!r} has invalid dispatch_visited_json.",
+        )
+    return {
+        "_auto_continue_count": int(branch.auto_continue_count or 0),
+        "_stagnation_count": int(branch.stagnation_count or 0),
+        "_stagnation_prev_signature": str(
+            branch.stagnation_prev_signature or "",
+        ),
+        "_dispatch_visited": list(visited),
+        "_index_wait_count": int(branch.index_wait_count or 0),
+        "_reserve_verify_attempt": int(branch.reserve_verify_attempt or 0),
+    }
+
+
+def merge_branch_recovery_state(
+    branch: Any, incoming: dict[str, Any],
+) -> dict[str, Any]:
+    """Merge transport kwargs into durable state without moving backwards.
+
+    Recovery submissions often carry only investigation/branch identifiers;
+    normal auto-continuations may carry newer values. Taking maxima and a set
+    union makes both orders converge and prevents a stale task from zeroing a
+    brake. The returned dictionary is also the setup state's downstream
+    output, so the next task boundary starts from the persisted values.
+    """
+    persisted = branch_recovery_kwargs(branch)
+    merged: dict[str, Any] = {}
+    for key in (
+        "_auto_continue_count",
+        "_stagnation_count",
+        "_index_wait_count",
+        "_reserve_verify_attempt",
+    ):
+        merged[key] = max(
+            int(persisted[key]), int(incoming.get(key) or 0),
+        )
+
+    incoming_visited = incoming.get("_dispatch_visited") or []
+    if not isinstance(incoming_visited, (list, tuple)) or not all(
+        isinstance(item, str) for item in incoming_visited
+    ):
+        raise ValueError("_dispatch_visited must be a list of strings.")
+    merged["_dispatch_visited"] = sorted(
+        set(persisted["_dispatch_visited"]) | set(incoming_visited),
+    )
+    merged["_stagnation_prev_signature"] = str(
+        incoming.get("_stagnation_prev_signature")
+        or persisted["_stagnation_prev_signature"]
+        or ""
+    )
+
+    branch.auto_continue_count = merged["_auto_continue_count"]
+    branch.stagnation_count = merged["_stagnation_count"]
+    branch.stagnation_prev_signature = merged["_stagnation_prev_signature"]
+    branch.dispatch_visited_json = json.dumps(
+        merged["_dispatch_visited"], separators=(",", ":"), sort_keys=True,
+    )
+    branch.index_wait_count = merged["_index_wait_count"]
+    branch.reserve_verify_attempt = merged["_reserve_verify_attempt"]
+    return merged
+
+
+async def load_branch_recovery_kwargs(
+    branch_model: type[Any], branch_id: str,
+) -> dict[str, Any]:
+    """Load one branch's durable brakes for a recovery task submission."""
+    async with UnitOfWork() as uow:
+        branch = (await uow.session.exec(
+            select(branch_model).where(branch_model.id == branch_id),
+        )).first()
+        if branch is None:
+            raise ValueError(f"Recovery branch {branch_id!r} not found.")
+        return branch_recovery_kwargs(branch)
 
 
 async def purge_investigation_cursors(
@@ -220,6 +317,10 @@ def mark_investigation_completed(
     inv_row.updated_at = stamp
 
 
+class CancelInvestigationError(RuntimeError):
+    """Cancellation refused because the investigation is absent or terminal."""
+
+
 class PauseInvestigationError(RuntimeError):
     """Pause refused because the investigation isn't in a pausable state."""
 
@@ -230,6 +331,138 @@ class ResumeInvestigationError(RuntimeError):
 
 class ReenqueueInvestigationError(RuntimeError):
     """Re-enqueue refused because the investigation could not be loaded."""
+
+
+async def cancel_investigation(
+    investigation_id: str,
+    *,
+    inv_model: type[Any],
+    branch_model: type[Any],
+    branch_table: str,
+    track: str,
+    actor: AuditActor,
+) -> dict[str, Any]:
+    """Atomically stop all execution while retaining investigation evidence.
+
+    The investigation row is the serialization point for pause, resume, and
+    cancellation. Tasks, live cursors, and live/paused branches change in the
+    same transaction; outcome, message, ledger, and artifact rows are never
+    deleted or superseded. Redis and in-process LLM cancellation run after
+    commit as best-effort accelerators, not as additional sources of truth.
+    """
+    now = utc_now()
+    summary: dict[str, Any] = {
+        "investigation_id": investigation_id,
+        "action": "cancelled",
+        "inv_status": InvestigationStatus.CANCELLED.value,
+        "cancelled_tasks": 0,
+        "abandoned_branches": 0,
+        "abandoned_cursors": 0,
+    }
+    async with UnitOfWork() as uow:
+        inv = (await uow.session.exec(
+            select(inv_model)
+            .where(inv_model.id == investigation_id)
+            .with_for_update()
+        )).first()
+        if inv is None:
+            raise CancelInvestigationError(
+                f"Investigation {investigation_id!r} not found.",
+            )
+        prior_status = str(inv.status)
+        if prior_status in {
+            InvestigationStatus.COMPLETED.value,
+            InvestigationStatus.FAILED.value,
+            InvestigationStatus.ABANDONED.value,
+        }:
+            raise CancelInvestigationError(
+                f"Cannot cancel investigation in status {prior_status!r}.",
+            )
+        if prior_status == InvestigationStatus.CANCELLED.value:
+            summary["action"] = "already_cancelled"
+        else:
+            inv.status = InvestigationStatus.CANCELLED.value
+            inv.pause_reason = None
+            inv.stopped_at = now
+            inv.updated_at = now
+            uow.session.add(inv)
+
+        branch_ids = [
+            str(value) for value in (await uow.session.exec(
+                select(branch_model.id).where(
+                    branch_model.investigation_id == investigation_id,
+                ),
+            )).all()
+        ]
+        cursor_stmt = _sql_text(
+            "UPDATE workflow_state_cursor "
+            "SET current_state = :cancelled, archived_state = NULL, "
+            "    updated_at = :ts, version = version + 1 "
+            "WHERE (investigation_id = :inv OR run_id = ANY(:ids)) "
+            "  AND current_state <> ALL(:terminal)"
+        ).bindparams(
+            cancelled=RESERVED_CANCELLED,
+            ts=now,
+            inv=investigation_id,
+            ids=[investigation_id, *branch_ids],
+            terminal=sorted(RESERVED_TERMINAL_STATES),
+        )
+        cursor_result = await uow.session.exec(cursor_stmt)
+        summary["abandoned_cursors"] = cursor_result.rowcount or 0
+
+        summary["cancelled_tasks"] = await cancel_investigation_tasks(
+            uow.session, investigation_id,
+            marker="operator_cancel\n", now=now,
+        )
+
+        branch_stmt = _sql_text(
+            f"UPDATE {branch_table} "
+            "SET status = :abandoned, closed_reason = :reason, "
+            "    closed_at = :ts, updated_at = :ts "
+            "WHERE investigation_id = :inv AND status = ANY(:live)"
+        ).bindparams(
+            abandoned=BranchStatus.ABANDONED.value,
+            reason="operator_cancelled",
+            ts=now,
+            inv=investigation_id,
+            live=[BranchStatus.ACTIVE.value, BranchStatus.PAUSED.value],
+        )
+        branch_result = await uow.session.exec(branch_stmt)
+        summary["abandoned_branches"] = branch_result.rowcount or 0
+
+        if summary["action"] == "cancelled":
+            record_audit_event(
+                uow.session,
+                run_id=investigation_id,
+                stage=actor.stage,
+                action="investigation_cancelled",
+                target=f"investigation:{investigation_id}",
+                user_id=actor.user_id,
+                team_id=actor.team_id,
+                details={
+                    "investigation_id": investigation_id,
+                    "prior_status": prior_status,
+                    "new_status": InvestigationStatus.CANCELLED.value,
+                    **summary,
+                },
+            )
+        await uow.session.commit()
+
+    try:
+        await purge_arq_jobs_for_investigation(investigation_id, track=track)
+    except (OSError, RuntimeError, ImportError, ValueError, TypeError) as exc:
+        _log.warning(
+            "cancel_investigation ARQ_PURGE failed inv=%s err=%s",
+            investigation_id, exc, exc_info=True,
+        )
+    try:
+        cancel_for_investigation(investigation_id)
+    except (OSError, RuntimeError, ImportError, ValueError, TypeError) as exc:
+        _log.warning(
+            "cancel_investigation CANCEL_TOKEN failed inv=%s err=%s",
+            investigation_id, exc, exc_info=True,
+        )
+    return summary
 
 
 async def pause_investigation(
@@ -286,6 +519,7 @@ async def pause_investigation(
             InvestigationStatus.COMPLETED.value,
             InvestigationStatus.FAILED.value,
             InvestigationStatus.ABANDONED.value,
+            InvestigationStatus.CANCELLED.value,
         }
         if inv.status in terminal:
             raise PauseInvestigationError(
@@ -777,7 +1011,25 @@ async def resume_investigation(
                 .where(inv_model.id == investigation_id)
                 .with_for_update()
             )).first()
-            if inv_row is not None:
+            if inv_row is None:
+                summary["action"] = "noop_failed"
+                summary["inv_status"] = None
+            elif inv_row.status != InvestigationStatus.PAUSED.value:
+                # A cancel or another lifecycle owner won while network
+                # submissions were in flight. Never overwrite its state. If
+                # cancellation won, cancel any late TaskRecord here as well;
+                # its own purge may have run before those submissions landed.
+                summary["action"] = "noop_status_changed"
+                summary["inv_status"] = inv_row.status
+                if inv_row.status == InvestigationStatus.CANCELLED.value:
+                    summary["cancelled_after_resume"] = (
+                        await cancel_investigation_tasks(
+                            uow.session, investigation_id,
+                            marker="resume_cancel_race\n",
+                        )
+                    )
+                await uow.session.commit()
+            else:
                 prior_status = inv_row.status
                 inv_row.status = InvestigationStatus.RUNNING.value
                 inv_row.pause_reason = None
@@ -805,7 +1057,20 @@ async def resume_investigation(
                 await uow.session.commit()
                 await uow.session.refresh(inv_row)
                 summary["inv_status"] = inv_row.status
-        summary["action"] = "resumed"
+                summary["action"] = "resumed"
+
+        if summary["action"] == "noop_status_changed":
+            if summary["inv_status"] == InvestigationStatus.CANCELLED.value:
+                try:
+                    await purge_arq_jobs_for_investigation(
+                        investigation_id, track=track,
+                    )
+                except (OSError, RuntimeError, ImportError, ValueError, TypeError):
+                    _log.warning(
+                        "resume_investigation cancel-race purge failed inv=%s",
+                        investigation_id, exc_info=True,
+                    )
+            return summary
         return summary
 
     # effective == 0: nothing was restored and nothing could be
@@ -872,6 +1137,7 @@ async def resume_investigation(
             prepare_submit=_prepare_submit,
             branch_model=branch_model,
             branch_status_active="active",
+            allowed_prior_statuses=(InvestigationStatus.PAUSED.value,),
             before_commit=_record_fallback_audit,
         )
     except (ReenqueueInvestigationError, SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:
@@ -884,7 +1150,11 @@ async def resume_investigation(
             investigation_id, exc, exc_info=True,
         )
         summary["action"] = "noop_failed"
-        summary["inv_status"] = InvestigationStatus.PAUSED.value
+        async with UnitOfWork() as uow:
+            current_status = (await uow.session.exec(
+                select(inv_model.status).where(inv_model.id == investigation_id),
+            )).first()
+        summary["inv_status"] = current_status
         return summary
 
     summary["action"] = "reenqueued"
@@ -941,6 +1211,7 @@ async def reenqueue_investigation(
     branch_status_active: str | None = None,
     new_kind: str | None = None,
     new_strategy: str | None = None,
+    allowed_prior_statuses: tuple[str, ...] | None = None,
     before_commit: Callable[[Any, str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Reset an investigation to CREATED and submit fresh worker tasks.
@@ -1008,6 +1279,22 @@ async def reenqueue_investigation(
             raise ReenqueueInvestigationError(
                 f"Investigation {investigation_id!r} not found.",
             )
+        allowed = (
+            allowed_prior_statuses
+            if allowed_prior_statuses is not None
+            else (
+                InvestigationStatus.CREATED.value,
+                InvestigationStatus.RUNNING.value,
+                InvestigationStatus.PAUSED.value,
+                InvestigationStatus.STALLED.value,
+                InvestigationStatus.FAILED.value,
+            )
+        )
+        if inv.status not in allowed:
+            raise ReenqueueInvestigationError(
+                f"Cannot re-enqueue investigation in status {inv.status!r}; "
+                f"allowed={sorted(allowed)!r}.",
+            )
         # Sync strategy_family to the kind default when the caller passes
         # an explicit kind. This covers both changing the kind and
         # repairing a mismatch left by an earlier create-time default bug.
@@ -1027,10 +1314,16 @@ async def reenqueue_investigation(
         inv.updated_at = now
         uow.session.add(inv)
 
-        # Cancel any stale task still in queued/running/waiting for this
-        # investigation. Without this, TaskQueue.submit()'s input-hash
-        # dedup returns the pre-existing handle and the re-enqueue
-        # silently no-ops.
+        # Cursor rows are locked/removed before TaskRecords, matching pause,
+        # cancel, and same-job resume. This prevents cross-lifecycle lock
+        # inversion while the investigation row serializes the status reset.
+        summary["wiped_crashed_cursors"] = await purge_investigation_cursors(
+            uow.session, investigation_id, only_crashed=False,
+        )
+
+        # Cancel stale active TaskRecords only after cursor ownership is
+        # secured. A concurrent same-job resume therefore either finishes
+        # before this reset or observes the removed cursor and refuses.
         cancel_stmt = _sql_text(
             "UPDATE taskrecord "
             "SET status = :cancelled "
@@ -1049,18 +1342,6 @@ async def reenqueue_investigation(
         )
         cancel_result = await uow.session.exec(cancel_stmt)
         summary["cancelled_stale_tasks"] = cancel_result.rowcount or 0
-
-        # Wipe EVERY cursor for this investigation (not just
-        # ``__crashed__``): a row reset to CREATED must have NO prior-run
-        # cursor left behind, otherwise the fresh dispatch can load a
-        # leftover ``__failed__`` / ``__cancelled__`` / ``__succeeded__`` /
-        # ``__paused__`` cursor and no-op or crash (RFC-07 reconcile wave,
-        # L2.2 / Finding 9, desync #3). The ``only_crashed`` behaviour
-        # stays available on :func:`purge_investigation_cursors` for other
-        # callers that want the narrower wipe.
-        summary["wiped_crashed_cursors"] = await purge_investigation_cursors(
-            uow.session, investigation_id, only_crashed=False,
-        )
 
         # Reset the dispatch-hub replan clock: a stale unratified replan
         # request left in the ledger would trip hub_stalled_timeout on the

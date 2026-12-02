@@ -24,6 +24,9 @@ async def test_mcp_call_log_carries_correlation() -> None:
         ) as ctx:
             ctx["status"] = "ready"
             ctx["http_status"] = 200
+            ctx["args"] = '{"index_id":"idx-1"}'
+            ctx["result_bytes"] = 42
+            ctx["cached"] = False
 
     async with UnitOfWork() as uow:
         rows = (
@@ -38,3 +41,7 @@ async def test_mcp_call_log_carries_correlation() -> None:
     row = rows[-1]
     assert (row.investigation_id, row.branch_id, row.turn_number) == ("inv-m", "br-m", 9)
     assert row.module_scope == "vr"
+    assert row.args == '{"index_id":"idx-1"}'
+    assert row.result_bytes == 42
+    assert row.error_kind is None
+    assert row.cached is False

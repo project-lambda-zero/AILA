@@ -3,7 +3,7 @@
 The operator never provides or sees MCP-internal ids. Per-kind
 descriptor carries only what the operator actually knows:
 
-  source_repo:      repo_url, ref
+  source_repo:      canonical Git, ICUHUB, or uploaded-archive source
   native_binary:    binary_path (or uploaded file ref)
   kernel_image:     image_path, kernel_version, arch
   kernel_module:    ko_path, module_name
@@ -19,12 +19,20 @@ internal handles privately, and surfaces analysis_state to the UI.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from aila.platform.contracts.enums import AnalysisState, TargetStatus, TargetTagSource
+from aila.platform.services.git_source import (
+    normalize_git_clone_url,
+    normalize_git_ref,
+    redact_git_source_text,
+)
 
 __all__ = [
     "AnalysisState",
@@ -35,7 +43,171 @@ __all__ = [
     "VRTargetCreate",
     "VRTargetPatch",
     "VRTargetSummary",
+    "normalize_source_descriptor",
+    "public_target_descriptor",
+    "source_descriptor_generation",
 ]
+
+
+_SOURCE_TYPES = frozenset({"pending", "git", "icuhub", "archive"})
+_SOURCE_TRANSITION_KEYS = frozenset({
+    "source_type",
+    "source_origin",
+    "repo_url",
+    "icuhub_connection_id",
+    "icuhub_repository",
+    "icuhub_requested_ref",
+    "icuhub_resolved_ref",
+    "resolved_ref",
+    "ref",
+    "branch",
+    "source_archive",
+    "source_archive_name",
+    "source_archive_sha256",
+    "source_archive_size_bytes",
+    "source_path",
+    "source_generation",
+    "source_fingerprint",
+})
+
+
+def _required_text(descriptor: Mapping[str, Any], key: str) -> str:
+    value = descriptor.get(key)
+    if value is None:
+        raise ValueError(f"source descriptor {key} is required")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"source descriptor {key} must be a non-empty string")
+    return value.strip()
+
+
+def _optional_text(descriptor: Mapping[str, Any], key: str) -> str | None:
+    value = descriptor.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"source descriptor {key} must be a non-empty string")
+    return value.strip()
+
+
+def source_descriptor_generation(descriptor: Mapping[str, Any]) -> int:
+    value = descriptor.get("source_generation", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("source descriptor source_generation must be a non-negative integer")
+    return value
+
+
+def normalize_source_descriptor(
+    descriptor: Mapping[str, Any],
+    *,
+    source_type: str | None = None,
+    generation: int | None = None,
+    archive: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the single canonical source descriptor for every source transition.
+
+    Git, ICUHUB, and uploaded archives are mutually exclusive. Requested refs
+    live only in ``ref``; resolved refs and ingestion paths never survive a
+    later source transition. Generation changes are explicit and the content
+    fingerprint is recomputed rather than trusted from caller input.
+    """
+    generic = {
+        key: value
+        for key, value in descriptor.items()
+        if key not in _SOURCE_TRANSITION_KEYS
+    }
+    has_git = bool(descriptor.get("repo_url"))
+    has_icuhub = bool(
+        descriptor.get("icuhub_connection_id")
+        or descriptor.get("icuhub_repository")
+    )
+    selected = source_type or descriptor.get("source_type")
+    if selected is None:
+        if has_git and has_icuhub:
+            raise ValueError("source descriptor cannot combine repo_url and ICUHUB")
+        if has_icuhub:
+            selected = "icuhub"
+        elif has_git:
+            selected = "git"
+        else:
+            selected = "pending"
+    if not isinstance(selected, str) or selected not in _SOURCE_TYPES:
+        raise ValueError("source descriptor source_type is invalid")
+
+    normalized: dict[str, Any] = {**generic, "source_type": selected}
+    fingerprint_payload: dict[str, Any]
+    if selected == "git":
+        repo_url = normalize_git_clone_url(_required_text(descriptor, "repo_url"))
+        ref = normalize_git_ref(
+            _optional_text(descriptor, "ref") or _optional_text(descriptor, "branch"),
+        )
+        normalized["repo_url"] = repo_url
+        if ref is not None:
+            normalized["ref"] = ref
+        fingerprint_payload = {"source_type": "git", "repo_url": repo_url, "ref": ref}
+    elif selected == "icuhub":
+        connection_id = _required_text(descriptor, "icuhub_connection_id")
+        repository = _optional_text(descriptor, "icuhub_repository")
+        ref = _optional_text(descriptor, "ref") or _optional_text(descriptor, "branch")
+        normalized["icuhub_connection_id"] = connection_id
+        if repository is not None:
+            normalized["icuhub_repository"] = repository
+        if ref is not None:
+            normalized["ref"] = ref
+        fingerprint_payload = {
+            "source_type": "icuhub",
+            "icuhub_connection_id": connection_id,
+            "icuhub_repository": repository,
+            "ref": ref,
+        }
+    elif selected == "archive":
+        archive_values = archive or descriptor
+        normalized["source_archive_name"] = _required_text(
+            archive_values, "source_archive_name",
+        )
+        normalized["source_archive_sha256"] = _required_text(
+            archive_values, "source_archive_sha256",
+        )
+        size = archive_values.get("source_archive_size_bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+            raise ValueError("source descriptor source_archive_size_bytes must be positive")
+        normalized["source_archive_size_bytes"] = size
+        normalized["source_path"] = _required_text(archive_values, "source_path")
+        fingerprint_payload = {
+            "source_type": "archive",
+            "source_archive_sha256": normalized["source_archive_sha256"],
+        }
+    else:
+        fingerprint_payload = {"source_type": "pending"}
+
+    next_generation = generation if generation is not None else source_descriptor_generation(
+        descriptor,
+    )
+    if selected == "pending" and generation is None and "source_generation" not in descriptor:
+        next_generation = 0
+    if selected != "pending" and next_generation == 0 and generation is None:
+        next_generation = 1
+    if isinstance(next_generation, bool) or not isinstance(next_generation, int) or next_generation < 0:
+        raise ValueError("source generation must be a non-negative integer")
+    normalized["source_generation"] = next_generation
+    fingerprint_input = json.dumps(
+        fingerprint_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    normalized["source_fingerprint"] = hashlib.sha256(fingerprint_input).hexdigest()
+    return normalized
+
+
+def public_target_descriptor(descriptor: Mapping[str, Any]) -> dict[str, Any]:
+    """Project a descriptor without internal staging paths or legacy URL secrets."""
+    public = dict(descriptor)
+    public.pop("source_path", None)
+    for key in ("repo_url", "download_url"):
+        value = public.get(key)
+        if isinstance(value, str):
+            public[key] = redact_git_source_text(value)
+    return public
 
 
 class TargetKind(StrEnum):
