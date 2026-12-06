@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = [
   "croniter==6.2.2",
   "cryptography==50.0.0",  # security bump (GHSA-g6cj-pr64-35w5; vulnerable range < 50.0.0)
-  "filelock==4.2.4",  # nine advisories across <= 4.2.0 (one high); first patched 4.2.1
+  "filelock==4.3.0",  # nine advisories across <= 4.2.0 (one high); first patched 4.2.1
   "fastapi==0.135.3",
   "httpx==0.28.1",
   "websockets==15.0.1",
