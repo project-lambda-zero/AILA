@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.151] - 2026-12-07 -- Remediated dependency security advisories
+
+### Changed
+- Upgraded filelock to 4.3.0 and aligned the pentest image with cryptography 50.0.0, mitmproxy 12.3.1, and SSLyze 7.0.1.
+- Raised npm security floors for DOMPurify, Hono's Node server, glob, minimatch, cross-spawn, and ws while preserving strict peer resolution.
+
+### Upgrade notes
+- No database migration is required. Rebuild the frontend, promptfoo runner, and pentest images to consume the patched dependency trees.
+
 ## [0.6.150] - 2026-12-07 -- Focused operator workflows and actionable runtime diagnostics
 
 ### Changed
