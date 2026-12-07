@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [0.6.151] - 2026-12-07 -- Remediated dependency security advisories
+## [0.6.151] - 2026-12-08 -- Remediated dependency security advisories
 
 ### Changed
 - Upgraded filelock to 4.3.0 and aligned the pentest image with cryptography 50.0.0, mitmproxy 12.3.1, and SSLyze 7.0.1.
