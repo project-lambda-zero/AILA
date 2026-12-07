@@ -5,18 +5,27 @@
  * emits a raw JSON dump: primitives render as text (bool as yes/no chip),
  * arrays of primitives as chip rows, arrays of objects as compact tables,
  * objects as key/value grids that nest with a subtle left border. Extreme
- * depth (>4) falls back to a collapsed monospace block so the layout
- * never explodes on runaway payloads.
+ * depth falls back to a concise field/item summary so the layout never
+ * explodes on runaway payloads and never dumps raw JSON.
  *
  * Style tokens mirror DataPage's detail grid (var(--text-faint) labels,
  * var(--text-primary) values, var(--surface-sunk)/var(--border-soft) for
  * nested blocks) so it drops into existing panels without theme drift.
  */
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import type { JSX } from "react";
 
 import { asRecord } from "../../api/parse";
 import { css } from "../css";
-import { StructuredData } from "../StructuredData";
+import { StructuredData, structuredEntries, structuredFieldLabel, structuredSummary } from "../StructuredData";
 
 const MAX_DEPTH = 4;
 const MAX_TABLE_COLUMNS = 8;
@@ -48,34 +57,17 @@ const nestedBlock = css(
 );
 const kvLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
 const kvVal = css("color:var(--text-primary);word-break:break-word;min-width:0;");
-const tableWrap = css(
-  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);overflow:auto;overscroll-behavior:contain;max-width:100%;",
-);
-const tableEl = css(
-  "width:max-content;min-width:100%;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;",
-);
-const thStyle = css(
-  "position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);text-align:left;padding:0 var(--space-3);background:var(--surface-sunk);border-bottom:1px solid var(--border);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);white-space:nowrap;",
-);
-const tdStyle = css(
-  "box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:middle;max-width:280px;word-break:break-word;",
-);
-const captionStyle = css(
-  "padding:var(--space-2) var(--space-3);font-family:var(--font-sans);font-size:12px;letter-spacing:0.04em;color:var(--text-faint);background:var(--surface-sunk);border-top:1px solid var(--border-faint);font-variant-numeric:tabular-nums;",
-);
 
-// Union of keys across the first N object rows, capped so a heterogeneous
-// list doesn't produce a 40-column table. Records ordering by first
-// appearance so the leftmost columns are the most common leading fields.
+// Union of keys across object rows. The renderer applies the column cap after
+// collecting the keys so its notice can report exactly what was omitted.
 function unionKeys(rows: Record<string, unknown>[]): string[] {
   const seen: Record<string, true> = {};
   const order: string[] = [];
-  for (const r of rows.slice(0, MAX_TABLE_ROWS)) {
-    for (const k of Object.keys(r)) {
-      if (seen[k]) continue;
-      seen[k] = true;
-      order.push(k);
-      if (order.length >= MAX_TABLE_COLUMNS) return order;
+  for (const row of rows) {
+    for (const [key] of structuredEntries(row)) {
+      if (seen[key]) continue;
+      seen[key] = true;
+      order.push(key);
     }
   }
   return order;
@@ -89,7 +81,7 @@ export function StructuredValue({
   depth?: number;
 }): JSX.Element {
   if (value === null || value === undefined || value === "") {
-    return <span style={emDash}>{"\u2014"}</span>;
+    return <span style={emDash} title="No value">{"\u2014"}</span>;
   }
 
   if (typeof value === "boolean") {
@@ -104,17 +96,23 @@ export function StructuredValue({
     const head = value.trimStart();
     if (head.startsWith("{") || head.startsWith("[")) {
       try {
-        return <StructuredData value={JSON.parse(value)} label="Structured value" />;
+        const parsed: unknown = JSON.parse(value);
+        if (asRecord(parsed) !== null || Array.isArray(parsed)) {
+          if (depth >= MAX_DEPTH) return <span style={emDash}>{structuredSummary(parsed)}</span>;
+          return <StructuredData value={parsed} label="Structured value" depth={depth} />;
+        }
       } catch {
-        return <pre style={monoBlock}>{value}</pre>;
+        // Malformed JSON-like evidence remains readable source text, not a code dump.
       }
+      if (depth >= MAX_DEPTH) return <span style={emDash}>Structured text</span>;
+      return <span>{value}</span>;
     }
     if (value.length > CODE_LOOK_MAX || value.indexOf("\n") !== -1) return <pre style={monoBlock}>{value}</pre>;
     return <span>{value}</span>;
   }
 
   if (depth >= MAX_DEPTH) {
-    return <span style={emDash}>—</span>;
+    return <span style={emDash} title="Additional detail is available">{structuredSummary(value)}</span>;
   }
 
   if (Array.isArray(value)) {
@@ -141,49 +139,72 @@ export function StructuredValue({
     if (rows.length === 0) {
       return <StructuredData value={value} label="Structured list" depth={depth + 1} />;
     }
-    const cols = unionKeys(rows);
-    const shown = rows.slice(0, MAX_TABLE_ROWS);
-    const numericCols = new Set(cols.filter((c) => rows.some((row) => typeof row[c] === "number")));
+    const visibleRows = rows.map((row) => Object.fromEntries(structuredEntries(row)));
+    const allCols = unionKeys(visibleRows);
+    const cols = allCols.slice(0, MAX_TABLE_COLUMNS);
+    const shown = visibleRows.slice(0, MAX_TABLE_ROWS);
+    const omittedRows = visibleRows.length - shown.length;
+    const omittedColumns = allCols.length - cols.length;
+    const numericCols = new Set(cols.filter((c) => visibleRows.some((row) => typeof row[c] === "number")));
+    if (cols.length === 0) return <span style={emDash}>{"\u2014"}</span>;
+    const notices = [
+      `Showing ${shown.length} of ${rows.length} object rows and ${cols.length} of ${allCols.length} columns.`,
+      omittedRows > 0 ? `${omittedRows} object row${omittedRows === 1 ? "" : "s"} omitted by the row limit.` : "",
+      omittedColumns > 0 ? `${omittedColumns} column${omittedColumns === 1 ? "" : "s"} omitted by the column limit.` : "",
+      nonObject > 0 ? `${nonObject} non-object item${nonObject === 1 ? "" : "s"} omitted from the table.` : "",
+    ].filter(Boolean).join(" ");
     return (
-      <div style={tableWrap}>
-        <table style={tableEl}>
-          <thead>
-            <tr>
+      <TableContainer
+        title="Structured records"
+        description={notices}
+        role="region"
+        aria-label="Structured records"
+        tabIndex={0}
+        style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
+      >
+        <Table size="sm" useStaticWidth>
+          <TableHead>
+            <TableRow>
               {cols.map((c) => (
-                <th key={c} style={numericCols.has(c) ? { ...thStyle, textAlign: "right" } : thStyle}>{c}</th>
+                <TableHeader key={c} scope="col" style={{ textAlign: numericCols.has(c) ? "right" : "left" }}>
+                  {structuredFieldLabel(c)}
+                </TableHeader>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHead>
+          <TableBody>
             {shown.map((row, i) => (
-              <tr key={i}>
+              <TableRow key={i}>
                 {cols.map((c) => (
-                  <td key={c} style={numericCols.has(c) ? { ...tdStyle, textAlign: "right" } : tdStyle}>
+                  <TableCell
+                    key={c}
+                    style={{
+                      maxWidth: 280,
+                      overflowWrap: "anywhere",
+                      textAlign: numericCols.has(c) ? "right" : "left",
+                      verticalAlign: "top",
+                    }}
+                  >
                     <StructuredValue value={row[c]} depth={depth + 1} />
-                  </td>
+                  </TableCell>
                 ))}
-              </tr>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-        <div style={captionStyle}>
-          {rows.length} row{rows.length === 1 ? "" : "s"}
-          {rows.length > shown.length ? ` \u00b7 showing ${shown.length}` : ""}
-          {nonObject > 0 ? ` \u00b7 ${nonObject} non-object item(s) hidden` : ""}
-        </div>
-      </div>
+          </TableBody>
+        </Table>
+      </TableContainer>
     );
   }
 
   // Plain object: recurse into a key/value grid. Nested levels get a subtle
   // left-border block so hierarchy is visible without heavy chrome.
-  const entries = Object.entries(asRecord(value) ?? {});
+  const entries = structuredEntries(asRecord(value) ?? {});
   if (entries.length === 0) return <span style={emDash}>{"\u2014"}</span>;
   const inner = (
     <div style={kvGrid}>
       {entries.map(([k, v]) => (
         <span key={k} style={{ display: "contents" }}>
-          <span style={kvLabel}>{k}</span>
+          <span style={kvLabel}>{structuredFieldLabel(k)}</span>
           <span style={kvVal}>
             <StructuredValue value={v} depth={depth + 1} />
           </span>

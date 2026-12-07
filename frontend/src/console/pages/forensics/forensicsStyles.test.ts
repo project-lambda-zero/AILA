@@ -14,6 +14,7 @@ const forensicsCss = readFileSync("src/console/pages/forensics/forensics.css", "
 let style: HTMLStyleElement;
 
 beforeEach(() => {
+  document.documentElement.style.setProperty("--cds-focus", "#ffffff");
   style = document.createElement("style");
   style.textContent = sharedCss + forensicsCss;
   document.head.append(style);
@@ -22,6 +23,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   style.remove();
+  document.documentElement.style.removeProperty("--cds-focus");
 });
 
 describe("forensics rendered operational styles", () => {
@@ -39,7 +41,7 @@ describe("forensics rendered operational styles", () => {
 
     const table = screen.getByRole("table");
     const region = screen.getByRole("region", { name: "Readiness tool checks" });
-    const header = screen.getByRole("columnheader", { name: "tool" });
+    const header = screen.getByRole("columnheader", { name: "Tool" });
     const cell = screen.getByText("volatility3").closest("td");
     const status = screen.getByText("installed");
     expect(window.getComputedStyle(table).fontSize).toBe("13px");
@@ -58,7 +60,7 @@ describe("forensics rendered operational styles", () => {
 
     const table = screen.getByRole("table");
     const region = screen.getByRole("region", { name: "Nested record table" });
-    const header = screen.getByRole("columnheader", { name: "port" });
+    const header = screen.getByRole("columnheader", { name: "Port" });
     const cell = screen.getByText("445").closest("td");
     expect(window.getComputedStyle(table).fontSize).toBe("13px");
     expect(window.getComputedStyle(header).fontSize).toBe("12px");
@@ -108,7 +110,8 @@ describe("forensics rendered operational styles", () => {
     expect(scrollerStyle.minWidth).toBe("0px");
     expect(scrollerStyle.overflowX).toBe("auto");
     expect(scrollerStyle.overflowY).toBe("auto");
-    const headerStyle = window.getComputedStyle(screen.getAllByRole("columnheader", { name: "reason" })[0]);
+    const header = screen.getAllByRole("button", { name: "Sort by Reason" })[0].closest("th") as HTMLElement;
+    const headerStyle = window.getComputedStyle(header);
     expect(headerStyle.position).toBe("sticky");
     expect(headerStyle.top).toBe("0px");
   });
@@ -139,6 +142,6 @@ describe("forensics rendered operational styles", () => {
     const focusStyle = window.getComputedStyle(chipInput);
     expect(focusStyle.outlineStyle).toBe("solid");
     expect(focusStyle.outlineWidth).toBe("2px");
-    expect(focusStyle.outlineColor).toBe("rgb(85, 201, 238)");
+    expect(focusStyle.outlineColor).toBe("rgb(255, 255, 255)");
   });
 });

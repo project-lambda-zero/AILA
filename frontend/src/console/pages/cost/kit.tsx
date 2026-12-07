@@ -173,15 +173,6 @@ export function segButton(active: boolean): CSSProperties {
   );
 }
 
-/* --------------------------------- table --------------------------------- */
-
-export const th: CSSProperties = css(
-  "text-align:left;padding:6px 9px;font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--surface-chrome);white-space:nowrap;",
-);
-export const td: CSSProperties = css(
-  "padding:6px 9px;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);border-bottom:1px solid var(--border-faint);white-space:nowrap;",
-);
-
 /* ------------------------------- stat card ------------------------------- */
 
 const statCard: CSSProperties = css(

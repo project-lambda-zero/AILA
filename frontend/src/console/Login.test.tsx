@@ -97,11 +97,14 @@ describe("Login", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("starts with empty username and password fields", () => {
+  it("starts with empty username and password fields and preserves browser autofill semantics", () => {
     renderLogin();
 
     expect(usernameInput().value).toBe("");
+    expect(usernameInput().autocomplete).toBe("username");
     expect(passwordInput().value).toBe("");
+    expect(passwordInput().type).toBe("password");
+    expect(passwordInput().autocomplete).toBe("current-password");
   });
 
   it("does not call login when submitted with both fields untouched", () => {
@@ -142,11 +145,13 @@ describe("Login", () => {
     expect(loginSpy).toHaveBeenCalledWith(SYNTHETIC_USERNAME, SYNTHETIC_PASSWORD);
   });
 
-  it("renders the store error message and keeps the form usable", () => {
+  it("renders the store error in an inline alert and keeps the form usable", () => {
     useAuth.setState({ error: "Invalid credentials." });
     renderLogin();
 
-    expect(screen.getByText("Invalid credentials.")).toBeTruthy();
+    const alert = screen.getByRole("alert", { name: "Sign-in error" });
+    expect(alert.textContent).toContain("Sign-in error");
+    expect(alert.textContent).toContain("Invalid credentials.");
     expect(submitButton().hasAttribute("disabled")).toBe(false);
   });
 
@@ -155,6 +160,15 @@ describe("Login", () => {
     renderLogin();
 
     expect(screen.getByRole("button", { name: "signing in..." }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("disables Carbon provider buttons while sign-in is busy", async () => {
+    useAuth.setState({ busy: true });
+    stubOidcRoutes([{ id: "p-okta", name: "Okta", provider_type: "oidc" }]);
+    renderLogin();
+
+    const provider = await screen.findByRole("button", { name: "sign in with Okta" });
+    expect(provider.hasAttribute("disabled")).toBe(true);
   });
 
   it("renders one sign-in button per enabled OIDC provider", async () => {

@@ -160,13 +160,19 @@ function bulkActionButton(): HTMLButtonElement {
 }
 
 function selectAllCheckbox(): HTMLInputElement {
-  const checkbox = container.querySelector("input[aria-label='Select all rows on this page']");
-  if (!(checkbox instanceof HTMLInputElement)) throw new Error("page select-all checkbox is not rendered");
+  const accessibleName = "Select all rows on this page";
+  const label = Array.from(container.querySelectorAll("label")).find(
+    (candidate) => candidate.textContent?.trim() === accessibleName,
+  );
+  const checkbox = label?.htmlFor ? container.ownerDocument.getElementById(label.htmlFor) : null;
+  if (!(checkbox instanceof HTMLInputElement) || !container.contains(checkbox)) {
+    throw new Error(`page select-all checkbox labeled "${accessibleName}" is not rendered`);
+  }
   return checkbox;
 }
 
 function pagerButton(label: string): HTMLButtonElement {
-  const button = Array.from(container.querySelectorAll("button")).find((candidate) => candidate.textContent === label);
+  const button = Array.from(container.querySelectorAll("button")).find((candidate) => candidate.getAttribute("aria-label") === label);
   if (!button) throw new Error(`${label} button is not rendered`);
   return button;
 }
@@ -290,10 +296,35 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     expect(row("row-100").querySelector("input[type='checkbox']")).toHaveProperty("checked", true);
   });
 
+  it("renders the configured description and total with pagination below the table", async () => {
+    activeConfig = {
+      ...config,
+      pagination: true,
+      paginationParams: "offset",
+      blurb: "Operational records with their latest live status.",
+    };
+    listRows = Array.from({ length: 51 }, (_, index) => ({
+      id: `row-${index + 1}`,
+      name: `Record ${index + 1}`,
+      status: "ready",
+    }));
+    await renderPage();
+    await until(() => container.querySelectorAll("tbody tr[data-row-id]").length === 50, "description table");
+
+    const table = container.querySelector(".data-carbon-row-table");
+    const pagination = container.querySelector(".dp-data-pagination");
+    expect(table).not.toBeNull();
+    expect(pagination).not.toBeNull();
+    expect(table && pagination ? table.compareDocumentPosition(pagination) & Node.DOCUMENT_POSITION_FOLLOWING : 0).not.toBe(0);
+    expect(container.textContent).toContain("Operational records with their latest live status.");
+    expect(container.querySelector(".data-panel-title .data-panel-count")?.textContent).toBe("51 records");
+    expect(pagination?.textContent).toContain("1–50 of 51 records");
+    expect(container.querySelector(".data-filter-bar .data-pagination")).toBeNull();
+  });
+
   it("announces a page-action failure without requiring a selected row", async () => {
     activeConfig = {
       ...config,
-      filters: [{ name: "status", label: "Status", type: "text" }],
       pageActions: [{ label: "Reprobe", method: "POST", endpoint: "/records/reprobe" }],
     };
     listRows = [{ id: "row-1", name: "Alpha", status: "ready" }];

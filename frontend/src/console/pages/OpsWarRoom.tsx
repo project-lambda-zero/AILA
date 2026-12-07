@@ -19,7 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, JSX } from "react";
 import { useMemo, useState } from "react";
 
-import { useAuth } from "../../api/auth";
+import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
 import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
@@ -167,7 +167,7 @@ function errorLine(err: unknown): string {
 
 export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): JSX.Element {
   const { windowId, title, isFullscreen, isFocused, onFocus, onBack, onMinimize, onToggleFullscreen } = props;
-  const isAdmin = useAuth((s) => s.user?.role === "admin");
+  const isGodTierAdmin = useIsGodTierAdmin();
   return (
     <ConsoleWindow
       id={windowId}
@@ -180,10 +180,10 @@ export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): 
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      {isAdmin ? (
+      {isGodTierAdmin ? (
         <WarRoomBody onOpenPage={props.onOpenPage} />
       ) : (
-        <div style={{ ...bodyMutedCss, padding: 16 }}>The ops war room is available to admins only.</div>
+        <div style={{ ...bodyMutedCss, padding: 16 }}>The ops war room is available to platform admins only.</div>
       )}
     </ConsoleWindow>
   );

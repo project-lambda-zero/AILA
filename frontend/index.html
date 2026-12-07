@@ -18,31 +18,8 @@
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
 
-    <!-- Apply the persisted palette synchronously without an inline script. -->
+    <!-- Blocking, head-placed Carbon theme bootstrap prevents a first-paint flash. -->
     <script src="/theme-init.js"></script>
-
-    <!-- Operational text uses Familjen and Monaspace; Apoc remains the display face. -->
-    <link
-      rel="preload"
-      href="/fonts/familjen-grotesk-latin-wght-normal.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
-    <link
-      rel="preload"
-      href="/fonts/MonaspaceXenon-SemiBold.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
-    <link
-      rel="preload"
-      href="/fonts/Apoc-Revelations-Trial-Regular.otf"
-      as="font"
-      type="font/otf"
-      crossorigin
-    />
   </head>
   <body>
     <div id="root"></div>

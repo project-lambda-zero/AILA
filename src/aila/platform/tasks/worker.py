@@ -39,8 +39,10 @@ from aila.platform.tasks.cursor_reaper import (
 )
 from aila.platform.tasks.hooks import _on_job_end, _on_job_start
 from aila.platform.tasks.models import TaskRecord, TaskStatus
-from aila.platform.tasks.queue import requeue_same_job_id
-from aila.platform.tasks.state_reconciler import _extract_investigation_id
+from aila.platform.tasks.state_reconciler import (
+    _extract_investigation_id,
+    _resume_orphaned_tasks,
+)
 from aila.platform.tasks.sweeps import all_periodic_sweeps
 from aila.platform.tasks.template import _REGISTRY
 from aila.platform.workflows.log import purge_old_transitions
@@ -921,20 +923,7 @@ async def _sweep_orphan_running_tasks(
                     "worker.reverse_sweep: reaped %d orphan running task(s)",
                     reaped,
                 )
-        for task_id, track, inv_id in resumable_task_ids:
-            requeued = await requeue_same_job_id(task_id, track=track)
-            if not requeued:
-                _log.warning(
-                    "worker.reverse_sweep: tracked resume refused for %s; "
-                    "leaving RUNNING for the next pass", task_id,
-                )
-                continue
-            healed_events.append((
-                "orphan_task_resume_same_job",
-                task_id,
-                inv_id,
-                {"task_id": task_id, "job_id": task_id, "track": track},
-            ))
+        healed_events.extend(await _resume_orphaned_tasks(resumable_task_ids))
 
         # After the mutation commit, journal each heal. Best-effort: a
         # ledger write failure never propagates, matching the contract

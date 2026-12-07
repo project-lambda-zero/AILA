@@ -123,7 +123,7 @@ function renderedNames(): string[] {
 }
 
 function nextButton(): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === NEXT);
+  const found = Array.from(container.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === NEXT);
   if (!found) throw new Error(`pager button ${NEXT} is not rendered`);
   return found;
 }
@@ -157,10 +157,13 @@ describe("DataPage live retention (real PAGE_CONFIGS entry)", () => {
     await until(() => lastRequest()?.searchParams.get("offset") === String(PAGE_SIZE), "page 2 request");
 
     expect(renderedNames()).toEqual(expectedNames(1, PAGE_SIZE));
+    expect(container.querySelector(".data-table-scroll")?.getAttribute("aria-busy")).toBe("true");
+    expect(container.querySelector(".data-updating-indicator")?.textContent).toContain("Updating");
 
     releaseSecondPage();
     await until(() => renderedNames()[0] === targetName(PAGE_SIZE + 1), "page 2 rows");
     expect(renderedNames()).toEqual(expectedNames(PAGE_SIZE + 1, PAGE_SIZE * 2));
+    expect(container.querySelector(".data-table-scroll")?.getAttribute("aria-busy")).toBe("false");
   });
 
   it("keeps the 15 second poll on the primary row query", async () => {

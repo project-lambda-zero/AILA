@@ -36,7 +36,8 @@ type SeverityBand = "critical" | "high" | "medium" | "low" | "unrated";
 interface Row {
   module: string;
   id: string;
-  shortId: string;
+  title: string;
+  context: string | null;
   severity: SeverityBand;
   ts: string | null;
 }
@@ -89,17 +90,31 @@ const ROOT = css(
 );
 
 const LABEL = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
+  "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
   "color:var(--text-faint);margin-bottom:4px;",
 );
 
 const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
 
 const ROW_BTN = css(
-  "display:flex;align-items:center;gap:8px;padding:4px 6px;background:transparent;" +
-  "border:0;border-radius:2px;cursor:pointer;min-height:var(--control-h);display:inline-flex;align-items:center;font-family:var(--font-mono);" +
-  "font-size:13px;color:var(--text-primary);text-align:left;width:100%;",
+  "display:flex;flex:0 0 auto;flex-direction:column;align-items:stretch;gap:4px;padding:6px;" +
+  "background:transparent;border:0;border-radius:2px;cursor:pointer;" +
+  "min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;" +
+  "color:var(--text-primary);text-align:left;width:100%;",
 );
+
+const TITLE_LINE = css("display:flex;align-items:flex-start;gap:8px;min-width:0;");
+
+const TITLE = css(
+  "flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.3;",
+);
+
+const META = css(
+  "display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;" +
+  "font-size:12px;color:var(--text-faint);",
+);
+
+const CONTEXT = css("flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:anywhere;");
 
 export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   const vulnQ = useQuery({
@@ -123,10 +138,18 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   if (vulnQ.data?.items) {
     for (const f of vulnQ.data.items as VulnFinding[]) {
       const idStr = f.id == null ? "" : String(f.id);
+      const cve = f.cve_id?.trim() || null;
+      const packageName = f.package?.trim();
+      const version = f.version?.trim();
+      const host = f.host?.trim();
+      const packageLabel = packageName ? `${packageName}${version ? `@${version}` : ""}` : null;
+      const contextParts = [packageLabel, host].filter((part): part is string => Boolean(part));
+      const context = contextParts.length > 0 ? contextParts.join(" \u00b7 ") : null;
       rows.push({
         module: "vulnerability",
         id: idStr,
-        shortId: f.cve_id ?? (idStr ? `#${idStr}` : "?"),
+        title: cve ?? context ?? (idStr ? `#${idStr}` : "?"),
+        context: cve ? context : null,
         severity: severityFromLabel(f.severity),
         ts: f.created_at,
       });
@@ -135,10 +158,12 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   if (vrQ.data) {
     for (const f of vrQ.data) {
       const idStr = f.id ?? "";
+      const crashType = f.crash_type?.trim();
       rows.push({
         module: "vr",
         id: idStr,
-        shortId: idStr ? shortCaseId("vr", idStr) : "?",
+        title: crashType ? crashType.replace(/_/g, " ") : (idStr ? shortCaseId("vr", idStr) : "?"),
+        context: null,
         severity: severityFromCvss(f.cvss_score),
         ts: f.reported_at,
       });
@@ -147,10 +172,12 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   if (malQ.data) {
     for (const f of malQ.data) {
       const ts = f.updated_at ?? f.created_at;
+      const kind = f.kind.trim();
       rows.push({
         module: "malware",
         id: f.id,
-        shortId: shortCaseId("malware", f.id),
+        title: kind ? kind.replace(/_/g, " ") : shortCaseId("malware", f.id),
+        context: null,
         severity: severityFromConfidence(f.confidence),
         ts,
       });
@@ -185,7 +212,9 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
     <div style={ROOT}>
       <div style={LABEL}>recent findings</div>
       {top.length === 0 ? (
-        <div style={EMPTY}>no findings</div>
+        <div style={EMPTY}>
+          {failures.length === 3 ? "findings unavailable" : failures.length > 0 ? "no findings loaded" : "no findings"}
+        </div>
       ) : (
         top.map((row, idx) => (
           <button
@@ -196,37 +225,32 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
               props.onOpenPage(row.module, "findings", `${row.module} \u00b7 findings`)
             }
           >
-            <span
-              style={{
-                minWidth: 44,
-                padding: "1px 4px",
-                borderRadius: 2,
-                fontSize: 12,
-                letterSpacing: "0.08em",
-                textTransform: "uppercase",
-                color: toneFor(row.severity),
-                border: `1px solid ${toneFor(row.severity)}`,
-                textAlign: "center",
-              }}
-            >
-              {row.severity}
+            <span style={TITLE_LINE}>
+              <span style={TITLE}>{row.title}</span>
+              <span style={{ color: "var(--text-faint)", fontVariantNumeric: "tabular-nums", flex: "0 0 auto", fontSize: 12 }}>
+                {fmtWhen(row.ts)}
+              </span>
             </span>
-            <span
-              style={{
-                fontSize: 12,
-                letterSpacing: "0.08em",
-                textTransform: "uppercase",
-                color: "var(--text-faint)",
-                minWidth: 46,
-              }}
-            >
-              {row.module}
-            </span>
-            <span style={{ color: "var(--text-primary)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {row.shortId}
-            </span>
-            <span style={{ color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}>
-              {fmtWhen(row.ts)}
+            <span style={META}>
+              <span
+                style={{
+                  minWidth: 44,
+                  padding: "1px 4px",
+                  borderRadius: 2,
+                  fontSize: 12,
+                  letterSpacing: "0.08em",
+                  textTransform: "uppercase",
+                  color: toneFor(row.severity),
+                  border: `1px solid ${toneFor(row.severity)}`,
+                  textAlign: "center",
+                }}
+              >
+                {row.severity}
+              </span>
+              <span style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                {row.module}
+              </span>
+              {row.context ? <span style={CONTEXT}>{row.context}</span> : null}
             </span>
           </button>
         ))

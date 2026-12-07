@@ -93,15 +93,6 @@ export const kvLabel: CSSProperties = css(
   "color:var(--text-faint);letter-spacing:0.04em;text-transform:uppercase;font-size:12px;",
 );
 export const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;min-width:0;");
-export const tableEl: CSSProperties = css(
-  "width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:13px;",
-);
-export const thStyle: CSSProperties = css(
-  "position:sticky;top:0;text-align:left;padding:7px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;z-index:1;",
-);
-export const tdStyle: CSSProperties = css(
-  "padding:6px 10px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-);
 export const modalBackdrop: CSSProperties = css(
   "position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,var(--surface-base,#0b0b0b) 62%,transparent);backdrop-filter:blur(2px);",
 );

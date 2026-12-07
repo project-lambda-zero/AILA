@@ -84,7 +84,7 @@ describe("KV", () => {
     );
 
     expect(screen.getByText("failed")).toBeTruthy();
-    expect(screen.getByText("name")).toBeTruthy();
+    expect(screen.getByText("Name")).toBeTruthy();
     expect(screen.getByText("ops")).toBeTruthy();
     expect(screen.getByText("hello")).toBeTruthy();
     expect(screen.getByText("Not recorded")).toBeTruthy();
@@ -95,16 +95,51 @@ describe("KV", () => {
 });
 
 describe("operational tables", () => {
-  it("uses the shared table and contained-scroll primitives for nested records", () => {
+  it("uses Carbon table primitives and contained focusable scrolling for nested records", () => {
     const { container } = render(<SubTable rows={[{ host: "ws-01", port: 445 }, { host: "ws-02", port: null }]} />);
 
-    expect(container.querySelector(".data-table-scroll > table.dp-table")).not.toBeNull();
-    expect(screen.getByRole("columnheader", { name: "host" })).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "port" })).toBeTruthy();
+    expect(container.querySelector(".data-table-scroll table.cds--data-table")).not.toBeNull();
+    expect(screen.getByRole("table", { name: "Nested records" }).classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("region", { name: "Nested record table" }).tabIndex).toBe(0);
+    expect(screen.getByRole("columnheader", { name: "Host" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Port" })).toBeTruthy();
     expect(screen.getByText("ws-01")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "port" }).classList.contains("forensics-table-numeric")).toBe(true);
+    expect(screen.getByRole("columnheader", { name: "Port" }).classList.contains("forensics-table-numeric")).toBe(true);
     expect(screen.getByText("445").closest("td")?.classList.contains("forensics-table-numeric")).toBe(true);
     expect(screen.getByText("Not recorded")).toBeTruthy();
+  });
+
+  it("renders scalar members of mixed arrays in an explicit value column", () => {
+    const { container } = render(<SubTable rows={[{ host: "ws-01", port: 445 }, "raw scalar", { host: "ws-02", port: null }]} />);
+
+    expect(screen.getByRole("columnheader", { name: "Value" })).toBeTruthy();
+    const bodyRows = container.querySelectorAll<HTMLTableRowElement>("tbody tr");
+    expect(bodyRows).toHaveLength(3);
+    expect(bodyRows[1].cells[0].textContent).toBe("raw scalar");
+    expect(bodyRows[1].cells[1].textContent).toBe("Not recorded");
+    expect(bodyRows[1].cells[2].textContent).toBe("Not recorded");
+  });
+
+  it("announces omitted nested rows and columns with exact counts", () => {
+    const rows = Array.from({ length: 251 }, (_, index) => ({
+      id: index,
+      second: index,
+      third: index,
+      fourth: index,
+      fifth: index,
+      sixth: index,
+      seventh: index,
+      eighth: index,
+      ninth: index,
+      tenth: index,
+    }));
+    render(<SubTable rows={rows} />);
+
+    const notice = screen.getByText("Nested records truncated").closest(".cds--inline-notification");
+    expect(notice?.textContent).toContain("Showing 250 of 251 rows; 1 row omitted.");
+    expect(notice?.textContent).toContain("Showing 8 of 10 columns; 2 columns omitted.");
+    expect(screen.getAllByRole("row")).toHaveLength(251);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(8);
   });
 
   it("supports focus, selection, and keyboard activation through shared grid semantics", () => {
@@ -126,7 +161,8 @@ describe("operational tables", () => {
     const second = container.querySelector<HTMLTableRowElement>('tr[data-row-id="host-b"]');
     if (!first || !second) throw new Error("Expected identifiable data rows");
 
-    expect(screen.getByRole("grid").classList.contains("dp-table")).toBe(true);
+    expect(screen.getByRole("grid").classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("region", { name: "Loaded record table" }).tabIndex).toBe(0);
     expect(first.getAttribute("aria-selected")).toBe("true");
     expect(second.getAttribute("aria-selected")).toBe("false");
     expect(first.tabIndex).toBe(0);
@@ -185,5 +221,29 @@ describe("operational tables", () => {
     fireEvent.click(scoreButton);
     expect(order()).toEqual(["b", "a", "d", "c"]);
     expect(scoreHeader?.getAttribute("aria-sort")).toBe("none");
+  });
+
+  it("sorts by domain values while preserving their structured rendering", () => {
+    const rows = [
+      { id: "high", reasons: ["confirmed", "reachable"] },
+      { id: "low", reasons: ["candidate"] },
+    ];
+    const { container } = render(
+      <DataTable
+        rows={rows}
+        columns={[{
+          field: "reasons",
+          label: "Reasons",
+          sortValue: (row) => row.reasons.join(", "),
+          render: (row) => row.reasons.join(", "),
+        }]}
+        idOf={(row) => row.id}
+      />,
+    );
+    const order = (): string[] => Array.from(container.querySelectorAll("tbody tr"), (row) => row.getAttribute("data-row-id") ?? "");
+
+    fireEvent.click(screen.getByRole("button", { name: "Sort by Reasons" }));
+    expect(order()).toEqual(["low", "high"]);
+    expect(screen.getByText("confirmed, reachable")).toBeTruthy();
   });
 });

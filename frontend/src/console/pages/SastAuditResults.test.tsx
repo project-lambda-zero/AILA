@@ -68,6 +68,8 @@ describe("SastAuditResults", () => {
     render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={onOpen} /></QueryClientProvider>);
     expect(await screen.findByText("Architecture mapped")).toBeTruthy();
     expect(screen.getByText("3 skills · 1 detectors")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "SAST prepared skill results" }).classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("region", { name: "SAST prepared skill results" }).tabIndex).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "SQL injection" }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "sqli-1", target_id: "source-1" }));
   });
@@ -107,6 +109,55 @@ describe("SastAuditResults", () => {
     expect(parentRequests).toBe(2);
   });
 
+  it("shows an aggregate alert and retries the same aggregate query", async () => {
+    let aggregateRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/vr/investigations") return json([{ id: "sast-parent", kind: "sast_audit" }]);
+      if (path.endsWith("/sast-audit-aggregate")) {
+        aggregateRequests += 1;
+        if (aggregateRequests === 1) throw new Error("Aggregate service unavailable");
+        return json({
+          parent_status: "completed",
+          status_counts: { completed: 1 },
+          results: [{ skill_id: "sast-analysis", title: "Recovered aggregate", phase: "analysis", investigation_id: "analysis-1", status: "completed" }],
+        });
+      }
+      throw new Error(`Unexpected ${path}`);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={vi.fn()} /></QueryClientProvider>);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("The SAST audit aggregate could not be loaded.");
+    expect(alert.textContent).toContain("Aggregate service unavailable");
+    expect(screen.queryByRole("table", { name: "SAST prepared skill results" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Recovered aggregate")).toBeTruthy();
+    expect(screen.getByRole("table", { name: "SAST prepared skill results" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(aggregateRequests).toBe(2);
+  });
+
+  it("renders a successful zero-result aggregate as an empty state, not an empty table", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/vr/investigations") return json([{ id: "sast-parent", kind: "sast_audit" }]);
+      if (path.endsWith("/sast-audit-aggregate")) return json({ parent_status: "completed", status_counts: {}, results: [] });
+      throw new Error(`Unexpected ${path}`);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={vi.fn()} /></QueryClientProvider>);
+
+    expect(await screen.findByText("No SAST skill results")).toBeTruthy();
+    expect(screen.getByText("The prepared audit returned no skill investigation results.")).toBeTruthy();
+    expect(screen.getByText("0 skills · 0 detectors")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open code workbench (0 problems)" })).toBeTruthy();
+    expect(screen.queryByRole("table", { name: "SAST prepared skill results" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it.each([
     { label: "Phase", ascending: ["skill-a", "skill-b", "skill-z", "skill-m"], descending: ["skill-m", "skill-z", "skill-a", "skill-b"] },
     { label: "Skill", ascending: ["skill-a", "skill-b", "skill-m", "skill-z"], descending: ["skill-z", "skill-m", "skill-b", "skill-a"] },
@@ -117,9 +168,9 @@ describe("SastAuditResults", () => {
     const fetchMock = renderSortableResults();
     await screen.findByRole("button", { name: "Zulu" });
     const table = screen.getByRole("table", { name: "SAST prepared skill results" });
-    expect(table.classList.contains("dp-table")).toBe(true);
+    expect(table.classList.contains("cds--data-table")).toBe(true);
     const sortButton = screen.getByRole("button", { name: `Sort by ${label}` });
-    expect(sortButton.classList.contains("dp-sort-button")).toBe(true);
+    expect(sortButton.classList.contains("cds--table-sort")).toBe(true);
     const header = sortButton.closest("th");
     const requestCount = fetchMock.mock.calls.length;
 

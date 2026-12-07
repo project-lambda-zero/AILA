@@ -116,4 +116,11 @@ export const ADMIN_CATS: { cat: string; items: string[] }[] = [
 /** Admin rail entries restricted to god-tier admins (admin with no team, as
  * the backend's TEAM-06 deny-default requires). LeftRail hides these for
  * anyone else; the pages themselves also gate. */
-export const GOD_TIER_ADMIN_ITEMS: readonly string[] = ["reconcile", "cross-team heatmap"];
+export const GOD_TIER_ADMIN_ITEMS: readonly string[] = [
+  "ops war room",
+  "task queue",
+  "queue depth",
+  "dead letter",
+  "reconcile",
+  "cross-team heatmap",
+];

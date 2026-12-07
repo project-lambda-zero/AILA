@@ -1,6 +1,17 @@
 /** Shared chrome for the admin console pages: the window frame, a titled
- * section card, a key/value grid, query-state lines, and a compact table. */
-import type { JSX, ReactNode } from "react";
+ * section card, a key/value grid, Carbon query states, and a compact table. */
+import {
+  InlineLoading,
+  InlineNotification,
+  Table as CarbonTable,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
+import type { JSX, KeyboardEvent, ReactNode } from "react";
 
 import { apiErrDetail } from "../../../api/parse";
 import type { ModulePageProps } from "../../contract";
@@ -47,9 +58,19 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
 
 /** Loading / error / empty line for a query; renders nothing once data is ready. */
 export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
-  if (loading) return <div style={css(FAINT + MONO + "font-size:13px;")}>loading{"…"}</div>;
-  if (error) return <div style={css("color:var(--status-warn);font-size:13px;" + MONO)}>{apiErrDetail(error)}</div>;
-  if (empty) return <div style={css(FAINT + "font-size:13px;font-style:italic;")}>{emptyText}</div>;
+  if (loading) return <InlineLoading status="active" description="Loading…" />;
+  if (error) {
+    return (
+      <InlineNotification
+        kind="error"
+        lowContrast
+        hideCloseButton
+        title="Request failed"
+        subtitle={apiErrDetail(error)}
+      />
+    );
+  }
+  if (empty) return <InlineNotification kind="info" lowContrast hideCloseButton title={emptyText} />;
   return null;
 }
 
@@ -69,50 +90,81 @@ export function KvGrid({ rows }: { rows: readonly (readonly [label: string, valu
 export interface Column<T> {
   label: string;
   cell: (row: T) => ReactNode;
+  numeric?: boolean;
 }
 
-export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey }: {
+function activateRow(event: KeyboardEvent<HTMLTableRowElement>, activate: () => void): void {
+  if (event.target !== event.currentTarget) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    activate();
+  }
+}
+
+export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, caption = "Admin records" }: {
   rows: readonly T[];
   columns: readonly Column<T>[];
   rowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   selectedKey?: string | null;
+  caption?: string;
 }): JSX.Element {
   return (
-    <div style={css("overflow:auto;overscroll-behavior:contain;max-width:100%;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);")}>
-      <table style={css("width:100%;min-width:640px;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;font-variant-numeric:tabular-nums;")}>
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.label} style={css("position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);text-align:left;padding:0 var(--space-3);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;background:var(--surface-sunk);border-bottom:1px solid var(--border);white-space:nowrap;color:var(--text-muted);")}>
-                {c.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const k = rowKey(r);
-            const selected = selectedKey === k;
-            return (
-              <tr
-                key={k}
-                onClick={onRowClick ? () => onRowClick(r) : undefined}
-                style={css(
-                  `height:var(--row-h);border-bottom:1px solid var(--border-faint);${onRowClick ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 14%,var(--surface-card));box-shadow:inset 3px 0 0 var(--accent-interactive);" : ""}`,
-                )}
+    <TableContainer
+      title={caption}
+      role="region"
+      aria-label={caption}
+      tabIndex={0}
+      style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
+    >
+      <CarbonTable size="sm">
+        <TableHead>
+          <TableRow>
+            {columns.map((column) => (
+              <TableHeader
+                key={column.label}
+                scope="col"
+                style={{ textAlign: column.numeric ? "right" : "left" }}
               >
-                {columns.map((c) => (
-                  <td key={c.label} style={css("box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);color:var(--text-primary);vertical-align:middle;word-break:break-word;")}>
-                    {c.cell(r)}
-                  </td>
+                {column.label.length === 0
+                  ? column.label
+                  : `${column.label[0].toUpperCase()}${column.label.slice(1)}`}
+              </TableHeader>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((row) => {
+            const key = rowKey(row);
+            const selected = selectedKey != null && selectedKey === key;
+            const activate = onRowClick ? () => onRowClick(row) : undefined;
+            return (
+              <TableRow
+                key={key}
+                isSelected={selected}
+                aria-selected={activate ? selected : undefined}
+                tabIndex={activate ? 0 : undefined}
+                onClick={activate}
+                onKeyDown={activate ? (event) => activateRow(event, activate) : undefined}
+                style={activate ? { cursor: "pointer" } : undefined}
+              >
+                {columns.map((column) => (
+                  <TableCell
+                    key={column.label}
+                    style={{
+                      overflowWrap: "anywhere",
+                      textAlign: column.numeric ? "right" : "left",
+                    }}
+                  >
+                    {column.cell(row)}
+                  </TableCell>
                 ))}
-              </tr>
+              </TableRow>
             );
           })}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </CarbonTable>
+    </TableContainer>
   );
 }
 

@@ -33,20 +33,21 @@ const STATUS_BAR_H = 30; // 24px bar + 6px breathing room
 const GAP_PAD = 12;
 const CHAT_HALF = 410; // ~820px chat panel
 const MIN_WIDGET_W = 160;
+const STACK_GAP = 10;
 
 interface Region {
   x: number;
   w: number;
 }
 
-function computeRects(
+export function computeRects(
   entries: WidgetLayoutEntry[],
   vpW: number,
   vpH: number,
   railW: number,
 ): Record<string, WindowRect> {
   const top = MENU_BAR_H;
-  const bottomLimit = Math.max(top + 120, vpH - STATUS_BAR_H);
+  const bottomLimit = Math.max(top, vpH - STATUS_BAR_H);
   const sectionCenter = railW + (vpW - railW) / 2;
   const chatLeft = sectionCenter - CHAT_HALF;
   const chatRight = sectionCenter + CHAT_HALF;
@@ -59,7 +60,9 @@ function computeRects(
   const leftRegion: Region = { x: leftStart, w: Math.max(0, leftEnd - leftStart) };
   const rightRegion: Region = { x: rightStart, w: Math.max(0, rightEnd - rightStart) };
 
-  // Per-side cursors so entries stack top-to-bottom in their declared order.
+  // Per-side cursors retain the declared stacking order. Candidate rectangles
+  // are also checked against every placement because top/right/bottom share
+  // the right-hand region and can otherwise collide across those side groups.
   const cursor: Record<WidgetSide, number> = {
     left: top,
     right: top,
@@ -69,44 +72,46 @@ function computeRects(
 
   const sorted = [...entries].sort((a, b) => a.order - b.order);
   const out: Record<string, WindowRect> = {};
+  const placed: WindowRect[] = [];
 
   for (const entry of sorted) {
     const cat = WIDGET_CATALOG[entry.kind];
     if (!cat) continue;
     const { w: baseW, h } = cat.defaultSize;
+    if (h <= 0 || h > bottomLimit - top) continue;
 
-    let x = 0;
-    let w = baseW;
-    if (entry.side === "left") {
-      // Clamp to the real gap so a floater never crosses into the chat panel.
-      // At 1280 with the rail the gap is ~98px, so the widget reads narrow
-      // rather than overlapping; below ~30px there is no usable room at all.
-      if (leftRegion.w < 30) continue;
-      w = Math.min(baseW, leftRegion.w);
-      x = leftRegion.x;
-    } else if (entry.side === "right") {
-      if (rightRegion.w < 30) continue;
-      w = Math.min(baseW, rightRegion.w);
-      x = rightStart + Math.max(0, rightRegion.w - w);
-    } else {
-      // top / bottom: right-align near the viewport edge (clock bottom-right)
-      w = Math.min(baseW, Math.max(MIN_WIDGET_W, vpW - GAP_PAD - railW - GAP_PAD));
-      x = Math.max(railW + GAP_PAD, vpW - GAP_PAD - w);
+    const region = entry.side === "left" ? leftRegion : rightRegion;
+    // Top/bottom floaters also dock in the right gap. Using the same horizontal
+    // bounds as right floaters keeps every default placement clear of the chat.
+    if (region.w < MIN_WIDGET_W) continue;
+    const w = Math.min(baseW, region.w);
+    const x = entry.side === "left" ? region.x : region.x + region.w - w;
+
+    let y = entry.side === "bottom"
+      ? Math.min(cursor.bottom - h, bottomLimit - h)
+      : Math.max(top, cursor[entry.side]);
+
+    // Reflow around occupied rectangles instead of clamping onto them. An
+    // entry that still exceeds the usable vertical band is omitted entirely.
+    while (true) {
+      const collision = placed.find((rect) =>
+        x < rect.x + rect.w && x + w > rect.x && y < rect.y + rect.h && y + h > rect.y
+      );
+      if (!collision) break;
+      y = entry.side === "bottom"
+        ? collision.y - STACK_GAP - h
+        : collision.y + collision.h + STACK_GAP;
     }
 
-    let y: number;
+    if (y < top || y + h > bottomLimit) continue;
+    const rect = { x, y, w, h };
+    out[entry.id] = rect;
+    placed.push(rect);
     if (entry.side === "bottom") {
-      const nextTop = cursor.bottom - h;
-      y = Math.max(top, nextTop);
-      cursor.bottom = y - 10;
+      cursor.bottom = y - STACK_GAP;
     } else {
-      const startY = cursor[entry.side];
-      const maxY = bottomLimit - h;
-      y = Math.min(Math.max(top, startY), Math.max(top, maxY));
-      cursor[entry.side] = y + h + 10;
+      cursor[entry.side] = y + h + STACK_GAP;
     }
-
-    out[entry.id] = { x, y, w, h };
   }
 
   return out;

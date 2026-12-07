@@ -39,6 +39,8 @@ export interface DataRows {
   scopeParents: DataRow[];
   setScope: (id: string) => void;
   isLoading: boolean;
+  isFetching: boolean;
+  isPlaceholderData: boolean;
   isError: boolean;
   error: Error | null;
   /** Every fetched row, before client-side filters. */
@@ -221,6 +223,14 @@ export function useDataRows(config: PageListConfig): DataRows {
   }, [fetchAllPages, pagination, offsetParams, filteredRows, page, q.data]);
   const pageCount = pagination ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : 1;
 
+  // keepPreviousData can describe the old, larger collection while a requested
+  // page is in flight. Only a successful, non-placeholder response proves that
+  // the current page is now outside the collection.
+  useEffect(() => {
+    if (!q.isSuccess || q.isFetching || q.isPlaceholderData || page <= pageCount) return;
+    setPage(pageCount);
+  }, [page, pageCount, q.dataUpdatedAt, q.isFetching, q.isPlaceholderData, q.isSuccess]);
+
   // A config with no explicit columns derives up to 8 scalar columns from the
   // first row so the table still renders something real.
   const columns = useMemo<PageColumn[]>(() => {
@@ -232,16 +242,37 @@ export function useDataRows(config: PageListConfig): DataRows {
       .slice(0, 8)
       .map((k) => ({ field: k, label: k.replace(/_/g, " ") }));
   }, [config.columns, rows]);
-  // Numeric columns get right alignment + tabular figures. Derived from the
-  // first row's value type plus the cost semantic kind.
+  // Numeric columns get right alignment + tabular figures. Explicit numeric and
+  // cost columns always qualify. Otherwise require a real finite number in at
+  // least one loaded row, and allow only numeric or missing values elsewhere.
   const numericFields = useMemo(() => {
-    const first = rows[0];
     const out = new Set<string>();
     for (const c of columns) {
-      if (c.numeric === true || c.kind === "cost" || (first !== undefined && Number.isFinite(first[c.field]))) out.add(c.field);
+      if (c.numeric === true || c.kind === "cost") {
+        out.add(c.field);
+        continue;
+      }
+      let sawFiniteNumber = false;
+      let allValuesNumeric = true;
+      for (const row of allRows) {
+        const value = row[c.field];
+        if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) continue;
+        if (typeof value === "number") {
+          if (!Number.isFinite(value)) {
+            allValuesNumeric = false;
+            break;
+          }
+          sawFiniteNumber = true;
+          continue;
+        }
+        if (typeof value === "string" && Number.isFinite(Number(value))) continue;
+        allValuesNumeric = false;
+        break;
+      }
+      if (allValuesNumeric && sawFiniteNumber) out.add(c.field);
     }
     return out;
-  }, [columns, rows]);
+  }, [allRows, columns]);
 
   return {
     endpoint,
@@ -249,8 +280,10 @@ export function useDataRows(config: PageListConfig): DataRows {
     scopeParents,
     setScope,
     isLoading: q.isLoading || (fetchAllPages && q.isPlaceholderData) || waitingForScope,
-    isError: q.isError,
-    error: q.error,
+    isFetching: q.isFetching,
+    isPlaceholderData: q.isPlaceholderData,
+    isError: scopeQ.isError || q.isError,
+    error: scopeQ.error ?? q.error,
     allRows,
     rows,
     total,

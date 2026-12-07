@@ -58,7 +58,6 @@ interface DescField {
 type KindMode =
   | "vr-apk"         // POST /vr/targets/upload-apk
   | "vr-upload"      // POST /vr/targets  ->  POST /vr/targets/{id}/upload
-  | "vr-source"      // direct Git descriptor or pending row + source archive
   | "vr-descriptor"  // POST /vr/targets  (JSON only)
   | "mal-upload"     // POST /malware/targets/upload
   | "mal-descriptor"; // POST /malware/targets  (JSON descriptor, no file)
@@ -80,12 +79,6 @@ interface KindSpec {
 /** How a malware target is supplied: a file upload, or a JSON descriptor
  * pointing at a sample already on the ingestion host. */
 type MalwareSource = "upload" | "descriptor";
-type ScmSourceMode = "git" | "archive";
-
-const SCM_SOURCE_LABEL: Record<ScmSourceMode, string> = {
-  git: "direct Git URL",
-  archive: "source archive",
-};
 
 const MAL_SOURCE_LABEL = {
   upload: "upload file",
@@ -112,8 +105,7 @@ const VR_KINDS: KindSpec[] = [
     key: "source_repo",
     label: "source repo",
     group: "source",
-    mode: "vr-source",
-    file: { accept: ".zip,.tar,.tar.gz,.tgz", hint: "source archive" },
+    mode: "vr-descriptor",
     descriptor: [
       { name: "repo_url", label: "repo url", placeholder: "https://github.com/org/proj", required: true },
       { name: "ref", label: "ref / branch", placeholder: "main" },
@@ -345,18 +337,13 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   }, [workspaces.data, workspaceId]);
 
   const [malSource, setMalSource] = useState<MalwareSource>("upload");
-  const [scmSource, setScmSource] = useState<ScmSourceMode>("git");
   const baseSpec = kinds.find((k) => k.key === kindKey) ?? kinds[0];
   // Descriptor source swaps the file input for the kind's path fields and
   // routes the submit to POST /malware/targets.
   const spec: KindSpec =
     module === "malware" && malSource === "descriptor"
       ? { ...baseSpec, mode: "mal-descriptor", file: undefined, descriptor: baseSpec.pathDescriptor ?? [] }
-      : baseSpec.mode === "vr-source" && scmSource === "git"
-        ? { ...baseSpec, file: undefined }
-        : baseSpec.mode === "vr-source"
-          ? { ...baseSpec, descriptor: [] }
-          : baseSpec;
+      : baseSpec;
 
   const uploadApk = useUploadApkTarget();
   const createVrTarget = useCreateVrTarget();
@@ -377,7 +364,6 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
 
   const onPickKind = (k: string): void => {
     setKindKey(k);
-    setScmSource("git");
     setDescriptor({});
     setFile(null);
     setCreated(null);
@@ -389,9 +375,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const descriptorReady = spec.descriptor.every(
     (f) => !f.required || (descriptor[f.name] ?? "").trim() !== "",
   );
-  const wantsFile = spec.mode === "vr-source"
-    ? scmSource === "archive"
-    : spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor";
+  const wantsFile = spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor";
   const canSubmit =
     !busy &&
     workspaceId.trim() !== "" &&
@@ -485,36 +469,6 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           enqueue_error: r.enqueue_error,
         });
         onDone?.({ id: r.target_id, display_name: displayName, kind: spec.key });
-        return;
-      }
-      if (module === "vr" && spec.mode === "vr-source") {
-        const desc: Record<string, unknown> = {};
-        if (scmSource === "git") {
-          for (const f of spec.descriptor) {
-            const v = (descriptor[f.name] ?? "").trim();
-            if (v !== "") desc[f.name] = v;
-          }
-        }
-        const t = await createVrTarget.mutateAsync({
-          workspace_id: workspaceId,
-          display_name: displayName,
-          kind: spec.key as VRTargetKind,
-          descriptor: desc,
-          tags,
-        });
-        if (scmSource === "archive") {
-          if (!file) return;
-          const u = await uploadVrBin.mutateAsync({ target_id: t.id, file });
-          setCreated({
-            id: t.id,
-            display_name: displayName,
-            kind: spec.key,
-            uploaded_filename: u.uploaded_filename,
-          });
-        } else {
-          setCreated({ id: t.id, display_name: displayName, kind: spec.key });
-        }
-        onDone?.({ id: t.id, display_name: displayName, kind: spec.key });
         return;
       }
       if (module === "vr" && spec.mode === "vr-upload" && file) {
@@ -710,14 +664,12 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const fileBlock: ReactNode = wantsFile ? (
     <div style={css("display:flex;flex-direction:column;gap:6px;")}>
       <span style={css("display:flex;align-items:center;gap:6px;")}>
-        <span style={labelStyle}>{spec.mode === "vr-apk" ? "apk file" : spec.mode === "vr-source" ? "source archive" : "binary / sample"}</span>
+        <span style={labelStyle}>{spec.mode === "vr-apk" ? "apk file" : "binary / sample"}</span>
         <FieldHelp
           text={
             spec.mode === "vr-apk"
               ? "The APK to analyze. Uploaded in a single request and the server runs the APK_DECODE / JADX / STATIC_SUMMARY pipeline."
-              : spec.mode === "vr-source"
-                ? "ZIP or tar source archives are validated, extracted into a new source generation, and indexed by audit-mcp."
-                : spec.mode === "vr-upload"
+              : spec.mode === "vr-upload"
                 ? "The binary the backend stores under this target. The target row is created first, then the file is uploaded to that id."
                 : "The sample file. Uploaded in a single request to the malware ingest endpoint."
           }
@@ -767,38 +719,8 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const onPickScmSource = (s: ScmSourceMode): void => {
-    setScmSource(s);
-    setDescriptor({});
-    setFile(null);
-    setCreated(null);
-    setError(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-  };
-
   const sourceBlock: ReactNode =
-    module === "vr" && spec.mode === "vr-source" ? (
-      <div role="radiogroup" aria-label="repository source" style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <span style={labelStyle}>repository source</span>
-        <div style={css("display:flex;gap:6px;")}>
-          {(["git", "archive"] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              role="radio"
-              aria-checked={scmSource === s}
-              disabled={busy}
-              onClick={(): void => onPickScmSource(s)}
-              style={css(
-                `min-height:var(--control-h);padding:0 12px;font-family:var(--font-mono);font-size:13px;color:${scmSource === s ? "var(--accent)" : "var(--text-primary)"};background:${scmSource === s ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"};border:1px solid ${scmSource === s ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-              )}
-            >
-              {SCM_SOURCE_LABEL[s]}
-            </button>
-          ))}
-        </div>
-      </div>
-    ) : module === "malware" ? (
+    module === "malware" ? (
       <div role="radiogroup" aria-label="sample source" style={css("display:flex;flex-direction:column;gap:6px;")}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
           <span style={labelStyle}>sample source</span>
@@ -865,9 +787,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
       >
         {spec.mode === "vr-apk"
           ? "single-shot POST /vr/targets/upload-apk"
-          : spec.mode === "vr-upload" || (spec.mode === "vr-source" && scmSource === "archive")
+          : spec.mode === "vr-upload"
             ? "POST /vr/targets \u2192 POST /vr/targets/{id}/upload"
-            : spec.mode === "vr-descriptor" || spec.mode === "vr-source"
+            : spec.mode === "vr-descriptor"
               ? "POST /vr/targets (descriptor only)"
               : spec.mode === "mal-descriptor"
                 ? "POST /malware/targets (path descriptor)"
@@ -901,7 +823,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         }}
         onFinish={(): void => void onSubmit()}
         backLabel={created ? "close" : "cancel"}
-        finishLabel={spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" || (spec.mode === "vr-source" && scmSource === "git") ? "create target" : "upload"}
+        finishLabel={spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" ? "create target" : "upload"}
         busy={busy}
         error={error}
         onRetry={(): void => void onSubmit()}

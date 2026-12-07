@@ -1,21 +1,16 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsOverlay from "./SettingsOverlay";
 
-const globalsCss = readFileSync("src/styles/globals.css", "utf8");
-let globalsStyle: HTMLStyleElement;
+const { logout } = vi.hoisted(() => ({ logout: vi.fn() }));
 
-beforeEach(() => {
-  globalsStyle = document.createElement("style");
-  globalsStyle.textContent = globalsCss;
-  document.head.append(globalsStyle);
-});
+vi.mock("../api/auth", () => ({
+  useAuth: (selector: (state: { logout: () => void }) => unknown) => selector({ logout }),
+}));
 
 function Harness() {
   const [open, setOpen] = useState(false);
@@ -27,9 +22,16 @@ function Harness() {
   );
 }
 
+beforeEach(() => {
+  logout.mockClear();
+  localStorage.clear();
+  document.documentElement.className = "";
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("data-mode");
+});
+
 afterEach(() => {
   cleanup();
-  globalsStyle.remove();
   localStorage.clear();
 });
 
@@ -45,10 +47,10 @@ describe("SettingsOverlay dialog behavior", () => {
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(document.activeElement).toBe(close);
     expect(opener.inert).toBe(true);
-    expect(close.style.minHeight).toBe("var(--control-h)");
-    expect(close.style.minWidth).toBe("var(--control-h)");
 
-    const controls = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button:not([disabled])"));
+    const controls = Array.from(
+      dialog.querySelectorAll<HTMLElement>("button:not([disabled]), select:not([disabled])"),
+    );
     const last = controls[controls.length - 1];
     fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
@@ -62,55 +64,75 @@ describe("SettingsOverlay dialog behavior", () => {
   });
 });
 
-describe("SettingsOverlay identity and operational typography", () => {
+describe("SettingsOverlay identity and actions", () => {
   it("reports absent identity fields instead of inventing an administrator", () => {
     render(<SettingsOverlay user={null} onClose={vi.fn()} />);
 
-    expect(screen.getAllByText("Not recorded")).toHaveLength(3);
+    expect(screen.getAllByText("Not recorded")).toHaveLength(2);
     expect(screen.queryByText("admin")).toBeNull();
     expect(screen.queryByText("Admin")).toBeNull();
   });
 
-  it("renders the admin role with the high-contrast interactive accent", () => {
+  it("preserves supplied identity, page navigation, and sign-out", () => {
+    const onClose = vi.fn();
+    const onOpenPage = vi.fn();
     render(
       <SettingsOverlay
         user={{ id: "user-42", username: "operator", role: "admin", team_id: null }}
-        onClose={vi.fn()}
+        onClose={onClose}
+        onOpenPage={onOpenPage}
       />,
     );
 
-    const role = screen.getByText("admin");
-    expect(role.style.color).toBe("var(--accent-interactive)");
-    expect(window.getComputedStyle(role).color).toBe("rgb(85, 201, 238)");
+    expect(screen.getByText("operator")).toBeTruthy();
+    expect(screen.getByText("admin")).toBeTruthy();
+    expect(screen.queryByText("User ID")).toBeNull();
+    expect(screen.queryByText("user-42")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /manage active sessions/ }));
+    expect(onOpenPage).toHaveBeenNthCalledWith(1, "admin", "sessions", "admin · sessions");
+
+    fireEvent.click(screen.getByRole("button", { name: /open platform onboarding wizard/ }));
+    expect(onOpenPage).toHaveBeenNthCalledWith(2, "admin", "onboarding", "onboarding");
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: /sign out/ }));
+    expect(logout).toHaveBeenCalledTimes(1);
   });
+});
 
-  it("preserves supplied identity, raises operational values, and uses shared card radii", () => {
-    render(
-      <SettingsOverlay
-        user={{ id: "user-42", username: "operator", role: "admin", team_id: null }}
-        onClose={vi.fn()}
-      />,
-    );
+describe("SettingsOverlay AILA theme selection", () => {
+  it("lists every original palette and restores the selected display name on remount", () => {
+    const onClose = vi.fn();
+    const first = render(<SettingsOverlay user={null} onClose={onClose} />);
+    const select = screen.getByRole("combobox", { name: "Color theme" }) as HTMLSelectElement;
 
-    expect((screen.getByText("operator") as HTMLElement).style.fontSize).toBe("13px");
-    expect((screen.getByText("admin") as HTMLElement).style.fontSize).toBe("13px");
-    expect((screen.getByText("user-42") as HTMLElement).style.fontSize).toBe("12px");
-    for (const label of ["Username", "Role", "User ID"]) {
-      expect(Number.parseFloat((screen.getByText(label) as HTMLElement).style.fontSize)).toBeGreaterThanOrEqual(12);
-    }
-    for (const name of [/manage active sessions/, /sign out/, /open platform onboarding wizard/]) {
-      const button = screen.getByRole("button", { name });
-      expect(Number.parseFloat(button.style.fontSize)).toBeGreaterThanOrEqual(13);
-      expect(button.style.minHeight).toBe("var(--control-h)");
-    }
-    expect(Number.parseFloat((screen.getByRole("button", { name: "Close settings" }) as HTMLButtonElement).style.fontSize)).toBeGreaterThanOrEqual(13);
+    expect(Array.from(select.querySelectorAll("option")).map((option) => option.textContent)).toEqual([
+      "Midnight Cloud 8",
+      "Frutiger Aero",
+      "Synthwave",
+      "Vaporwave",
+      "PlayStation 1",
+      "PlayStation 2",
+      "Cyberpunk 2077",
+      "The Matrix",
+      "Truman Show",
+      "Half-Life 1",
+      "Y2K Fever",
+      "Vendetta",
+    ]);
+    expect(select.value).toBe("Midnight Cloud 8");
 
-    const profileCard = (screen.getByText("Username") as HTMLElement).parentElement?.parentElement as HTMLElement;
-    expect(profileCard.style.borderRadius).toBe("var(--radius-md)");
-    const themeCards = document.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
-    expect(themeCards.length).toBeGreaterThan(0);
-    for (const card of Array.from(themeCards)) {
-      expect(card.style.borderRadius).toBe("var(--radius-sm)");
-    }
+    fireEvent.change(select, { target: { value: "Frutiger Aero" } });
+    expect(select.value).toBe("Frutiger Aero");
+    expect(document.documentElement.classList.contains("cds--white")).toBe(true);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("frutiger-aero");
+    expect(document.documentElement.getAttribute("data-mode")).toBe("light");
+    expect(localStorage.getItem("aila-theme")).toBe("Frutiger Aero");
+
+    first.unmount();
+    render(<SettingsOverlay user={null} onClose={onClose} />);
+    const restored = screen.getByRole("combobox", { name: "Color theme" }) as HTMLSelectElement;
+    expect(restored.value).toBe("Frutiger Aero");
   });
 });

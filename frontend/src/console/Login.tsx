@@ -1,3 +1,4 @@
+import { Button, Form, InlineNotification, TextInput } from "@carbon/react";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 
@@ -24,52 +25,66 @@ export default function Login() {
 
   return (
     <div className="login-screen">
-      <form className="login-card" onSubmit={submit} aria-labelledby="login-title">
+      <Form className="login-card" onSubmit={submit} aria-labelledby="login-title" aria-busy={busy}>
         <div className="login-brand">
           <span className="login-brand-mark" aria-hidden="true" />
           <span id="login-title">AILA</span>
         </div>
         <div className="login-subtitle">ai lab assistant -- console</div>
-        <label className="login-field">
-          username
-          <input
-            name="username"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            autoComplete="username"
-          />
-        </label>
-        <label className="login-field">
-          password
-          <input
-            name="password"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-          />
-        </label>
-        {error ? <div className="login-error" role="alert">{error}</div> : null}
-        <button type="submit" className="button-primary login-submit" disabled={busy}>
+        <TextInput
+          id="login-username"
+          name="username"
+          labelText="username"
+          value={username}
+          onChange={(event) => setUsername(event.target.value)}
+          autoComplete="username"
+        />
+        <TextInput
+          id="login-password"
+          name="password"
+          type="password"
+          labelText="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          autoComplete="current-password"
+        />
+        {error ? (
+          <>
+            <span id="login-error-title" className="cds--visually-hidden">Sign-in error</span>
+            <InlineNotification
+              className="login-error"
+              aria-labelledby="login-error-title"
+              kind="error"
+              role="alert"
+              title="Sign-in error"
+              subtitle={error}
+              statusIconDescription="Sign-in error"
+              hideCloseButton
+              lowContrast
+            />
+          </>
+        ) : null}
+        <Button type="submit" className="login-submit" disabled={busy}>
           {busy ? "signing in..." : "sign in"}
-        </button>
+        </Button>
         {providers.length > 0 ? (
           <div className="login-providers">
             <div className="login-divider">or</div>
             {providers.map((provider) => (
-              <button
+              <Button
                 key={provider.id}
                 type="button"
-                className="button-ghost login-provider"
+                kind="ghost"
+                className="login-provider"
                 disabled={busy}
                 onClick={() => void startOidcSignIn(provider.id)}
               >
                 sign in with {provider.name}
-              </button>
+              </Button>
             ))}
           </div>
         ) : null}
-      </form>
+      </Form>
     </div>
   );
 }

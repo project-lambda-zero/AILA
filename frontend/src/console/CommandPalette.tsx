@@ -3,11 +3,13 @@
  * Registered in the bubble phase so capture-phase handlers that already ran
  * (the X-Ray palettes, which preventDefault Ctrl+K) keep ownership of the
  * shortcut inside their windows; this palette only fires on unhandled events. */
+import { Search } from "@carbon/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import "./CommandPalette.css";
-import { ADMIN_CATS, MODULES } from "./nav";
+import { useIsGodTierAdmin } from "../api/admin";
+import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
 import { useDialogFocus } from "./useDialogFocus";
 
 interface Command {
@@ -34,6 +36,7 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
+  const isGodTierAdmin = useIsGodTierAdmin();
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useDialogFocus<HTMLDivElement>({
     active: open,
@@ -76,11 +79,12 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
     }
     for (const g of ADMIN_CATS) {
       for (const item of g.items) {
+        if (!isGodTierAdmin && GOD_TIER_ADMIN_ITEMS.includes(item)) continue;
         out.push({ key: `admin:${item}`, label: item, hint: `admin · ${g.cat}`, run: () => onNavigate("admin", item.replace(/\s+/g, "-"), item) });
       }
     }
     return out;
-  }, [onNavigate]);
+  }, [onNavigate, isGodTierAdmin]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -108,34 +112,46 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
         className="command-palette__dialog"
         onClick={(e) => e.stopPropagation()}
       >
-        <input
+        <Search
+          id="command-palette-filter"
           ref={inputRef}
           role="combobox"
+          labelText="filter commands"
           aria-autocomplete="list"
           aria-expanded="true"
           aria-controls="command-palette-list"
           aria-activedescendant={filtered.length ? commandOptionId(filtered[activeIndex].key) : undefined}
           value={query}
-          onChange={(e) => {
-            setQuery(e.target.value);
+          onChange={(event) => {
+            setQuery(event.target.value);
             setSel(0);
           }}
-          onKeyDown={(e) => {
-            if (e.key === "ArrowDown") {
-              e.preventDefault();
-              setSel((s) => Math.min(filtered.length - 1, s + 1));
-            } else if (e.key === "ArrowUp") {
-              e.preventDefault();
-              setSel((s) => Math.max(0, s - 1));
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              const c = filtered[activeIndex];
-              if (c) pick(c);
+          onClear={() => {
+            setQuery("");
+            setSel(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setOpen(false);
+            } else if (event.key === "ArrowDown") {
+              event.preventDefault();
+              setSel((current) => Math.min(filtered.length - 1, current + 1));
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              setSel((current) => Math.max(0, current - 1));
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              const command = filtered[activeIndex];
+              if (command) pick(command);
             }
           }}
           placeholder="jump to a page or action"
-          aria-label="filter commands"
-          className="shell-text-input command-palette__input"
+          autoComplete="off"
+          closeButtonLabelText="Clear command filter"
+          className="command-palette__search"
+          size="lg"
         />
         <div id="command-palette-list" role="listbox" aria-label="commands" className="command-palette__results">
           {filtered.length === 0 ? (

@@ -12,6 +12,28 @@
   font-size: 13px;
 }
 
+.sast-audit-results__query-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.sast-audit-results__query-error .sast-audit-results__notification {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.sast-audit-results__empty {
+  max-width: 100%;
+}
+
+.sast-audit-results__empty .cds--inline-notification__subtitle,
+.sast-audit-results__notification .cds--inline-notification__title {
+  overflow-wrap: anywhere;
+}
+
 .sast-audit-results__status {
   display: flex;
   flex-wrap: wrap;
@@ -21,17 +43,61 @@
 
 .sast-audit-results__table-scroll {
   max-width: 100%;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-xs);
   background: var(--surface-card);
 }
 
 .sast-audit-results__table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.35;
   table-layout: auto;
+}
+
+.sast-audit-results__table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: var(--header-h);
+  padding: 0 var(--space-3);
+  background: var(--surface-sunk);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: normal;
+  text-align: left;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.sast-audit-results__table td {
+  height: var(--row-h);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-faint);
+  vertical-align: middle;
+}
+
+.sast-audit-results__table tbody tr {
+  height: var(--row-h);
+  background: var(--surface-card);
+}
+
+.sast-audit-results__table tbody tr:hover {
+  background: var(--surface-hover);
 }
 
 .sast-audit-results__link {
   box-sizing: border-box;
+  max-width: 100%;
   min-height: var(--control-h);
   padding: 0;
   border: 0;
@@ -40,6 +106,8 @@
   font: inherit;
   font-size: 13px;
   text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
   cursor: pointer;
 }
 

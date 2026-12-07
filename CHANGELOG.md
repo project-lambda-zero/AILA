@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.150] - 2026-12-07 -- Focused operator workflows and actionable runtime diagnostics
+
+### Changed
+- Migrated the operator console to Carbon components and simplified agent endpoint testing into focused Target, Checks, and Results stages.
+- Reworked campaign findings, evidence, operations, adaptive rules, resources, and settings around readable human context instead of internal identifiers and raw serialized data.
+
+### Fixed
+- Excluded observation-only records from actionable campaign findings and restored sealed terminal output when live event previews are unavailable.
+- Prevented team-scoped administrators from requesting global queue metadata and corrected retry and readiness gates in live pentest settings.
+- Preserved the first actionable stderr or stdout diagnostic for nonzero action exits while retaining sealed output streams.
+- Routed reverse-sweep same-job resumes through the task-state reconciler so worker recovery has one liveness authority.
+
+### Upgrade notes
+- No database migration is required. Rebuild the frontend and pentest worker images.
+
 ## [0.6.149] - 2026-12-03 -- Resolved pentest and VR compilation defects
 
 ### Added

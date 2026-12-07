@@ -47,16 +47,12 @@ const monoBlock: CSSProperties = css(
   "margin:0;padding:0 16px;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
 );
 const docBody: CSSProperties = css("padding:12px 0;");
-// Heading lines lift into the display face. The Apoc Revelations @font-face set
-// ships only 300/400 weights (globals.css), so weight stays 400 -- a heavier
-// value forces a synthesized fake-bold that diverges from every other console
-// title.
 const HEADING_SIZES = [0, 17, 15, 13.5, 12.5, 12, 13] as const;
 function docHeadingStyle(level: number): CSSProperties {
   const top = level <= 2 ? 16 : 12;
   return css(
     `margin:${top}px 0 5px;padding:0 16px;font-family:var(--font-display);` +
-      `font-weight:400;font-size:${HEADING_SIZES[level]}px;` +
+      `font-weight:600;font-size:${HEADING_SIZES[level]}px;` +
       `letter-spacing:0.02em;color:var(--text-primary);`,
   );
 }

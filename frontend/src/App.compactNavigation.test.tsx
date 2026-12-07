@@ -156,6 +156,24 @@ describe("command palette accessibility", () => {
     expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull();
   });
 
+  it("clears through Carbon Search and closes on Escape even with a query", async () => {
+    render(<App />);
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+
+    const palette = await screen.findByRole("dialog", { name: "command palette" });
+    const input = within(palette).getByRole("combobox", { name: "filter commands" }) as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(input));
+
+    fireEvent.change(input, { target: { value: "global search" } });
+    fireEvent.click(within(palette).getByRole("button", { name: "Clear command filter" }));
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: "systems" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull();
+  });
+
   it("uses a whitespace-free active descendant for an admin label with spaces", async () => {
     render(<App />);
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });

@@ -27,9 +27,11 @@ import { useDialogFocus } from "../../useDialogFocus";
 
 import {
   CtlBtn,
+  DataTable,
   StatusBadge,
   renderValue,
 } from "./panels";
+import type { TableColumn } from "./panels";
 import { InvestigateForm } from "./forms";
 import { AnswersTab } from "./tabs/answers";
 import { ArtifactsTab } from "./tabs/artifacts";
@@ -464,31 +466,31 @@ function ReadinessModal({
   );
 }
 
+type ReadinessTool = ReadinessResult["tools"][number];
+
+const TOOL_COLUMNS: TableColumn<ReadinessTool>[] = [
+  { field: "tool_name", label: "Tool" },
+  { field: "required", label: "Required", render: (tool) => tool.required ? "yes" : "no" },
+  { field: "status", label: "Status", render: (tool) => <StatusBadge value={tool.status} /> },
+  { field: "version", label: "Version", render: (tool) => renderValue(tool.version) },
+  { field: "install_method", label: "Install method", render: (tool) => renderValue(tool.install_method) },
+  {
+    field: "message",
+    label: "Message",
+    render: (tool) => <span className="forensics-readiness-message">{renderValue(tool.message)}</span>,
+  },
+];
+
 export function ToolsTable({ tools }: { tools: ReadinessResult["tools"] }): JSX.Element {
-  if (tools.length === 0) return <div className="forensics-empty-note">no tool checks recorded.</div>;
   return (
-    <div className="data-table-scroll forensics-readiness-table" role="region" aria-label="Readiness tool checks" tabIndex={0}>
-      <table className="dp-table">
-        <thead>
-          <tr>
-            {["tool", "required", "status", "version", "install method", "message"].map((c) => (
-              <th key={c} scope="col">{c}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {tools.map((t) => (
-            <tr key={t.tool_name}>
-              <td>{t.tool_name}</td>
-              <td>{t.required ? "yes" : "no"}</td>
-              <td><StatusBadge value={t.status} /></td>
-              <td>{renderValue(t.version)}</td>
-              <td>{renderValue(t.install_method)}</td>
-              <td className="forensics-readiness-message">{renderValue(t.message)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      rows={tools}
+      columns={TOOL_COLUMNS}
+      idOf={(tool) => tool.tool_name}
+      empty="no tool checks recorded."
+      caption="Readiness tool checks"
+      className="forensics-readiness-table"
+      sortable={false}
+    />
   );
 }

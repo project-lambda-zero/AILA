@@ -77,7 +77,10 @@ async def test_reverse_sweep_resumes_same_tracked_job(
         ), patch(
             "aila.platform.tasks.worker.aioredis.Redis.from_url",
             return_value=redis,
-        ), patch.object(worker_mod, "requeue_same_job_id", new=resume), patch(
+        ), patch(
+            "aila.platform.tasks.state_reconciler.requeue_same_job_id",
+            new=resume,
+        ), patch(
             "arq.create_pool", new=raw_pool,
         ), patch(
             "aila.platform.services.resilience.get_default_resilience_layer",
@@ -111,7 +114,7 @@ async def test_reverse_sweep_resume_refusal_leaves_retryable_row(
         ), patch(
             "aila.platform.tasks.worker.aioredis.Redis.from_url",
             return_value=_fake_redis_client(),
-        ), patch.object(worker_mod, "requeue_same_job_id", new=resume):
+        ), patch("aila.platform.tasks.state_reconciler.requeue_same_job_id", new=resume):
             await worker_mod._sweep_orphan_running_tasks()
         with Session(engine) as session:
             row = session.get(TaskRecord, task_id)
@@ -139,7 +142,7 @@ async def test_reverse_sweep_boot_grace_and_present_lock_are_safe(
         ) as cursor, patch(
             "aila.platform.tasks.worker.aioredis.Redis.from_url",
             return_value=redis,
-        ), patch.object(worker_mod, "requeue_same_job_id", new=resume):
+        ), patch("aila.platform.tasks.state_reconciler.requeue_same_job_id", new=resume):
             await worker_mod._sweep_orphan_running_tasks()
         with Session(engine) as session:
             row = session.get(TaskRecord, task_id)

@@ -1,12 +1,17 @@
-/** The DataPage filter/toolbar bar: one control per configured filter
+/** The DataPage filter/toolbar bar: one Carbon control per configured filter
  * (text/select/multi-select/segmented/date-range/numeric-range), the bespoke
- * toolbar slot, page-level action buttons, and the pagination chrome. */
+ * toolbar slot, and page-level action buttons. Pagination lives below the
+ * table in DataPagination. */
 
+import { useId } from "react";
 import type { ChangeEvent, JSX, ReactNode } from "react";
+
+import { Button, ButtonSet, InlineLoading, Select, SelectItem, TextInput } from "@carbon/react";
 
 import type { FilterOptions } from "./useDataRows";
 import { asList, asRange, asScalar } from "./rows";
 import type { FilterValue, PageAction, PageFilter } from "./types";
+import "./CarbonTable.css";
 
 export interface FilterBarProps {
   filters: PageFilter[];
@@ -19,21 +24,18 @@ export interface FilterBarProps {
   pageActions: PageAction[];
   onPageAction: (a: PageAction) => void;
   actionPending: boolean;
-  pagination: boolean;
-  page: number;
-  pageCount: number;
-  total: number;
-  setPage: (n: number) => void;
 }
 
 export function FilterBar(props: FilterBarProps): JSX.Element {
   const {
     filters, filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor,
     toolbarExtra, pageActions, onPageAction, actionPending,
-    pagination, page, pageCount, total, setPage,
   } = props;
+  const idPrefix = useId();
+  if (filters.length === 0 && !toolbarExtra && pageActions.length === 0) return <></>;
 
   const renderFilter = (f: PageFilter): JSX.Element => {
+    const controlId = `${idPrefix}-${f.name}`;
     if (f.type === "date-range" || f.type === "numeric-range") {
       const r = asRange(filterVals[f.name]);
       const inputType = f.type === "date-range" ? "date" : "number";
@@ -41,27 +43,29 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
         <div key={f.name} className="data-filter-range data-filter-range-stacked" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
           <div className="data-filter-range-endpoints">
-            <label className="data-filter-label">
-              <span>From</span>
-              <input
-                className="data-filter-control"
+            <div className="data-filter-endpoint">
+              <TextInput
+                id={`${controlId}-from`}
                 type={inputType}
+                size="md"
+                labelText="From"
                 aria-label={`${f.label} from`}
                 value={r.lo}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", event.target.value)}
               />
-            </label>
+            </div>
             <span className="data-filter-range-separator" aria-hidden="true">{"\u2013"}</span>
-            <label className="data-filter-label">
-              <span>To</span>
-              <input
-                className="data-filter-control"
+            <div className="data-filter-endpoint">
+              <TextInput
+                id={`${controlId}-to`}
                 type={inputType}
+                size="md"
+                labelText="To"
                 aria-label={`${f.label} to`}
                 value={r.hi}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", event.target.value)}
               />
-            </label>
+            </div>
           </div>
         </div>
       );
@@ -72,20 +76,23 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       return (
         <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
-          {options.map((option) => {
-            const on = cur === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={`data-filter-control ${on ? "button-primary" : "button-ghost"}`}
-                aria-pressed={on}
-                onClick={() => setFilter(f.name, on ? "" : option.value)}
-              >
-                {option.label}
-              </button>
-            );
-          })}
+          <ButtonSet className="data-filter-options">
+            {options.map((option) => {
+              const on = cur === option.value;
+              return (
+                <Button
+                  key={option.value}
+                  type="button"
+                  size="md"
+                  kind={on ? "primary" : "ghost"}
+                  aria-pressed={on}
+                  onClick={() => setFilter(f.name, on ? "" : option.value)}
+                >
+                  {option.label}
+                </Button>
+              );
+            })}
+          </ButtonSet>
         </div>
       );
     }
@@ -95,57 +102,60 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       return (
         <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
-          {loading ? <span className="data-filter-label">Loading{"\u2026"}</span> : null}
-          {options.map((option) => {
-            const on = sel.includes(option.value);
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={`data-filter-control ${on ? "button-primary" : "button-ghost"}`}
-                aria-pressed={on}
-                onClick={() => toggleFilter(f.name, option.value)}
-              >
-                {option.label}
-              </button>
-            );
-          })}
+          {loading ? <InlineLoading className="data-filter-loading" status="active" description="Loading…" /> : null}
+          <ButtonSet className="data-filter-options">
+            {options.map((option) => {
+              const on = sel.includes(option.value);
+              return (
+                <Button
+                  key={option.value}
+                  type="button"
+                  size="md"
+                  kind={on ? "primary" : "ghost"}
+                  aria-pressed={on}
+                  onClick={() => toggleFilter(f.name, option.value)}
+                >
+                  {option.label}
+                </Button>
+              );
+            })}
+          </ButtonSet>
         </div>
       );
     }
     if (f.type === "select") {
       const { options, loading } = optionsFor(f);
       return (
-        <label key={f.name} className="data-filter-label">
-          <span>{f.label}</span>
-          <select
-            className="data-filter-control"
-            aria-label={f.label}
-            value={asScalar(filterVals[f.name])}
-            onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(f.name, event.target.value)}
-          >
-            <option value="">{loading ? "Loading\u2026" : `All ${f.label}`}</option>
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Select
+          key={f.name}
+          id={controlId}
+          className="data-filter-label"
+          size="md"
+          labelText={f.label}
+          aria-label={f.label}
+          value={asScalar(filterVals[f.name])}
+          onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(f.name, event.target.value)}
+        >
+          <SelectItem value="" text={loading ? "Loading…" : `All ${f.label}`} />
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value} text={option.label} />
+          ))}
+        </Select>
       );
     }
     return (
-      <label key={f.name} className="data-filter-label">
-        <span>{f.label}</span>
-        <input
-          className="data-filter-control"
+      <div key={f.name} className="data-filter-label data-filter-field">
+        <TextInput
+          id={controlId}
           type="text"
+          size="md"
+          labelText={f.label}
           aria-label={f.label}
           value={asScalar(filterVals[f.name])}
           onChange={(event: ChangeEvent<HTMLInputElement>) => setFilter(f.name, event.target.value)}
           placeholder={f.label}
         />
-      </label>
+      </div>
     );
   };
 
@@ -155,39 +165,21 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       {filters.map(renderFilter)}
       <span aria-hidden="true" style={{ flex: 1 }} />
       {toolbarExtra}
-      {pageActions.map((action) => (
-        <button
-          key={action.label}
-          type="button"
-          className={`data-filter-control ${action.destructive ? "button-danger" : "button-ghost"}`}
-          onClick={() => onPageAction(action)}
-          disabled={actionPending}
-        >
-          {action.label}
-        </button>
-      ))}
-      {pagination ? (
-        <span className="data-pagination">
-          <button
-            type="button"
-            className="data-filter-control button-ghost"
-            onClick={() => setPage(Math.max(1, page - 1))}
-            disabled={page <= 1}
-          >
-            Previous
-          </button>
-          <span>
-            Page {page} of {pageCount} {"\u00b7"} {total} {total === 1 ? "record" : "records"}
-          </span>
-          <button
-            type="button"
-            className="data-filter-control button-ghost"
-            onClick={() => setPage(page + 1)}
-            disabled={page >= pageCount}
-          >
-            Next
-          </button>
-        </span>
+      {pageActions.length > 0 ? (
+        <div className="data-page-actions" role="group" aria-label="Page actions">
+          {pageActions.map((action) => (
+            <Button
+              key={action.label}
+              type="button"
+              size="md"
+              kind={action.destructive ? "danger--ghost" : "ghost"}
+              onClick={() => onPageAction(action)}
+              disabled={actionPending}
+            >
+              {action.label}
+            </Button>
+          ))}
+        </div>
       ) : null}
     </div>
   );

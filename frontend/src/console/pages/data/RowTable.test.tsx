@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
-
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -181,9 +179,6 @@ const CONFIGURED_SORT_SCENARIOS: ConfiguredSortScenario[] = [
   },
 ];
 
-const sharedCss = readFileSync("src/styles/globals.css", "utf8");
-let injectedStyle: HTMLStyleElement | null = null;
-
 function tableProps(overrides: Partial<RowTableProps> = {}): RowTableProps {
   return {
     rows: ROWS,
@@ -206,8 +201,6 @@ function visibleRowIds(container: HTMLElement): string[] {
 
 afterEach(() => {
   cleanup();
-  injectedStyle?.remove();
-  injectedStyle = null;
   vi.useRealTimers();
 });
 
@@ -220,16 +213,17 @@ describe("RowTable", () => {
     fireEvent.click(sortScore);
     expect(visibleRowIds(container)).toEqual(["row-a", "row-b", "row-c"]);
     expect(scoreHeader?.getAttribute("aria-sort")).toBe("ascending");
-    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(1);
+    expect(container.querySelectorAll("[aria-sort='ascending'], [aria-sort='descending']")).toHaveLength(1);
 
     fireEvent.click(sortScore);
     expect(visibleRowIds(container)).toEqual(["row-b", "row-c", "row-a"]);
     expect(scoreHeader?.getAttribute("aria-sort")).toBe("descending");
-    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(1);
+    expect(container.querySelectorAll("[aria-sort='ascending'], [aria-sort='descending']")).toHaveLength(1);
 
     fireEvent.click(sortScore);
     expect(visibleRowIds(container)).toEqual(["row-b", "row-a", "row-c"]);
-    expect(container.querySelectorAll("[aria-sort]")).toHaveLength(0);
+    expect(scoreHeader?.getAttribute("aria-sort")).toBe("none");
+    expect(container.querySelectorAll("[aria-sort='ascending'], [aria-sort='descending']")).toHaveLength(0);
   });
 
   it("sorts timestamps chronologically and preserves explicit source offsets", () => {
@@ -308,30 +302,62 @@ describe("RowTable", () => {
     expect(visibleRowIds(container)).toEqual(["postgres", "redis"]);
   });
 
-  it.each([
-    { coarse: false, size: "32px" },
-    { coarse: true, size: "44px" },
-  ])("renders $size native selection targets when coarse=$coarse", ({ coarse, size }) => {
-    injectedStyle = document.createElement("style");
-    // jsdom has no pointer device. Enable the real coarse-pointer block rather
-    // than substituting a test-only sizing rule.
-    injectedStyle.textContent = coarse ? sharedCss.replace("@media (pointer: coarse)", "@media all") : sharedCss;
-    document.head.append(injectedStyle);
-    render(<RowTable {...tableProps({ bulkEnabled: true })} />);
+  it("keeps group sections and sorts rows within each section", () => {
+    const { container } = render(
+      <RowTable
+        {...tableProps({
+          rows: [
+            { ...ROWS[0], team: "blue" },
+            { ...ROWS[1], team: "blue" },
+            { ...ROWS[2], team: "red" },
+          ],
+          groupBy: "team",
+        })}
+      />,
+    );
 
-    const controls = [
-      screen.getByRole("checkbox", { name: "Select all rows on this page" }),
-      screen.getByRole("checkbox", { name: "Select row row-b" }),
-    ];
-    for (const control of controls) {
-      if (!(control instanceof HTMLInputElement)) throw new Error("Expected a native checkbox input");
-      expect(control.type).toBe("checkbox");
-      expect(control.classList.contains("dp-selection-checkbox")).toBe(true);
-      const style = window.getComputedStyle(control);
-      expect(style.width).toBe(size);
-      expect(style.minWidth).toBe(size);
-      expect(style.height).toBe(size);
-      expect(style.minHeight).toBe(size);
-    }
+    expect(screen.getByRole("rowheader", { name: "blue" })).toBeTruthy();
+    expect(screen.getByRole("rowheader", { name: "red" })).toBeTruthy();
+    expect(visibleRowIds(container)).toEqual(["row-b", "row-a", "row-c"]);
+    fireEvent.click(screen.getByRole("button", { name: "Sort by Score" }));
+    expect(visibleRowIds(container)).toEqual(["row-a", "row-b", "row-c"]);
+  });
+
+  it("exposes mixed page selection and dispatches Carbon selection actions", () => {
+    const toggleRow = vi.fn();
+    const toggleAll = vi.fn();
+    render(<RowTable {...tableProps({ bulkEnabled: true, selected: new Set(["row-b"]), toggleRow, toggleAll })} />);
+
+    const selectAll = screen.getByRole("checkbox", { name: "Select all rows on this page" }) as HTMLInputElement;
+    expect(selectAll.checked).toBe(false);
+    expect(selectAll.indeterminate).toBe(true);
+
+    fireEvent.click(selectAll);
+    expect(toggleAll).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select row row-b" }));
+    expect(toggleRow).toHaveBeenCalledWith(ROWS[0]);
+  });
+
+  it("renders the description and complete populated values with numeric alignment", () => {
+    const longValue = Array.from(
+      { length: 3 },
+      () => "A populated finding whose complete value remains available even when the column is narrow.",
+    ).join(" ");
+    render(
+      <RowTable
+        {...tableProps({
+          rows: [{ id: "row-long", name: longValue, score: 1234, seen: "2026-01-01T00:00:00Z" }],
+          description: "Review confirmed findings and their evidence.",
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Review confirmed findings and their evidence.")).toBeTruthy();
+    const populated = screen.getByText(longValue);
+    expect(populated.textContent).toBe(longValue);
+    expect(populated.getAttribute("title")).toBe(longValue);
+    const scoreCell = screen.getByText("1234").closest("td");
+    expect(scoreCell?.getAttribute("style")).toContain("text-align: right");
+    expect(screen.getByRole("button", { name: "Sort by Score" }).getAttribute("style")).toContain("text-align: right");
   });
 });

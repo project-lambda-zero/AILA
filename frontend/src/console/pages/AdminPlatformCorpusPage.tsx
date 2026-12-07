@@ -15,6 +15,18 @@
  * gets a 403, surfaced verbatim rather than pretending the trigger worked.
  */
 
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, JSX } from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -98,21 +110,6 @@ const kvGrid: CSSProperties = css(
 );
 const kvLabel: CSSProperties = css("color:var(--text-faint);letter-spacing:0.04em;");
 const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;font-variant-numeric:tabular-nums;");
-const tableWrap: CSSProperties = css(
-  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);overflow:auto;overscroll-behavior:contain;max-width:520px;",
-);
-const tableEl: CSSProperties = css(
-  "width:100%;min-width:320px;border-collapse:collapse;border-spacing:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;",
-);
-const thStyle: CSSProperties = css(
-  "position:sticky;top:0;z-index:2;box-sizing:border-box;height:var(--header-h);text-align:left;padding:0 var(--space-3);background:var(--surface-sunk);border-bottom:1px solid var(--border);font-size:12px;font-weight:var(--weight-semibold);letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);white-space:nowrap;",
-);
-const tdStyle: CSSProperties = css(
-  "box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);font-family:var(--font-mono);vertical-align:middle;",
-);
-const tdNum: CSSProperties = css(
-  "box-sizing:border-box;height:var(--row-h);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;",
-);
 const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:6px;");
 const chip: CSSProperties = css(
   "display:inline-block;padding:2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
@@ -134,9 +131,6 @@ const btnGhost: CSSProperties = css(
 );
 const refreshBtn: CSSProperties = css(
   "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const stateNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:24px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 const detailNote: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-muted);",
@@ -219,26 +213,39 @@ function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): 
     <div style={panel}>
       <span style={sectionTitle}>module breakdown</span>
       {rows.length === 0 ? (
-        <span style={detailNote}>no per-module rows recorded in this manifest.</span>
+        <InlineNotification
+          kind="info"
+          lowContrast
+          hideCloseButton
+          title="No per-module rows recorded in this manifest."
+        />
       ) : (
-        <div style={tableWrap}>
-          <table style={tableEl}>
-            <thead>
-              <tr>
-                <th style={thStyle}>module</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>rows</th>
-              </tr>
-            </thead>
-            <tbody>
+        <TableContainer
+          title="Corpus module breakdown"
+          role="region"
+          aria-label="Corpus module breakdown"
+          tabIndex={0}
+          style={{ maxWidth: 520, minWidth: 0, overflowX: "auto" }}
+        >
+          <Table size="sm">
+            <TableHead>
+              <TableRow>
+                <TableHeader scope="col">Module</TableHeader>
+                <TableHeader scope="col" style={{ textAlign: "right" }}>Rows</TableHeader>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {rows.map(([mod, count]) => (
-                <tr key={mod}>
-                  <td style={tdStyle}>{mod}</td>
-                  <td style={tdNum}>{fmtInt(count)}</td>
-                </tr>
+                <TableRow key={mod}>
+                  <TableCell>{mod}</TableCell>
+                  <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {fmtInt(count)}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </TableContainer>
       )}
     </div>
   );
@@ -499,16 +506,23 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
   ) : null;
 
   let content: JSX.Element;
-  if (q.isLoading && q.data === undefined) {
-    content = <div style={stateNote}>loading corpus stats&#8230;</div>;
+  if (q.isPending) {
+    content = <InlineLoading status="active" description="Loading corpus stats…" />;
   } else if (q.isError) {
     content = (
-      <div style={{ ...stateNote, color: "var(--status-warn)" }}>
-        could not load corpus stats &mdash; {apiErrMessage(q.error)}
+      <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+        <InlineNotification
+          kind="error"
+          lowContrast
+          hideCloseButton
+          title="Could not load corpus stats"
+          subtitle={apiErrMessage(q.error)}
+        />
+        <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
       </div>
     );
   } else if (!q.data) {
-    content = <div style={stateNote}>no corpus stats returned.</div>;
+    content = <InlineNotification kind="info" lowContrast hideCloseButton title="No corpus stats returned." />;
   } else {
     const stats = q.data;
     content = (

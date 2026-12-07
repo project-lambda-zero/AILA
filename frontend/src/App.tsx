@@ -1,5 +1,18 @@
+import {
+  Button,
+  Header,
+  HeaderGlobalAction,
+  HeaderGlobalBar,
+  HeaderMenuButton,
+  HeaderMenuItem,
+  HeaderName,
+  HeaderNavigation,
+  IconButton,
+} from "@carbon/react";
+import { ArrowLeft, Close, Menu, Popup } from "@carbon/icons-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
+import "./styles/carbon-shell.css";
 import { useAuth } from "./api/auth";
 import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
@@ -498,14 +511,17 @@ function Console() {
   return (
     <div className="shell-root">
       {/* menu bar */}
-      <header className="shell-topbar">
-        <button
+      <Header className="shell-topbar" aria-label="AILA console">
+        <HeaderMenuButton
           ref={menuButtonRef}
-          type="button"
           className={`shell-menu-button${railModal ? " is-active" : ""}`}
           aria-label={railModal ? "Close navigation" : "Open navigation"}
           aria-expanded={railModal}
           aria-controls="console-navigation"
+          isActive={railModal}
+          isCollapsible
+          renderMenuIcon={<Menu size={20} />}
+          renderCloseIcon={<Close size={20} />}
           onClick={() => {
             if (railModal) {
               closeRail();
@@ -514,51 +530,48 @@ function Console() {
               setRailOpen(true);
             }
           }}
-        >
-          <span aria-hidden="true">{railModal ? "\u2715" : "\u2630"}</span>
-          <span>menu</span>
-        </button>
-        <div className="shell-brand">
+        />
+        <HeaderName as="div" prefix="" className="shell-brand">
           <img src="/aila-monogram.svg" alt="" />
           <span>AILA</span>
-        </div>
-        <nav className="shell-nav" aria-label="Primary navigation">
-          {nav.map((n) => (
-            <button
-              key={n.label}
+        </HeaderName>
+        <HeaderNavigation className="shell-nav" aria-label="Primary navigation">
+          {nav.map((item) => (
+            <HeaderMenuItem
+              key={item.label}
+              as="button"
               type="button"
-              className={`shell-nav-button${n.on ? " is-active" : ""}`}
-              aria-pressed={n.on}
-              aria-current={n.on ? "page" : undefined}
-              onClick={n.onClick}
+              className={`shell-nav-item${item.on ? " is-active" : ""}`}
+              aria-pressed={item.on}
+              aria-current={item.on ? "page" : undefined}
+              onClick={item.onClick}
             >
-              {n.label}
-            </button>
+              {item.label}
+            </HeaderMenuItem>
           ))}
-        </nav>
+        </HeaderNavigation>
         {activePage ? (
-          <button
-            type="button"
-            className="shell-nav-button"
-            onClick={() => closeWindow(activePage.id)}
-            title="close this window"
-          >
-            {"\u2039 back"}
-          </button>
+          <HeaderGlobalBar className="shell-back-bar">
+            <HeaderGlobalAction aria-label="back" onClick={() => closeWindow(activePage.id)}>
+              <ArrowLeft size={20} />
+            </HeaderGlobalAction>
+          </HeaderGlobalBar>
         ) : null}
         <div className="shell-topbar-spacer" />
-        <NotificationsCenter />
-        <div className="shell-context" title={engineLabel}>
-          <span
-            aria-hidden="true"
-            className={`status-icon ${activePage || adv ? "tone-ok" : "tone-muted"}`}
-          />
-          <span>{engineLabel}</span>
-        </div>
-        <div className="shell-clock">
-          <ShellClock />
-        </div>
-      </header>
+        <HeaderGlobalBar className="shell-global-bar">
+          <NotificationsCenter />
+          <div className="shell-context" title={engineLabel}>
+            <span
+              aria-hidden="true"
+              className={`status-icon ${activePage || adv ? "tone-ok" : "tone-muted"}`}
+            />
+            <span>{engineLabel}</span>
+          </div>
+          <div className="shell-clock">
+            <ShellClock />
+          </div>
+        </HeaderGlobalBar>
+      </Header>
 
       {/* body */}
       <main className="shell-main">
@@ -668,23 +681,30 @@ function Console() {
               {minimizedWindows.map((w) => (
                 <div key={w.id} className="shell-dock__item">
                   <span className="shell-dock__indicator" aria-hidden="true" />
-                  <button
+                  <Button
                     type="button"
+                    kind="ghost"
+                    size="sm"
+                    renderIcon={Popup}
                     onClick={() => setMinimized(w.id, false)}
                     title="restore"
+                    aria-label={`restore ${w.title}`}
                     className="shell-dock__restore"
                   >
                     <span className="shell-dock__restore-label">{w.title}</span>
-                  </button>
-                  <button
+                  </Button>
+                  <IconButton
                     type="button"
+                    kind="ghost"
+                    size="sm"
                     onClick={() => closeWindow(w.id)}
                     title="close"
-                    aria-label="close"
+                    label={`close ${w.title}`}
+                    aria-label={`close ${w.title}`}
                     className="shell-dock__close"
                   >
-                    {"\u2715"}
-                  </button>
+                    <Close size={16} />
+                  </IconButton>
                 </div>
               ))}
             </div>

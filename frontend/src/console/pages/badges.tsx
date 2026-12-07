@@ -145,7 +145,7 @@ function formatTimestamp(value: number | string): string {
 }
 
 export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
-  if (value === null || value === undefined) return "\u2014";
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) return "\u2014";
   switch (kind) {
     case "status":
       return <StatusBadge value={value} />;

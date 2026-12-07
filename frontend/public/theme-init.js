@@ -1,10 +1,10 @@
 /*
- * Apply the persisted theme before first paint. This external script satisfies
- * CSP and mirrors the registry in src/theme.ts without importing the bundle.
+ * Flash-free AILA theme bootstrap. Original display names remain the persisted
+ * contract; data-theme selects the palette and Carbon supplies mode fallback.
  */
 (function () {
+  var el = document.documentElement;
   var themes = [
-    ["Sentinel Ops", "sentinel-ops", "dark"],
     ["Midnight Cloud 8", "midnight-cloud-8", "dark"],
     ["Frutiger Aero", "frutiger-aero", "light"],
     ["Synthwave", "synthwave", "dark"],
@@ -18,43 +18,31 @@
     ["Y2K Fever", "y2k-fever", "light"],
     ["Vendetta", "vendetta", "dark"],
   ];
-  var migrationKey = "aila-theme-migration";
-  var migrationValue = "sentinel-ops";
+  var carbonClasses = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
   var stored = null;
-  var migrationDone = false;
 
   try {
     stored = localStorage.getItem("aila-theme");
-    migrationDone = localStorage.getItem(migrationKey) === migrationValue;
   } catch (e) {
-    /* Storage can be unavailable; the default still applies to this page. */
+    /* disabled storage -- the default still applies */
   }
 
-  function slugify(value) {
-    return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  var theme = themes[0];
+  for (var i = 0; i < themes.length; i += 1) {
+    if (themes[i][0] === stored) theme = themes[i];
   }
-
-  var storedSlug = stored ? slugify(stored) : "";
-  var selected = themes[0];
-  if (migrationDone || storedSlug !== "midnight-cloud-8") {
-    for (var i = 1; i < themes.length; i += 1) {
-      if (themes[i][1] === storedSlug) {
-        selected = themes[i];
-        break;
-      }
-    }
+  for (var j = 0; j < carbonClasses.length; j += 1) {
+    el.classList.remove(carbonClasses[j]);
   }
-
-  var el = document.documentElement;
-  el.setAttribute("data-theme", selected[1]);
-  el.setAttribute("data-mode", selected[2]);
-  el.classList.toggle("dark", selected[2] === "dark");
+  el.classList.add(theme[2] === "light" ? "cds--white" : "cds--g100");
+  el.classList.toggle("dark", theme[2] === "dark");
+  el.setAttribute("data-theme", theme[1]);
+  el.setAttribute("data-mode", theme[2]);
 
   try {
-    localStorage.setItem("aila-theme", selected[0]);
-    localStorage.setItem("aila-mode", selected[2]);
-    localStorage.setItem(migrationKey, migrationValue);
+    localStorage.setItem("aila-theme", theme[0]);
+    localStorage.setItem("aila-mode", theme[2]);
   } catch (e) {
-    /* The attributes above still provide the selected theme for this page. */
+    /* disabled storage -- attributes above still applied */
   }
 })();

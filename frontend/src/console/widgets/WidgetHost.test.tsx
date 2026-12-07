@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import WidgetHost from "./WidgetHost";
+import WidgetHost, { computeRects } from "./WidgetHost";
 
 const widgetLayout = vi.hoisted(() => ({
   version: 1 as const,
@@ -37,8 +37,60 @@ vi.mock("../window", () => ({
 
 afterEach(() => cleanup());
 
+describe("WidgetHost floater geometry", () => {
+  it("omits stacked entries that do not fit instead of clamping them together", () => {
+    const rects = computeRects([
+      { id: "first", kind: "clock", side: "right", order: 0 },
+      { id: "second", kind: "clock", side: "right", order: 1 },
+    ], 1440, 260, 0);
+
+    expect(rects.first).toEqual({ x: 1208, y: 40, w: 220, h: 112 });
+    expect(rects.second).toBeUndefined();
+  });
+
+  it("omits bottom entries that would cross the menu bar or another floater", () => {
+    const rects = computeRects([
+      { id: "lower", kind: "clock", side: "bottom", order: 0 },
+      { id: "upper", kind: "clock", side: "bottom", order: 1 },
+    ], 1440, 260, 0);
+
+    expect(rects.lower?.y).toBe(118);
+    expect(rects.upper).toBeUndefined();
+  });
+
+  it("reflows right, top, and bottom entries around shared occupied space", () => {
+    const rects = computeRects([
+      { id: "right", kind: "clock", side: "right", order: 0 },
+      { id: "top", kind: "clock", side: "top", order: 1 },
+      { id: "bottom", kind: "clock", side: "bottom", order: 2 },
+    ], 1440, 500, 0);
+
+    expect(rects.right?.y).toBe(40);
+    expect(rects.top?.y).toBe(162);
+    expect(rects.bottom?.y).toBe(358);
+    for (const rect of Object.values(rects)) {
+      expect(rect.x).toBeGreaterThanOrEqual(1142); // chat right edge + gap
+    }
+    expect(rects.right!.y + rects.right!.h).toBeLessThanOrEqual(rects.top!.y);
+    expect(rects.top!.y + rects.top!.h).toBeLessThanOrEqual(rects.bottom!.y);
+  });
+
+  it("skips every docking side when the rail leaves no usable gap beside chat", () => {
+    const rects = computeRects([
+      { id: "left", kind: "clock", side: "left", order: 0 },
+      { id: "right", kind: "clock", side: "right", order: 0 },
+      { id: "top", kind: "clock", side: "top", order: 0 },
+      { id: "bottom", kind: "clock", side: "bottom", order: 0 },
+    ], 1280, 900, 216);
+
+    expect(rects).toEqual({});
+  });
+});
+
 describe("WidgetHost minimized chip controls", () => {
   it("uses operational typography and control-token targets for restore and close", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
     render(
       <WidgetHost
         moduleId="vr"

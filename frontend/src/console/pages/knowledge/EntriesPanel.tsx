@@ -2,8 +2,21 @@
  * (paged) with namespace/source/content filters, operator-note quick chips,
  * and the in-panel entry detail. */
 
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Pagination,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import { useState } from "react";
-import type { ChangeEvent, FormEvent, JSX } from "react";
+import type { ChangeEvent, FormEvent, JSX, KeyboardEvent } from "react";
 
 import { useKnowledgeEntries } from "../../../api/knowledge";
 import type { KnowledgeEntry } from "../../../api/knowledge";
@@ -12,14 +25,11 @@ import StructuredValue from "../StructuredValue";
 import { ContentBody, ellipsize, fmtInt } from "./helpers";
 import {
   btnGhost,
-  btnGhostDisabled,
   btnPrimary,
   chip,
   chipAccent,
   chipFaint,
   dot,
-  emptyNote,
-  H_WARN,
   inputStyle,
   kvGrid,
   kvLabel,
@@ -30,15 +40,20 @@ import {
   panelBox,
   panelTitle,
   scroll,
-  tableEl,
-  tdStyle,
-  thStyle,
 } from "./styles";
 
 interface EntriesFilters {
   namespace: string;
   source_type: string;
   q: string;
+}
+
+function activateEntryRow(event: KeyboardEvent<HTMLTableRowElement>, activate: () => void): void {
+  if (event.target !== event.currentTarget) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    activate();
+  }
 }
 
 export function EntriesPanel(): JSX.Element {
@@ -71,8 +86,6 @@ export function EntriesPanel(): JSX.Element {
 
   const items = q.data?.items ?? [];
   const total = q.data?.total ?? 0;
-  const canPrev = offset > 0;
-  const canNext = offset + items.length < total;
   const pageStart = total === 0 ? 0 : offset + 1;
   const pageEnd = offset + items.length;
 
@@ -83,11 +96,13 @@ export function EntriesPanel(): JSX.Element {
         <span style={css("color:var(--text-primary);")}>entries</span>
         <span style={css("flex:1;")} />
         <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-          {q.isLoading && !q.data
-            ? "loading\u2026"
-            : total === 0
-              ? "0 entries"
-              : `${pageStart}\u2013${pageEnd} of ${fmtInt(total)}`}
+          {q.isPending && !q.data
+            ? "Loading…"
+            : q.isError && !q.data
+              ? "Entries unavailable"
+              : total === 0
+                ? "0 entries"
+                : `${pageStart}\u2013${pageEnd} of ${fmtInt(total)}`}
         </span>
       </div>
       <div style={{ ...pad, display: "flex", flexDirection: "column", gap: 10, minHeight: 0, flex: 1 }}>
@@ -157,73 +172,83 @@ export function EntriesPanel(): JSX.Element {
 
         <div style={{ ...panelBox, flex: 1, minHeight: 0 }}>
           <div style={{ ...scroll }}>
-            {q.isLoading && !q.data ? (
-              <div style={emptyNote}>loading entries&#8230;</div>
+            {q.isPending && !q.data ? (
+              <InlineLoading status="active" description="Loading entries…" />
             ) : q.isError ? (
-              <div style={{ ...emptyNote, color: H_WARN }}>
-                could not load /platform/knowledge/entries &mdash;{" "}
-                {q.error instanceof Error ? q.error.message : "request failed"}
+              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+                <InlineNotification
+                  kind="error"
+                  lowContrast
+                  hideCloseButton
+                  title="Could not load knowledge entries"
+                  subtitle={`/platform/knowledge/entries — ${q.error instanceof Error ? q.error.message : "request failed"}`}
+                />
+                <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
               </div>
             ) : items.length === 0 ? (
-              <div style={emptyNote}>no entries match these filters.</div>
+              <InlineNotification
+                kind="info"
+                lowContrast
+                hideCloseButton
+                title="No entries match these filters."
+              />
             ) : (
-              <table style={tableEl}>
-                <thead>
-                  <tr>
-                    <th style={thStyle}>namespace</th>
-                    <th style={thStyle}>source</th>
-                    <th style={thStyle}>model</th>
-                    <th style={thStyle}>content</th>
-                    <th style={thStyle}>created</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((row) => {
-                    const active = sel?.id === row.id;
-                    return (
-                      <tr
-                        key={row.id}
-                        onClick={() => setSel((cur) => (cur?.id === row.id ? null : row))}
-                        style={css(
-                          `cursor:pointer;border-bottom:1px solid var(--border-faint);${active ? "background:color-mix(in srgb,var(--accent) 12%,transparent);" : ""}`,
-                        )}
-                      >
-                        <td style={tdStyle} title={row.namespace}>{row.namespace || "\u2014"}</td>
-                        <td style={tdStyle}>{row.source_type ?? "\u2014"}</td>
-                        <td style={tdStyle} title={row.model_id ?? undefined}>{row.model_id ?? "\u2014"}</td>
-                        <td style={tdStyle}>{ellipsize(row.content ?? "", 140)}</td>
-                        <td style={tdStyle}>{row.created_at ?? "\u2014"}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <TableContainer
+                title="Knowledge entries"
+                role="region"
+                aria-label="Knowledge entries"
+                tabIndex={0}
+                style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
+              >
+                <Table size="sm">
+                  <TableHead>
+                    <TableRow>
+                      <TableHeader scope="col">Namespace</TableHeader>
+                      <TableHeader scope="col">Source</TableHeader>
+                      <TableHeader scope="col">Model</TableHeader>
+                      <TableHeader scope="col">Content</TableHeader>
+                      <TableHeader scope="col">Created</TableHeader>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {items.map((row) => {
+                      const active = sel?.id === row.id;
+                      const activate = () => setSel((cur) => (cur?.id === row.id ? null : row));
+                      return (
+                        <TableRow
+                          key={row.id}
+                          isSelected={active}
+                          aria-selected={active}
+                          tabIndex={0}
+                          onClick={activate}
+                          onKeyDown={(event) => activateEntryRow(event, activate)}
+                          style={{ cursor: "pointer" }}
+                        >
+                          <TableCell title={row.namespace}>{row.namespace || "\u2014"}</TableCell>
+                          <TableCell>{row.source_type ?? "\u2014"}</TableCell>
+                          <TableCell title={row.model_id ?? undefined}>{row.model_id ?? "\u2014"}</TableCell>
+                          <TableCell>{ellipsize(row.content ?? "", 140)}</TableCell>
+                          <TableCell>{row.created_at ?? "\u2014"}</TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
             )}
           </div>
         </div>
 
-        <div style={css("display:flex;align-items:center;gap:8px;")}>
-          <button
-            type="button"
-            onClick={() => canPrev && setOffset(Math.max(0, offset - PAGE_SIZE))}
-            style={canPrev ? btnGhost : btnGhostDisabled}
-            disabled={!canPrev}
-          >
-            {"\u25c0 prev"}
-          </button>
-          <button
-            type="button"
-            onClick={() => canNext && setOffset(offset + PAGE_SIZE)}
-            style={canNext ? btnGhost : btnGhostDisabled}
-            disabled={!canNext}
-          >
-            {"next \u25b6"}
-          </button>
-          <span style={css("flex:1;")} />
-          <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.06em;text-transform:uppercase;")}>
-            page size {PAGE_SIZE}
-          </span>
-        </div>
+        {q.data ? (
+          <Pagination
+            page={Math.floor(offset / PAGE_SIZE) + 1}
+            pageSize={PAGE_SIZE}
+            pageSizes={[PAGE_SIZE]}
+            totalItems={total}
+            itemsPerPageText="Entries per page"
+            onChange={({ page }) => setOffset((page - 1) * PAGE_SIZE)}
+          />
+        ) : null}
 
         {sel ? <EntryDetail entry={sel} onClose={() => setSel(null)} /> : null}
       </div>

@@ -23,18 +23,13 @@ function filterBarProps(overrides: Partial<FilterBarProps> = {}): FilterBarProps
     pageActions: [],
     onPageAction: vi.fn(),
     actionPending: false,
-    pagination: false,
-    page: 1,
-    pageCount: 1,
-    total: 0,
-    setPage: vi.fn(),
     ...overrides,
   };
 }
 
 afterEach(cleanup);
 
-describe("FilterBar range structure", () => {
+describe("FilterBar Carbon controls", () => {
   it("keeps each group label above an indivisible From/separator/To grid", () => {
     const setRangeFilter = vi.fn();
     render(<FilterBar {...filterBarProps({ setRangeFilter })} />);
@@ -48,15 +43,85 @@ describe("FilterBar range structure", () => {
 
       const from = within(group).getByLabelText(`${label} from`);
       const to = within(group).getByLabelText(`${label} to`);
-      expect(from.closest("label")?.parentElement).toBe(endpoints);
-      expect(to.closest("label")?.parentElement).toBe(endpoints);
-      expect(from.closest("label")?.textContent).toContain("From");
-      expect(to.closest("label")?.textContent).toContain("To");
+      expect(endpoints?.children[0]?.contains(from)).toBe(true);
+      expect(endpoints?.children[2]?.contains(to)).toBe(true);
+      expect(within(group).getByText("From")).toBeTruthy();
+      expect(within(group).getByText("To")).toBeTruthy();
       expect(endpoints?.children[1]?.textContent).toBe("\u2013");
       expect(endpoints?.children[1]?.getAttribute("aria-hidden")).toBe("true");
     }
 
     fireEvent.change(screen.getByLabelText("Score from"), { target: { value: "3" } });
     expect(setRangeFilter).toHaveBeenCalledWith("score", "lo", "3");
+  });
+
+  it("preserves text, select, segmented, and multi-select behavior", () => {
+    const setFilter = vi.fn();
+    const toggleFilter = vi.fn();
+    render(
+      <FilterBar
+        {...filterBarProps({
+          filters: [
+            { name: "query", label: "Search", type: "text" },
+            {
+              name: "status", label: "Status", type: "select",
+              options: [{ value: "active", label: "Active" }, { value: "closed", label: "Closed" }],
+            },
+            {
+              name: "priority", label: "Priority", type: "segmented",
+              options: [{ value: "high", label: "High" }, { value: "low", label: "Low" }],
+            },
+            {
+              name: "tags", label: "Tags", type: "multi-select",
+              options: [{ value: "one", label: "One" }, { value: "two", label: "Two" }],
+            },
+          ],
+          filterVals: { query: "", status: "", priority: "", tags: ["one"] },
+          setFilter,
+          toggleFilter,
+          optionsFor: (filter) => ({ options: filter.options ?? [], loading: false }),
+        })}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Search" }), { target: { value: "needle" } });
+    expect(setFilter).toHaveBeenCalledWith("query", "needle");
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "active" } });
+    expect(setFilter).toHaveBeenCalledWith("status", "active");
+    fireEvent.click(screen.getByRole("button", { name: "High" }));
+    expect(setFilter).toHaveBeenCalledWith("priority", "high");
+    expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Two" }));
+    expect(toggleFilter).toHaveBeenCalledWith("tags", "two");
+  });
+
+  it("renders page actions and toolbar extras without filters and disables pending actions", () => {
+    const onPageAction = vi.fn();
+    const action = { label: "Reprobe", method: "POST", endpoint: "/records/reprobe" } as const;
+    const { rerender } = render(
+      <FilterBar
+        {...filterBarProps({
+          filters: [],
+          filterVals: {},
+          pageActions: [action],
+          onPageAction,
+          toolbarExtra: <span>Toolbar extra</span>,
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Toolbar extra")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reprobe" }));
+    expect(onPageAction).toHaveBeenCalledWith(action);
+
+    rerender(
+      <FilterBar
+        {...filterBarProps({
+          filters: [], filterVals: {}, pageActions: [action], onPageAction, actionPending: true,
+          toolbarExtra: <span>Toolbar extra</span>,
+        })}
+      />,
+    );
+    expect((screen.getByRole("button", { name: "Reprobe" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

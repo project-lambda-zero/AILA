@@ -1,5 +1,7 @@
+import { Button, IconButton, SideNav, SideNavItems, SideNavLink, SideNavMenu } from "@carbon/react";
+import { Add, Pin, PinFilled, Settings } from "@carbon/icons-react";
 import { Fragment, useMemo, useState } from "react";
-import type { ReactElement } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from "react";
 
 import { useAuth } from "../api/auth";
 import { useForensicsProjects } from "../api/forensicsRail";
@@ -23,6 +25,28 @@ function toneForStatus(status: string | undefined | null): string {
   if (s === "failed") return "tone-err";
   if (s === "paused") return "tone-warn";
   return "tone-muted";
+}
+
+function isOwnMenuTrigger(
+  event: ReactMouseEvent<HTMLLIElement> | ReactKeyboardEvent<HTMLLIElement>,
+): boolean {
+  const trigger = event.currentTarget.firstElementChild;
+  return trigger instanceof HTMLButtonElement && event.target instanceof Node && trigger.contains(event.target);
+}
+
+function synchronizeMenuEscape(
+  event: ReactKeyboardEvent<HTMLLIElement>,
+  expanded: boolean,
+  onToggle: () => void,
+): void {
+  if (event.key !== "Escape") return;
+  if (!isOwnMenuTrigger(event)) {
+    // Carbon closes a menu on Escape from any descendant. Keep its internal
+    // state aligned with the rail's state when a page action owns the key.
+    event.preventDefault();
+    return;
+  }
+  if (expanded) onToggle();
 }
 
 export default function LeftRail(props: LeftRailProps): ReactElement {
@@ -88,80 +112,97 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
           ? "no cases yet"
           : "no investigations yet";
 
+  const toggleAdmin = (): void => {
+    setAdminCatOpen({});
+    onToggleAdmin();
+  };
+  const toggleAdminCategory = (category: string): void => {
+    setAdminCatOpen((current) => ({ ...current, [category]: !current[category] }));
+  };
+
   return (
-    <div className="rail-content">
+    <SideNav
+      className="rail-content rail-side-nav"
+      aria-label="Workspace navigation"
+      expanded
+      isFixedNav
+      isChildOfHeader={false}
+      addFocusListeners={false}
+      addMouseListeners={false}
+    >
       <div className="rail-header">
         <span className="rail-label">module</span>
       </div>
 
-      <nav className="rail-modules" aria-label="Modules">
-        {MODULES.map((m) => {
-          const on = m.id === moduleId;
+      <SideNavItems className="rail-modules">
+        {MODULES.map((module) => {
+          const active = module.id === moduleId;
           return (
-            <button
-              key={m.id}
+            <SideNavLink
+              key={module.id}
+              as="button"
               type="button"
-              className={`rail-module${on ? " is-active" : ""}`}
-              aria-current={on ? "page" : undefined}
-              title={m.label}
-              onClick={() => onSelectModule(m.id)}
+              className={`rail-module${active ? " is-active" : ""}`}
+              isActive={active}
+              title={module.label}
+              onClick={() => onSelectModule(module.id)}
             >
-              <span className="rail-module-marker" aria-hidden="true" />
-              {m.id}
-            </button>
+              {module.id}
+            </SideNavLink>
           );
         })}
-      </nav>
+      </SideNavItems>
 
       {activeModule.pages.length > 0 ? (
         <section className="rail-pages" aria-label="Module pages">
-          <button
-            type="button"
-            className="rail-section-button"
-            aria-expanded={pagesOpen}
-            aria-controls="rail-module-pages"
-            onClick={onTogglePages}
-          >
-            <span className="rail-disclosure" aria-hidden="true">{pagesOpen ? "\u25bc" : "\u25b6"}</span>
-            pages
-          </button>
-          <div id="rail-module-pages" className="rail-page-list" hidden={!pagesOpen}>
-            {activeModule.pages.map((p, i) => {
-              const prevGroup = i > 0 ? activeModule.pages[i - 1]?.group : undefined;
-              const showGroup = p.group != null && p.group !== prevGroup;
-              const section = p.href ? p.href.split("#")[1] ?? p.id : p.id;
-              const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
-              const on = activeRegistryKey === registryKey;
-              return (
-                <Fragment key={p.id}>
-                  {showGroup ? <div className="rail-page-group">{p.group}</div> : null}
-                  <button
-                    type="button"
-                    className={`rail-page${on ? " is-active" : ""}`}
-                    aria-current={on ? "page" : undefined}
-                    onClick={() => onOpenPage(activeModule.id, section, p.label)}
-                  >
-                    <span className="rail-page-marker" aria-hidden="true" />
-                    {p.label}
-                  </button>
-                </Fragment>
-              );
-            })}
-          </div>
+          <SideNavItems>
+            <SideNavMenu
+              title="pages"
+              defaultExpanded={pagesOpen}
+              onClick={(event) => {
+                if (isOwnMenuTrigger(event)) onTogglePages();
+              }}
+              onKeyDown={(event) => synchronizeMenuEscape(event, pagesOpen, onTogglePages)}
+            >
+              {pagesOpen ? activeModule.pages.map((page, index) => {
+                const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
+                const showGroup = page.group != null && page.group !== previousGroup;
+                const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+                const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
+                const active = activeRegistryKey === registryKey;
+                return (
+                  <Fragment key={page.id}>
+                    {showGroup ? <li className="rail-page-group">{page.group}</li> : null}
+                    <SideNavLink
+                      as="button"
+                      type="button"
+                      className={`rail-page${active ? " is-active" : ""}`}
+                      isActive={active}
+                      onClick={() => onOpenPage(activeModule.id, section, page.label)}
+                    >
+                      {page.label}
+                    </SideNavLink>
+                  </Fragment>
+                );
+              }) : null}
+            </SideNavMenu>
+          </SideNavItems>
         </section>
       ) : null}
 
       <div className="rail-header">
         <span className="rail-label">{activeModule.noun}</span>
-        <button
+        <Button
           type="button"
-          className="button-primary rail-new-work"
+          kind="primary"
+          size="sm"
+          renderIcon={Add}
+          className="rail-new-work"
           aria-label={`Open new work intake for ${activeModule.label}`}
           onClick={() => onOpenIntake()}
         >
-          <span aria-hidden="true">+</span>
           new
-        </button>
+        </Button>
       </div>
 
       <div className="rail-list">
@@ -205,21 +246,24 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                   <span className="rail-row-title">{inv.title}</span>
                 </button>
                 <div className="rail-row-actions">
-                  <button
+                  <IconButton
                     type="button"
+                    kind="ghost"
+                    size="sm"
                     className="rail-row-pin"
+                    label={`Toggle pin for ${inv.title} (${caseId})`}
                     aria-label={`Toggle pin for ${inv.title} (${caseId})`}
                     aria-pressed={isPinned}
                     onClick={() => {
-                      setPinned((prev) =>
-                        prev.includes(inv.id)
-                          ? prev.filter((x) => x !== inv.id)
-                          : [...prev, inv.id],
+                      setPinned((previous) =>
+                        previous.includes(inv.id)
+                          ? previous.filter((id) => id !== inv.id)
+                          : [...previous, inv.id],
                       );
                     }}
                   >
-                    {isPinned ? "\u25c6 pin" : "\u25c7"}
-                  </button>
+                    {isPinned ? <PinFilled size={16} /> : <Pin size={16} />}
+                  </IconButton>
                 </div>
               </div>
             );
@@ -228,65 +272,62 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
       </div>
 
       <div className="rail-footer">
-        <button
-          type="button"
-          className="rail-section-button"
-          aria-expanded={adminOpen}
-          aria-controls="rail-admin-pages"
-          onClick={() => {
-            setAdminCatOpen({});
-            onToggleAdmin();
-          }}
-        >
-          <span className="rail-disclosure" aria-hidden="true">{adminOpen ? "\u25bc" : "\u25b6"}</span>
-          admin settings
-        </button>
-        <div id="rail-admin-pages" className="rail-page-list" hidden={!adminOpen}>
-          {ADMIN_CATS.map((g) => {
-            const catExpanded = Boolean(adminCatOpen[g.cat]);
-            return (
-              <Fragment key={g.cat}>
-                <button
-                  type="button"
-                  className="rail-section-button rail-admin-category"
-                  aria-expanded={catExpanded}
-                  onClick={() =>
-                    setAdminCatOpen((prev) => ({ ...prev, [g.cat]: !prev[g.cat] }))
-                  }
+        <SideNavItems>
+          <SideNavMenu
+            id="rail-admin-pages"
+            title="admin settings"
+            defaultExpanded={adminOpen}
+            onClick={(event) => {
+              if (isOwnMenuTrigger(event)) toggleAdmin();
+            }}
+            onKeyDown={(event) => synchronizeMenuEscape(event, adminOpen, toggleAdmin)}
+          >
+            {adminOpen ? ADMIN_CATS.map((group) => {
+              const expanded = Boolean(adminCatOpen[group.cat]);
+              return (
+                <SideNavMenu
+                  key={group.cat}
+                  title={group.cat}
+                  className="rail-admin-category"
+                  defaultExpanded={expanded}
+                  onClick={(event) => {
+                    if (isOwnMenuTrigger(event)) toggleAdminCategory(group.cat);
+                  }}
+                  onKeyDown={(event) => synchronizeMenuEscape(event, expanded, () => toggleAdminCategory(group.cat))}
                 >
-                  <span className="rail-disclosure" aria-hidden="true">{catExpanded ? "\u25bc" : "\u25b6"}</span>
-                  {g.cat}
-                </button>
-                <div className="rail-page-list" hidden={!catExpanded}>
-                  {g.items
+                  {expanded ? group.items
                     .filter((label) => godTier || !GOD_TIER_ONLY[label])
                     .map((label) => {
                       const pageId = label.replace(/\s+/g, "-");
-                      const on = activeRegistryKey === `admin:${pageId}`;
+                      const active = activeRegistryKey === `admin:${pageId}`;
                       return (
-                        <button
-                          key={`${g.cat}:${label}`}
+                        <SideNavLink
+                          key={`${group.cat}:${label}`}
+                          as="button"
                           type="button"
-                          className={`rail-page${on ? " is-active" : ""}`}
-                          aria-current={on ? "page" : undefined}
+                          className={`rail-page${active ? " is-active" : ""}`}
+                          isActive={active}
                           onClick={() => onOpenPage("admin", pageId, label)}
                         >
-                          <span className="rail-page-marker" aria-hidden="true" />
                           {label}
-                        </button>
+                        </SideNavLink>
                       );
-                    })}
-                </div>
-              </Fragment>
-            );
-          })}
-        </div>
-
-        <button type="button" className="rail-section-button" onClick={onOpenSettings}>
-          <span className="rail-disclosure" aria-hidden="true">{"\u2699"}</span>
-          user settings
-        </button>
+                    }) : null}
+                </SideNavMenu>
+              );
+            }) : null}
+          </SideNavMenu>
+          <SideNavLink
+            as="button"
+            type="button"
+            className="rail-user-settings"
+            renderIcon={Settings}
+            onClick={onOpenSettings}
+          >
+            user settings
+          </SideNavLink>
+        </SideNavItems>
       </div>
-    </div>
+    </SideNav>
   );
 }

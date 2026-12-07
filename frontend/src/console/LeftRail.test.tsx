@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 
-import { readFileSync } from "node:fs";
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { LeftRailProps } from "./contract";
 import LeftRail from "./LeftRail";
@@ -55,23 +54,14 @@ function AdminRailHarness() {
   );
 }
 
-const sharedCss = readFileSync("src/styles/globals.css", "utf8");
-let railStyle: HTMLStyleElement;
-
-beforeEach(() => {
-  railStyle = document.createElement("style");
-  railStyle.textContent = sharedCss;
-  document.head.append(railStyle);
-});
-
 afterEach(() => {
   cleanup();
-  railStyle.remove();
 });
 
 describe("LeftRail active registry page", () => {
-  it("marks the matching module page visually and programmatically", () => {
-    render(<LeftRail {...railProps({ activeRegistryKey: "vr:targets" })} />);
+  it("marks the matching module page and opens it through the existing callback", () => {
+    const props = railProps({ activeRegistryKey: "vr:targets" });
+    render(<LeftRail {...props} />);
 
     const active = screen.getByRole("button", { name: "targets" });
     expect(active.classList.contains("is-active")).toBe(true);
@@ -80,6 +70,9 @@ describe("LeftRail active registry page", () => {
     const inactive = screen.getByRole("button", { name: "workspaces" });
     expect(inactive.classList.contains("is-active")).toBe(false);
     expect(inactive.getAttribute("aria-current")).toBeNull();
+
+    fireEvent.click(active);
+    expect(props.onOpenPage).toHaveBeenCalledWith("vr", "targets", "targets");
   });
 
   it("marks the matching admin page after its category is expanded", () => {
@@ -96,55 +89,44 @@ describe("LeftRail active registry page", () => {
   });
 });
 
-describe("LeftRail collapsed admin lists", () => {
-  it("uses the real cascade to remove every collapsed item list from the category flow", () => {
+describe("LeftRail administration menus", () => {
+  it("keeps Carbon expansion state synchronized and resets categories when admin closes", () => {
     render(<AdminRailHarness />);
-    const adminList = document.getElementById("rail-admin-pages") as HTMLElement;
-    expect(adminList.hidden).toBe(true);
-    expect(window.getComputedStyle(adminList).display).toBe("none");
-
     const adminToggle = screen.getByRole("button", { name: "admin settings" });
+    expect(adminToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "platform" })).toBeNull();
+
     fireEvent.click(adminToggle);
-    expect(adminList.hidden).toBe(false);
-    expect(window.getComputedStyle(adminList).display).toBe("flex");
-
-    const footer = adminList.parentElement as HTMLElement;
-    const userSettings = screen.getByRole("button", { name: "user settings" });
-    expect(window.getComputedStyle(footer).flexShrink).toBe("1");
-    expect(window.getComputedStyle(adminList).minHeight).toBe("0px");
-    expect(window.getComputedStyle(adminList).maxHeight).toBe("170px");
-    expect(window.getComputedStyle(adminList).overflow).toBe("auto");
-    expect(userSettings.previousElementSibling).toBe(adminList);
-    expect(adminList.contains(userSettings)).toBe(false);
-    expect(window.getComputedStyle(adminToggle).flexShrink).toBe("0");
-    expect(window.getComputedStyle(userSettings).flexShrink).toBe("0");
-
+    expect(adminToggle.getAttribute("aria-expanded")).toBe("true");
     const platformToggle = screen.getByRole("button", { name: "platform" });
-    const platformList = platformToggle.nextElementSibling as HTMLElement;
-    const laterToggle = screen.getByRole("button", { name: "cost & reporting" });
-    const laterList = laterToggle.nextElementSibling as HTMLElement;
-    const auditToggle = screen.getByRole("button", { name: "audit" });
-    const auditList = auditToggle.nextElementSibling as HTMLElement;
-    for (const collapsed of [platformList, laterList, auditList]) {
-      expect(collapsed.hidden).toBe(true);
-      expect(window.getComputedStyle(collapsed).display).toBe("none");
-    }
+    expect(platformToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "systems" })).toBeNull();
 
     fireEvent.click(platformToggle);
-    expect(platformList.hidden).toBe(false);
-    expect(window.getComputedStyle(platformList).display).toBe("flex");
-    expect(window.getComputedStyle(platformList).flexShrink).toBe("0");
+    expect(platformToggle.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "systems" })).toBeTruthy();
-    expect(laterToggle.previousElementSibling).toBe(platformList);
-    expect(platformList.contains(laterToggle)).toBe(false);
-    expect(window.getComputedStyle(laterToggle).display).toBe("flex");
-    for (const collapsed of [laterList, auditList]) {
-      expect(collapsed.hidden).toBe(true);
-      expect(window.getComputedStyle(collapsed).display).toBe("none");
-    }
+    expect(adminToggle.getAttribute("aria-expanded")).toBe("true");
 
-    fireEvent.click(platformToggle);
-    expect(platformList.hidden).toBe(true);
-    expect(window.getComputedStyle(platformList).display).toBe("none");
+    fireEvent.click(adminToggle);
+    expect(adminToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "platform" })).toBeNull();
+
+    fireEvent.click(adminToggle);
+    const reopenedPlatform = screen.getByRole("button", { name: "platform" });
+    expect(reopenedPlatform.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("button", { name: "systems" })).toBeNull();
+    expect(screen.getByRole("button", { name: "user settings" })).toBeTruthy();
+  });
+
+  it("opens an admin page without collapsing either Carbon menu", () => {
+    const props = railProps({ adminOpen: true });
+    render(<LeftRail {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "platform" }));
+    fireEvent.click(screen.getByRole("button", { name: "systems" }));
+
+    expect(props.onOpenPage).toHaveBeenCalledWith("admin", "systems", "systems");
+    expect(screen.getByRole("button", { name: "admin settings" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "platform" }).getAttribute("aria-expanded")).toBe("true");
   });
 });

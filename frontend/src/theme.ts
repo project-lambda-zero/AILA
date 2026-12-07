@@ -1,13 +1,19 @@
 /**
- * Theme registry and runtime switching. Theme names map to slugs consumed by
- * globals.css; Sentinel Ops is the operational default and all other themes
- * remain explicit opt-in choices.
+ * Canonical AILA palettes and synchronous runtime theme switching.
+ *
+ * The display name is persisted for compatibility with the original console.
+ * data-theme selects the AILA palette; the Carbon class supplies only a
+ * light/dark fallback for tokens that the product palette does not override.
  */
 
-export type Theme = readonly [name: string, sub: string, mode: string, gradient: string];
+export type Theme = readonly [
+  name: string,
+  sub: string,
+  mode: "light" | "dark",
+  gradient: string,
+];
 
 export const THEMES: readonly Theme[] = [
-  ["Sentinel Ops", "quiet security operations. cyan on navy.", "dark", "linear-gradient(135deg,#070d16,#0593c6)"],
   ["Midnight Cloud 8", "istanbul at dusk. cream on charcoal.", "dark", "linear-gradient(135deg,#0d0d0d,#2a1a20)"],
   ["Frutiger Aero", "bliss sky + wet glass. 2006 is back.", "light", "linear-gradient(135deg,#bfe6ff,#e9f7e0)"],
   ["Synthwave", "1984 neon grid. chromatic horizon.", "dark", "linear-gradient(160deg,#1a0a2a 30%,#ff5f87)"],
@@ -22,21 +28,13 @@ export const THEMES: readonly Theme[] = [
   ["Vendetta", "blood-red on black. remember.", "dark", "linear-gradient(160deg,#0a0000,#c00018)"],
 ];
 
-export const THEME_NAMES: readonly string[] = THEMES.map((t) => t[0]);
+export const THEME_NAMES: readonly string[] = THEMES.map((theme) => theme[0]);
 
-const DEFAULT_THEME_NAME = THEMES[0][0];
-const LEGACY_DEFAULT_SLUG = "midnight-cloud-8";
+const DEFAULT_THEME = THEMES[0];
 const STORAGE_KEY = "aila-theme";
 const MODE_STORAGE_KEY = "aila-mode";
-const MIGRATION_STORAGE_KEY = "aila-theme-migration";
-const SENTINEL_MIGRATION = "sentinel-ops";
+const CARBON_THEME_CLASSES = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
 
-/**
- * Theme name -> data-theme slug. "PlayStation 1" -> "playstation-1",
- * "Cyberpunk 2077" -> "cyberpunk-2077". Non-alphanumeric runs collapse to a
- * single hyphen; leading/trailing hyphens are trimmed. globals.css authors the
- * exact same slugs.
- */
 export function slugifyTheme(name: string): string {
   return name
     .toLowerCase()
@@ -44,30 +42,37 @@ export function slugifyTheme(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/** Apply the palette, color-scheme metadata, and canonical persisted values. */
+/** Apply and persist an AILA theme, defaulting unknown values to Midnight Cloud 8. */
 export function applyTheme(name: string): void {
-  const theme = THEMES.find(([candidate]) => candidate === name);
-  const mode = theme?.[2] ?? "dark";
-  document.documentElement.dataset.theme = slugifyTheme(name);
-  document.documentElement.dataset.mode = mode;
-  document.documentElement.classList.toggle("dark", mode === "dark");
-  localStorage.setItem(STORAGE_KEY, name);
-  localStorage.setItem(MODE_STORAGE_KEY, mode);
-  localStorage.setItem(MIGRATION_STORAGE_KEY, SENTINEL_MIGRATION);
+  const theme = THEMES.find(([themeName]) => themeName === name) ?? DEFAULT_THEME;
+  const [themeName, , mode] = theme;
+  const root = document.documentElement;
+
+  root.classList.remove(...CARBON_THEME_CLASSES);
+  root.classList.add(mode === "light" ? "cds--white" : "cds--g100");
+  root.classList.toggle("dark", mode === "dark");
+  root.dataset.theme = slugifyTheme(themeName);
+  root.dataset.mode = mode;
+
+  try {
+    localStorage.setItem(STORAGE_KEY, themeName);
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // Disabled storage must not prevent the current page from being themed.
+  }
 }
 
-/**
- * Resolve the persisted theme and migrate the former default once. Recording
- * the migration lets an operator explicitly select Midnight Cloud 8 later.
- */
+/** Restore an original display name, safely falling back to Midnight Cloud 8. */
 export function loadTheme(): string {
-  const stored = localStorage.getItem(STORAGE_KEY);
-  const storedSlug = stored ? slugifyTheme(stored) : null;
-  const migrationDone = localStorage.getItem(MIGRATION_STORAGE_KEY) === SENTINEL_MIGRATION;
-  const name = !migrationDone && storedSlug === LEGACY_DEFAULT_SLUG
-    ? DEFAULT_THEME_NAME
-    : THEMES.find(([candidate]) => candidate === stored || slugifyTheme(candidate) === storedSlug)?.[0]
-      ?? DEFAULT_THEME_NAME;
-  applyTheme(name);
-  return name;
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // The default still applies when storage is unavailable.
+  }
+
+  const theme = THEMES.find(([name]) => name === stored) ?? DEFAULT_THEME;
+  const [themeName] = theme;
+  applyTheme(themeName);
+  return themeName;
 }

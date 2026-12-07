@@ -67,6 +67,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("ConsoleWindow Carbon chrome", () => {
+  it("keeps maximize, restore, minimize, and close actions connected to window state callbacks", () => {
+    const props = { ...windowProps("chrome"), onToggleFullscreen: vi.fn() };
+    const { rerender } = render(
+      <ConsoleWindow {...props}>
+        <Healthy label="Chrome body" />
+      </ConsoleWindow>,
+    );
+
+    const maximize = screen.getByRole("button", { name: "Enter fullscreen" });
+    expect(maximize.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(maximize);
+    expect(props.onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Minimize window" }));
+    expect(props.onMinimize).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ConsoleWindow {...props} isFullscreen>
+        <Healthy label="Chrome body" />
+      </ConsoleWindow>,
+    );
+    const restore = screen.getByRole("button", { name: "Exit fullscreen" });
+    expect(restore.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(restore);
+    expect(props.onToggleFullscreen).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("ConsoleWindow body error boundary", () => {
   it("shows the fallback and keeps the footer close control reachable when the body throws", () => {
     const props = windowProps("throwing");
@@ -79,7 +110,7 @@ describe("ConsoleWindow body error boundary", () => {
     expect(screen.getByText(FALLBACK)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
-    fireEvent.click(screen.getByTitle("close"));
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 

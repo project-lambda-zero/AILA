@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, JSX, ReactNode } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, DataTableSkeleton, InlineLoading, InlineNotification, Tile } from "@carbon/react";
 
 import { useAuth } from "../../api/auth";
 import { apiFetch, API_BASE } from "../../api/client";
@@ -19,13 +20,14 @@ import { ConsoleWindow } from "../window";
 import { ActionModals } from "./data/ActionModals";
 import type { ActionFormState, RevealState } from "./data/ActionModals";
 import { BulkBar } from "./data/BulkBar";
+import { DataPagination } from "./data/DataPagination";
 import { DetailPanel } from "./data/DetailPanel";
 import { FilterBar } from "./data/FilterBar";
 import { RowTable } from "./data/RowTable";
 import { RowViewerWindow } from "./data/RowViewerWindow";
 import { fillTemplate, visibleFields, visibleRowActions } from "./data/rows";
 import type { ActionBody, DataRow, PageAction, PageConfig } from "./data/types";
-import { useDataRows } from "./data/useDataRows";
+import { PAGE_SIZE, useDataRows } from "./data/useDataRows";
 import FieldForm from "./FieldForm";
 import type { FormSpec } from "./FieldForm";
 import { CREATE_FORMS, EDIT_FORMS } from "./formSpecs";
@@ -94,7 +96,11 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   const idField = config.idField ?? "id";
   const isGodTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
   const data = useDataRows(config);
-  const { endpoint, activeScope, scopeParents, setScope, isLoading, isError, error, rows, total, columns, numericFields, page, pageCount, setPage, filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor } = data;
+  const {
+    endpoint, activeScope, scopeParents, setScope, isLoading, isFetching, isPlaceholderData,
+    isError, error, rows, total, columns, numericFields, page, pageCount, setPage,
+    filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor,
+  } = data;
   const filters = config.filters ?? [];
   const pagination = Boolean(config.pagination);
   const bulkActions = config.bulkActions ?? [];
@@ -431,43 +437,63 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     setBulkResults(`${succeededIds.length} succeeded, ${failedIds.length} failed, ${skippedIds.length} skipped`);
   };
 
-  // The list panel (header + "+ new" + row count) renders in every state so an
-  // empty resource can still create its first record. Only the scroll area
-  // swaps between loading / error / empty note and the table.
-  const listInner: JSX.Element = isLoading ? (
+  // Keep retained rows visible during page/filter requests. Carbon's inline
+  // indicator and aria-busy announce the update without replacing live data.
+  const retainingRows = rows.length > 0 && isFetching && isPlaceholderData;
+  const loadError = (
+    <InlineNotification
+      className="data-query-error"
+      kind="error"
+      lowContrast
+      hideCloseButton
+      role="alert"
+      title={`Could not load ${config.title}.`}
+      subtitle={error instanceof Error ? error.message : "Request failed."}
+    >
+      <Button type="button" kind="ghost" size="sm" onClick={invalidateList}>
+        Retry
+      </Button>
+    </InlineNotification>
+  );
+  const listInner: JSX.Element = isLoading && rows.length === 0 ? (
     <div className="data-state" role="status" aria-live="polite">
       <span>Loading {config.title.replace(/\s*\u00b7\s*/g, " ")}…</span>
       <div aria-hidden="true">
-        {Array.from({ length: 8 }, (_, index) => (
-          <div className="data-skeleton" key={index} />
-        ))}
+        <DataTableSkeleton
+          rowCount={8}
+          columnCount={Math.max(1, columns.length)}
+          showHeader={false}
+          showToolbar={false}
+          size="md"
+        />
       </div>
     </div>
-  ) : isError ? (
-    <div className="data-state tone-err" role="alert">
-      <strong>Could not load {config.title}.</strong>
-      <span>{error instanceof Error ? error.message : "Request failed."}</span>
-      <button type="button" className="button-primary" onClick={invalidateList}>
-        Retry
-      </button>
-    </div>
+  ) : isError && rows.length === 0 ? (
+    loadError
   ) : rows.length === 0 ? (
-    <div className="data-state">{config.empty ?? "No records."}</div>
+    <Tile className="data-state" role="status" aria-live="polite">
+      {config.empty ?? "No records."}
+    </Tile>
   ) : (
-    <RowTable
-      rows={rows}
-      columns={columns}
-      numericFields={numericFields}
-      idField={idField}
-      sel={sel}
-      setSel={setSel}
-      selected={selected}
-      toggleRow={toggleRow}
-      toggleAll={toggleAll}
-      bulkEnabled={bulkActions.length > 0}
-      groupBy={config.groupBy}
-      onRowActivate={onRowActivate}
-    />
+    <>
+      {isError ? loadError : null}
+      <RowTable
+        rows={rows}
+        columns={columns}
+        numericFields={numericFields}
+        idField={idField}
+        caption={`${config.title} records`}
+        description={config.blurb}
+        sel={sel}
+        setSel={setSel}
+        selected={selected}
+        toggleRow={toggleRow}
+        toggleAll={toggleAll}
+        bulkEnabled={bulkActions.length > 0}
+        groupBy={config.groupBy}
+        onRowActivate={onRowActivate}
+      />
+    </>
   );
 
   const scopeIdField = config.scopeFrom?.idField ?? "id";
@@ -509,27 +535,23 @@ export default function DataPage(props: DataPageProps): JSX.Element {
               + new
             </button>
           ) : null}
-          <span className="data-panel-count">{rows.length} rows</span>
+          <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
+          {retainingRows ? (
+            <InlineLoading className="data-updating-indicator" status="active" description="Updating…" />
+          ) : null}
         </div>
-        {filters.length > 0 || pagination || toolbarExtra ? (
-          <FilterBar
-            filters={filters}
-            filterVals={filterVals}
-            setFilter={setFilter}
-            toggleFilter={toggleFilter}
-            setRangeFilter={setRangeFilter}
-            optionsFor={optionsFor}
-            toolbarExtra={toolbarExtra}
-            pageActions={config.pageActions ?? []}
-            onPageAction={(a) => doAction(a, null)}
-            actionPending={action.isPending || bulkPending}
-            pagination={pagination}
-            page={page}
-            pageCount={pageCount}
-            total={total}
-            setPage={setPage}
-          />
-        ) : null}
+        <FilterBar
+          filters={filters}
+          filterVals={filterVals}
+          setFilter={setFilter}
+          toggleFilter={toggleFilter}
+          setRangeFilter={setRangeFilter}
+          optionsFor={optionsFor}
+          toolbarExtra={toolbarExtra}
+          pageActions={config.pageActions ?? []}
+          onPageAction={(a) => doAction(a, null)}
+          actionPending={action.isPending || bulkPending}
+        />
         <BulkBar
           selectedCount={selected.size}
           bulkActions={bulkActions}
@@ -541,7 +563,17 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           }}
           results={bulkResults ?? bulkPreview}
         />
-        <div className="data-table-scroll">{listInner}</div>
+        <div className="data-table-scroll" aria-busy={retainingRows}>{listInner}</div>
+        {pagination ? (
+          <DataPagination
+            label={`${config.title} pagination`}
+            page={page}
+            pageCount={pageCount}
+            pageSize={PAGE_SIZE}
+            total={total}
+            setPage={setPage}
+          />
+        ) : null}
       </section>
       {sel ? (
         <DetailPanel
@@ -604,7 +636,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   const statusStrip = (
     <>
       <span className="data-panel-heading">{config.title}</span>
-      <span className="data-panel-count">{rows.length} records</span>
+      <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
     </>
   );
 

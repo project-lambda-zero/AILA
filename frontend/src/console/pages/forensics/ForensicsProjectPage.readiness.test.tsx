@@ -133,10 +133,11 @@ describe("ForensicsProjectPage readiness check", () => {
     expect(screen.getByText("lab-01 (#7)")).toBeTruthy();
     expect(screen.getByText("volatility3")).toBeTruthy();
     expect(screen.getByText("2.7.0")).toBeTruthy();
-    expect(table.classList.contains("dp-table")).toBe(true);
-    expect(table.parentElement?.classList.contains("data-table-scroll")).toBe(true);
-    expect(table.parentElement?.classList.contains("forensics-readiness-table")).toBe(true);
-    expect(screen.getByText("tool").closest("thead")).not.toBeNull();
+    expect(table.classList.contains("cds--data-table")).toBe(true);
+    const tableRegion = screen.getByRole("region", { name: "Readiness tool checks" });
+    expect(table.closest(".data-table-scroll")).toBe(tableRegion);
+    expect(tableRegion.classList.contains("forensics-readiness-table")).toBe(true);
+    expect(screen.getByText("Tool").closest("thead")).not.toBeNull();
     expect(screen.getByText("tool checks (1)").classList.contains("forensics-readiness-tools-caption")).toBe(true);
     expect(screen.getByText("machine readiness").classList.contains("forensics-modal-title")).toBe(true);
     expect(screen.getByText("system").closest("dl")?.classList.contains("forensics-readiness-details")).toBe(true);

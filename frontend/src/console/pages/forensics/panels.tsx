@@ -7,12 +7,26 @@
  * Every dict-valued field surfaces through DictPanel (recursive expandable
  * key/value); NEVER as a raw JSON blob.
  */
-import type { CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
+import type { CSSProperties, ComponentProps, ComponentType, HTMLAttributes, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import { isValidElement, useMemo, useState } from "react";
+
+import {
+  InlineNotification,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 
 import StructuredValue from "../StructuredValue";
 import { StatusBadge as SharedStatusBadge } from "../badges";
 import "./forensics.css";
+
+// Carbon forwards native table attributes even though its declared props omit them.
+const CarbonTable = Table as ComponentType<ComponentProps<typeof Table> & HTMLAttributes<HTMLTableElement>>;
 
 /* --- WindowPanel primitive --------------------------------------------- */
 
@@ -150,57 +164,106 @@ export function renderValue(v: unknown): ReactNode {
   return <StructuredValue value={v} />;
 }
 
-/** A tucked-in table when a value is a list of objects (Network/Registry). */
+const SUBTABLE_ROW_LIMIT = 250;
+const SUBTABLE_COLUMN_LIMIT = 8;
+
+function isNestedRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !isValidElement(value);
+}
+
+/** A tucked-in Carbon table for nested lists. Mixed lists expose scalar
+ * members through an explicit value column instead of blank object fields. */
 export function SubTable({ rows }: { rows: unknown[] }): JSX.Element {
-  const first = rows.find((r): r is Record<string, unknown> => r !== null && typeof r === "object");
-  const cols = useMemo<string[]>(() => {
-    if (!first) return [];
+  const { allColumns, columns } = useMemo(() => {
     const keys = new Set<string>();
-    for (const r of rows.slice(0, 40)) {
-      if (r && typeof r === "object") for (const k of Object.keys(r as Record<string, unknown>)) keys.add(k);
+    for (const row of rows) {
+      if (isNestedRecord(row)) for (const key of Object.keys(row)) keys.add(key);
     }
-    return Array.from(keys).slice(0, 8);
-  }, [first, rows]);
-  const numericColumns = useMemo(() => new Set(cols.filter((column) => {
-    const values = rows.slice(0, 40).map((row) => row && typeof row === "object" ? (row as Record<string, unknown>)[column] : undefined)
-      .filter((value) => value !== null && value !== undefined && value !== "");
+    const hasScalarMembers = rows.some((row) => !isNestedRecord(row));
+    const discovered = hasScalarMembers
+      ? ["value", ...Array.from(keys).filter((key) => key !== "value")]
+      : Array.from(keys);
+    return { allColumns: discovered, columns: discovered.slice(0, SUBTABLE_COLUMN_LIMIT) };
+  }, [rows]);
+  const numericColumns = useMemo(() => new Set(columns.filter((column) => {
+    const values = rows.slice(0, SUBTABLE_ROW_LIMIT).map((row) => {
+      if (isNestedRecord(row)) return row[column];
+      return column === "value" ? row : undefined;
+    }).filter((value) => value !== null && value !== undefined && value !== "");
     return values.length > 0 && values.every((value) =>
       typeof value === "number" ? Number.isFinite(value) : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)),
     );
-  })), [cols, rows]);
-  if (!first) return <span className="forensics-missing">Not recorded</span>;
+  })), [columns, rows]);
+  if (rows.length === 0) return <span className="forensics-missing">Not recorded</span>;
+  if (columns.length === 0) return <span className="forensics-missing">No fields</span>;
+
+  const visibleRows = rows.slice(0, SUBTABLE_ROW_LIMIT);
+  const omittedRows = rows.length - visibleRows.length;
+  const omittedColumns = allColumns.length - columns.length;
+  const truncation = [
+    omittedRows > 0
+      ? `Showing ${visibleRows.length} of ${rows.length} rows; ${omittedRows} row${omittedRows === 1 ? "" : "s"} omitted.`
+      : null,
+    omittedColumns > 0
+      ? `Showing ${columns.length} of ${allColumns.length} columns; ${omittedColumns} column${omittedColumns === 1 ? "" : "s"} omitted.`
+      : null,
+  ].filter((message): message is string => message !== null).join(" ");
+
   return (
-    <div className="data-table-scroll forensics-subtable" role="region" aria-label="Nested record table" tabIndex={0}>
-      <table className="dp-table">
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c} scope="col" className={numericColumns.has(c) ? "forensics-table-numeric" : undefined}>
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(0, 250).map((r, i) => {
-            const row = (r && typeof r === "object" ? (r as Record<string, unknown>) : { value: r });
-            return (
-              <tr key={i}>
-                {cols.map((c) => {
-                  const cell = row[c];
-                  const complex = cell !== null && typeof cell === "object";
+    <>
+      {truncation ? (
+        <InlineNotification
+          className="forensics-table-truncation"
+          kind="info"
+          lowContrast
+          hideCloseButton
+          title="Nested records truncated"
+          subtitle={truncation}
+        />
+      ) : null}
+      <TableContainer
+        className="data-table-scroll forensics-subtable"
+        role="region"
+        aria-label="Nested record table"
+        tabIndex={0}
+      >
+        <CarbonTable size="md" aria-label="Nested records">
+          <TableHead>
+            <TableRow>
+              {columns.map((column) => (
+                <TableHeader
+                  key={column}
+                  scope="col"
+                  className={numericColumns.has(column) ? "forensics-table-numeric" : undefined}
+                >
+                  {column ? column[0].toUpperCase() + column.slice(1) : column}
+                </TableHeader>
+              ))}
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visibleRows.map((member, index) => (
+              <TableRow key={index}>
+                {columns.map((column) => {
+                  const cell = isNestedRecord(member)
+                    ? member[column]
+                    : column === "value" ? member : undefined;
+                  const complex = cell !== null && typeof cell === "object" && !isValidElement(cell);
                   return (
-                    <td key={c} className={`${complex ? "is-complex" : "is-scalar"}${numericColumns.has(c) ? " forensics-table-numeric" : ""}`}>
+                    <TableCell
+                      key={column}
+                      className={`${complex ? "is-complex" : "is-scalar"}${numericColumns.has(column) ? " forensics-table-numeric" : ""}`}
+                    >
                       {complex ? <StructuredValue value={cell} /> : renderValue(cell)}
-                    </td>
+                    </TableCell>
                   );
                 })}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+              </TableRow>
+            ))}
+          </TableBody>
+        </CarbonTable>
+      </TableContainer>
+    </>
   );
 }
 
@@ -334,6 +397,9 @@ export function DataTable<R extends object>({
   rowActions,
   idOf,
   empty,
+  caption = "Loaded record table",
+  className,
+  sortable = true,
 }: {
   rows: R[];
   columns: TableColumn<R>[];
@@ -342,6 +408,9 @@ export function DataTable<R extends object>({
   rowActions?: (row: R) => ReactNode;
   idOf?: (row: R) => string;
   empty?: string;
+  caption?: string;
+  className?: string;
+  sortable?: boolean;
 }): JSX.Element {
   const [sort, setSort] = useState<SortState<R>>(null);
   const sortColumn = sort ? columns.find((column) => column.field === sort.field) : undefined;
@@ -367,54 +436,72 @@ export function DataTable<R extends object>({
     });
   }, [idOf, rows, sort, sortColumn]);
 
-  if (rows.length === 0) return <div className="forensics-empty-note">{empty ?? "no records."}</div>;
+  if (rows.length === 0) return (
+    <InlineNotification
+      className="forensics-empty-note"
+      kind="info"
+      lowContrast
+      hideCloseButton
+      title={empty ?? "no records."}
+    />
+  );
   return (
-    <div className="data-table-scroll" role="region" aria-label="Loaded record table" tabIndex={0}>
-      <table className="dp-table" role="grid">
-        <thead>
-          <tr>
-            {columns.map((c) => {
-              const direction = sort?.field === c.field ? sort.direction : null;
+    <TableContainer
+      className={`data-table-scroll forensics-table${className ? ` ${className}` : ""}`}
+      role="region"
+      aria-label={caption}
+      tabIndex={0}
+    >
+      <CarbonTable role={onSelect ? "grid" : undefined} aria-label={caption} isSortable={sortable} size="md">
+        <colgroup>
+          {columns.map((column) => (
+            <col key={column.field} style={column.width ? { width: column.width } : undefined} />
+          ))}
+          {rowActions ? <col /> : null}
+        </colgroup>
+        <TableHead>
+          <TableRow>
+            {columns.map((column) => {
+              const direction = sort?.field === column.field ? sort.direction : null;
+              const label = column.label ? column.label[0].toUpperCase() + column.label.slice(1) : column.label;
               return (
-                <th
-                  key={c.field}
+                <TableHeader
+                  key={column.field}
                   scope="col"
-                  aria-sort={direction ?? "none"}
-                  className={c.numeric ? "forensics-table-numeric" : undefined}
-                  style={c.width ? { width: c.width } : undefined}
+                  className={column.numeric ? "forensics-table-numeric" : undefined}
+                  isSortable={sortable}
+                  isSortHeader={direction !== null}
+                  sortDirection={direction === "ascending" ? "ASC" : direction === "descending" ? "DESC" : "NONE"}
+                  aria-label={sortable ? `Sort by ${label}` : undefined}
+                  title={sortable
+                    ? direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"
+                    : undefined}
+                  onClick={sortable ? () => setSort((current) => {
+                    if (!current || current.field !== column.field) return { field: column.field, direction: "ascending" };
+                    return current.direction === "ascending" ? { field: column.field, direction: "descending" } : null;
+                  }) : undefined}
                 >
-                  <button
-                    type="button"
-                    className="dp-sort-button"
-                    aria-label={`Sort by ${c.label}`}
-                    title={direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
-                    onClick={() => setSort((current) => {
-                      if (!current || current.field !== c.field) return { field: c.field, direction: "ascending" };
-                      return current.direction === "ascending" ? { field: c.field, direction: "descending" } : null;
-                    })}
-                  >
-                    <span>{c.label}</span>
-                    <span aria-hidden="true">{direction === "ascending" ? "▲" : direction === "descending" ? "▼" : "↕"}</span>
-                  </button>
-                </th>
+                  {label}
+                </TableHeader>
               );
             })}
             {rowActions ? (
-              <th scope="col" className="forensics-table-actions-heading">
-                actions
-              </th>
+              <TableHeader scope="col" className="forensics-table-actions-heading">
+                Actions
+              </TableHeader>
             ) : null}
-          </tr>
-        </thead>
-        <tbody>
+          </TableRow>
+        </TableHead>
+        <TableBody>
           {orderedRows.map(({ row, rowId, sourceIndex }) => {
             const active = selectedId != null && selectedId === rowId;
             return (
-              <tr
+              <TableRow
                 key={`${rowId}:${sourceIndex}`}
                 className={`${active ? "is-active" : ""}${onSelect ? " is-selectable" : ""}`.trim() || undefined}
                 data-row-id={rowId}
                 tabIndex={onSelect ? 0 : undefined}
+                isSelected={onSelect ? active : undefined}
                 aria-selected={onSelect ? active : undefined}
                 onClick={onSelect ? () => onSelect(row) : undefined}
                 onKeyDown={onSelect ? (event) => {
@@ -430,30 +517,30 @@ export function DataTable<R extends object>({
                   }
                 } : undefined}
               >
-                {columns.map((c) => (
-                  <td
-                    key={c.field}
-                    role="gridcell"
-                    data-numeric={c.numeric || undefined}
-                    className={`forensics-table-cell${c.numeric ? " forensics-table-numeric" : ""}`}
+                {columns.map((column) => (
+                  <TableCell
+                    key={column.field}
+                    role={onSelect ? "gridcell" : undefined}
+                    data-numeric={column.numeric || undefined}
+                    className={`forensics-table-cell${column.numeric ? " forensics-table-numeric" : ""}`}
                   >
-                    {c.render ? c.render(row) : primText(row[c.field])}
-                  </td>
+                    {column.render ? column.render(row) : primText(row[column.field])}
+                  </TableCell>
                 ))}
                 {rowActions ? (
-                  <td
-                    role="gridcell"
+                  <TableCell
+                    role={onSelect ? "gridcell" : undefined}
                     className="forensics-table-actions"
-                    onClick={(e) => e.stopPropagation()}
+                    onClick={(event) => event.stopPropagation()}
                   >
                     {rowActions(row)}
-                  </td>
+                  </TableCell>
                 ) : null}
-              </tr>
+              </TableRow>
             );
           })}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </CarbonTable>
+    </TableContainer>
   );
 }

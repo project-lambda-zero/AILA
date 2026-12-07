@@ -1,18 +1,33 @@
 /** The DataPage row table: header row, bulk-selection column, semantic cell
  * rendering, status rail, and optional groupBy sectioning. */
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { CSSProperties, JSX, KeyboardEvent } from "react";
+
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+  TableSelectAll,
+  TableSelectRow,
+} from "@carbon/react";
 
 import { semanticCell, statusRailColor } from "../badges";
 import { cellText, groupRows } from "./rows";
 import type { DataRow, PageColumn } from "./types";
+import "./CarbonTable.css";
 
 export interface RowTableProps {
   rows: DataRow[];
   columns: PageColumn[];
   numericFields: Set<string>;
   idField: string;
+  caption?: string;
+  description?: string;
   sel: DataRow | null;
   setSel: (row: DataRow | null) => void;
   selected: Set<string>;
@@ -105,10 +120,29 @@ function focusAdjacentRow(event: KeyboardEvent<HTMLTableRowElement>, offset: num
 }
 
 export function RowTable(props: RowTableProps): JSX.Element {
-  const { rows, columns, numericFields, idField, sel, setSel, selected, toggleRow, toggleAll, bulkEnabled, groupBy, onRowActivate } = props;
+  const {
+    rows,
+    columns,
+    numericFields,
+    idField,
+    caption = "Records",
+    description,
+    sel,
+    setSel,
+    selected,
+    toggleRow,
+    toggleAll,
+    bulkEnabled,
+    groupBy,
+    onRowActivate,
+  } = props;
   const [sort, setSort] = useState<SortState>(null);
+  const tableId = useId();
   const sortColumn = sort ? columns.find((column) => column.field === sort.field) : undefined;
   const orderedRows = sortLoadedRows(rows, sortColumn, sort, idField);
+  const pageIds = rows.map((row) => stableRowId(row, idField)).filter(Boolean);
+  const selectedOnPage = pageIds.filter((id) => selected.has(id)).length;
+  const allSelected = pageIds.length > 0 && selectedOnPage === pageIds.length;
 
   const cycleSort = (field: string): void => {
     setSort((current) => {
@@ -128,13 +162,13 @@ export function RowTable(props: RowTableProps): JSX.Element {
     const id = stableRowId(row, idField);
     const key = id || `row-${i}`;
     const active = id !== "" && stableRowId(sel, idField) === id;
-    const rail = active ? "var(--accent)" : statusRailColor(row["status"]) ?? "transparent";
+    const rail = active ? "var(--cds-focus)" : statusRailColor(row["status"]) ?? "transparent";
     const activate = (): void => {
       if (onRowActivate) onRowActivate(row);
       else setSel(active ? null : row);
     };
     return (
-      <tr
+      <TableRow
         key={key}
         className={active ? "is-active" : undefined}
         data-row-id={id}
@@ -160,21 +194,21 @@ export function RowTable(props: RowTableProps): JSX.Element {
         style={{ boxShadow: `inset 3px 0 0 ${rail}` }}
       >
         {bulkEnabled ? (
-          <td role="gridcell">
-            <input
-              type="checkbox"
-              className="dp-selection-checkbox"
-              aria-label={`Select row ${id || i + 1}`}
-              checked={selected.has(id)}
-              onChange={() => toggleRow(row)}
-              onClick={(event) => event.stopPropagation()}
-            />
-          </td>
+          <TableSelectRow
+            id={`${tableId}-select-${encodeURIComponent(id || `row-${i}`)}`}
+            name={`${tableId}-selection`}
+            aria-label={`Select row ${id || i + 1}`}
+            checked={selected.has(id)}
+            onSelect={() => toggleRow(row)}
+          />
         ) : null}
         {columns.map((column, columnIndex) => {
           const isNum = numericFields.has(column.field) || column.numeric === true || column.kind === "cost";
           const isTitle = columnIndex === 0 && !column.kind;
           const mono = isNum || column.kind === "time" || column.field === idField;
+          const value = row[column.field];
+          const content = column.render ? column.render(value, row) : column.kind ? semanticCell(column.kind, value) : cellText(value);
+          const fullText = cellText(value);
           const cellStyle: CSSProperties = {
             minWidth: columnWidth(column, isTitle, isNum),
             maxWidth: isTitle ? 460 : 320,
@@ -184,12 +218,20 @@ export function RowTable(props: RowTableProps): JSX.Element {
             fontWeight: isTitle ? 600 : undefined,
           };
           return (
-            <td key={column.field} role="gridcell" data-kind={column.kind} data-numeric={isNum || undefined} style={cellStyle}>
-              {column.render ? column.render(row[column.field], row) : column.kind ? semanticCell(column.kind, row[column.field]) : cellText(row[column.field])}
-            </td>
+            <TableCell
+              key={column.field}
+              role="gridcell"
+              className="data-carbon-table-cell"
+              data-kind={column.kind}
+              data-numeric={isNum || undefined}
+              style={cellStyle}
+              title={!column.render && fullText !== "\u2014" ? fullText : undefined}
+            >
+              {content}
+            </TableCell>
           );
         })}
-      </tr>
+      </TableRow>
     );
   };
 
@@ -202,11 +244,11 @@ export function RowTable(props: RowTableProps): JSX.Element {
     : groupRows(rows, groupField).map(([groupKey, bucket]) => {
         const colSpan = columns.length + (bulkEnabled ? 1 : 0);
         const section = (
-          <tr key={`__group_${groupKey}`} data-group-row="true" style={{ background: "var(--surface-chrome)" }}>
-            <td colSpan={colSpan} role="rowheader" className="data-panel-heading">
+          <TableRow key={`__group_${groupKey}`} data-group-row="true" className="data-carbon-group-row">
+            <TableCell colSpan={colSpan} role="rowheader" className="data-carbon-group-cell">
               {groupKey || "\u2014"}
-            </td>
-          </tr>
+            </TableCell>
+          </TableRow>
         );
         const out: JSX.Element[] = [section];
         for (const row of sortLoadedRows(bucket, sortColumn, sort, idField)) {
@@ -216,48 +258,49 @@ export function RowTable(props: RowTableProps): JSX.Element {
         return out;
       });
 
+  const tableSemantics = { role: "grid", "aria-label": caption } as const;
   return (
-    <table className="dp-table" role="grid">
-      <thead>
-        <tr>
-          {bulkEnabled ? (
-            <th scope="col" style={{ minWidth: 44, width: 44 }}>
-              <input
-                type="checkbox"
-                className="dp-selection-checkbox"
+    <TableContainer className="data-carbon-table-container" description={description}>
+      <Table {...tableSemantics} className="data-carbon-row-table" isSortable size="md">
+        <TableHead>
+          <TableRow>
+            {bulkEnabled ? (
+              <TableSelectAll
+                id={`${tableId}-select-all`}
+                name={`${tableId}-selection-all`}
                 aria-label="Select all rows on this page"
-                checked={rows.length > 0 && rows.every((row) => selected.has(stableRowId(row, idField)))}
-                onChange={toggleAll}
-                title="Select all rows on this page"
+                checked={allSelected}
+                indeterminate={selectedOnPage > 0 && !allSelected}
+                onSelect={toggleAll}
               />
-            </th>
-          ) : null}
-          {columns.map((column, columnIndex) => {
-            const numeric = numericFields.has(column.field) || column.numeric === true || column.kind === "cost";
-            const direction = sort?.field === column.field ? sort.direction : null;
-            return (
-              <th
-                key={column.field}
-                scope="col"
-                aria-sort={direction ?? undefined}
-                style={{ minWidth: columnWidth(column, columnIndex === 0 && !column.kind, numeric), textAlign: numeric ? "right" : "left" }}
-              >
-                <button
-                  type="button"
-                  className="dp-sort-button"
+            ) : null}
+            {columns.map((column, columnIndex) => {
+              const numeric = numericFields.has(column.field) || column.numeric === true || column.kind === "cost";
+              const direction = sort?.field === column.field ? sort.direction : null;
+              const headerLabel = column.label
+                ? column.label.charAt(0).toUpperCase() + column.label.slice(1)
+                : column.label;
+              return (
+                <TableHeader
+                  key={column.field}
+                  scope="col"
+                  className={numeric ? "data-carbon-numeric-header" : undefined}
+                  isSortable
+                  isSortHeader={direction !== null}
+                  sortDirection={direction === "ascending" ? "ASC" : direction === "descending" ? "DESC" : "NONE"}
                   aria-label={`Sort by ${column.label}`}
                   title={direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
                   onClick={() => cycleSort(column.field)}
+                  style={{ minWidth: columnWidth(column, columnIndex === 0 && !column.kind, numeric), textAlign: numeric ? "right" : "left" }}
                 >
-                  <span>{column.label}</span>
-                  <span aria-hidden="true">{direction === "ascending" ? "▲" : direction === "descending" ? "▼" : "↕"}</span>
-                </button>
-              </th>
-            );
-          })}
-        </tr>
-      </thead>
-      <tbody>{body}</tbody>
-    </table>
+                  {headerLabel}
+                </TableHeader>
+              );
+            })}
+          </TableRow>
+        </TableHead>
+        <TableBody>{body}</TableBody>
+      </Table>
+    </TableContainer>
   );
 }

@@ -47,7 +47,6 @@ const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
   last_scan_status: "status",
   run_status: "status",
   severity_rating: "severity",
-  cvss_score: "severity",
   cost_actual_usd: "cost",
   cost_budget_usd: "cost",
   bounty_awarded_usd: "cost",
@@ -62,10 +61,11 @@ const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
   last_seen_at: "time",
 };
 
-const c = (field: string, label?: string): PageColumn => ({
+const c = (field: string, label?: string, numeric?: boolean): PageColumn => ({
   field,
   label: label ?? field.replace(/_/g, " "),
   kind: KIND_FIELDS[field],
+  numeric,
 });
 
 /** Actions on the auth surface that read as medium severity even when they
@@ -198,6 +198,7 @@ export const PAGE_CONFIGS = {
       {
         field: "linked_finding_ids",
         label: "findings",
+        numeric: true,
         sortValue: (row) => Array.isArray(row["linked_finding_ids"]) ? row["linked_finding_ids"].length : null,
         render: (v) => {
           const n = Array.isArray(v) ? v.length : 0;
@@ -290,7 +291,7 @@ export const PAGE_CONFIGS = {
       },
       c("disclosure_status", "disclosure"),
       c("assigned_cve_id", "cve"),
-      c("cvss_score", "cvss"),
+      c("cvss_score", "cvss", true),
       c("cwe_id", "cwe"),
       c("evidence_count", "evidence"),
     ],
@@ -402,8 +403,6 @@ export const PAGE_CONFIGS = {
   "vr:fuzz-campaigns": {
     title: "vr \u00b7 fuzz campaigns",
     endpoint: "/vr/fuzz/campaigns",
-    pagination: true,
-    paginationParams: "offset",
     columns: [c("name"), c("engine_id", "engine"), c("status"), c("coverage_pct", "coverage %"), c("crashes_found", "crashes"), c("total_execs", "execs"), c("execs_per_sec", "exec/s")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }],
     actions: [
@@ -1311,7 +1310,7 @@ export const PAGE_CONFIGS = {
   "vr:cves": {
     title: "vr \u00b7 cves",
     endpoint: "/vr/cves",
-    columns: [c("cve_id", "cve"), c("title"), c("source"), c("cvss_score", "cvss"), c("published_at", "published")],
+    columns: [c("cve_id", "cve"), c("title"), c("source"), c("cvss_score", "cvss", true), c("published_at", "published")],
     filters: [
       { name: "cve_id", label: "cve", type: "text" },
       { name: "title", label: "title", type: "text" },
@@ -1323,7 +1322,7 @@ export const PAGE_CONFIGS = {
   "vulnerability:cves": {
     title: "vulnerability \u00b7 cves",
     endpoint: "/vr/cves",
-    columns: [c("cve_id", "cve"), c("title"), c("source"), c("cvss_score", "cvss"), c("published_at", "published")],
+    columns: [c("cve_id", "cve"), c("title"), c("source"), c("cvss_score", "cvss", true), c("published_at", "published")],
     filters: [
       { name: "cve_id", label: "cve", type: "text" },
       { name: "title", label: "title", type: "text" },

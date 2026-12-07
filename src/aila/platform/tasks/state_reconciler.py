@@ -155,6 +155,28 @@ def _extract_investigation_id(kwargs_json: str | None) -> str | None:
     return None
 
 
+async def _resume_orphaned_tasks(
+    task_ids: list[tuple[str, str | None, str | None]],
+) -> list[tuple[str, str, str | None, dict[str, Any]]]:
+    """Resume reverse-sweep orphans and return their recovery events."""
+    healed_events: list[tuple[str, str, str | None, dict[str, Any]]] = []
+    for task_id, track, inv_id in task_ids:
+        requeued = await requeue_same_job_id(task_id, track=track)
+        if not requeued:
+            _log.warning(
+                "worker.reverse_sweep: tracked resume refused for %s; "
+                "leaving RUNNING for the next pass", task_id,
+            )
+            continue
+        healed_events.append((
+            "orphan_task_resume_same_job",
+            task_id,
+            inv_id,
+            {"task_id": task_id, "job_id": task_id, "track": track},
+        ))
+    return healed_events
+
+
 # Reserved terminal cursor states -- the same four members the workflow
 # engine declares in :data:`aila.platform.workflows.types.RESERVED_TERMINAL_STATES`.
 # Aliased (not re-declared) so a rename in the engine's canonical

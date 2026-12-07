@@ -24,6 +24,8 @@
  * close does not fire (see XRayPage). Cross-window focus cycling (Ctrl+`) is a
  * host concern and lives in App.tsx, not here. */
 
+import { IconButton } from "@carbon/react";
+import { Close, Maximize, Minimize, Popup } from "@carbon/icons-react";
 import { Component, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ErrorInfo, JSX, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
@@ -314,37 +316,47 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
         )}
         <div className="window-controls">
           {showFullscreen ? (
-            <button
+            <IconButton
               type="button"
               className="window-control"
-              onClick={onToggleFullscreen}
+              kind="ghost"
+              size="sm"
+              label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
               aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              aria-pressed={isFullscreen}
+              onClick={onToggleFullscreen}
               title={isFullscreen ? "exit fullscreen" : "fullscreen"}
             >
-              {isFullscreen ? "\u2921" : "\u2922"}
-            </button>
+              {isFullscreen ? <Popup size={16} /> : <Maximize size={16} />}
+            </IconButton>
           ) : null}
           {canMinimize ? (
-            <button
+            <IconButton
               type="button"
               className="window-control"
-              onClick={onMinimize}
+              kind="ghost"
+              size="sm"
+              label="Minimize window"
               aria-label="Minimize window"
+              onClick={onMinimize}
               title="minimize"
             >
-              {"\u2014"}
-            </button>
+              <Minimize size={16} />
+            </IconButton>
           ) : null}
           {canClose ? (
-            <button
+            <IconButton
               type="button"
               className="window-control"
-              onClick={onClose}
+              kind="ghost"
+              size="sm"
+              label="Close window"
               aria-label="Close window"
+              onClick={onClose}
               title="close"
             >
-              {"\u2715"}
-            </button>
+              <Close size={16} />
+            </IconButton>
           ) : null}
         </div>
       </footer>

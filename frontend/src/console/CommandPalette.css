@@ -22,14 +22,15 @@
   font-family: var(--font-mono);
 }
 
-.command-palette__input {
+.command-palette__search {
   flex: 0 0 auto;
   width: 100%;
-  min-height: 32px;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
   border-bottom: 1px solid var(--border-soft);
-  border-radius: 0;
+}
+
+.command-palette__search .cds--search-input {
+  min-height: 48px;
+  padding-inline: var(--space-3);
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -37,7 +38,7 @@
   line-height: 1.4;
 }
 
-.command-palette__input:focus-visible {
+.command-palette__search .cds--search-input:focus-visible {
   outline-offset: -2px;
 }
 
@@ -92,7 +93,7 @@
 }
 
 @media (pointer: coarse) {
-  .command-palette__input,
+  .command-palette__search .cds--search-input,
   .command-palette__result {
     min-height: 44px;
   }
@@ -105,7 +106,7 @@
     color: CanvasText;
   }
 
-  .command-palette__input {
+  .command-palette__search .cds--search-input {
     border-color: CanvasText;
   }
 

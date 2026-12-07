@@ -1,13 +1,24 @@
 /** The sandbox Settings & Policy tab: the platform isolation config rows
  * (limits, timeouts, guest binary paths) with inline editing. */
 
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import { useState } from "react";
 import type { JSX } from "react";
 
 import { useSandboxConfig, useUpdateSandboxConfig } from "../../../api/sandbox";
 import type { SandboxConfigRow } from "../../../api/sandbox";
 import { css } from "../../css";
-import { btnGhost, btnPrimary } from "./styles";
 
 export function SandboxSettingsTab(): JSX.Element {
   const configQ = useSandboxConfig();
@@ -51,58 +62,89 @@ export function SandboxSettingsTab(): JSX.Element {
         Platform isolation limits, execution timeouts, and guest binary paths:
       </div>
 
-      <div style={css("border:1px solid var(--border);border-radius:3px;background:var(--surface-card);overflow:hidden;")}>
-        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:13px;")}>
-          <thead>
-            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:12px;text-transform:uppercase;letter-spacing:0.06em;")}>
-              <th style={css("padding:8px 12px;")}>Setting Key</th>
-              <th style={css("padding:8px 12px;")}>Effective Value</th>
-              <th style={css("padding:8px 12px;")}>Source</th>
-              <th style={css("padding:8px 12px;text-align:right;")}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.key} style={css("border-bottom:1px solid var(--border-soft);")}>
-                <td style={css("padding:8px 12px;color:var(--text-primary);font-weight:600;")}>
-                  {r.key}
-                </td>
-                <td style={css("padding:8px 12px;color:var(--text-muted);")}>
-                  {editKey === r.key ? (
-                    <input
-                      type="text"
-                      value={editVal}
-                      onChange={(e) => setEditVal(e.target.value)}
-                      style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:3px 6px;border-radius:2px;width:100%;")}
-                    />
-                  ) : (
-                    <span>{r.effective_value || r.value || "\u2014"}</span>
-                  )}
-                </td>
-                <td style={css("padding:8px 12px;color:var(--text-faint);")}>
-                  {r.effective_source}
-                </td>
-                <td style={css("padding:8px 12px;text-align:right;")}>
-                  {editKey === r.key ? (
-                    <div style={css("display:inline-flex;gap:4px;")}>
-                      <button type="button" onClick={() => void handleSave(r)} style={btnPrimary} disabled={updateConfig.isPending}>
-                        save
-                      </button>
-                      <button type="button" onClick={() => setEditKey(null)} style={btnGhost}>
-                        cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button type="button" onClick={() => handleStartEdit(r)} style={btnGhost}>
-                      edit
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {configQ.isPending ? (
+        <InlineLoading status="active" description="Loading sandbox settings…" />
+      ) : configQ.isError ? (
+        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+          <InlineNotification
+            kind="error"
+            lowContrast
+            hideCloseButton
+            title="Could not load sandbox settings"
+            subtitle={configQ.error instanceof Error ? configQ.error.message : "Request failed"}
+          />
+          <Button kind="ghost" size="sm" onClick={() => void configQ.refetch()}>Retry</Button>
+        </div>
+      ) : rows.length === 0 ? (
+        <InlineNotification
+          kind="info"
+          lowContrast
+          hideCloseButton
+          title="No sandbox settings are available."
+        />
+      ) : (
+        <TableContainer
+          title="Sandbox settings"
+          role="region"
+          aria-label="Sandbox settings"
+          tabIndex={0}
+          style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
+        >
+          <Table size="sm">
+            <TableHead>
+              <TableRow>
+                <TableHeader scope="col">Setting key</TableHeader>
+                <TableHeader scope="col">Effective value</TableHeader>
+                <TableHeader scope="col">Source</TableHeader>
+                <TableHeader scope="col" style={{ textAlign: "right" }}>Actions</TableHeader>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.key}>
+                  <TableCell>{r.key}</TableCell>
+                  <TableCell>
+                    {editKey === r.key ? (
+                      <input
+                        type="text"
+                        aria-label={`Value for ${r.key}`}
+                        value={editVal}
+                        onChange={(e) => setEditVal(e.target.value)}
+                        style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:3px 6px;border-radius:2px;width:100%;")}
+                      />
+                    ) : (
+                      <span>{r.effective_value || r.value || "\u2014"}</span>
+                    )}
+                  </TableCell>
+                  <TableCell>{r.effective_source}</TableCell>
+                  <TableCell style={{ textAlign: "right" }}>
+                    {editKey === r.key ? (
+                      <div style={css("display:inline-flex;gap:4px;")}>
+                        <Button size="sm" onClick={() => void handleSave(r)} disabled={updateConfig.isPending}>
+                          {updateConfig.isPending ? "Saving…" : "Save"}
+                        </Button>
+                        <Button kind="ghost" size="sm" onClick={() => setEditKey(null)}>Cancel</Button>
+                      </div>
+                    ) : (
+                      <Button kind="ghost" size="sm" onClick={() => handleStartEdit(r)}>Edit</Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </TableContainer>
+      )}
+
+      {updateConfig.isError ? (
+        <InlineNotification
+          kind="error"
+          lowContrast
+          hideCloseButton
+          title="Could not save the sandbox setting"
+          subtitle={updateConfig.error instanceof Error ? updateConfig.error.message : "Request failed"}
+        />
+      ) : null}
     </div>
   );
 }
