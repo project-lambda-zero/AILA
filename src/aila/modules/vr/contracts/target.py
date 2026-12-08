@@ -50,6 +50,13 @@ __all__ = [
 
 
 _SOURCE_TYPES = frozenset({"pending", "git", "icuhub", "archive"})
+_SERVER_STAGING_KEYS = frozenset({
+    "source_archive",
+    "source_archive_name",
+    "source_archive_sha256",
+    "source_archive_size_bytes",
+    "source_path",
+})
 _SOURCE_TRANSITION_KEYS = frozenset({
     "source_type",
     "source_origin",
@@ -102,8 +109,13 @@ def normalize_source_descriptor(
     source_type: str | None = None,
     generation: int | None = None,
     archive: Mapping[str, Any] | None = None,
+    server_transition: bool = False,
 ) -> dict[str, Any]:
     """Return the single canonical source descriptor for every source transition.
+
+    Public target creation accepts only pending, remote-Git, and ICUHUB source
+    identities. Archive metadata and local staging paths are accepted only when
+    ``server_transition=True`` on an upload/staging or persisted-worker path.
 
     Git, ICUHUB, and uploaded archives are mutually exclusive. Requested refs
     live only in ``ref``; resolved refs and ingestion paths never survive a
@@ -132,11 +144,23 @@ def normalize_source_descriptor(
             selected = "pending"
     if not isinstance(selected, str) or selected not in _SOURCE_TYPES:
         raise ValueError("source descriptor source_type is invalid")
+    if not server_transition and (
+        selected == "archive"
+        or archive is not None
+        or any(key in descriptor for key in _SERVER_STAGING_KEYS)
+    ):
+        raise ValueError(
+            "archive descriptors and source_path are server-generated; "
+            "create a pending target and upload an archive instead",
+        )
 
     normalized: dict[str, Any] = {**generic, "source_type": selected}
     fingerprint_payload: dict[str, Any]
     if selected == "git":
-        repo_url = normalize_git_clone_url(_required_text(descriptor, "repo_url"))
+        repo_url = normalize_git_clone_url(
+            _required_text(descriptor, "repo_url"),
+            allow_local=False,
+        )
         ref = normalize_git_ref(
             _optional_text(descriptor, "ref") or _optional_text(descriptor, "branch"),
         )

@@ -215,6 +215,36 @@ export AILA_JSON_LOGS=1
 The full env reference -- including the platform `ConfigRegistry` namespace and the
 VR / audit-mcp dev knobs -- lives in [`docs/ENV_VARS.md`](ENV_VARS.md).
 
+### Personal ICUHUB integration client
+
+ICUHUB integration is optional, but users see `not_configured` until one deployment client is fully configured. A god-tier admin provisions AILA's own confidential consumer client with:
+
+```http
+PUT /admin/integrations/icuhub/client
+Content-Type: application/json
+Authorization: Bearer <god-tier-user-token>
+
+{
+  "base_url": "https://icuhub.example.com",
+  "client_id": "<registered-client-id>",
+  "client_secret": "<deployment-client-secret>",
+  "callback_url": "https://aila.example.com/me/integrations/icuhub/callback",
+  "link_return_url": "https://aila.example.com/"
+}
+```
+
+`GET /admin/integrations/icuhub/client` returns the nonsecret configuration and whether a credential reference exists, never the client secret. `callback_url` must exactly match the redirect registered for the AILA consumer client in ICUHUB. `link_return_url` is the AILA console URL that can reopen Settings; the callback adds `settings=icuhub` and a `linked` or `link_failed` outcome marker. All three URLs require HTTPS outside loopback development and reject embedded credentials, queries, and fragments.
+
+The API stores the deployment client secret in `SecretStore` and stores only its `SecretRecord` id as `icuhub.client_secret_ref`. The other values live in the `icuhub` ConfigRegistry namespace. Environment overrides follow the standard `AILA_ICUHUB_<FIELD>` mapping documented in [`ENV_VARS.md`](ENV_VARS.md); a plaintext client-secret environment variable is not supported. This credential authenticates the AILA deployment to ICUHUB only. It is not a vendor credential, service-account fallback, or substitute for a user's grant.
+
+After configuration, an ordinary signed-in user opens **Settings > Connectors**, chooses **Link ICUHUB account**, and authorizes the requested offline grant at ICUHUB. The callback requires the same live AILA user session. The user can then create grant-selected personal connections from generic manifests, authorize supported vendors, rotate credentials, and revoke the grant. API-key callers cannot link an account or use personal connector settings.
+
+The browser talks directly to ICUHUB for the connector catalog, full manifests, connection management, and secrets. The AILA API handles account-link state, grant metadata, and fresh browser-token issuance only. Configure the reverse proxy and ICUHUB CORS policy for the exact AILA browser origin; do not proxy vendor secrets through AILA.
+
+Migration `179_icuhub_personal_links` creates the owner-protected grant and nonsecret metadata tables. Migration `180_icuhub_execution_identity` adds nullable task and schedule identity fields. Apply both with `make migrate`; migration 180 intentionally leaves historical identity fields null rather than guessing an owner.
+
+Offline tests, mocked vendor responses, and PostgreSQL migration proofs do not certify live Jira or GitLab behavior. Live acceptance requires separate retained evidence against authorized vendor tenants, including OAuth enrollment and callback handling, permitted operations, refresh coordination, revocation, and the intended on-premises network policy. Private on-premises DNS names are rejected unless the ICUHUB connection has an explicit `private_hosts` policy.
+
 ### Optional remote OCI sandbox
 
 The OCI backend executes an immutable caller-supplied image on a remote Linux host through the existing `SandboxService` and SSH transport. The generic backend does not select tool images; the live pentest module owns its fixed runtime reference.
@@ -462,6 +492,8 @@ Key SSE settings:
 - [ ] `AILA_CORS_ORIGINS` matches the exact frontend origin(s); never `*`
 - [ ] `AILA_BOOTSTRAP_KEY` only set during initial API-key bootstrap, then removed
 - [ ] `AILA_SECRET_KEYRING_PATH` on secure, backed-up storage
+- [ ] If personal integrations are enabled, the ICUHUB deployment client, exact callback, console return URL, browser CORS origin, and migrations 179 and 180 are configured
+- [ ] Live vendor acceptance is claimed only where authorized live-tenant evidence exists; offline and mock proofs remain separate
 - [ ] `AILA_API_HOST=0.0.0.0` (when exposing beyond localhost via a reverse proxy)
 - [ ] All required workers running (one per queue, scaled via `WORKER_COUNT_<QUEUE>` or compose replicas)
 - [ ] Reverse proxy configured with SSE-friendly settings (`proxy_buffering off`, long read timeout)
@@ -598,4 +630,4 @@ Production checklist additions:
 
 ---
 
-*Last updated: 2026-12-02. Check the current Alembic head with `cd src/aila && alembic heads`.*
+*Last updated: 2026-12-08. Current Alembic head: `180_icuhub_execution_identity`.*

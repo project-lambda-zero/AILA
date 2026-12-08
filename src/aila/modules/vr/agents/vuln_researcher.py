@@ -97,7 +97,11 @@ from aila.platform.agents.prompt_sections import (
 from aila.platform.agents.turn_helpers import (
     decode_case_state,
 )
-from aila.platform.agents.turn_runner import AgentTurnRunnerBase, UnresolvedHypGateProse
+from aila.platform.agents.turn_runner import (
+    AgentTurnRunnerBase,
+    UnresolvedHypGateProse,
+    guard_personal_tool_decision,
+)
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import InvestigationStatus, PersonaVoice
@@ -525,7 +529,6 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             track="vr",
             fn=run_vr_outcome_dispatch,
             kwargs={"outcome_id": outcome_id},
-            user_id="system",
             group_id="vr_dispatcher",
         )
 
@@ -4161,6 +4164,7 @@ def _decision_to_message_payload(
     Richer payload kinds (graph_view, taint_flow, etc.) land in M3.R-3
     when MCP adapters produce them.
     """
+    decision = guard_personal_tool_decision(decision)
     if decision.action == "tool_run":
         return PayloadKind.TOOL_CALL, {
             "command": decision.command or "",

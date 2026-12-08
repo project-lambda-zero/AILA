@@ -591,7 +591,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.task_fn,
             kwargs=kwargs,
-            user_id="system",
             group_id=f"{bindings.track}_auto_continue",
             team_id=team_id,
             bypass_dedup=True,
@@ -1552,7 +1551,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.synthesis_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_synthesis",
             team_id=team_id,
         )
@@ -1634,7 +1632,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.verifier_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_claim_verifier",
             team_id=team_id,
         )
@@ -1731,7 +1728,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.patcher_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_auto_patch",
             team_id=team_id,
         )

@@ -15,6 +15,7 @@ import json
 import logging
 import math
 from collections.abc import AsyncGenerator
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
@@ -270,9 +271,12 @@ async def post_message(
     Returns 503 if platform not initialized.
     """
     accept = request.headers.get("accept", "")
+    # One execution identity is allocated at the route boundary. The durable
+    # user-message id supersedes this fallback as soon as its row is inserted.
+    execution_id = str(uuid4())
     if MEDIA_TYPE_SSE in accept:
-        return await _stream_message(session_id, req, request, auth)
-    return await _sync_message(session_id, req, request, auth)
+        return await _stream_message(session_id, req, request, auth, execution_id=execution_id)
+    return await _sync_message(session_id, req, request, auth, execution_id=execution_id)
 
 
 async def _sync_message(
@@ -280,6 +284,7 @@ async def _sync_message(
     req: SessionMessageRequest,
     request: Request,
     auth: AuthContext,
+    execution_id: str,
 ) -> SessionMessageResponse:
     """Handle non-streaming POST /sessions/{id}/messages (TASK-03, Phase 55 behaviour)."""
     platform = request.app.state.platform
@@ -300,6 +305,7 @@ async def _sync_message(
         )
 
     async def _handle() -> SessionMessageRecord:
+        nonlocal execution_id
         from sqlmodel import select
 
         async with async_session_scope() as db:
@@ -324,12 +330,15 @@ async def _sync_message(
                 for row in prior_rows
                 if row.role in ("user", "assistant") and row.content
             ]
-            db.add(SessionMessageRecord(
+            user_msg = SessionMessageRecord(
                 session_id=session_id,
                 role="user",
                 content=req.content,
                 run_id=None,
-            ))
+            )
+            db.add(user_msg)
+            await db.flush()
+            execution_id = user_msg.id or execution_id
             await db.commit()
 
         # req 25: route through the platform ``dante`` console agent
@@ -341,6 +350,9 @@ async def _sync_message(
             reply = await platform.console_reply(
                 query=req.content,
                 history=history,
+                session_id=session_id,
+                execution_id=execution_id,
+                user_id=auth.user_id,
                 team_id=auth.team_id,
             )
             response_text = (reply.text or "").strip()
@@ -392,6 +404,7 @@ async def _stream_message(
     req: SessionMessageRequest,
     request: Request,
     auth: AuthContext,
+    execution_id: str,
 ) -> StreamingResponse:
     """Stream assistant response tokens via SSE (TASK-04, D-06 through D-14)."""
     from aila.api.metrics import ACTIVE_SSE
@@ -418,7 +431,7 @@ async def _stream_message(
             detail="Platform not initialized -- check server logs for startup errors and restart the API server",
         )
 
-    async def _add_user_msg() -> None:
+    async def _add_user_msg() -> str:
         async with async_session_scope() as db:
             user_msg = SessionMessageRecord(
                 session_id=session_id,
@@ -444,6 +457,7 @@ async def _stream_message(
                 details={"streaming": True},
             )
             await db.commit()
+            return user_msg.id or execution_id
 
     # req 25: load prior conversation BEFORE we insert the user turn
     # so history mirrors the sync path (excludes the just-sent message,
@@ -465,7 +479,7 @@ async def _stream_message(
         ]
 
     history = await _load_history()
-    await _add_user_msg()
+    execution_id = await _add_user_msg()
 
     async def _stream_generator() -> AsyncGenerator[str, None]:
         # req 25: route through the platform ``dante`` console agent
@@ -483,6 +497,9 @@ async def _stream_message(
                 reply = await platform.console_reply(
                     query=req.content,
                     history=history,
+                    session_id=session_id,
+                    execution_id=execution_id,
+                    user_id=auth.user_id,
                     team_id=auth.team_id,
                 )
                 full_text = (reply.text or "").strip()

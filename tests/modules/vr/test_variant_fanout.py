@@ -1,7 +1,10 @@
 """D301 variant fan-out: persisted ancestry and aggregate budget ceilings."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -9,8 +12,8 @@ from sqlmodel import select
 
 from aila.modules.vr.agents import outcome_dispatcher as dispatcher_module
 from aila.modules.vr.agents.outcome_dispatcher import OutcomeDispatcher
-from aila.modules.vr.contracts import InvestigationKind
 from aila.modules.vr.config_schema import VRConfigSchema
+from aila.modules.vr.contracts import InvestigationKind, OutcomeKind
 from aila.modules.vr.db_models import (
     VRInvestigationRecord,
     VRTargetRecord,
@@ -121,6 +124,30 @@ def _dispatcher(monkeypatch: pytest.MonkeyPatch, caps: _Caps) -> tuple[OutcomeDi
     return OutcomeDispatcher(object(), task_queue_factory=lambda: queue), queue
 
 
+def _patch_claim(
+    monkeypatch: pytest.MonkeyPatch,
+    dispatcher: OutcomeDispatcher,
+    *,
+    kind: OutcomeKind,
+    investigation_id: str,
+    payload: dict,
+) -> None:
+    claim = SimpleNamespace(
+        found=True,
+        won=True,
+        skip_reason=None,
+        outcome_kind=kind.value,
+        payload_json=json.dumps(payload),
+        investigation_id=investigation_id,
+    )
+    monkeypatch.setattr(
+        "aila.platform.agents.outcome_dispatcher.claim_outcome_for_dispatch",
+        AsyncMock(return_value=claim),
+    )
+    dispatcher._load_outcome_row = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    dispatcher._persist_dispatch_status = AsyncMock()  # type: ignore[method-assign]
+
+
 def test_vr_schema_has_one_cumulative_turn_cap_and_shared_staging() -> None:
     fields = VRConfigSchema.model_fields
     assert "investigation_turn_cap" in fields
@@ -153,6 +180,80 @@ async def test_per_parent_cap_and_budget_debit(test_db, monkeypatch: pytest.Monk
         )
     assert (await _read_investigation(root.id)).cost_budget_usd == 90.0
     assert len(await _descendants(root.id)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dispatch_kwargs", "expected_user", "expected_grant"),
+    [
+        (
+            {"user_id": "operator-1", "icuhub_grant_id": "grant-exact"},
+            "operator-1",
+            "grant-exact",
+        ),
+        ({}, "system", None),
+    ],
+    ids=["operator", "automatic_system"],
+)
+async def test_variant_dispatch_threads_exact_descendant_identity(
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
+    dispatch_kwargs: dict,
+    expected_user: str,
+    expected_grant: str | None,
+) -> None:
+    target_id = await _seed_target()
+    root = await _insert_investigation(target_id)
+    parent = await _read_investigation(root.id)
+    dispatcher, queue = _dispatcher(monkeypatch, _Caps())
+    monkeypatch.setattr(dispatcher_module, "default_task_queue", lambda: queue)
+    dispatcher._load_target_for_investigation = AsyncMock(  # type: ignore[method-assign]
+        return_value=(SimpleNamespace(id=target_id), parent),
+    )
+    _patch_claim(
+        monkeypatch,
+        dispatcher,
+        kind=OutcomeKind.VARIANT_HUNT_ORDER,
+        investigation_id=root.id,
+        payload={"cost_budget_usd": 10.0},
+    )
+    await dispatcher.dispatch("outcome-variant", **dispatch_kwargs)
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["user_id"] == expected_user
+    assert queue.calls[0]["icuhub_grant_id"] == expected_grant
+
+
+@pytest.mark.asyncio
+async def test_sub_investigation_dispatch_threads_exact_descendant_identity(
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_id = await _seed_target()
+    root = await _insert_investigation(target_id)
+    parent = await _read_investigation(root.id)
+    dispatcher, queue = _dispatcher(monkeypatch, _Caps())
+    dispatcher._load_target_for_investigation = AsyncMock(  # type: ignore[method-assign]
+        return_value=(SimpleNamespace(id=target_id), parent),
+    )
+    _patch_claim(
+        monkeypatch,
+        dispatcher,
+        kind=OutcomeKind.SUB_INVESTIGATION,
+        investigation_id=root.id,
+        payload={"investigation": {
+            "target_id": target_id,
+            "kind": "discovery",
+            "title": "Nested audit",
+        }},
+    )
+    await dispatcher.dispatch(
+        "outcome-sub",
+        user_id="operator-1",
+        icuhub_grant_id="grant-exact",
+    )
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["user_id"] == "operator-1"
+    assert queue.calls[0]["icuhub_grant_id"] == "grant-exact"
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,11 @@ from pydantic import BaseModel, ValidationError
 
 from ..config_base import _shared_registry
 from ..exceptions import AILAError
+from ..mcp.icuhub_safety import (
+    IcuHubSecretArgumentError,
+    assert_safe_agent_arguments,
+    redact_icuhub_sensitive,
+)
 from ..observability import GEN_AI_OPERATION_CHAT, gen_ai_span
 from .cancellation import LLMCancelledError, is_run_cancelled
 from .config import LLMConfigProvider, LLMRouting
@@ -647,21 +652,57 @@ class _AsyncOpenAIPool:
 
 @dataclass(slots=True)
 class _CallState:
-    """Per-attempt bookkeeping for the tool-executor idempotency guard.
+    """Per-attempt tool outcomes and the guard that prohibits their replay.
 
-    ``tools_committed`` is incremented every time :meth:`_tool_loop`
-    completes a ``tool_executor()`` call (including the synthetic
-    tool-timeout result -- from the model's perspective a side effect
-    still "happened": the tool ran, produced observable I/O against the
-    MCP bridge, and any partial mutation stands). :meth:`_call_with_retry`
-    reads the counter on every exception path: if any tool has committed
-    in the current attempt, the retry is disabled and the failure is
-    surfaced as non-retryable so a transient upstream error does not
-    replay the tool loop against the same investigation and duplicate
-    messages / observables / MCP mutations (#44).
+    An executor call counts as attempted immediately before dispatch, not
+    after it returns. Timeouts and exceptions therefore block retries too:
+    the remote operation may have mutated state even when its outcome is
+    unknowable. Explicit gateway states are tracked separately so callers
+    can report successes, approvals, failures, and unknown outcomes without
+    claiming that every attempted operation completed.
     """
 
-    tools_committed: int = 0
+    tools_attempted: int = 0
+    tools_ready: int = 0
+    tools_pending: int = 0
+    tools_failed: int = 0
+    tools_unknown: int = 0
+
+    def start_tool(self) -> None:
+        self.tools_attempted += 1
+
+    def record_unknown(self) -> None:
+        self.tools_unknown += 1
+
+    def record_result(self, raw_result: Any) -> None:
+        payload = raw_result
+        if isinstance(raw_result, str):
+            try:
+                payload = json.loads(raw_result)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                payload = None
+        if not isinstance(payload, dict):
+            self.tools_unknown += 1
+            return
+
+        state = payload.get("state")
+        if state == "pending_approval" or payload.get("pending_approval") is True:
+            self.tools_pending += 1
+        elif state in ("error", "failed") or payload.get("is_error") is True:
+            self.tools_failed += 1
+        elif state == "ready":
+            self.tools_ready += 1
+        else:
+            self.tools_unknown += 1
+
+    def error_kwargs(self) -> dict[str, int]:
+        return {
+            "tools_attempted": self.tools_attempted,
+            "tools_ready": self.tools_ready,
+            "tools_pending": self.tools_pending,
+            "tools_failed": self.tools_failed,
+            "tools_unknown": self.tools_unknown,
+        }
 
 
 class AilaLLMClient:
@@ -732,6 +773,7 @@ class AilaLLMClient:
         run_id: str | None = None,
         team_id: str | None = None,
         max_output_tokens: int | None = None,
+        max_tool_steps: int | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return text response.
 
@@ -769,6 +811,17 @@ class AilaLLMClient:
             if effective_max != routing.max_tokens:
                 routing = _dc_replace(routing, max_tokens=effective_max)
 
+        if max_tool_steps is not None:
+            from dataclasses import replace as _dc_replace
+            requested_steps = max(0, min(int(max_tool_steps), 16))
+            effective_steps = (
+                min(routing.max_tool_steps, requested_steps)
+                if routing.max_tool_steps > 0
+                else requested_steps
+            )
+            if effective_steps != routing.max_tool_steps:
+                routing = _dc_replace(routing, max_tool_steps=effective_steps)
+
         with gen_ai_span(
             GEN_AI_OPERATION_CHAT,
             model=routing.model_id,
@@ -799,6 +852,7 @@ class AilaLLMClient:
         run_id: str | None = None,
         team_id: str | None = None,
         max_output_tokens: int | None = None,
+        max_tool_steps: int | None = None,
     ) -> LLMResponse:
         """Send a chat request with JSON schema enforcement.
 
@@ -847,6 +901,17 @@ class AilaLLMClient:
             if effective_max != routing.max_tokens:
                 routing = _dc_replace(routing, max_tokens=effective_max)
 
+        if max_tool_steps is not None:
+            from dataclasses import replace as _dc_replace
+            requested_steps = max(0, min(int(max_tool_steps), 16))
+            effective_steps = (
+                min(routing.max_tool_steps, requested_steps)
+                if routing.max_tool_steps > 0
+                else requested_steps
+            )
+            if effective_steps != routing.max_tool_steps:
+                routing = _dc_replace(routing, max_tool_steps=effective_steps)
+
         # Try strict json_schema first. Lenient providers accept and enforce it
         # even for schemas with free-form dict fields (observables / payload /
         # edit_patches), producing conforming output. Strict OpenAI-compatible
@@ -882,6 +947,8 @@ class AilaLLMClient:
                     team_id=team_id,
                 )
             except LLMError as exc:
+                if exc.tools_attempted > 0:
+                    raise
                 if not (_schema_has_open_object(schema) and _is_strict_schema_rejection(exc)):
                     raise
                 logger.warning(
@@ -1079,9 +1146,15 @@ class AilaLLMClient:
                     (error_text or "unparseable").replace("\n", " | ")[:400],
                 )
 
-                prior_content = response.content
-                prior_error_text = error_text or "response was not valid JSON matching the schema"
-                prior_partial_json = partial_json
+                from aila.platform.services.replay import redact_replay_value
+                prior_content = redact_replay_value(response.content)
+                prior_error_text = redact_replay_value(
+                    error_text or "response was not valid JSON matching the schema"
+                )
+                prior_partial_json = (
+                    redact_replay_value(partial_json)
+                    if partial_json is not None else None
+                )
 
             raise LLMError(
                 f"Failed to parse LLM response into {model_class.__name__} "
@@ -1227,11 +1300,10 @@ class AilaLLMClient:
 
         last_error: Exception | None = None
         # #44: per-attempt idempotency state. Recreated on every retry so
-        # attempt N never sees attempt N-1's counter. `_tool_loop`
-        # increments ``tools_committed`` after every executor call, and
-        # the exception handlers below downgrade any post-tool failure to
-        # non-retryable so the outer loop does not replay the tool_loop
-        # against the same investigation and duplicate side effects.
+        # attempt N never sees attempt N-1's counters. `_tool_loop` records
+        # every executor dispatch before awaiting it; all exception paths
+        # downgrade any post-attempt failure to non-retryable so the outer
+        # loop cannot replay ready, pending, failed, or unknown operations.
         call_state = _CallState()
 
         for attempt in range(max_retries):
@@ -1248,10 +1320,9 @@ class AilaLLMClient:
                     f"run {run_id} cancelled during LLM retry (attempt {attempt + 1})"
                 )
             # Reset per-attempt idempotency state at the top of each retry
-            # iteration so a fresh attempt starts with no committed side
-            # effects. The prior attempt either succeeded (already returned)
-            # or raised while ``tools_committed == 0`` (see the exception
-            # branches below).
+            # iteration so a fresh attempt starts with no tool dispatches.
+            # The prior attempt either succeeded (already returned) or raised
+            # while ``tools_attempted == 0`` (see the exception branches below).
             call_state = _CallState()
             try:
                 response, ctx = await self._pipeline.run(
@@ -1296,10 +1367,10 @@ class AilaLLMClient:
                 # can pick. Fallback to exponential backoff (capped at
                 # retry_max_delay) when the header is missing.
                 _record_llm_error(routing.base_url, kind="http_5xx")
-                if self._commit_gate_blocks_retry(
+                if self._attempt_gate_blocks_retry(
                     call_state, exc, attempt, routing.model_id
                 ):
-                    raise self._wrap_non_retryable_after_commit(exc, call_state) from exc
+                    raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
                 last_error = exc
                 retry_after_s: float | None = None
                 resp = getattr(exc, "response", None)
@@ -1331,10 +1402,10 @@ class AilaLLMClient:
                     else "connect_refused"
                 )
                 _record_llm_error(routing.base_url, kind=_kind)
-                if self._commit_gate_blocks_retry(
+                if self._attempt_gate_blocks_retry(
                     call_state, exc, attempt, routing.model_id
                 ):
-                    raise self._wrap_non_retryable_after_commit(exc, call_state) from exc
+                    raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
                 last_error = exc
                 delay = min(retry_base_delay * (2 ** attempt), retry_max_delay)
                 logger.warning(
@@ -1345,23 +1416,33 @@ class AilaLLMClient:
                     delay,
                 )
                 await asyncio.sleep(delay)
+            except IcuHubSecretArgumentError as exc:
+                _record_llm_error(routing.base_url, kind="unknown")
+                safe_error = redact_icuhub_sensitive(str(exc))
+                if call_state.tools_attempted > 0:
+                    raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
+                raise LLMError(
+                    f"Personal ICUHUB tool call rejected before execution: {safe_error}",
+                    retryable=False,
+                    **call_state.error_kwargs(),
+                ) from exc
             except LLMError as exc:
+                if self._attempt_gate_blocks_retry(
+                    call_state, exc, attempt, routing.model_id
+                ):
+                    raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
                 if exc.retryable:
                     # Truncated structured output is a model-quality failure,
                     # not an infrastructure failure: the endpoint stays healthy.
                     if not isinstance(exc, LLMTruncationError):
                         _record_llm_error(routing.base_url, kind="unknown")
-                    if self._commit_gate_blocks_retry(
-                        call_state, exc, attempt, routing.model_id
-                    ):
-                        raise self._wrap_non_retryable_after_commit(exc, call_state) from exc
                     last_error = exc
                     delay = min(retry_base_delay * (2 ** attempt), retry_max_delay)
                     logger.warning(
                         "LLM retryable error (attempt %d/%d): %s -- retrying in %.1fs",
                         attempt + 1,
                         max_retries,
-                        exc.message,
+                        redact_icuhub_sensitive(exc.message),
                         delay,
                     )
                     await asyncio.sleep(delay)
@@ -1408,21 +1489,25 @@ class AilaLLMClient:
                 from ..services.log_redact import redact_secrets
                 if not _is_retryable(exc):
                     status = getattr(exc, "status_code", None)
+                    safe_error = redact_icuhub_sensitive(redact_secrets(str(exc)))
                     logger.warning(
                         "LLM non-retryable provider error: %s (status=%s): %s -- failing fast",
                         type(exc).__name__,
                         status,
-                        redact_secrets(str(exc))[:200],
+                        safe_error[:200],
                     )
+                    if call_state.tools_attempted > 0:
+                        raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
                     raise LLMError(
                         f"LLM non-retryable provider error: {type(exc).__name__}: "
-                        f"{redact_secrets(str(exc))}",
+                        f"{safe_error}",
                         retryable=False,
+                        **call_state.error_kwargs(),
                     ) from exc
-                if self._commit_gate_blocks_retry(
+                if self._attempt_gate_blocks_retry(
                     call_state, exc, attempt, routing.model_id
                 ):
-                    raise self._wrap_non_retryable_after_commit(exc, call_state) from exc
+                    raise self._wrap_non_retryable_after_attempt(exc, call_state) from exc
                 last_error = exc
                 delay = min(retry_base_delay * (2 ** attempt), retry_max_delay)
                 logger.warning(
@@ -1430,7 +1515,7 @@ class AilaLLMClient:
                     attempt + 1,
                     max_retries,
                     type(exc).__name__,
-                    redact_secrets(str(exc))[:200],
+                    redact_icuhub_sensitive(redact_secrets(str(exc)))[:200],
                     delay,
                 )
                 await asyncio.sleep(delay)
@@ -1440,36 +1525,31 @@ class AilaLLMClient:
         from ..services.log_redact import redact_secrets
         raise LLMError(
             f"LLM API failed after {max_retries} retries: "
-            f"{redact_secrets(str(last_error))}",
+            f"{redact_icuhub_sensitive(redact_secrets(str(last_error)))}",
             retryable=True,
         )
 
     @staticmethod
-    def _commit_gate_blocks_retry(
+    def _attempt_gate_blocks_retry(
         call_state: _CallState,
         exc: BaseException,
         attempt: int,
         model_id: str,
     ) -> bool:
-        """Decide whether an exception at retry-attempt ``attempt`` may retry (#44).
+        """Block retry after any executor dispatch, whatever its outcome.
 
-        Retrying is prohibited the moment ``call_state.tools_committed > 0``:
-        replaying the outer call rewinds to the first LLM turn, which
-        re-executes whatever tool_calls the model produces on that turn,
-        which duplicates MCP mutations / audit events / observables against
-        the same investigation. Callers translate a True return into a
-        non-retryable :class:`LLMError` via
-        :meth:`_wrap_non_retryable_after_commit` so the outer engine sees
-        a clean fail-fast and can decide (via cursor SSOT) whether the
-        whole task is retried at the queue layer.
+        Replaying the outer call rewinds to the first LLM turn and can repeat
+        ready, pending, failed, timed-out, or otherwise unknown operations.
+        Callers receive the full outcome counters on a non-retryable
+        :class:`LLMError` so they can report partial progress accurately.
         """
-        if call_state.tools_committed <= 0:
+        if call_state.tools_attempted <= 0:
             return False
         logger.warning(
-            "LLM idempotency guard: %d tool call(s) already committed in "
+            "LLM idempotency guard: %d tool call(s) already attempted in "
             "attempt %d (model=%s, error=%s) -- refusing to replay the tool "
             "loop; failing fast",
-            call_state.tools_committed,
+            call_state.tools_attempted,
             attempt + 1,
             model_id,
             type(exc).__name__,
@@ -1477,23 +1557,18 @@ class AilaLLMClient:
         return True
 
     @staticmethod
-    def _wrap_non_retryable_after_commit(
+    def _wrap_non_retryable_after_attempt(
         exc: BaseException, call_state: _CallState,
     ) -> LLMError:
-        """Build the non-retryable :class:`LLMError` raised when a retry is
-        blocked by :meth:`_commit_gate_blocks_retry`.
-
-        ``retryable=False`` deliberately -- the tool loop's side effects
-        already committed, so replaying the outer call would duplicate
-        them. The queue layer can still restart the whole task via ARQ
-        job retry + workflow cursor SSOT if it wants to, but that path
-        replays messages fresh (no cached model output), which is the
-        correct recovery shape.
-        """
+        """Preserve outcome counters while prohibiting a destructive replay."""
+        from ..services.log_redact import redact_secrets
+        safe_error = redact_icuhub_sensitive(redact_secrets(str(exc)))
         return LLMError(
-            f"LLM call failed after {call_state.tools_committed} tool call(s) "
-            f"already committed side effects: {type(exc).__name__}: {exc}",
+            f"LLM call failed after {call_state.tools_attempted} tool call(s) "
+            f"were attempted; refusing to replay them: {type(exc).__name__}: "
+            f"{safe_error}",
             retryable=False,
+            **call_state.error_kwargs(),
         )
 
     async def _record_call_outcome(
@@ -1571,6 +1646,22 @@ class AilaLLMClient:
                     last_user_text = content
                     break
         response_text = response.content if isinstance(response.content, str) else None
+        # Cost previews are durable too. Apply the same recursive projection
+        # as replay, including JSON nested inside structured tool commands.
+        from aila.platform.services.replay import redact_replay_value
+        try:
+            last_user_text = (
+                redact_replay_value(last_user_text)
+                if last_user_text is not None else None
+            )
+            response_text = (
+                redact_replay_value(response_text)
+                if response_text is not None else None
+            )
+        except _COST_TELEMETRY_ERRORS:
+            logger.warning("llm interaction preview withheld because redaction failed")
+            last_user_text = "[withheld: redaction failed]" if last_user_text else None
+            response_text = "[withheld: redaction failed]" if response_text else None
 
         # Step 1: Calculate dollar cost (separate try/except)
         try:
@@ -1816,7 +1907,7 @@ class AilaLLMClient:
 
         ``run_id`` and ``call_state`` are threaded through to :meth:`_tool_loop`
         so the loop can (a) honour a mid-turn cancellation between tool steps
-        and (b) mark side-effect commitment for the outer
+        and (b) record every attempted tool for the outer
         :meth:`_call_with_retry` idempotency guard (#44). Both default to None
         for nested callers (``_inner_call``), where no outer-loop retry
         exists and side-effect replay is not a concern.
@@ -1931,9 +2022,9 @@ class AilaLLMClient:
 
         ``run_id`` scopes the cancellation-token peek between steps so a
         pause during a long tool chain aborts before the next tool fires
-        (#44). ``call_state`` records every completed executor call so the
-        outer retry loop refuses to replay tools whose side effects already
-        committed against the investigation (#44).
+        (#44). ``call_state`` records every attempted executor call and its
+        explicit or unknown outcome so the outer retry loop cannot replay an
+        operation whose remote side effects are uncertain.
         """
         # Deferred import mirrors the sanitize_output pattern at the
         # bottom of this file -- keeps this module free of a top-level
@@ -1966,82 +2057,111 @@ class AilaLLMClient:
                 raise LLMCancelledError(
                     f"run {run_id} cancelled during tool loop (step {step + 1})"
                 )
-            # Append assistant message with tool_calls
-            assistant_msg: dict[str, Any] = {
-                "role": "assistant",
-                "content": choice.message.content or "",
-            }
-            if choice.message.tool_calls:
-                assistant_msg["tool_calls"] = [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in choice.message.tool_calls
-                ]
-            messages.append(assistant_msg)
-
-            # Execute each tool call
+            # Personal ICUHUB arguments are validated before the assistant
+            # tool_call is appended. That append makes the arguments part of
+            # the next provider prompt and of replay capture, so validating
+            # afterwards would be too late. Non-personal tools retain the
+            # existing malformed-JSON-to-empty-object behavior.
+            personal_aliases = getattr(tool_executor, "_aila_icuhub_tool_names", None)
+            personal_tools = isinstance(personal_aliases, dict)
+            prepared_calls: list[tuple[Any, Any, bool]] = []
+            assistant_tool_calls: list[dict[str, Any]] = []
             for tc in choice.message.tool_calls:
                 try:
                     args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
+                    if personal_tools:
+                        raise IcuHubSecretArgumentError(
+                            "Personal ICUHUB tool arguments must be valid JSON"
+                        ) from exc
                     args = {}
+                if personal_tools:
+                    if not isinstance(args, dict):
+                        raise IcuHubSecretArgumentError(
+                            "Personal ICUHUB tool arguments must be a JSON object"
+                        )
+                    operation = personal_aliases.get(tc.function.name, tc.function.name)
+                    assert_safe_agent_arguments(args, tool_name=operation)
+                    projected_arguments = json.dumps(
+                        redact_icuhub_sensitive(args),
+                        default=str,
+                        separators=(",", ":"),
+                    )
+                else:
+                    projected_arguments = tc.function.arguments
+                prepared_calls.append((tc, args, personal_tools))
+                assistant_tool_calls.append({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": projected_arguments,
+                    },
+                })
+
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": (
+                    redact_icuhub_sensitive(choice.message.content or "")
+                    if personal_tools else choice.message.content or ""
+                ),
+            }
+            if assistant_tool_calls:
+                assistant_msg["tool_calls"] = assistant_tool_calls
+            messages.append(assistant_msg)
+
+            # Execute each tool call only after every call in this model
+            # response passed the personal-argument boundary.
+            for tc, args, is_personal in prepared_calls:
+                logged_args = redact_icuhub_sensitive(args) if is_personal else args
                 logger.info(
                     "Tool call step %d: %s(%s)",
                     step + 1,
                     tc.function.name,
-                    json.dumps(args, default=str)[:200],
+                    json.dumps(logged_args, default=str)[:200],
                 )
-                # #44: bound each tool execution so one hung tool (e.g. an
-                # audit-mcp cold build) cannot block the whole LLM turn. A
-                # timeout is surfaced to the model as a domain-level tool
-                # failure -- the loop continues so the model can react; the LLM
-                # call is NOT retried from scratch.
+                # #44: bound each tool execution so one hung tool cannot
+                # block the whole LLM turn. Mark the attempt before dispatch:
+                # a timeout or raised transport error has an unknown outcome
+                # and must block outer replay just like a returned result.
                 tool_timeout_s = getattr(routing, "tool_timeout_s", None) or 300.0
+                if call_state is not None:
+                    call_state.start_tool()
                 try:
                     raw_result = await asyncio.wait_for(
                         tool_executor(tc.function.name, args),
                         timeout=tool_timeout_s,
                     )
-                    # #43-1: tool output is third-party content (MCP bridge,
-                    # HTTP, SSH). Fence-wrap it before appending to the
-                    # message list so injected instructions in the payload
-                    # cannot steer the next model turn -- the wrapper marks
-                    # the block as quoted data and escapes any occurrence
-                    # of the fence sentinel inside the payload.
-                    tool_content = sanitize_untrusted(
-                        str(raw_result),
-                        source=f"tool:{tc.function.name}",
-                    )
                 except TimeoutError:
+                    if call_state is not None:
+                        call_state.record_unknown()
                     logger.warning(
                         "tool executor timeout: tool=%s timeout_s=%.1f",
                         tc.function.name,
                         tool_timeout_s,
                     )
-                    # Platform-generated timeout notice; not third-party
-                    # content, so no fence needed. From the outer retry
-                    # loop's perspective a tool timeout still "committed" --
-                    # a partial MCP call may have already mutated remote
-                    # state, so ``call_state.tools_committed`` still ticks.
                     tool_content = json.dumps({
                         "error": "tool_timeout",
                         "tool": tc.function.name,
                         "timeout_s": tool_timeout_s,
                     })
-                # #44: mark side-effect commitment so a subsequent LLM
-                # failure in the same attempt cannot be retried without
-                # replaying this tool. ``call_state`` is None only for
-                # nested callers (``_inner_call`` -- gate consensus / verify
-                # second-model), where the outer retry loop does not run and
-                # replay is impossible by construction.
-                if call_state is not None:
-                    call_state.tools_committed += 1
+                except BaseException:
+                    if call_state is not None:
+                        call_state.record_unknown()
+                    raise
+                else:
+                    if call_state is not None:
+                        call_state.record_result(raw_result)
+                    result_for_prompt = (
+                        redact_icuhub_sensitive(raw_result)
+                        if is_personal else raw_result
+                    )
+                    # Tool output is third-party content. Fence-wrap it so
+                    # injected instructions cannot steer the next model turn.
+                    tool_content = sanitize_untrusted(
+                        str(result_for_prompt),
+                        source=f"tool:{tc.function.name}",
+                    )
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc.id,
@@ -2198,24 +2318,27 @@ class AilaLLMClient:
                     decode_err = raw_exc
 
         if data is None or decode_err is not None:
+            from aila.platform.services.replay import redact_replay_value
             logger.warning(
                 "_parse_model_verbose: JSON decode failed for %s -- %s. head=%r",
-                model_class.__name__, decode_err, content[:200],
+                model_class.__name__, decode_err, redact_replay_value(content[:200]),
             )
             return None, str(decode_err), None
         try:
             return model_class.model_validate(data), None, None
         except ValidationError as exc:
+            from aila.platform.services.replay import redact_replay_value
+            safe_error = redact_replay_value(str(exc))
             logger.warning(
                 "_parse_model_verbose: schema validation failed for %s -- %s",
                 model_class.__name__,
-                str(exc).replace("\n", " | ")[:600],
+                safe_error.replace("\n", " | ")[:600],
             )
             try:
-                partial = json.dumps(data, indent=2, default=str)[:4000]
+                partial = json.dumps(redact_replay_value(data), indent=2, default=str)[:4000]
             except (TypeError, ValueError):
                 partial = None
-            return None, str(exc), partial
+            return None, safe_error, partial
 
 
 def _make_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:

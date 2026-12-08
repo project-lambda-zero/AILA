@@ -23,6 +23,7 @@ class AutomationScheduleCreate(BaseModel):
     cron_expression: str
     action_kwargs: dict | None = Field(default=None)
     enabled: bool = True
+    icuhub_grant_id: str | None = Field(default=None, min_length=1)
 
 
 class AutomationScheduleUpdate(BaseModel):
@@ -31,6 +32,7 @@ class AutomationScheduleUpdate(BaseModel):
     cron_expression: str | None = None
     action_kwargs: dict | None = None
     enabled: bool | None = None
+    icuhub_grant_id: str | None = Field(default=None, min_length=1)
 
 
 class AutomationScheduleResponse(BaseModel):
@@ -42,8 +44,10 @@ class AutomationScheduleResponse(BaseModel):
     cron_expression: str
     action_kwargs: dict
     enabled: bool
+    disable_reason: str | None
     team_id: str | None
     created_by: str
+    icuhub_grant_id: str | None
     created_at: str
     updated_at: str
     last_run_at: str | None
@@ -57,3 +61,4 @@ class AutomationActionResponse(BaseModel):
     description: str
     module_id: str
     param_schema: dict | None = None
+    requires_icuhub_grant: bool = False

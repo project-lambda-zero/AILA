@@ -72,9 +72,9 @@ async def _prepare_submit(
             track="vr",
             fn=run_vr_investigate,
             kwargs={"investigation_id": inv_id},
-            user_id="system",
             group_id="vr_stuck_healer",
             team_id=None,
+            recover_identity=True,
             bypass_dedup=True,
         )
 

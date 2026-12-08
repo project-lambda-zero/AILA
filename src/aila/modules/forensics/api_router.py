@@ -90,6 +90,23 @@ limiter = Limiter(key_func=get_remote_address)
 __all__ = ["create_forensics_router"]
 
 
+async def _root_icuhub_grant(auth: AuthContext) -> str | None:
+    from aila.platform.services.icuhub import IcuHubPrincipalError
+    from aila.platform.tasks.queue import resolve_root_icuhub_grant
+
+    try:
+        return await resolve_root_icuhub_grant(
+            auth_type=auth.auth_type,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+        )
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+
+
 async def _read_freeflow_max_attempts() -> int:
     """Resolve forensics.freeflow_max_attempts via ConfigRegistry.
 
@@ -1153,6 +1170,7 @@ def create_forensics_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={"task_id": handle.task_id, "status": "queued"})
 
@@ -1338,6 +1356,7 @@ def create_forensics_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
             bypass_dedup=True,
         )
         return TaskActionResponse(task_id=handle.task_id, status="queued")
@@ -1816,6 +1835,7 @@ def create_forensics_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             async with UnitOfWork() as uow:
                 inv = (await uow.session.exec(
@@ -1961,6 +1981,7 @@ def create_forensics_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             async with UnitOfWork() as uow2:
                 inv = (await uow2.session.exec(

@@ -21,14 +21,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from aila.platform.exceptions import WorkerUnreachableError
 from aila.platform.tasks.constants import ARQ_QUEUE_KEY_TEMPLATE
 from aila.platform.tasks.models import TaskRecord, TaskStatus
-from aila.platform.tasks.queue import TaskQueue
+from aila.platform.tasks.queue import TaskQueue, _enqueue_arq_job
 
-from .conftest import sqlite_db_env
+from .conftest import _SyncSessionAdapter, sqlite_db_env
 
 _REDIS_URL = "redis://127.0.0.1:6379/15"
 
@@ -133,6 +134,50 @@ async def test_requeue_failed_enqueues_and_flips_status(tmp_path, monkeypatch) -
         assert call.kwargs["foo"] == "bar"
         assert call.kwargs["n"] == 3
         pool.aclose.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_redis_failure_message_never_reveals_dsn_credentials() -> None:
+    secret_url = "redis://queue-user:queue-password@redis.example:6379/0?password=query-secret"
+    registry = MagicMock()
+    registry.get_sync.return_value = secret_url
+    client = MagicMock()
+    client.set = AsyncMock(side_effect=OSError(secret_url))
+    client.aclose = AsyncMock()
+    queue = TaskQueue(config_registry=registry, module_id="__platform__")
+
+    with patch("aila.platform.tasks.queue.aioredis.Redis.from_url", return_value=client):
+        with pytest.raises(WorkerUnreachableError) as error:
+            await queue.drain()
+
+    message = str(error.value)
+    assert "redis://redis.example:6379/0" in message
+    assert "queue-user" not in message
+    assert "queue-password" not in message
+    assert "query-secret" not in message
+
+
+@pytest.mark.asyncio
+async def test_redis_enqueue_log_never_reveals_dsn_or_exception_secrets(caplog) -> None:
+    secret_url = "redis://log-user:log-password@redis.example:6379/0?token=log-query-secret"
+    caplog.set_level("ERROR", logger="aila.platform.tasks.queue")
+    with patch(
+        "aila.platform.tasks.queue.create_pool",
+        new=AsyncMock(side_effect=OSError(secret_url)),
+    ):
+        enqueued = await _enqueue_arq_job(
+            track="platform",
+            task_id="task-redaction",
+            fn_name="aila.platform.tasks.queue.some_fn",
+            kwargs={},
+            redis_url=secret_url,
+        )
+
+    assert enqueued is False
+    assert "redis://redis.example:6379/0" in caplog.text
+    assert "log-user" not in caplog.text
+    assert "log-password" not in caplog.text
+    assert "log-query-secret" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -304,3 +349,37 @@ async def test_requeue_failed_ignores_rows_outside_age_window(
             stale = s.get(TaskRecord, stale_id)
             assert fresh is not None and fresh.status == TaskStatus.QUEUED
             assert stale is not None and stale.status == TaskStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_requeue_failed_commit_failure_compensates_without_touching_sibling(
+    tmp_path, monkeypatch,
+) -> None:
+    monkeypatch.setenv("AILA_PLATFORM_REDIS_URL", _REDIS_URL)
+    with sqlite_db_env(tmp_path, "requeue_commit_compensation") as (engine, _):
+        with Session(engine) as s:
+            task_id = _insert_failed_row(s, track="platform")
+
+        enqueue = AsyncMock(return_value=True)
+        compensate = AsyncMock(return_value=True)
+        monkeypatch.setattr("aila.platform.tasks.queue._enqueue_arq_job", enqueue)
+        monkeypatch.setattr("aila.platform.tasks.queue._compensate_arq_enqueue", compensate)
+        monkeypatch.setattr(
+            _SyncSessionAdapter,
+            "commit",
+            AsyncMock(side_effect=SQLAlchemyError("commit failed")),
+        )
+
+        queue = TaskQueue(config_registry=_null_registry(), module_id="__platform__")
+        count = await queue.requeue_failed()
+
+        assert count == 0
+        enqueue.assert_awaited_once()
+        compensate.assert_awaited_once_with(
+            track="platform", task_id=task_id, redis_url=_REDIS_URL,
+        )
+        with Session(engine) as s:
+            row = s.get(TaskRecord, task_id)
+            assert row is not None
+            assert row.status == TaskStatus.FAILED
+            assert row.error == "prior failure"

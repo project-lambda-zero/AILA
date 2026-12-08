@@ -29,9 +29,11 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlmodel import select as _select
 
@@ -58,7 +60,19 @@ from aila.platform.contracts.target_stages import (
     StageStatus,
 )
 from aila.platform.mcp.factory import make_bridge
+from aila.platform.mcp.icuhub_gateway import current_icuhub_call_principal
 from aila.platform.services.git_source import redact_git_source_text
+from aila.platform.services.icuhub import (
+    IcuHubClient,
+    IcuHubPrincipalError,
+    IcuHubRequestError,
+    IcuHubUnavailableError,
+)
+from aila.platform.services.runtime import run_blocking_io
+from aila.platform.services.source_archive import (
+    SourceArchiveError,
+    extract_source_archive,
+)
 from aila.platform.services.stage_tracker import _apply_stages_to_row
 from aila.platform.uow import UnitOfWork
 
@@ -111,6 +125,148 @@ async def _resolve_source_staging_root() -> Path:
     if not raw:
         raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
     return Path(raw).expanduser()
+
+
+async def _resolve_contained_staged_source(
+    target_id: str,
+    descriptor: Mapping[str, Any],
+    source_path: str,
+) -> str:
+    """Resolve an archive/ICUHUB path inside its exact source generation.
+
+    Both the generation directory and the candidate are resolved strictly so
+    traversal, missing paths, and symlinks cannot redirect indexing elsewhere.
+    """
+    staging_root = await _resolve_source_staging_root()
+    if not staging_root.is_absolute():
+        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
+    generation = source_descriptor_generation(descriptor)
+    if not target_id or Path(target_id).parts != (target_id,) or target_id in {".", ".."}:
+        raise TargetAnalysisError("Staged source target id must be one path segment")
+    try:
+        resolved_root = staging_root.resolve(strict=True)
+        target_root = (resolved_root / target_id).resolve(strict=True)
+        if target_root != resolved_root / target_id:
+            raise TargetAnalysisError("Staged source target directory escapes the staging root")
+        generation_root = (target_root / str(generation)).resolve(strict=True)
+        if generation_root.parent != target_root or generation_root.name != str(generation):
+            raise TargetAnalysisError("Staged source generation directory escapes its target")
+        resolved_source = Path(source_path).resolve(strict=True)
+        resolved_source.relative_to(generation_root)
+    except TargetAnalysisError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise TargetAnalysisError(
+            "Staged source path must exist inside the authorized target/source_generation directory",
+        ) from exc
+    return str(resolved_source)
+
+
+async def _stage_icuhub_source(
+    target_id: str,
+    descriptor: Mapping[str, Any],
+) -> tuple[str, str | None, str, int]:
+    """Download binary content through typed REST and extract it locally.
+
+    ICUHUB source bytes never become an MCP JSON argument or result. The typed
+    client uses the current execution principal and its explicit grant; AILA
+    stores only the resulting staging path and nonsecret source provenance.
+    """
+    principal = await current_icuhub_call_principal()
+    if principal is None:
+        raise TargetAnalysisError(
+            "ICUHUB source ingestion requires the execution user's active personal grant",
+        )
+    try:
+        archive = await IcuHubClient().source_archive(
+            principal,
+            descriptor["icuhub_connection_id"],
+            repository=descriptor.get("icuhub_repository"),
+            ref=descriptor.get("ref"),
+        )
+    except (IcuHubPrincipalError, IcuHubRequestError, IcuHubUnavailableError) as exc:
+        raise TargetAnalysisError(
+            f"ICUHUB source archive request failed ({type(exc).__name__})",
+        ) from exc
+    content = archive.content
+    max_bytes = await _cfg.get_int("upload_max_bytes")
+    if len(content) > max_bytes:
+        raise TargetAnalysisError("ICUHUB source archive exceeds the configured byte limit")
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if archive.sha256 and archive.sha256.lower() != actual_sha256:
+        raise TargetAnalysisError("ICUHUB source archive digest does not match its response metadata")
+
+    staging_root = await _resolve_source_staging_root()
+    if not staging_root.is_absolute():
+        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
+    staging_root = staging_root.resolve()
+    generation = source_descriptor_generation(descriptor)
+    candidate_dir = staging_root / target_id / f".icuhub-{uuid4().hex}"
+    archive_path = candidate_dir / f"icuhub-{actual_sha256[:16]}.zip"
+    extraction_dir = candidate_dir / "src"
+    final_generation_dir = staging_root / target_id / str(generation)
+    final_extraction = final_generation_dir / "src"
+    backup_dir: Path | None = None
+    previous_moved = False
+    final_created = False
+    try:
+        await run_blocking_io(archive_path.parent.mkdir, parents=True, exist_ok=True)
+        await run_blocking_io(archive_path.write_bytes, content)
+        extracted_root = await run_blocking_io(
+            extract_source_archive,
+            archive_path,
+            extraction_dir,
+            max_uncompressed_bytes=await _cfg.get_int(
+                "source_archive_max_uncompressed_bytes",
+            ),
+            max_members=await _cfg.get_int("source_archive_max_members"),
+        )
+        source_relative_root = extracted_root.relative_to(extraction_dir)
+        await run_blocking_io(
+            final_generation_dir.parent.mkdir,
+            parents=True,
+            exist_ok=True,
+        )
+        target_root = final_generation_dir.parent.resolve(strict=True)
+        if target_root != staging_root / target_id:
+            raise ValueError("ICUHUB staging target directory escapes the staging root")
+        if final_generation_dir.exists() or final_generation_dir.is_symlink():
+            resolved_final = final_generation_dir.resolve(strict=True)
+            if (
+                final_generation_dir.is_symlink()
+                or resolved_final.parent != target_root
+                or resolved_final.name != str(generation)
+                or not resolved_final.is_dir()
+            ):
+                raise ValueError("ICUHUB staging generation escapes its target directory")
+            backup_dir = target_root / f".icuhub-previous-{uuid4().hex}"
+            await run_blocking_io(final_generation_dir.rename, backup_dir)
+            previous_moved = True
+        await run_blocking_io(final_generation_dir.mkdir, exist_ok=False)
+        final_created = True
+        await run_blocking_io(extraction_dir.rename, final_extraction)
+    except (SourceArchiveError, OSError, ValueError) as exc:
+        await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
+        if final_created:
+            await run_blocking_io(
+                shutil.rmtree,
+                final_generation_dir,
+                ignore_errors=True,
+            )
+        if previous_moved and backup_dir is not None:
+            await run_blocking_io(backup_dir.rename, final_generation_dir)
+        raise TargetAnalysisError(
+            f"ICUHUB source archive staging failed: {exc}",
+        ) from exc
+    await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
+    if backup_dir is not None:
+        await run_blocking_io(shutil.rmtree, backup_dir, ignore_errors=True)
+    return (
+        str((final_extraction / source_relative_root).resolve()),
+        archive.resolved_ref,
+        actual_sha256,
+        len(content),
+    )
 
 
 def source_transition_handles(descriptor: Mapping[str, Any]) -> dict[str, Any]:
@@ -735,7 +891,7 @@ class TargetAnalysisService:
                 secondaries: list[str]
                 if kind == TargetKind.SOURCE_REPO:
                     try:
-                        descriptor = normalize_source_descriptor(descriptor)
+                        descriptor = normalize_source_descriptor(descriptor, server_transition=True)
                         source_generation = source_descriptor_generation(descriptor)
                     except ValueError as exc:
                         raise TargetAnalysisError(
@@ -767,6 +923,7 @@ class TargetAnalysisService:
                 if kind == TargetKind.SOURCE_REPO:
                     latest_descriptor = normalize_source_descriptor(
                         json.loads(record.descriptor_json or "{}"),
+                        server_transition=True,
                     )
                     if source_descriptor_generation(latest_descriptor) != source_generation:
                         raise _SourceRevisionSupersededError
@@ -813,6 +970,7 @@ class TargetAnalysisService:
                 raise TargetAnalysisError(f"target {target_id} not found")
             descriptor = normalize_source_descriptor(
                 json.loads(row.descriptor_json or "{}"),
+                server_transition=True,
             )
             latest_generation = source_descriptor_generation(descriptor)
             handles = json.loads(row.mcp_handles_json or "{}")
@@ -861,7 +1019,6 @@ class TargetAnalysisService:
             track="vr",
             fn=run_target_analysis,
             kwargs={"target_id": target_id},
-            user_id="system",
             group_id="system",
             team_id=team_id,
             bypass_dedup=True,
@@ -1466,7 +1623,7 @@ class TargetAnalysisService:
         descriptor: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None, list[str]]:
         try:
-            descriptor = normalize_source_descriptor(descriptor)
+            descriptor = normalize_source_descriptor(descriptor, server_transition=True)
         except ValueError as exc:
             raise TargetAnalysisError(f"Invalid source_repo descriptor: {exc}") from exc
         source_type = descriptor["source_type"]
@@ -1474,43 +1631,50 @@ class TargetAnalysisService:
             raise TargetAnalysisError(
                 "source_repo target requires a Git or uploaded archive source",
             )
-        if source_type == "icuhub":
-            # Legacy mixed descriptors normalize cleanly for archive upload.
-            # Do not reinterpret ICUHUB ids as a direct Git URL on this branch.
-            raise TargetAnalysisError(
-                "ICUHUB source ingestion is unavailable; upload a source archive "
-                "or configure a direct Git source",
-            )
-
         mcp_path: str
         ref = descriptor.get("ref") or "main"
-        if source_type == "archive":
+        icuhub_archive_sha256: str | None = None
+        icuhub_archive_size = 0
+        if source_type == "icuhub":
+            staged_path, resolved_ref, icuhub_archive_sha256, icuhub_archive_size = (
+                await _stage_icuhub_source(target_id, descriptor)
+            )
+            mcp_path = await _resolve_contained_staged_source(
+                target_id,
+                descriptor,
+                staged_path,
+            )
+            ref = resolved_ref or descriptor.get("ref") or "HEAD"
+
+        elif source_type == "archive":
             # API and audit-mcp mount this same absolute staging root.
-            mcp_path = descriptor["source_path"]
-        else:
+            mcp_path = await _resolve_contained_staged_source(
+                target_id,
+                descriptor,
+                descriptor["source_path"],
+            )
+        elif source_type == "git":
             repo_url = descriptor["repo_url"]
-            looks_like_url = "://" in repo_url or repo_url.startswith("git@")
-            if looks_like_url:
-                clone_resp = await self._clone_repo(repo_url, descriptor.get("ref") or "")
-                clone_path = clone_resp.get("path")
-                if not isinstance(clone_path, str) or not clone_path:
-                    raise TargetAnalysisError(
-                        "audit_mcp.clone_repo returned no source path",
-                    )
-                mcp_path = clone_path
-                ref = (
-                    clone_resp.get("resolved_ref")
-                    or clone_resp.get("ref")
-                    or descriptor.get("ref")
-                    or "HEAD"
+            clone_resp = await self._clone_repo(repo_url, descriptor.get("ref") or "")
+            clone_path = clone_resp.get("path")
+            if not isinstance(clone_path, str) or not clone_path:
+                raise TargetAnalysisError(
+                    "audit_mcp.clone_repo returned no source path",
                 )
-                _log.info(
-                    "vr.mcp_clone target=%s resolved_ref=%s",
-                    target_id,
-                    ref,
-                )
-            else:
-                mcp_path = repo_url
+            mcp_path = clone_path
+            ref = (
+                clone_resp.get("resolved_ref")
+                or clone_resp.get("ref")
+                or descriptor.get("ref")
+                or "HEAD"
+            )
+            _log.info(
+                "vr.mcp_clone target=%s resolved_ref=%s",
+                target_id,
+                ref,
+            )
+        else:
+            raise TargetAnalysisError(f"unsupported source type: {source_type}")
 
         kickoff = await self._audit_mcp.forward(
             action="index_codebase", path=mcp_path,
@@ -1591,6 +1755,11 @@ class TargetAnalysisService:
         if source_type == "git":
             handles["ref"] = ref
             handles["resolved_ref"] = ref
+        elif source_type == "icuhub":
+            handles["icuhub_resolved_ref"] = ref
+            handles["source_archive_sha256"] = icuhub_archive_sha256
+            handles["source_archive_size_bytes"] = icuhub_archive_size
+            handles["source_staging_path"] = mcp_path
         return handles, language, secondaries
 
     async def _ingest_binary(

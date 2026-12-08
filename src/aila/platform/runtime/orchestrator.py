@@ -24,6 +24,11 @@ from ..contracts.runtime import PlatformResponse, RunState
 from ..events import PlatformEvent, build_emitter
 from ..modules.protocol import UNROUTABLE_ACTION_ID, ModuleExecutionContext, ModuleRequest
 from ..routing import ModuleRouter
+from ..services.icuhub import (
+    IcuHubPrincipalError,
+    bind_icuhub_principal,
+    resolve_icuhub_principal,
+)
 from .builder import build_platform_runtime
 from .platform import PlatformRuntime
 
@@ -157,6 +162,9 @@ class AILAPlatform:
         *,
         query: str,
         history: list[dict[str, str]] | None = None,
+        session_id: str,
+        execution_id: str,
+        user_id: str | None = None,
         team_id: str | None = None,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
@@ -168,19 +176,32 @@ class AILAPlatform:
         conversational assistant that proposes actions the frontend
         executes on operator confirm. Returns the validated
         :class:`DanteReply` (reply text + zero or more DanteAction dicts).
+        ``session_id`` and the persisted user-message ``execution_id`` are
+        forwarded unchanged so retries share one personal-tool namespace.
         """
         await self._ensure_initialized()
         agent = DanteAgent(
             client=self.runtime.runtime_model,
             config_registry=self.runtime.config_registry,
         )
-        return await agent.respond(
-            query=query,
-            history=list(history or []),
-            team_id=team_id,
-            bound_module_id=bound_module_id,
-            bound_investigation_id=bound_investigation_id,
-        )
+        principal = None
+        if user_id and user_id != "system":
+            try:
+                principal = await resolve_icuhub_principal(user_id, team_id=team_id)
+            except IcuHubPrincipalError:
+                # A user without a link still gets the ordinary console, with no tools.
+                principal = None
+        async with bind_icuhub_principal(principal):
+            return await agent.respond(
+                query=query,
+                history=list(history or []),
+                session_id=session_id,
+                execution_id=execution_id,
+                user_id=user_id,
+                team_id=team_id,
+                bound_module_id=bound_module_id,
+                bound_investigation_id=bound_investigation_id,
+            )
 
     async def handle(
         self,

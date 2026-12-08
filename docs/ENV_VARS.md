@@ -198,6 +198,27 @@ through PowerShell.
 - **Used in:** `src/aila/storage/registry.py` (`ConfigRegistry.get()`)
 - **Production guidance:** Any ConfigRegistry value can be overridden by setting `AILA_{NAMESPACE}_{KEY}` as an environment variable (uppercased). For example, `AILA_PLATFORM_REDIS_URL=redis://localhost:6379` overrides the `redis_url` key in the `platform` namespace. Environment variables take precedence over database-stored values, which take precedence over schema defaults. Use this for containerized deployments where config injection via env is preferred.
 
+#### ICUHUB Namespace (`AILA_ICUHUB_*`)
+
+These fields configure AILA's single confidential ICUHUB consumer client. They do not configure vendor credentials or per-user LLM providers.
+
+| Env Var | ConfigRegistry key | Default | Type | Purpose |
+|---------|--------------------|---------|------|---------|
+| `AILA_ICUHUB_BASE_URL` | `icuhub.base_url` | *(empty)* | URL | ICUHUB service origin used for consumer OAuth, grants, MCP, and bounded REST |
+| `AILA_ICUHUB_CLIENT_ID` | `icuhub.client_id` | *(empty)* | string | AILA deployment's registered consumer client id |
+| `AILA_ICUHUB_CLIENT_SECRET_REF` | `icuhub.client_secret_ref` | *(empty)* | SecretRecord id | Reference to the encrypted AILA deployment client credential |
+| `AILA_ICUHUB_CALLBACK_URL` | `icuhub.callback_url` | *(empty)* | URL | Exact ICUHUB authorization callback registered for this client |
+| `AILA_ICUHUB_LINK_RETURN_URL` | `icuhub.link_return_url` | *(empty)* | URL | AILA console return destination after account linking |
+| `AILA_ICUHUB_REQUEST_TIMEOUT_S` | `icuhub.request_timeout_s` | `15.0` | float | Per-request timeout, greater than 0 and at most 60 seconds |
+| `AILA_ICUHUB_MAX_RESPONSE_BYTES` | `icuhub.max_response_bytes` | `4194304` | int | ICUHUB response cap, from 1 KiB through 16 MiB |
+| `AILA_ICUHUB_MAX_ARCHIVE_BYTES` | `icuhub.max_archive_bytes` | `134217728` | int | Bounded source-archive cap, from 1 KiB through 512 MiB |
+
+The five identity fields `base_url`, `client_id`, `client_secret_ref`, `callback_url`, and `link_return_url` must all be present before the deployment is configured. URLs must be absolute HTTP(S) URLs without embedded credentials, queries, or fragments. HTTPS is mandatory outside loopback development.
+
+Prefer `PUT /admin/integrations/icuhub/client` as a god-tier admin to provision the client. That route encrypts the submitted deployment client secret through `SecretStore`, writes the resulting reference, and persists the nonsecret fields. Never put the plaintext deployment secret in `AILA_ICUHUB_*`; there is no plaintext-secret variable or fallback. If `AILA_ICUHUB_CLIENT_SECRET_REF` is supplied directly, it must name an existing readable `SecretRecord` containing only this deployment credential.
+
+Users still need their own ICUHUB account link and grant. This deployment configuration never supplies a global integration identity or vendor fallback. See [`DEPLOYMENT.md`](DEPLOYMENT.md#personal-icuhub-integration-client) and [`SECURITY_MODEL.md`](SECURITY_MODEL.md#personal-icuhub-credentials-and-grants).
+
 ### AILA_LLM_MODELS_REJECTING_TEMPERATURE
 
 - **Default:** *(unset -- falls back to config DB entry `platform.llm_models_rejecting_temperature`, then hardcoded list)*
@@ -369,4 +390,4 @@ Before deploying to production, verify these are set:
 ---
 
 *Generated from source: `src/aila/config.py`, `src/aila/platform/config.py`, `src/aila/platform/llm/`, `src/aila/api/app.py`, `.env.example`, `start.sh`.*
-*Last updated: 2026-06-21. Check the current Alembic head with `cd src/aila && alembic heads`.*
+*Last updated: 2026-12-08. Current Alembic head: `180_icuhub_execution_identity`.*

@@ -178,6 +178,29 @@ Generic task cancellation consults the control policy registered by the task's m
 
 ---
 
+## Personal execution identity and ICUHUB grants
+
+Migration 180 adds three nullable `TaskRecord` fields and one schedule field:
+
+| Field | Meaning |
+|-------|---------|
+| `owner_user_id` | Immutable human owner of new personal work |
+| `execution_user_id` | Human identity for the current attempt; changes only on explicit operator resume |
+| `icuhub_grant_id` | Opaque active grant owned by the execution user, never a token |
+| `AutomationScheduleRecord.icuhub_grant_id` | Explicit creator-owned grant selected for an integration-capable schedule |
+
+New human-owned root work records owner and execution identity. A continuation inherits the complete parent identity and grant. Workers restore that exact grant, verify that it is still active and owned by the same user and team, and bind it only for that task scope. Re-linking the user's ICUHUB account never replaces the grant on an existing continuation. Task deduplication includes the owner, execution user, team, and grant in addition to function and arguments, so identical requests from different principals cannot collapse into one task.
+
+Historical, API-key, and system rows keep the personal fields null. Recovery never infers a personal principal from the legacy `user_id` column. Only an explicit fresh-recovery path may recover identity from an appropriate prior personal row; otherwise the submission remains nonpersonal and has no ICUHUB tools.
+
+Resuming paused personal work requires a real user session and an explicit `icuhub_grant_id` belonging to that resumer. The original owner remains immutable, while `execution_user_id`, current `user_id`, and `icuhub_grant_id` change to the resumer and selected grant. API-key resume cannot supply a personal identity. Resuming historical or system work does not make it personal.
+
+Integration-capable automation schedules require the human creator to select an owned active grant. Creating such a schedule without one stores it disabled with `disable_reason=icuhub_grant_required`. At each run the scheduler revalidates the persisted grant. Permanent failures disable the schedule with `icuhub_grant_not_found`, `icuhub_grant_inactive`, or `icuhub_principal_invalid`; transient database or service failures leave it enabled for a later tick. No schedule run chooses the creator's newer current grant or falls back to a shared connection.
+
+A failed grant check is an identity or authorization result, not a worker liveness result. Reauthorize or select the intended personal grant before retrying; do not repair it by editing tokens or credentials into task kwargs.
+
+---
+
 ## Heartbeat Monitoring
 
 ### How it works
@@ -505,4 +528,4 @@ Source: `src/aila/api/routers/admin_dead_letter.py:159-204`.
 
 
 *Source: `src/aila/platform/tasks/worker.py`, `src/aila/platform/tasks/queue.py`, `src/aila/platform/tasks/constants.py`*
-*Last updated: 2026-06-21*
+*Last updated: 2026-12-08*

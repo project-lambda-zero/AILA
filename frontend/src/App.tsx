@@ -118,6 +118,21 @@ function Console() {
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linkMarker = params.get("icuhub");
+    const vendorMarker = params.get("icuhub_oauth");
+    if (
+      params.get("settings") === "icuhub"
+      && (["linked", "link_failed"].includes(linkMarker ?? "")
+        || ["authorized", "failed", "cancelled"].includes(vendorMarker ?? ""))
+    ) {
+      setSettingsOpen(true);
+      params.delete("settings");
+      const query = params.toString();
+      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    }
+  }, []);
   const [compactNav, setCompactNav] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches,
   );

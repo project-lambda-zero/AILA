@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from aila.platform.llm.correlation import current_join_keys
+from aila.platform.mcp.icuhub_safety import redact_icuhub_sensitive
 from aila.platform.services.investigation_cost import accrue_mcp_call_cost
 from aila.platform.uow import UnitOfWork
 from aila.storage.registry import ConfigRegistry
@@ -80,7 +81,9 @@ async def record_call(
     try:
         yield ctx
     except BaseException as exc:
-        ctx["error_excerpt"] = repr(exc)[:_ERROR_EXCERPT_MAX]
+        ctx["error_excerpt"] = str(redact_icuhub_sensitive(
+            repr(exc),
+        ))[:_ERROR_EXCERPT_MAX]
         ctx["error_kind"] = ctx.get("error_kind") or "local_exception"
         raise
     finally:
@@ -131,7 +134,10 @@ async def _write_record(
         "latency_ms": latency_ms,
         "http_status": http_status,
         "status": status,
-        "error_excerpt": error_excerpt,
+        "error_excerpt": (
+            str(redact_icuhub_sensitive(error_excerpt))[:_ERROR_EXCERPT_MAX]
+            if error_excerpt is not None else None
+        ),
         "args": args,
         "result_bytes": result_bytes,
         "error_kind": error_kind,
@@ -160,5 +166,6 @@ async def _write_record(
     except (SQLAlchemyError, OSError, RuntimeError, TimeoutError) as exc:
         _log.warning(
             "%s write failed: server=%s action=%s latency_ms=%d status=%s err=%s",
-            log_prefix, server_id, action, latency_ms, status, exc,
+            log_prefix, server_id, action, latency_ms, status,
+            redact_icuhub_sensitive(str(exc)),
         )

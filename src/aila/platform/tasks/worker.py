@@ -1,6 +1,7 @@
 """ARQ WorkerSettings + reaper + dead-letter persistence (Phase 179 rewrite)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -734,6 +735,10 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
 
     await _sweep_orphan_running_tasks()
 
+    from aila.platform.mcp.icuhub_gateway import start_icuhub_invalidation_listener
+
+    ctx["icuhub_invalidation_task"] = start_icuhub_invalidation_listener()
+
 
 async def _workflow_cursor_state(session: Any, task_id: str) -> str | None:
     """Return the durable cursor state for a task, if one exists."""
@@ -960,6 +965,13 @@ async def _on_shutdown(ctx: dict[str, Any]) -> None:
     failures are logged so a partially-initialized worker still
     shuts down cleanly.
     """
+    invalidation_task = ctx.pop("icuhub_invalidation_task", None)
+    if invalidation_task is not None:
+        invalidation_task.cancel()
+        try:
+            await invalidation_task
+        except asyncio.CancelledError:
+            pass
     del ctx
     try:
         from aila.platform.runtime.orchestrator import get_worker_platform

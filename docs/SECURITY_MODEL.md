@@ -447,6 +447,34 @@ Implementation notes:
 
 ---
 
+## Personal ICUHUB credentials and grants
+
+Personal ICUHUB integrations are available only to real authenticated AILA user accounts. API keys, system tasks, and callers without an active user record cannot create an account link or resolve a personal execution principal. ICUHUB owns the real integration user, personal connection, vendor credential, grant, operation policy, and approval decision.
+
+### Direct-secret and storage boundary
+
+The Settings connector UI sends connection secrets and secret rotations directly from the browser to ICUHUB with `credentials: "omit"`, `cache: "no-store"`, redirects disabled, and an exact-origin check. ICUHUB binds each credential to its real owner, immutable personal connection, and manifest-declared secret field. Those values do not transit the AILA API and are not retained in React state, TanStack Query, cookies, or browser storage. AILA's local `icuhub_connection_metadata` rows contain nonsecret projections and configured secret field names only.
+
+AILA stores one personal account link per user in `icuhub_account_links`. The stored secret-free identity is the opaque `grant_id`, ICUHUB subject, team, scopes, status, generation, and link timestamps. Both local ICUHUB tables enable and force PostgreSQL row-level security with an owner `user_id` policy. Access activates transaction-local `app.user_id`, and application ownership checks also require the current team to match. Resynchronization rejects foreign connections and connections outside the grant's selected set.
+
+AILA has one deployment-level confidential consumer credential for authenticating to ICUHUB. Only its `SecretRecord` reference is held in ConfigRegistry; the encrypted value is resolved through `SecretStore`. No plaintext environment fallback exists. This deployment credential never authorizes a user's vendor operation by itself.
+
+### Consumer authorization and token limits
+
+Account linking uses a confidential-client authorization-code flow with state, nonce, PKCE S256, the exact configured redirect URI, and a protected ten-minute transaction cookie. ICUHUB owns the server-side offline grant and refresh material. AILA rejects account-link responses containing a refresh token or ID token and discards the initial access token. The local record retains only the grant and nonsecret identity metadata.
+
+Every direct browser request obtains a fresh single-use token for audience `icuhub-api`. Every MCP list or call obtains a fresh single-use token for audience `icuhub-mcp`. Both audiences have a maximum lifetime of 300 seconds. Token responses must match the expected grant and subject and cannot expand the requested scope. AILA treats access tokens as opaque bearer values and does not cache them; ICUHUB publishes JWKS for token signature verification. Revocation, disablement, or supersession invalidates principal-specific MCP catalogs and sessions.
+
+The account callback returns only a local success or failure marker and uses `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. ICUHUB is responsible for callback query redaction, distributed vendor refresh coordination, revocation, SSRF defenses, and DNS pinning. Jira 3LO and GitLab vendor OAuth enrollment use those ICUHUB controls; private on-premises DNS names require an explicit `private_hosts` policy.
+
+### No fallback
+
+ICUHUB tools are listed only for the current user's active, grant-selected connections. Calls recheck the exact user, team, and persisted grant and enforce ICUHUB scope, connection, operation, and policy decisions. A pending write is a typed pending-approval result, not a successful mutation. Missing, revoked, disabled, superseded, or foreign grants fail closed. There is no shared or team connection, service-account credential, global bearer, or platform-owned integration fallback. These settings do not implement LLM BYOK.
+
+Binary source-archive retrieval through ICUHUB remains bounded, user-authorized REST under the same principal. It is not a service-account source fetch and is not silently converted into an MCP or public-source operation.
+
+---
+
 ## Request-time protections
 
 Every request flows through the same middleware chain (see `create_app()`

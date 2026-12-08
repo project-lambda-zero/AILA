@@ -764,7 +764,8 @@ export const PAGE_CONFIGS = {
         label: "resume",
         method: "POST",
         endpoint: "/tasks/{id}/resume",
-        whenStatus: ["failed", "cancelled", "canceled"],
+        whenStatus: ["paused"],
+        includeIcuHubGrant: true,
       },
     ],
     bulkActions: [

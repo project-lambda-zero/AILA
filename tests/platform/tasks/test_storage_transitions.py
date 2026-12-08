@@ -37,6 +37,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session
 
 from aila.api.auth import AuthContext
@@ -306,6 +307,65 @@ async def test_set_queued_from_paused_skips_malformed_kwargs_json(
             reloaded = s.get(TaskRecord, task_id)
             assert reloaded is not None
             assert reloaded.status == TaskStatus.PAUSED
+
+
+@pytest.mark.asyncio
+async def test_paused_resume_dedup_claim_failure_never_enqueues(
+    tmp_path, monkeypatch,
+) -> None:
+    monkeypatch.setenv("AILA_PLATFORM_REDIS_URL", _REDIS_URL)
+    with sqlite_db_env(tmp_path, "resume_dedup_claim") as (engine, _):
+        with Session(engine) as s:
+            task_id = _insert_task(s, status=TaskStatus.PAUSED)
+
+        class DedupFailureAdapter(_SyncSessionAdapter):
+            async def flush(self) -> None:
+                raise IntegrityError("claim", {}, Exception("duplicate"))
+
+        enqueue = AsyncMock(return_value=True)
+        with patch("aila.platform.tasks.storage._enqueue_arq_job", new=enqueue):
+            with Session(engine) as raw:
+                result = await TaskRepository.set_queued_from_paused(
+                    DedupFailureAdapter(raw), task_id, _admin_auth(),
+                )
+
+        assert result is False
+        enqueue.assert_not_awaited()
+        with Session(engine) as s:
+            assert s.get(TaskRecord, task_id).status == TaskStatus.PAUSED
+
+
+@pytest.mark.asyncio
+async def test_paused_resume_commit_failure_compensates_exact_arq_job(
+    tmp_path, monkeypatch,
+) -> None:
+    monkeypatch.setenv("AILA_PLATFORM_REDIS_URL", _REDIS_URL)
+    with sqlite_db_env(tmp_path, "resume_commit_compensation") as (engine, _):
+        with Session(engine) as s:
+            task_id = _insert_task(s, status=TaskStatus.PAUSED, track="platform")
+
+        class CommitFailureAdapter(_SyncSessionAdapter):
+            async def commit(self) -> None:
+                raise SQLAlchemyError("commit failed")
+
+        enqueue = AsyncMock(return_value=True)
+        compensate = AsyncMock(return_value=True)
+        with (
+            patch("aila.platform.tasks.storage._enqueue_arq_job", new=enqueue),
+            patch("aila.platform.tasks.storage._compensate_arq_enqueue", new=compensate),
+        ):
+            with Session(engine) as raw:
+                result = await TaskRepository.set_queued_from_paused(
+                    CommitFailureAdapter(raw), task_id, _admin_auth(),
+                )
+
+        assert result is False
+        enqueue.assert_awaited_once()
+        compensate.assert_awaited_once_with(
+            track="platform", task_id=task_id, redis_url=_REDIS_URL,
+        )
+        with Session(engine) as s:
+            assert s.get(TaskRecord, task_id).status == TaskStatus.PAUSED
 
 
 # ---------------------------------------------------------------------------

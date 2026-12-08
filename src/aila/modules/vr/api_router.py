@@ -17,7 +17,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, Literal, cast
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Table
@@ -161,6 +161,27 @@ _SSE_HEARTBEAT_S = 15.0
 _SSE_BATCH_LIMIT = 100
 
 
+async def _root_icuhub_grant(
+    auth: AuthContext,
+    *,
+    grant_id: str | None = None,
+    required: bool = False,
+) -> str | None:
+    from aila.platform.services.icuhub import IcuHubPrincipalError
+    from aila.platform.tasks.queue import resolve_root_icuhub_grant
+
+    try:
+        return await resolve_root_icuhub_grant(
+            auth_type=auth.auth_type,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            grant_id=grant_id,
+            required=required,
+        )
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
 def _infer_target_kind(spec: Any) -> TargetKind:
     """Infer a TargetKind from an ingestion spec's input_source + target_format.
 
@@ -207,7 +228,7 @@ def _descriptor_from_spec(spec: Any) -> str:
         if value is not None:
             descriptor[field] = value
     if _infer_target_kind(spec) == TargetKind.SOURCE_REPO:
-        descriptor = normalize_source_descriptor(descriptor)
+        descriptor = normalize_source_descriptor(descriptor, server_transition=True)
     return _json.dumps(descriptor)
 
 
@@ -273,6 +294,7 @@ class _ReenqueueBody(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
     kind: InvestigationKind | None = Field(default=None)
+    icuhub_grant_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class _BranchOpBody(BaseModel):
@@ -1077,6 +1099,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
 
         return DataEnvelope(
@@ -2084,6 +2107,10 @@ def create_vr_router() -> APIRouter:
                     detail=str(exc),
                 ) from exc
 
+        root_icuhub_grant = await _root_icuhub_grant(
+            auth,
+            required=descriptor.get("source_type") == "icuhub",
+        )
         async with UnitOfWork() as uow:
             workspace = (await uow.session.exec(
                 _team_filter(
@@ -2137,6 +2164,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=root_icuhub_grant,
             )
         except (OSError, RuntimeError, HTTPException) as exc:
             # Don't fail the create -- operator can retry analyze
@@ -2442,6 +2470,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={"task_id": handle.task_id, "target_id": target_id})
 
@@ -2486,6 +2515,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={"task_id": handle.task_id, "target_id": target_id})
 
@@ -2589,6 +2619,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             enqueued.append({"stage": "ingestion", "task_id": handle.task_id})
         else:
@@ -2598,6 +2629,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             ))
 
         # Back-compat: keep ``task_id`` at the top of the payload pointing
@@ -2723,6 +2755,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             apk_path = descriptor.get("apk_path")
             root_path = (
@@ -3028,6 +3061,7 @@ def create_vr_router() -> APIRouter:
                         current_descriptor,
                         source_type="archive",
                         generation=source_generation,
+                        server_transition=True,
                         archive={
                             "source_archive_name": Path(file.filename).name,
                             "source_archive_sha256": upload_sha256,
@@ -3122,6 +3156,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             task_id = handle.task_id
         return DataEnvelope(
@@ -3338,6 +3373,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
         except (OSError, RuntimeError, HTTPException) as exc:
             enqueue_error = f"failed to enqueue ingestion: {exc}"
@@ -3686,6 +3722,7 @@ def create_vr_router() -> APIRouter:
             )
             enqueue_errors = {cid: err_msg for cid in child_ids}
         else:
+            root_icuhub_grant = await _root_icuhub_grant(auth)
             for cid in initial_batch:
                 try:
                     await task_queue.submit(
@@ -3695,6 +3732,7 @@ def create_vr_router() -> APIRouter:
                         user_id=auth.user_id,
                         group_id=auth.role,
                         team_id=auth.team_id,
+                        icuhub_grant_id=root_icuhub_grant,
                     )
                 except (OSError, RuntimeError, HTTPException) as exc:
                     err_msg = f"failed to enqueue: {exc}"
@@ -4015,6 +4053,7 @@ def create_vr_router() -> APIRouter:
             )
             enqueue_errors = {cid: err_msg for cid in child_ids}
         else:
+            root_icuhub_grant = await _root_icuhub_grant(auth)
             for cid in initial_batch:
                 try:
                     await task_queue.submit(
@@ -4024,6 +4063,7 @@ def create_vr_router() -> APIRouter:
                         user_id=auth.user_id,
                         group_id=auth.role,
                         team_id=auth.team_id,
+                        icuhub_grant_id=root_icuhub_grant,
                     )
                 except (OSError, RuntimeError, HTTPException) as exc:
                     err_msg = f"failed to enqueue: {exc}"
@@ -4157,6 +4197,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
             bypass_dedup=True,
         )
         return TaskActionResponse(task_id=handle.task_id, status="queued")
@@ -4746,6 +4787,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
 
         return DataEnvelope(
@@ -5230,6 +5272,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="manual_reverify",
             team_id=team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return {
             "task_id": str(handle),
@@ -5298,6 +5341,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="vr_narrative_manual",
             team_id=team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={
             "investigation_id": investigation_id,
@@ -5404,7 +5448,7 @@ def create_vr_router() -> APIRouter:
             await uow.commit()
 
         dispatcher = OutcomeDispatcher(knowledge=ServiceFactory().knowledge)
-        result = await dispatcher.dispatch(outcome_id)
+        result = await dispatcher.dispatch(outcome_id, user_id=auth.user_id)
         return DataEnvelope(data=PromoteOutcomeResponse(
             outcome_id=outcome_id,
             promoted_to=OutcomeKind.DIRECT_FINDING.value,
@@ -5712,6 +5756,7 @@ def create_vr_router() -> APIRouter:
     async def resume_investigation(
         request: Request,
         investigation_id: str,
+        icuhub_grant_id: str | None = Body(default=None, embed=True),
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[VRInvestigationSummary]:
         """Operator-initiated resume via cursor SSOT (Phase B).
@@ -5728,6 +5773,7 @@ def create_vr_router() -> APIRouter:
         """
         from aila.api.deps import get_task_queue
         from aila.platform.services.audit import AuditActor
+        from aila.platform.services.icuhub import IcuHubPrincipalError
         from aila.platform.services.investigation_lifecycle import (
             ResumeInvestigationError,
             resume_investigation,
@@ -5772,7 +5818,13 @@ def create_vr_router() -> APIRouter:
                 auth_user_id=auth.user_id,
                 auth_role=auth.role,
                 auth_team_id=auth.team_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
         except ResumeInvestigationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -5968,6 +6020,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
 
         return DataEnvelope(data=_investigation_summary(inv))
@@ -6184,6 +6237,10 @@ def create_vr_router() -> APIRouter:
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[VRInvestigationSummary]:
         from aila.api.deps import get_task_queue
+        from aila.platform.services.icuhub import (
+            IcuHubPrincipalError,
+            resolve_icuhub_principal,
+        )
         from aila.platform.services.investigation_lifecycle import (
             PreparedSubmit,
             reenqueue_investigation,
@@ -6212,6 +6269,21 @@ def create_vr_router() -> APIRouter:
                     detail=f"Investigation {investigation_id} not found.",
                 )
 
+        icuhub_grant_id = body.icuhub_grant_id if body else None
+
+        if icuhub_grant_id:
+            try:
+                await resolve_icuhub_principal(
+                    auth.user_id,
+                    team_id=auth.team_id,
+                    grant_id=icuhub_grant_id,
+                )
+            except IcuHubPrincipalError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=str(exc),
+                ) from exc
+
         # Resolve the kind change + its strategy default here (the
         # kind-to-strategy map is VR policy); the service applies them.
         new_kind: str | None = None
@@ -6236,18 +6308,25 @@ def create_vr_router() -> APIRouter:
                     user_id=auth.user_id,
                     group_id=auth.role,
                     team_id=auth.team_id,
+                    icuhub_grant_id=icuhub_grant_id,
                 )
 
             return _send
 
-        await reenqueue_investigation(
-            investigation_id,
-            inv_model=VRInvestigationRecord,
-            fn_path_pattern="%run_vr_investigate%",
-            prepare_submit=_prepare_submit,
-            new_kind=new_kind,
-            new_strategy=new_strategy,
-        )
+        try:
+            await reenqueue_investigation(
+                investigation_id,
+                inv_model=VRInvestigationRecord,
+                fn_path_pattern="%run_vr_investigate%",
+                prepare_submit=_prepare_submit,
+                new_kind=new_kind,
+                new_strategy=new_strategy,
+            )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
 
         async with UnitOfWork() as uow:
             inv = (await uow.session.exec(
@@ -6436,6 +6515,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
             bypass_dedup=True,
         )
         return TaskActionResponse(task_id=handle.task_id, status="queued")
@@ -6486,6 +6566,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="vr_poc_writer",
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={
             "finding_id": finding_id,
@@ -7192,6 +7273,30 @@ def create_vr_router() -> APIRouter:
                     f"{investigation_id}."
                 ),
             )
+        review_principal = None
+        if body.icuhub_grant_id is not None:
+            if auth.auth_type != "user":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="API-key reviews cannot carry a personal ICUHUB grant.",
+                )
+            from aila.platform.services.icuhub import (
+                IcuHubPrincipalError,
+                resolve_icuhub_principal,
+            )
+
+            try:
+                review_principal = await resolve_icuhub_principal(
+                    auth.user_id,
+                    team_id=auth.team_id,
+                    grant_id=body.icuhub_grant_id,
+                )
+            except IcuHubPrincipalError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=str(exc),
+                ) from exc
+
         from .services.outcome_review import (
             OUTCOME_STATE_APPROVED,
             evaluate_quorum,
@@ -7225,12 +7330,18 @@ def create_vr_router() -> APIRouter:
         if quorum is not None and quorum.new_state == OUTCOME_STATE_APPROVED:
             try:
                 from aila.platform.services.factory import ServiceFactory
+                from aila.platform.services.icuhub import bind_icuhub_principal
 
                 from .agents.outcome_dispatcher import OutcomeDispatcher
                 dispatcher = OutcomeDispatcher(
                     knowledge=ServiceFactory().knowledge,
                 )
-                await dispatcher.dispatch(outcome_id)
+                async with bind_icuhub_principal(review_principal):
+                    await dispatcher.dispatch(
+                        outcome_id,
+                        user_id=auth.user_id,
+                        icuhub_grant_id=body.icuhub_grant_id,
+                    )
             except (OSError, TimeoutError, RuntimeError, ValueError):
                 pass  # logged inside dispatcher
 
@@ -8534,6 +8645,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(
             data=_LaunchResponse(

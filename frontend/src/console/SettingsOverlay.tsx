@@ -1,8 +1,9 @@
-import { useId, useRef, useState } from "react";
+import { lazy, Suspense, useId, useRef, useState } from "react";
 import { Button, Select, SelectItem } from "@carbon/react";
 import { Close } from "@carbon/icons-react";
 
 import { useAuth } from "../api/auth";
+import { currentApiSession } from "../api/client";
 import { THEMES, applyTheme, loadTheme } from "../theme";
 import type { SettingsOverlayProps } from "./contract";
 import { css } from "./css";
@@ -10,9 +11,13 @@ import { useDialogFocus } from "./useDialogFocus";
 
 /** User settings with Carbon controls and the existing dialog architecture. */
 
+const IcuHubConnectors = lazy(() => import("./IcuHubConnectors"));
+
 export default function SettingsOverlay(props: SettingsOverlayProps) {
   const { user, onClose, onOpenPage, invokerRef } = props;
   const logout = useAuth((s) => s.logout);
+  useAuth((s) => s.token);
+  const authGeneration = currentApiSession().generation;
   const [theme, setTheme] = useState<string>(() => loadTheme());
   const id = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -127,6 +132,35 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
               sign out →
             </Button>
           </div>
+        </div>
+
+        {/* Personal connectors ------------------------------------------------ */}
+        <div
+          style={css(
+            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
+          )}
+        >
+          <span>⇄</span>
+          <span style={css(`font-weight:700;`)}>Connectors</span>
+        </div>
+        <div
+          style={css(
+            `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
+          )}
+        >
+          {user?.id ? (
+            <Suspense fallback={<div role="status">loading personal connectors…</div>}>
+              <IcuHubConnectors
+                key={`${user.id}:${user.team_id ?? ""}:${authGeneration}`}
+                userId={user.id}
+                teamId={user.team_id ?? null}
+              />
+            </Suspense>
+          ) : (
+            <div style={css(`font-size:12px;color:var(--text-faint);`)}>
+              Personal connector settings require a signed-in user.
+            </div>
+          )}
         </div>
 
         {/* Administration (god-tier admins only) ----------------------------- */}

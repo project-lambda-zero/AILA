@@ -129,8 +129,12 @@ def is_remote_git_clone_url(repo_url: str) -> bool:
     return "://" in repo_url or _SCP_LIKE_RE.fullmatch(repo_url.strip()) is not None
 
 
-def normalize_git_clone_url(repo_url: str) -> str:
-    """Canonicalize a clone URL and reject userinfo and known browse forms."""
+def normalize_git_clone_url(repo_url: str, *, allow_local: bool = True) -> str:
+    """Canonicalize a clone URL and reject userinfo and known browse forms.
+
+    Consumers that accept only remote clone identities pass ``allow_local=False``;
+    the default preserves local-path support for trusted ingestion consumers.
+    """
     if not repo_url.strip():
         raise _url_error("repo_url is required.")
     value = repo_url.strip()
@@ -150,6 +154,11 @@ def normalize_git_clone_url(repo_url: str) -> str:
                 "credential_in_url",
                 "Repository URLs must not contain credentials; use a server-side credential source.",
             )
+        if not allow_local:
+            raise GitSourceURLValidationError(
+                "local_path_forbidden",
+                "Repository source must be a remote HTTPS, SSH, or Git clone URL.",
+            )
         return value
 
     try:
@@ -162,6 +171,11 @@ def normalize_git_clone_url(repo_url: str) -> str:
     if parsed.query or parsed.fragment:
         raise _url_error("Repository URL must not contain a query string or fragment; use the plain clone URL.")
     if scheme == "file":
+        if not allow_local:
+            raise GitSourceURLValidationError(
+                "local_path_forbidden",
+                "Repository source must be a remote HTTPS, SSH, or Git clone URL; file URLs are forbidden.",
+            )
         if parsed.netloc or not parsed.path:
             raise _url_error("file repository URLs must name a local absolute path.")
         return urlunsplit(("file", "", parsed.path.rstrip("/"), "", ""))

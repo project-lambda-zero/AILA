@@ -469,9 +469,10 @@ async def test_probe_failure_leaves_an_unrelated_active_bridge_call_pending(
     """A failed probe handshake never cancels a bridge call on the shared session."""
     del test_db
     _sessions, calls = _script_stdio_children(monkeypatch)
-    shared = shared_session(
-        (TRANSPORT_STDIO, "rea", "mcp"),
-        lambda: _ScriptedSession(("rea", "mcp"), calls),  # type: ignore[arg-type,return-value]
+    shared = await shared_session(
+        namespace="test:mcp-registry",
+        key=(TRANSPORT_STDIO, "rea", "mcp"),
+        factory=lambda: _ScriptedSession(("rea", "mcp"), calls),  # type: ignore[arg-type,return-value]
     )
     try:
         bridge = asyncio.create_task(shared.list_tools(timeout=60.0))

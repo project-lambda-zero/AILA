@@ -34,12 +34,13 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from arq.connections import RedisSettings, create_pool
 from arq.jobs import Job, ResultNotFound
 from redis import asyncio as aioredis
 from redis.exceptions import RedisError
-from sqlalchemy import cast
+from sqlalchemy import cast, text
 from sqlalchemy import delete as _delete
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -63,11 +64,12 @@ from aila.platform.workflows.types import (
     RESERVED_TERMINAL_STATES,
 )
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import WorkflowStateCursor
 
 __all__ = [
     "TaskQueue",
     "requeue_same_job_id",
+    "resolve_root_icuhub_grant",
+    "set_transaction_local_identity",
 ]
 
 _log = logging.getLogger(__name__)
@@ -92,6 +94,43 @@ _current_task_user_id: contextvars.ContextVar[str | None] = contextvars.ContextV
     "aila_current_task_user_id", default=None,
 )
 
+# Personal execution identity is inherited only from an enclosing task. Root
+# submissions classify the caller as a human or API key below; an explicit
+# user_id="system" remains a true system submission and never inherits these.
+_current_task_owner_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "aila_current_task_owner_user_id", default=None,
+)
+_current_task_execution_user_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "aila_current_task_execution_user_id", default=None,
+)
+_current_task_icuhub_grant_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "aila_current_task_icuhub_grant_id", default=None,
+)
+
+
+async def set_transaction_local_identity(
+    session: Any,
+    *,
+    user_id: str | None,
+    team_id: str | None,
+) -> None:
+    """Bind PostgreSQL's transaction-local user/team settings for a personal write.
+
+    ``SET LOCAL`` semantics are obtained through ``set_config(..., true)`` so
+    pooled connections cannot retain identity after commit or rollback. The
+    empty team value is the existing RLS convention for a god-tier user.
+    System and API-key records deliberately do not acquire a personal context.
+    """
+    if user_id is None:
+        return
+    await session.execute(
+        text(
+            "SELECT set_config('app.user_id', :user_id, true), "
+            "set_config('app.team_id', :team_id, true)"
+        ),
+        {"user_id": user_id, "team_id": team_id or ""},
+    )
+
 
 def _env_redis_url() -> str | None:
     """Return ``AILA_PLATFORM_REDIS_URL`` from the environment (None when unset).
@@ -107,6 +146,62 @@ def _env_redis_url() -> str | None:
 
     url = os.environ.get("AILA_PLATFORM_REDIS_URL", "").strip()
     return url or None
+
+
+def _redis_endpoint(redis_url: str) -> str:
+    """Return a log-safe Redis endpoint without userinfo, query, or fragment."""
+    try:
+        parsed = urlsplit(redis_url)
+        hostname = parsed.hostname or ""
+        if not hostname:
+            return "<redacted Redis DSN>"
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    except ValueError:
+        return "<redacted Redis DSN>"
+
+
+async def resolve_root_icuhub_grant(
+    *,
+    auth_type: str,
+    user_id: str,
+    team_id: str | None,
+    grant_id: str | None = None,
+    required: bool = False,
+) -> str | None:
+    """Validate the exact current grant for an interactive root submission.
+
+    Roots may bind the user's current active grant. Continuations instead use
+    their persisted grant through ``_resolve_submission_identity``. Unlinked or
+    inactive users can still submit unrelated work, but ICUHUB-dependent roots
+    and every explicit selection fail closed. API-key/system callers never
+    acquire a personal grant.
+    """
+    from aila.platform.services.icuhub import (
+        IcuHubGrantInactiveError,
+        IcuHubGrantRequiredError,
+        resolve_icuhub_principal,
+    )
+
+    if auth_type != "user":
+        if grant_id is not None or required:
+            raise IcuHubGrantRequiredError(
+                "ICUHUB-dependent work requires an interactive user grant"
+            )
+        return None
+    try:
+        principal = await resolve_icuhub_principal(
+            user_id,
+            team_id=team_id,
+            grant_id=grant_id,
+        )
+    except (IcuHubGrantRequiredError, IcuHubGrantInactiveError):
+        if required or grant_id is not None:
+            raise
+        return None
+    return principal.grant_id
 
 
 def qualified_task_name(fn: Callable[..., object]) -> str:
@@ -196,13 +291,53 @@ async def _enqueue_arq_job(
         # ValueError from DSN parsing, TimeoutError). Callers translate a
         # False return into WorkerUnreachableError / a leave-status action.
         _log.error(
-            "Redis unavailable (url=%s): %s -- async enqueue rejected.",
-            redis_url, exc,
+            "Redis unavailable (endpoint=%s): %s -- async enqueue rejected.",
+            _redis_endpoint(redis_url), type(exc).__name__,
         )
         return False
     finally:
         if pool is not None:
             await pool.aclose()
+
+
+async def _compensate_arq_enqueue(
+    *,
+    track: str,
+    task_id: str,
+    redis_url: str,
+) -> bool:
+    """Atomically remove one still-queued job after its DB claim rolls back.
+
+    A job already dequeued by a worker is left untouched; its TaskRecord guard
+    observes the rolled-back terminal/paused state. No in-progress lock or
+    retained result belonging to an earlier attempt is deleted.
+    """
+    client = aioredis.Redis.from_url(redis_url, socket_connect_timeout=2.0)
+    queue_key = ARQ_QUEUE_KEY_TEMPLATE.format(track=track)
+    try:
+        removed = await client.eval(
+            "if redis.call('zrem', KEYS[1], ARGV[1]) == 1 then "
+            "return redis.call('del', KEYS[2]) else return 0 end",
+            2,
+            queue_key,
+            f"{ARQ_JOB_PREFIX}{task_id}",
+            task_id,
+        )
+        return bool(removed)
+    except (OSError, TimeoutError, RedisError, RuntimeError) as exc:
+        _log.error(
+            "ARQ compensation failed (endpoint=%s, task=%s): %s",
+            _redis_endpoint(redis_url), task_id, type(exc).__name__,
+        )
+        return False
+    finally:
+        try:
+            await client.aclose()
+        except (OSError, RuntimeError) as close_exc:
+            _log.debug(
+                "ARQ compensation close failed for %s: %s",
+                task_id, type(close_exc).__name__,
+            )
 
 
 async def _drop_arq_in_progress_key(task_id: str, redis_url: str) -> bool:
@@ -245,6 +380,8 @@ async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool
     are never resurrected. A present ARQ in-progress lock is authoritative;
     this primitive never deletes one.
     """
+    from aila.storage.db_models import WorkflowStateCursor
+
     async with async_session_scope() as session:
         cursor = (await session.exec(
             select(WorkflowStateCursor)
@@ -345,9 +482,15 @@ async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool
             await session.commit()
         except IntegrityError:
             await session.rollback()
+            compensated = await _compensate_arq_enqueue(
+                track=effective_track,
+                task_id=task_id,
+                redis_url=redis_url,
+            )
             _log.info(
                 "queue.requeue_same_job_id(%s): reset skipped -- active "
-                "duplicate input_hash already present", task_id,
+                "duplicate input_hash already present; ARQ compensation=%s",
+                task_id, compensated,
             )
             return False
 
@@ -356,6 +499,204 @@ async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool
         task_id, effective_track,
     )
     return True
+
+
+async def _is_human_user(user_id: str) -> bool:
+    """Distinguish a human UserRecord id from an API-key id or system label."""
+    from aila.storage.db_models import UserRecord
+
+    async with async_session_scope() as session:
+        return await session.get(UserRecord, user_id) is not None
+
+
+async def _load_recovery_identity(
+    fn_path: str,
+    kwargs: dict[str, object],
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Recover the latest personal identity for the same logical work item.
+
+    This is used only by explicit recovery submissions. Normal submissions
+    never infer a principal from historical rows.
+    """
+    investigation_id = kwargs.get("investigation_id")
+    target_id = kwargs.get("target_id")
+    branch_id = kwargs.get("branch_id")
+    if not isinstance(investigation_id, str) and not isinstance(target_id, str):
+        return None, None, None, None
+
+    async with async_session_scope() as session:
+        stmt = (
+            select(TaskRecord)
+            .where(TaskRecord.fn_path == fn_path)
+            .where(TaskRecord.owner_user_id.is_not(None))
+            .order_by(TaskRecord.created_at.desc())
+            .limit(100)
+        )
+        if isinstance(investigation_id, str):
+            stmt = stmt.where(TaskRecord.kwargs_json.like(f'%"{investigation_id}"%'))
+        elif isinstance(target_id, str):
+            stmt = stmt.where(TaskRecord.kwargs_json.like(f'%"{target_id}"%'))
+        if isinstance(branch_id, str):
+            stmt = stmt.where(TaskRecord.kwargs_json.like(f'%"{branch_id}"%'))
+        candidates = (await session.exec(stmt)).all()
+
+    for candidate in candidates:
+        try:
+            candidate_kwargs = json.loads(candidate.kwargs_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(candidate_kwargs, dict):
+            continue
+        if investigation_id is not None and candidate_kwargs.get("investigation_id") != investigation_id:
+            continue
+        if target_id is not None and candidate_kwargs.get("target_id") != target_id:
+            continue
+        if branch_id is not None and candidate_kwargs.get("branch_id") != branch_id:
+            continue
+        return (
+            candidate.owner_user_id,
+            candidate.execution_user_id,
+            candidate.icuhub_grant_id,
+            getattr(candidate, "team_id", None),
+        )
+    return None, None, None, None
+
+
+def _identity_payload(
+    *,
+    user_id: str,
+    owner_user_id: str | None,
+    execution_user_id: str | None,
+    team_id: str | None,
+    icuhub_grant_id: str | None,
+) -> dict[str, str | None]:
+    """Return the complete dedup/security identity for one submission."""
+    return {
+        "user_id": user_id,
+        "owner_user_id": owner_user_id,
+        "execution_user_id": execution_user_id,
+        "team_id": team_id,
+        "icuhub_grant_id": icuhub_grant_id,
+    }
+
+
+def _compute_task_input_hash(
+    fn_path: str,
+    kwargs: dict[str, object],
+    identity: dict[str, str | None],
+    *,
+    continue_seq: str | None = None,
+) -> str:
+    """Hash function, exact JSON kwargs, and the full execution identity."""
+    payload: dict[str, object] = {
+        "fn": fn_path,
+        "kwargs": kwargs,
+        "identity": identity,
+    }
+    if continue_seq is not None:
+        payload["_continue_seq"] = continue_seq
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _record_matches_identity(
+    record: TaskRecord,
+    identity: dict[str, str | None],
+) -> bool:
+    """Never return a dedup winner whose persisted principal differs."""
+    return all(getattr(record, key) == value for key, value in identity.items())
+
+
+async def _resolve_submission_identity(
+    *,
+    user_id: str | None,
+    team_id: str | None,
+    owner_user_id: str | None,
+    execution_user_id: str | None,
+    icuhub_grant_id: str | None,
+) -> tuple[str, str | None, str | None, str | None]:
+    """Resolve root, continuation, personal, API-key, and system identity.
+
+    Omitted identity inside a task inherits the complete parent identity.
+    Explicit ``system`` is reserved for genuine system recovery and therefore
+    clears personal identity. A root human gets separate owner and execution
+    ids even before linking ICUHUB; an API-key id does not.
+    """
+    parent_user_id = _current_task_user_id.get()
+    parent_owner_id = _current_task_owner_user_id.get()
+    parent_execution_id = _current_task_execution_user_id.get()
+    parent_grant_id = _current_task_icuhub_grant_id.get()
+
+    if user_id is None:
+        if parent_user_id is None:
+            user_id = "system"
+        else:
+            user_id = parent_execution_id or parent_user_id
+            if owner_user_id is None and execution_user_id is None:
+                owner_user_id = parent_owner_id
+                execution_user_id = parent_execution_id
+                if icuhub_grant_id is None:
+                    icuhub_grant_id = parent_grant_id
+    elif user_id == "system":
+        if any(
+            value is not None
+            for value in (owner_user_id, execution_user_id, icuhub_grant_id)
+        ):
+            raise ValueError("System work cannot carry a personal ICUHUB identity")
+        owner_user_id = None
+        execution_user_id = None
+    elif (
+        parent_user_id is not None
+        and user_id == parent_user_id
+        and owner_user_id is None
+        and execution_user_id is None
+    ):
+        owner_user_id = parent_owner_id
+        execution_user_id = parent_execution_id
+        if icuhub_grant_id is None:
+            icuhub_grant_id = parent_grant_id
+
+    if (owner_user_id is None) != (execution_user_id is None):
+        raise ValueError("owner_user_id and execution_user_id must be supplied together")
+
+    if (
+        user_id != "system"
+        and owner_user_id is None
+        and execution_user_id is None
+        and await _is_human_user(user_id)
+    ):
+        owner_user_id = user_id
+        execution_user_id = user_id
+
+    if execution_user_id is None:
+        if icuhub_grant_id is not None:
+            raise ValueError("API-key and system work cannot carry a personal ICUHUB grant")
+        return user_id, None, None, None
+
+    if icuhub_grant_id is None:
+        # A request or an enclosing execution may explicitly bind a principal.
+        # Never resolve the user's "current" grant implicitly: re-linking must
+        # not substitute a new grant for the one persisted on a continuation.
+        from aila.platform.services.icuhub import ICUHUB_EXECUTION_PRINCIPAL
+
+        principal = ICUHUB_EXECUTION_PRINCIPAL.get()
+        if (
+            principal is not None
+            and principal.user_id == execution_user_id
+            and principal.team_id == team_id
+        ):
+            icuhub_grant_id = principal.grant_id
+
+    if icuhub_grant_id is not None:
+        from aila.platform.services.icuhub import resolve_icuhub_principal
+
+        principal = await resolve_icuhub_principal(
+            execution_user_id,
+            team_id=team_id,
+            grant_id=icuhub_grant_id,
+        )
+        icuhub_grant_id = principal.grant_id
+
+    return execution_user_id, owner_user_id, execution_user_id, icuhub_grant_id
 
 
 class TaskQueue:
@@ -390,9 +731,13 @@ class TaskQueue:
         fn: Callable[..., object],
         kwargs: dict[str, object],
         depends_on: list[str] | None = None,
-        user_id: str = "system",
+        user_id: str | None = None,
         group_id: str = "system",
         team_id: str | None = None,
+        owner_user_id: str | None = None,
+        execution_user_id: str | None = None,
+        icuhub_grant_id: str | None = None,
+        recover_identity: bool = False,
         bypass_dedup: bool = False,
         defer_seconds: float = 0.0,
     ) -> TaskHandle:
@@ -412,11 +757,23 @@ class TaskQueue:
             kwargs: Keyword arguments passed to fn. Must be JSON-serializable.
             depends_on: Optional list of task_ids that must reach DONE before
                 this task transitions from WAITING to QUEUED (D-13 / MOD-11).
-            user_id: Caller user_id for task ownership (MOD-13). Defaults to "system".
+            user_id: Caller id. Omitted inside a worker inherits the complete
+                parent execution identity; omitted at a root is system work.
             group_id: Caller group_id (role) for scoped queries. Defaults to "system".
             team_id: Team isolation ID (TEAM-01). Stamped on TaskRecord so
                 background workers can reconstruct TeamContext for query
                 scoping. None for admin/system tasks (TEAM-06).
+            owner_user_id: Immutable human owner. Internal resume paths retain
+                this while changing execution_user_id to the resumer.
+            execution_user_id: Human principal executing this attempt. Human
+                root submissions default both owner and execution to user_id.
+            icuhub_grant_id: Optional opaque grant owned by execution_user_id.
+                Explicit grants are validated; continuations never substitute
+                the user's newer current grant.
+            recover_identity: Explicit fresh-recovery mode. Loads the latest
+                personal owner/execution/grant for the same function and
+                investigation/target (and branch when supplied). Without a
+                historical personal row the submission remains system work.
 
         Returns:
             TaskHandle with task_id for polling GET /tasks/{task_id}.
@@ -444,6 +801,47 @@ class TaskQueue:
         fn_module = self._extract_module_id(fn_path)
         self._enforce_module_boundary(fn_path, fn_module)
 
+        if recover_identity:
+            if any(
+                value is not None
+                for value in (
+                    user_id,
+                    owner_user_id,
+                    execution_user_id,
+                    icuhub_grant_id,
+                )
+            ):
+                raise ValueError(
+                    "recover_identity cannot be combined with explicit identity"
+                )
+            (
+                owner_user_id,
+                execution_user_id,
+                icuhub_grant_id,
+                recovered_team_id,
+            ) = await _load_recovery_identity(fn_path, kwargs)
+            if team_id is None:
+                team_id = recovered_team_id
+            if execution_user_id is not None:
+                user_id = execution_user_id
+
+        user_id, owner_user_id, execution_user_id, icuhub_grant_id = (
+            await _resolve_submission_identity(
+                user_id=user_id,
+                team_id=team_id,
+                owner_user_id=owner_user_id,
+                execution_user_id=execution_user_id,
+                icuhub_grant_id=icuhub_grant_id,
+            )
+        )
+        identity = _identity_payload(
+            user_id=user_id,
+            owner_user_id=owner_user_id,
+            execution_user_id=execution_user_id,
+            team_id=team_id,
+            icuhub_grant_id=icuhub_grant_id,
+        )
+
         # SEC-07: SHA-256 task dedup. fix §73 -- drop ``default=str`` so two
         # semantically different kwarg sets (Decimal("1.0") vs "1.0", UUID
         # vs UUID-string, datetime vs ISO string) no longer stringify-collide
@@ -464,12 +862,12 @@ class TaskQueue:
         # The persisted kwargs_json stays clean (no UUID leakage into
         # worker's view of arguments).
         try:
-            _hash_payload: dict[str, object] = {"fn": fn_path, "kwargs": kwargs}
-            if bypass_dedup:
-                _hash_payload["_continue_seq"] = uuid.uuid4().hex
-            input_hash = hashlib.sha256(
-                json.dumps(_hash_payload, sort_keys=True).encode(),
-            ).hexdigest()
+            input_hash = _compute_task_input_hash(
+                fn_path,
+                kwargs,
+                identity,
+                continue_seq=uuid.uuid4().hex if bypass_dedup else None,
+            )
         except (TypeError, ValueError) as exc:
             raise ValueError(
                 "TaskQueue.submit kwargs must be JSON-serializable "
@@ -483,7 +881,7 @@ class TaskQueue:
                     .where(TaskRecord.input_hash == input_hash)
                     .where(TaskRecord.status.in_(["queued", "running", "waiting"]))  # type: ignore[union-attr]
                 )).first()
-                if existing is not None:
+                if existing is not None and _record_matches_identity(existing, identity):
                     _log.info(
                         "Task dedup: returning existing task %s for hash %s",
                         existing.id, input_hash[:12],
@@ -525,6 +923,8 @@ class TaskQueue:
                     .where(TaskRecord.kwargs_json.like(f'%"{branch_id_val}"%'))
                 )).all()
             for c in candidates:
+                if not _record_matches_identity(c, identity):
+                    continue
                 try:
                     c_kwargs = json.loads(c.kwargs_json or "{}")
                 except (ValueError, TypeError):
@@ -569,6 +969,9 @@ class TaskQueue:
             fn_module=fn_module,
             status=initial_status,
             user_id=user_id,
+            owner_user_id=owner_user_id,
+            execution_user_id=execution_user_id,
+            icuhub_grant_id=icuhub_grant_id,
             group_id=group_id,
             team_id=team_id,
             kwargs_json=json.dumps(kwargs),
@@ -577,6 +980,11 @@ class TaskQueue:
         )
 
         async with async_session_scope() as session:
+            await set_transaction_local_identity(
+                session,
+                user_id=execution_user_id,
+                team_id=team_id,
+            )
             session.add(record)
             try:
                 await session.commit()
@@ -598,7 +1006,7 @@ class TaskQueue:
                             ),
                         )
                     )).first()
-                if winner is not None:
+                if winner is not None and _record_matches_identity(winner, identity):
                     _log.info(
                         "Task dedup via §72 unique index: hash=%s winner=%s",
                         input_hash[:12], winner.id,
@@ -660,7 +1068,7 @@ class TaskQueue:
                         await session.commit()
                 await self._delete_orphan_cursor(task_id)
                 raise WorkerUnreachableError(
-                    f"Task queue Redis is unreachable (url={redis_url}) -- submission rejected."
+                    f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- submission rejected."
                 ) from exc
             if not enqueued:
                 # Roll back the DB record so a failed enqueue does not leave
@@ -677,7 +1085,7 @@ class TaskQueue:
                         await session.commit()
                 await self._delete_orphan_cursor(task_id)
                 raise WorkerUnreachableError(
-                    f"Task queue Redis is unreachable (url={redis_url}) -- submission rejected."
+                    f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- submission rejected."
                 )
 
         return TaskHandle(task_id=task_id)
@@ -808,7 +1216,7 @@ class TaskQueue:
             return bool(await client.exists(QUEUE_DRAINING_KEY))
         except (OSError, TimeoutError, RedisError) as exc:
             raise WorkerUnreachableError(
-                f"Task queue Redis is unreachable (url={redis_url}) -- submission rejected."
+                f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- submission rejected."
             ) from exc
         finally:
             await client.aclose()
@@ -827,7 +1235,7 @@ class TaskQueue:
                 await client.delete(QUEUE_DRAINING_KEY)
         except (OSError, TimeoutError, RedisError) as exc:
             raise WorkerUnreachableError(
-                f"Task queue Redis is unreachable (url={redis_url}) -- drain state not changed."
+                f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- drain state not changed."
             ) from exc
         finally:
             await client.aclose()
@@ -885,17 +1293,14 @@ class TaskQueue:
         """Requeue recently failed tasks.
 
         For each row whose ``status='failed'`` and ``updated_at >= cutoff``,
-        enqueue a fresh ARQ job with the row's ``fn_path`` / ``kwargs_json`` /
-        ``track`` (mirroring :meth:`submit`'s enqueue path via
-        :func:`_enqueue_arq_job`), THEN flip the status back to 'queued'
-        and clear the error field. Enqueue-first ordering preserves the
-        invariant that every ``status='queued'`` row is backed by a live
-        ARQ job -- the previous code committed the DB flip without ever
-        enqueueing (issue #40-1), leaving the task queued forever.
+        claim its partial-unique input hash by transitioning the row to
+        'queued', then enqueue a fresh ARQ job with the row's ``fn_path`` /
+        ``kwargs_json`` / ``track``. A conflicting claim is rejected before
+        any ARQ job exists. Commit failures compensate the specific enqueue;
+        enqueue failures roll the row back to 'failed'.
 
-        If enqueue fails for a given row (Redis unreachable, malformed
-        ``kwargs_json``, empty ``fn_path``), that row is skipped and
-        stays 'failed' so a later call can retry it.
+        Each row uses its own transaction so one conflicting or malformed row
+        cannot roll back other successful requeues.
 
         Args:
             max_age_hours: Only requeue tasks that failed within this many hours.
@@ -914,13 +1319,23 @@ class TaskQueue:
             )
         cutoff = datetime.now(UTC) - timedelta(hours=max_age_hours)
         async with async_session_scope() as session:
-            failed = (await session.exec(
-                select(TaskRecord)
+            failed_ids = list((await session.exec(
+                select(TaskRecord.id)
                 .where(TaskRecord.status == "failed")
                 .where(TaskRecord.updated_at >= cutoff)
-            )).all()
-            count = 0
-            for task in failed:
+            )).all())
+
+        count = 0
+        for task_id in failed_ids:
+            async with async_session_scope() as session:
+                task = (await session.exec(
+                    select(TaskRecord)
+                    .where(TaskRecord.id == task_id)
+                    .where(TaskRecord.status == "failed")
+                    .with_for_update()
+                )).first()
+                if task is None:
+                    continue
                 try:
                     task_kwargs = json.loads(task.kwargs_json) if task.kwargs_json else {}
                 except (TypeError, ValueError) as exc:
@@ -929,17 +1344,29 @@ class TaskQueue:
                         "leaving status=failed", task.id, exc,
                     )
                     continue
-                # #40-5: enqueue with the fully-qualified ``fn_path``. ARQ's
-                # function map is now keyed on the qualified registry name
-                # (``_Registry.all_functions``), so the historical bare
-                # ``__qualname__`` would miss whenever two modules shared a
-                # callable name -- see CLAUDE.md #19.
                 if not task.fn_path or not task.track:
                     _log.warning(
                         "requeue_failed: task %s missing fn_path / track -- "
                         "leaving status=failed", task.id,
                     )
                     continue
+
+                # Claim the partial-unique input hash before enqueueing. A
+                # concurrent active winner now fails this flush, so no ARQ job
+                # can be created for a row whose DB transition is rejected.
+                task.status = TaskStatus.QUEUED.value
+                task.error = None
+                session.add(task)
+                try:
+                    await session.flush()
+                except IntegrityError:
+                    await session.rollback()
+                    _log.info(
+                        "requeue_failed: task %s dedup claim lost; leaving failed",
+                        task.id,
+                    )
+                    continue
+
                 enqueued = await _enqueue_arq_job(
                     track=task.track,
                     task_id=task.id,
@@ -948,17 +1375,29 @@ class TaskQueue:
                     redis_url=redis_url,
                 )
                 if not enqueued:
+                    await session.rollback()
                     _log.warning(
                         "requeue_failed: enqueue failed for %s -- leaving status=failed",
                         task.id,
                     )
                     continue
-                task.status = "queued"
-                task.error = None
-                session.add(task)
+                try:
+                    await session.commit()
+                except SQLAlchemyError as exc:
+                    await session.rollback()
+                    compensated = await _compensate_arq_enqueue(
+                        track=task.track,
+                        task_id=task.id,
+                        redis_url=redis_url,
+                    )
+                    _log.warning(
+                        "requeue_failed: DB commit failed for %s (%s); "
+                        "ARQ compensation=%s",
+                        task.id, type(exc).__name__, compensated,
+                    )
+                    continue
                 count += 1
-            await session.commit()
-            return count
+        return count
 
     # ---- private helpers ------------------------------------------------
 
@@ -1056,6 +1495,8 @@ class TaskQueue:
         Best-effort: never raises. A failed cleanup just leaves the
         cursor for the cursor reaper to pick up on a later sweep.
         """
+        from aila.storage.db_models import WorkflowStateCursor
+
         try:
             async with async_session_scope() as session:
                 await session.execute(
@@ -1170,9 +1611,9 @@ class TaskQueue:
             # Redis/broker is unreachable. Callers surface this as
             # WorkerUnreachableError. There is NO sync fallback.
             _log.error(
-                "Redis unavailable (url=%s): %s -- submission will be rejected.",
-                redis_url,
-                exc,
+                "Redis unavailable (endpoint=%s): %s -- submission will be rejected.",
+                _redis_endpoint(redis_url),
+                type(exc).__name__,
             )
             return False
 
@@ -1243,7 +1684,7 @@ class TaskQueue:
             pool = await create_pool(RedisSettings.from_dsn(redis_url))
         except (OSError, TimeoutError, RedisError, ValueError) as exc:
             raise WorkerUnreachableError(
-                f"Task queue Redis is unreachable (url={redis_url}) -- result wait rejected."
+                f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- result wait rejected."
             ) from exc
         try:
             job = Job(

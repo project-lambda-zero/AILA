@@ -54,7 +54,6 @@ async def _enqueue(child_id: str) -> bool:
             track="vr",
             fn=run_vr_investigate,
             kwargs={"investigation_id": child_id},
-            user_id="system",
             group_id="system",
             team_id=None,
         )

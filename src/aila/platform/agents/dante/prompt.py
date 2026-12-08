@@ -30,7 +30,7 @@ __all__ = ["DANTE_PROMPT_VERSION", "DANTE_SYSTEM_PROMPT"]
 # Version label stamped onto the correlation scope for every dante turn.
 # Bump when the prompt body changes so the (cost, prompt) join can tell one
 # prompt generation from the next.
-DANTE_PROMPT_VERSION = "dante:v1"
+DANTE_PROMPT_VERSION = "dante:v2"
 
 _REGISTRY = PromptRegistry(
     module="platform",

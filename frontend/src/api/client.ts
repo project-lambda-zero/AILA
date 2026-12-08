@@ -29,6 +29,50 @@ export class ApiError extends Error {
 let tokenGetter: () => string | null = () => null;
 let sessionRenewer: () => Promise<string | null> = async () => null;
 let renewal: Promise<string | null> | null = null;
+let observedToken: string | null | undefined;
+let sessionGeneration = 0;
+
+/** Opaque-to-consumers snapshot of the current browser auth session. The token
+ * is retained only so a later checkpoint can detect a change; it is never used
+ * as a cache key or persisted by the ICUHUB transport. */
+export interface ApiSessionIdentity {
+  readonly token: string | null;
+  readonly generation: number;
+}
+
+export class ApiSessionChangedError extends Error {
+  constructor() {
+    super("The signed-in identity changed. The ICUHUB operation was cancelled.");
+    this.name = "ApiSessionChangedError";
+  }
+}
+
+/** Observe every token transition as a new generation. In particular, a
+ * logout/login between two asynchronous checkpoints cannot inherit an older
+ * operation, even when the raw token was refreshed by another request. */
+export function currentApiSession(): ApiSessionIdentity {
+  const token = tokenGetter();
+  if (observedToken === undefined || token !== observedToken) {
+    observedToken = token;
+    sessionGeneration += 1;
+  }
+  return { token, generation: sessionGeneration };
+}
+
+export function isApiSessionCurrent(identity: ApiSessionIdentity): boolean {
+  const current = currentApiSession();
+  return current.generation === identity.generation && current.token === identity.token;
+}
+
+export function assertApiSessionCurrent(identity: ApiSessionIdentity): void {
+  if (!isApiSessionCurrent(identity)) throw new ApiSessionChangedError();
+}
+
+export interface AuthorizedRequestInit extends RequestInit {
+  /** When supplied, the request cannot cross into another auth generation and
+   * is never retried with a different token after a 401. */
+  authSession?: ApiSessionIdentity;
+}
 
 export function configureApi(opts: {
   getToken: () => string | null;
@@ -38,6 +82,8 @@ export function configureApi(opts: {
 }): void {
   tokenGetter = opts.getToken;
   sessionRenewer = opts.renewSession;
+  observedToken = tokenGetter();
+  sessionGeneration += 1;
 }
 
 /** Renew the access token through the refresh cookie. Concurrent callers share
@@ -52,22 +98,28 @@ export function renewAccessToken(): Promise<string | null> {
   return renewal;
 }
 
-/** Fetch `path` (relative to API_BASE) with the Bearer token. A 401 renews the
- * token once and retries the request with it; when another request already
- * renewed the token, the retry uses that token without a second refresh. If
- * renewal fails the store has signed out and the 401 response is returned. */
-export async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+/** Fetch `path` (relative to API_BASE) with the Bearer token. An unguarded 401
+ * renews the token once and retries the request with it; when another request
+ * already renewed the token, the retry uses that token without a second
+ * refresh. A guarded request instead fails rather than crossing its captured
+ * auth generation. If renewal fails the store has signed out and the original
+ * 401 response is returned. */
+export async function authorizedFetch(path: string, init: AuthorizedRequestInit = {}): Promise<Response> {
+  const { authSession, ...requestInit } = init;
+  if (authSession) assertApiSessionCurrent(authSession);
+
   const send = (token: string | null): Promise<Response> => {
-    const headers = new Headers(init.headers);
+    const headers = new Headers(requestInit.headers);
 
     if (token) headers.set("Authorization", `Bearer ${token}`);
 
-    return fetch(API_BASE + path, { ...init, headers });
+    return fetch(API_BASE + path, { ...requestInit, headers });
   };
-  const sent = tokenGetter();
+  const sent = authSession?.token ?? tokenGetter();
   const res = await send(sent);
+  if (authSession) assertApiSessionCurrent(authSession);
 
-  if (res.status !== 401) return res;
+  if (res.status !== 401 || authSession) return res;
 
   const current = tokenGetter();
   const token = current !== null && current !== sent ? current : await renewAccessToken();
@@ -121,7 +173,7 @@ function unwrap<T>(json: unknown): T {
  * `ApiError` on non-2xx; a 401 that survives token renewal throws a
  * session-expired error.
  */
-async function requestJson(path: string, opts: RequestInit): Promise<unknown> {
+async function requestJson(path: string, opts: AuthorizedRequestInit): Promise<unknown> {
   const headers = new Headers(opts.headers);
   // Only stamp JSON on serialized bodies. A FormData body must keep the
   // browser-generated multipart boundary, so leave its Content-Type unset.
@@ -168,7 +220,7 @@ export async function sessionGet<T>(path: string): Promise<T> {
   return unwrap<T>(await readBody(res));
 }
 
-export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
+export async function apiFetch<T>(path: string, opts: AuthorizedRequestInit = {}): Promise<T> {
   return unwrap<T>(await requestJson(path, opts));
 }
 
@@ -176,7 +228,7 @@ export async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise
  * unwrapping `.data`. Use when the caller needs sibling metadata that
  * apiFetch would drop -- e.g. a `PaginatedMeta` {total, offset, limit} that
  * lives next to `data`, not inside it (DataEnvelope[list] endpoints). */
-export async function apiFetchEnvelope<T>(path: string, opts: RequestInit = {}): Promise<T> {
+export async function apiFetchEnvelope<T>(path: string, opts: AuthorizedRequestInit = {}): Promise<T> {
   // SAFETY: T is the caller's declared envelope type; callers narrow the untrusted payload at the boundary.
   return (await requestJson(path, opts)) as T;
 }

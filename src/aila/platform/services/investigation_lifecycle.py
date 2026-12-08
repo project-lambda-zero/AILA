@@ -49,7 +49,7 @@ from aila.platform.llm.cancellation import (
 )
 from aila.platform.services.audit import AuditActor, record_audit_event
 from aila.platform.tasks.arq_purge import purge_arq_jobs_for_investigation
-from aila.platform.tasks.models import TaskStatus
+from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.platform.tasks.queue import qualified_task_name
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.types import (
@@ -706,6 +706,7 @@ async def resume_investigation(
     auth_user_id: str | None = None,
     auth_role: str | None = None,
     auth_team_id: str | None = None,
+    icuhub_grant_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically resume every paused cursor for ``investigation_id``.
 
@@ -752,6 +753,9 @@ async def resume_investigation(
     # (run_id, branch_id) pairs so the fan-out can submit with the
     # correct branch_id even when run_id is the ARQ task uuid.
     resumed_runs: list[tuple[str, str | None]] = []
+    resume_owner_user_id: str | None = None
+    resume_execution_user_id: str | None = None
+    resume_grant_id: str | None = None
 
     async with UnitOfWork() as uow:
         inv_stmt = (
@@ -768,6 +772,34 @@ async def resume_investigation(
             raise ResumeInvestigationError(
                 f"Cannot resume investigation in status {inv.status!r}.",
             )
+
+        original_owner_task = (await uow.session.exec(
+            select(TaskRecord)
+            .where(TaskRecord.kwargs_json.like(f'%"{investigation_id}"%'))
+            .where(TaskRecord.owner_user_id.is_not(None))
+            .order_by(TaskRecord.created_at.asc())
+            .limit(1)
+        )).first()
+        if original_owner_task is not None:
+            from aila.platform.services.icuhub import (
+                IcuHubGrantRequiredError,
+                resolve_icuhub_principal,
+            )
+
+            resumer_id = auth_user_id or user_id
+            if not resumer_id or not icuhub_grant_id:
+                raise IcuHubGrantRequiredError(
+                    "Explicit resume requires the resumer's own ICUHUB grant"
+                )
+            principal = await resolve_icuhub_principal(
+                resumer_id,
+                team_id=auth_team_id,
+                grant_id=icuhub_grant_id,
+                session=uow.session,
+            )
+            resume_owner_user_id = original_owner_task.owner_user_id
+            resume_execution_user_id = principal.user_id
+            resume_grant_id = principal.grant_id
 
         # 1. Lock + restore paused cursors associated with this
         #    investigation. RFC-02 cursor keying: primary match on the
@@ -922,7 +954,10 @@ async def resume_investigation(
                 track=track,
                 fn=task_fn,
                 kwargs=kwargs,
-                user_id=auth_user_id or user_id,
+                user_id=resume_execution_user_id or "system",
+                owner_user_id=resume_owner_user_id,
+                execution_user_id=resume_execution_user_id,
+                icuhub_grant_id=resume_grant_id,
                 group_id=auth_role,
                 team_id=auth_team_id,
                 # dedup via the TaskRecord.input_hash UNIQUE index:
@@ -980,7 +1015,10 @@ async def resume_investigation(
                         "investigation_id": investigation_id,
                         "branch_id": br_id,
                     },
-                    user_id=auth_user_id or user_id,
+                    user_id=resume_execution_user_id or "system",
+                    owner_user_id=resume_owner_user_id,
+                    execution_user_id=resume_execution_user_id,
+                    icuhub_grant_id=resume_grant_id,
                     group_id=auth_role,
                     team_id=auth_team_id,
                 )
@@ -1100,7 +1138,10 @@ async def resume_investigation(
                 track=track,
                 fn=task_fn,
                 kwargs=fb_kwargs,
-                user_id=auth_user_id or user_id,
+                user_id=resume_execution_user_id or "system",
+                owner_user_id=resume_owner_user_id,
+                execution_user_id=resume_execution_user_id,
+                icuhub_grant_id=resume_grant_id,
                 group_id=auth_role,
                 team_id=auth_team_id,
             )

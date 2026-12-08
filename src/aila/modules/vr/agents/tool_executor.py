@@ -128,7 +128,7 @@ class ToolExecutor(ToolExecutorHelpersBase):
     _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset(
         {
             "audit_mcp", "rea", "reverser_belt", "android_mcp", "knowledge",
-            "poc_runner", "symbolic", "dynamic",
+            "poc_runner", "symbolic", "dynamic", "icuhub",
         },
     )
 

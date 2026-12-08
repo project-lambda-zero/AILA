@@ -173,6 +173,9 @@ class _SyncSessionAdapter:
     async def commit(self) -> None:
         self._s.commit()
 
+    async def rollback(self) -> None:
+        self._s.rollback()
+
     async def flush(self) -> None:
         self._s.flush()
 

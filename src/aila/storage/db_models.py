@@ -23,6 +23,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     SmallInteger,
@@ -713,6 +714,87 @@ class UserRecord(TeamScopedMixin, SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     last_login_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class IcuHubAccountLinkRecord(SQLModel, table=True):
+    """One user-owned opaque ICUHUB grant reference and nonsecret link state."""
+
+    __tablename__ = "icuhub_account_links"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_icuhub_account_links_user"),
+        UniqueConstraint("grant_id", name="uq_icuhub_account_links_grant"),
+        CheckConstraint(
+            "status IN ('active', 'reauthorization_required', 'revoked')",
+            name="ck_icuhub_account_links_status",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    grant_id: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_subject: str = Field(sa_column=Column(Text, nullable=False))
+    account_label: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    scopes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    status: str = Field(default="active", sa_column=Column(Text, nullable=False, index=True))
+    grant_generation: int = Field(default=1, sa_column=Column(Integer, nullable=False))
+    linked_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    last_verified_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoked_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    status_reason: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class IcuHubConnectionMetadataRecord(SQLModel, table=True):
+    """A stale-able, nonsecret connection display projection owned by one user."""
+
+    __tablename__ = "icuhub_connection_metadata"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_link_id", "connection_id", name="uq_icuhub_connection_account_connection"
+        ),
+        UniqueConstraint("user_id", "connection_id", name="uq_icuhub_connection_user_connection"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    account_link_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("icuhub_account_links.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    connection_id: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    slug: str = Field(sa_column=Column(Text, nullable=False))
+    display_name: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(sa_column=Column(Text, nullable=False))
+    allowed_operations_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    manifest_version: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    health_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    last_health_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    enrollment_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    configured_secrets_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    last_synced_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
 
 
 class OIDCProviderRecord(SQLModel, table=True):

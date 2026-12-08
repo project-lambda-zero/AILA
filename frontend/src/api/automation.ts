@@ -25,6 +25,7 @@ export interface AutomationActionInfo {
   description: string;
   module_id: string;
   param_schema?: Record<string, unknown> | null;
+  requires_icuhub_grant: boolean;
 }
 
 /** One row of GET /automation/schedules (mirrors AutomationScheduleResponse). */
@@ -39,6 +40,8 @@ export interface AutomationSchedule {
   last_run_result: string | null;
   created_at: string | null;
   updated_at: string | null;
+  grant_disabled_reason?: string | null;
+  disabled_at?: string | null;
 }
 
 /** POST /automation/schedules body. `action_kwargs` is optional; the wizard
@@ -50,6 +53,7 @@ export interface AutomationScheduleCreate {
   cron_expression: string;
   action_kwargs?: Record<string, unknown> | null;
   enabled: boolean;
+  icuhub_grant_id?: string;
 }
 
 export function useAutomationActions() {

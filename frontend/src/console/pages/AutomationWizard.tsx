@@ -29,6 +29,7 @@ import type {
   AutomationScheduleCreate,
 } from "../../api/automation";
 import { useAutomationActions, useCreateAutomationSchedule } from "../../api/automation";
+import { requireCurrentIcuHubGrantId } from "../../api/icuhubGrant";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
 import { css } from "../css";
@@ -95,6 +96,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   const [typedArgs, setTypedArgs] = useState<Record<string, unknown>>({});
   const [kvRows, setKvRows] = useState<KVRow[]>([]);
   const [created, setCreated] = useState<AutomationSchedule | null>(null);
+  const [resolvingGrant, setResolvingGrant] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selectedAction = useMemo(
@@ -185,6 +187,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
     step === 5 &&
     !created &&
     !createSchedule.isPending &&
+    !resolvingGrant &&
     actionId.trim() !== "" &&
     targetName.trim() !== "" &&
     cronExpr.trim() !== "";
@@ -202,6 +205,14 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       body.action_kwargs = kwargsForSubmit;
     }
     try {
+      if (enabled && selectedAction?.requires_icuhub_grant) {
+        setResolvingGrant(true);
+        try {
+          body.icuhub_grant_id = await requireCurrentIcuHubGrantId();
+        } finally {
+          setResolvingGrant(false);
+        }
+      }
       const result = await createSchedule.mutateAsync(body);
       setCreated(result);
     } catch (err) {
@@ -371,7 +382,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
               onNext={goNext}
               onFinish={(): void => void onSubmit()}
               finishLabel="create schedule"
-              busy={createSchedule.isPending}
+              busy={createSchedule.isPending || resolvingGrant}
               error={error}
               onRetry={(): void => void onSubmit()}
             >

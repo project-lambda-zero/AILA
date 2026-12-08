@@ -17,8 +17,18 @@ import pytest_asyncio
 import aila.logging_config as logging_config
 import aila.platform.tasks.worker as worker_mod
 import aila.storage.database as db_module
+from aila.platform.mcp import icuhub_gateway as gateway_module
 from aila.platform.tasks import sweeps
 from aila.platform.tasks.hooks import _on_job_end, _on_job_start
+
+
+@pytest.fixture(autouse=True)
+def _stub_icuhub_invalidation_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gateway_module,
+        "start_icuhub_invalidation_listener",
+        MagicMock(return_value=MagicMock()),
+    )
 
 
 def _patch_startup(

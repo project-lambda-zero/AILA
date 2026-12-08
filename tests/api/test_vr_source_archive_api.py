@@ -17,6 +17,7 @@ from fastapi import HTTPException, UploadFile
 
 from aila.api.auth import AuthContext, TeamContext
 from aila.modules.vr import api_router as vr_api
+from aila.modules.vr.contracts.target import TargetKind, VRTargetCreate
 from aila.modules.vr.db_models import VRTargetRecord, VRWorkspaceRecord
 from aila.modules.vr.services import target_analysis
 from aila.modules.vr.services.stage_tracker import parse_stages
@@ -31,6 +32,7 @@ _REQ = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespa
 class _Queue:
     def __init__(self) -> None:
         self.submissions: list[dict[str, Any]] = []
+        self.staging_root: Path | None = None
 
     async def submit(self, **kwargs: Any) -> types.SimpleNamespace:
         self.submissions.append(kwargs)
@@ -51,6 +53,16 @@ def _endpoint():
         ):
             return getattr(route, "endpoint")
     raise AssertionError("VR target upload route is not registered")
+
+
+def _create_endpoint():
+    for route in vr_api.create_vr_router().routes:
+        if (
+            getattr(route, "path", None) == "/targets"
+            and "POST" in getattr(route, "methods", set())
+        ):
+            return getattr(route, "endpoint")
+    raise AssertionError("VR target creation route is not registered")
 
 
 def _auth(team: str) -> AuthContext:
@@ -89,12 +101,7 @@ def _archive(name: str, members: dict[str, bytes]) -> bytes:
     return output.getvalue()
 
 
-async def _seed(
-    team: str,
-    descriptor: dict[str, Any],
-    *,
-    stage_state: StageState | None = None,
-) -> str:
+async def _seed_workspace(team: str) -> str:
     async with async_session_scope() as session:
         workspace = VRWorkspaceRecord(
             team_id=team,
@@ -102,7 +109,18 @@ async def _seed(
             slug=f"archive-{uuid4().hex[:8]}",
         )
         session.add(workspace)
-        await session.flush()
+        await session.commit()
+        return workspace.id
+
+
+async def _seed(
+    team: str,
+    descriptor: dict[str, Any],
+    *,
+    stage_state: StageState | None = None,
+) -> str:
+    workspace_id = await _seed_workspace(team)
+    async with async_session_scope() as session:
         stages = parse_stages(None)
         if stage_state is not None:
             for stage_name, status_obj in stages.all_stages():
@@ -110,7 +128,7 @@ async def _seed(
                 stages.set(stage_name, status_obj)
         target = VRTargetRecord(
             team_id=team,
-            workspace_id=workspace.id,
+            workspace_id=workspace_id,
             display_name="archive-target",
             kind="source_repo",
             descriptor_json=json.dumps(descriptor),
@@ -132,6 +150,7 @@ async def _target(target_id: str) -> VRTargetRecord:
 @pytest.fixture
 def queue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Queue:
     recording = _Queue()
+    recording.staging_root = tmp_path
     limits = {
         "upload_max_bytes": 1024 * 1024,
         "source_archive_max_uncompressed_bytes": 1024 * 1024,
@@ -147,6 +166,7 @@ def queue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Queue:
             return limits[key]
 
     monkeypatch.setattr(vr_api, "_cfg", _Config())
+    monkeypatch.setattr(target_analysis, "_cfg", _Config())
     monkeypatch.setattr(
         "aila.api.deps.get_task_queue",
         lambda _module_id, _request: recording,
@@ -156,6 +176,86 @@ def queue(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Queue:
         lambda: recording,
     )
     return recording
+
+
+@pytest.mark.usefixtures("test_db")
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        {
+            "source_type": "archive",
+            "source_archive_name": "source.zip",
+            "source_archive_sha256": "a" * 64,
+            "source_archive_size_bytes": 123,
+            "source_path": "/srv/stolen-source",
+        },
+        {"source_type": "pending", "source_path": "/srv/stolen-source"},
+        {"repo_url": "/srv/stolen-source"},
+        {"repo_url": "file:///srv/stolen-source"},
+    ],
+    ids=["archive", "source_path", "local_git", "file_git"],
+)
+async def test_public_target_creation_rejects_server_staging_and_local_git(
+    descriptor: dict[str, Any],
+    queue: _Queue,
+) -> None:
+    team = f"team-{uuid4().hex[:8]}"
+    workspace_id = await _seed_workspace(team)
+    auth = _auth(team)
+    body = VRTargetCreate(
+        workspace_id=workspace_id,
+        display_name="untrusted source",
+        kind=TargetKind.SOURCE_REPO,
+        descriptor=descriptor,
+    )
+    with team_context_scope(TeamContext.from_auth(auth)):
+        with pytest.raises(HTTPException) as caught:
+            await _create_endpoint()(
+                request=_REQ,
+                body=body,
+                auth=auth,
+            )
+    assert caught.value.status_code == 422
+    assert queue.submissions == []
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_pending_public_target_still_accepts_trusted_upload(queue: _Queue) -> None:
+    team = f"team-{uuid4().hex[:8]}"
+    workspace_id = await _seed_workspace(team)
+    auth = _auth(team)
+    body = VRTargetCreate(
+        workspace_id=workspace_id,
+        display_name="pending source",
+        kind=TargetKind.SOURCE_REPO,
+        descriptor={},
+    )
+    with team_context_scope(TeamContext.from_auth(auth)):
+        created = await _create_endpoint()(
+            request=_REQ,
+            body=body,
+            auth=auth,
+        )
+    assert created.data.descriptor["source_type"] == "pending"
+    assert created.meta == {"status": "awaiting_source_archive"}
+    assert queue.submissions == []
+
+    result = await _call(
+        _endpoint(),
+        created.data.id,
+        "new.zip",
+        _archive("new.zip", {"project/new.c": b"new"}),
+        auth,
+    )
+    assert result.data["task_id"] is not None
+    descriptor = json.loads((await _target(created.data.id)).descriptor_json)
+    assert descriptor["source_type"] == "archive"
+    assert descriptor["source_generation"] == 1
+    assert queue.staging_root is not None
+    assert Path(descriptor["source_path"]).is_relative_to(
+        queue.staging_root / created.data.id / "1",
+    )
+    assert len(queue.submissions) == 1
 
 
 @pytest.mark.usefixtures("test_db")

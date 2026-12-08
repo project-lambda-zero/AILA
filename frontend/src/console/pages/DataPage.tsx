@@ -12,6 +12,7 @@ import { Button, DataTableSkeleton, InlineLoading, InlineNotification, Tile } fr
 
 import { useAuth } from "../../api/auth";
 import { apiFetch, API_BASE } from "../../api/client";
+import { withOptionalIcuHubGrant } from "../../api/icuhubGrant";
 import { asRecord } from "../../api/parse";
 import type { EntityBindingProps, WindowChromeProps, PageOpenerProps } from "../contract";
 import { errorText } from "../toast";
@@ -222,12 +223,18 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   // ---- row + page + bulk actions (PageAction) ---------------------------
 
   const action = useMutation({
-    mutationFn: ({ path, method, body }: { path: string; method: string; body?: ActionBody }) =>
-      apiFetch<unknown>(path, {
+    mutationFn: async ({ path, method, body, includeIcuHubGrant }: { path: string; method: string; body?: ActionBody; includeIcuHubGrant?: boolean }) => {
+      let requestBody = body;
+      if (includeIcuHubGrant) {
+        const granted = await withOptionalIcuHubGrant(body ?? {});
+        requestBody = Object.keys(granted).length > 0 ? granted : undefined;
+      }
+      return apiFetch<unknown>(path, {
         method,
-        headers: body ? { "Content-Type": "application/json" } : undefined,
-        body: body ? JSON.stringify(body) : undefined,
-      }),
+        headers: requestBody ? { "Content-Type": "application/json" } : undefined,
+        body: requestBody ? JSON.stringify(requestBody) : undefined,
+      });
+    },
     onSuccess: invalidateList,
   });
   // Action-body collection + one-shot reveal state. `actionForm` holds the
@@ -259,7 +266,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     const merged: ActionBody = { ...base, ...extra };
     const body = Object.keys(merged).length > 0 ? merged : undefined;
     action.mutate(
-      { path: sub(a.endpoint), method: a.method, body },
+      { path: sub(a.endpoint), method: a.method, body, includeIcuHubGrant: a.includeIcuHubGrant },
       a.reveal
         ? {
             onSuccess: (data: unknown) => {
@@ -414,7 +421,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     try {
       for (const id of plan.eligible) {
         try {
-          await action.mutateAsync({ path: a.endpoint.replace("{id}", encodeURIComponent(id)), method: a.method, body: a.body });
+          await action.mutateAsync({ path: a.endpoint.replace("{id}", encodeURIComponent(id)), method: a.method, body: a.body, includeIcuHubGrant: a.includeIcuHubGrant });
           succeededIds.push(id);
         } catch {
           failedIds.push(id);

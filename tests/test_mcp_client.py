@@ -36,6 +36,7 @@ from aila.platform.mcp.call_logger import record_call as _platform_record_call
 from aila.platform.mcp.client import (
     EmptyPoolError,
     InstancePool,
+    McpCatalogFetchError,
     McpClient,
     ResolvedInstance,
     compact_tool_spec,
@@ -213,9 +214,9 @@ async def test_mcp_client_refetches_catalog_after_failed_fetch(
     )
     with patch("httpx.AsyncClient", side_effect=[failing, recovered]):
         client = McpClient(server_id="test_mcp", base_url="http://mock:1234")
-        first = await client.list_tool_specs()
+        with pytest.raises(McpCatalogFetchError):
+            await client.list_tool_specs()
         second = await client.list_tool_specs()
-    assert first == []
     assert [s["name"] for s in second] == ["search_functions"]
     assert len(recovered.gets) == 1
 

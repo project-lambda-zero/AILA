@@ -448,7 +448,6 @@ async def _handle_all_outcomes(
         track="vr",
         fn=run_vr_synthesis,
         kwargs={"investigation_id": investigation_id},
-        user_id="system",
         group_id="vr_finalize",
         team_id=None,
     )

@@ -44,6 +44,7 @@ import json
 import logging
 import math
 import re
+from contextvars import ContextVar
 from typing import Any
 from uuid import uuid4
 
@@ -101,6 +102,15 @@ __all__ = [
 
 _log = logging.getLogger(__name__)
 _cfg = ModuleConfigReader("vr")
+_DISPATCH_IDENTITY: ContextVar[tuple[str, str | None]] = ContextVar(
+    "vr_outcome_dispatch_identity",
+    default=("system", None),
+)
+
+
+def _descendant_identity() -> tuple[str, str | None]:
+    """Return the exact submit identity for the active dispatch, or system."""
+    return _DISPATCH_IDENTITY.get()
 
 
 # Accepted ways for an agent to declare it has exhausted the variant
@@ -343,6 +353,27 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         self._poc_runner_override: Any = poc_runner
         self._poc_runner_cached: Any = None
         self._integration_resolver_override: Any = integration_resolver
+
+    async def dispatch(
+        self,
+        outcome_id: str,
+        *,
+        user_id: str | None = None,
+        icuhub_grant_id: str | None = None,
+    ) -> OutcomeDispatchResult:
+        """Dispatch with an optional interactive identity scoped to this call.
+
+        Automatic workers omit identity and explicitly submit descendants as
+        system. A personal grant is meaningless without a real submitting user.
+        """
+        resolved_user_id = user_id or "system"
+        if resolved_user_id == "system" and icuhub_grant_id is not None:
+            raise ValueError("System outcome dispatch cannot carry a personal ICUHUB grant")
+        token = _DISPATCH_IDENTITY.set((resolved_user_id, icuhub_grant_id))
+        try:
+            return await super().dispatch(outcome_id)
+        finally:
+            _DISPATCH_IDENTITY.reset(token)
 
     def _dispatch_state_guard(self, outcome: VRInvestigationOutcomeRecord) -> str | None:
         """Refuse dispatch of any outcome whose state is not approved.
@@ -1333,13 +1364,15 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         try:
             from aila.modules.vr.workflow.task import run_vr_investigate
             task_queue = (queue_factory or self._task_queue_factory)()
+            user_id, icuhub_grant_id = _descendant_identity()
             await task_queue.submit(
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": child_id},
-                user_id="system",
+                user_id=user_id,
                 group_id=enqueue_group,
                 team_id=child_team_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
         except (OSError, RuntimeError, TimeoutError, ImportError) as exc:
             _log.warning(
@@ -1430,13 +1463,15 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
             await uow.session.commit()
 
         task_queue = self._task_queue_factory()
+        user_id, icuhub_grant_id = _descendant_identity()
         handle = await task_queue.submit(
             track="vr",
             fn=run_vr_investigate,
             kwargs={"investigation_id": nday_investigation_id},
-            user_id="system",
+            user_id=user_id,
             group_id="vr_dispatcher",
             team_id=parent_inv.team_id,
+            icuhub_grant_id=icuhub_grant_id,
         )
         return str(getattr(handle, "task_id", nday_investigation_id))
 
@@ -1458,6 +1493,7 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         from aila.modules.vr.workflow.task import run_vr_draft_poc
 
         task_queue = default_task_queue()
+        user_id, icuhub_grant_id = _descendant_identity()
         handle = await task_queue.submit(
             track="vr",
             fn=run_vr_draft_poc,
@@ -1465,9 +1501,10 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
                 "finding_id": finding_id,
                 "investigation_id": investigation_id,
             },
-            user_id="system",
+            user_id=user_id,
             group_id="vr_poc_writer",
             team_id=team_id,
+            icuhub_grant_id=icuhub_grant_id,
         )
         return str(getattr(handle, "task_id", finding_id))
 
@@ -2381,13 +2418,15 @@ class OutcomeDispatcher(OutcomeDispatcherBase):
         try:
             from aila.modules.vr.workflow.task import run_vr_investigate
             task_queue = self._task_queue_factory()
+            user_id, icuhub_grant_id = _descendant_identity()
             await task_queue.submit(
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": child_id},
-                user_id="system",
+                user_id=user_id,
                 group_id="vr_sub_investigation",
                 team_id=child_team_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
         except (OSError, RuntimeError, TimeoutError, ImportError) as exc:
             _log.warning(

@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.152] - 2026-12-08 -- Personal ICUHUB connections and user-scoped execution
+
+### Added
+- Added ordinary-user ICUHUB account linking and personal connection management under Settings, with generic full manifests, explicit operation opt-in, direct browser-to-ICUHUB secret submission, and Jira and GitLab vendor OAuth enrollment.
+- Added grant-selected per-user MCP access for Dante and the VR, malware, forensics, pentest, and template agent paths, including typed pending approvals and bounded user-authorized source-archive retrieval.
+- Added persistent owner, execution-user, and grant identity for personal tasks, continuations, explicit resumes, and automation schedules.
+
+### Changed
+- AILA now stores only ICUHUB grant references, nonsecret connection metadata, and its own encrypted deployment client credential. Vendor secrets and refresh tokens are not stored by AILA, and integration calls have no service-account, shared-connection, or platform fallback.
+- Personal execution identity now participates in task deduplication. Schedules revalidate their selected grant and disable permanently invalid identities without substituting a newer account link.
+
+### Upgrade notes
+- Apply Alembic migrations through `180_icuhub_execution_identity`, configure the ICUHUB deployment client and exact callback URLs, then rebuild the frontend and restart the backend and workers. Historical task identity fields remain null; no owner is inferred automatically.
+- Offline tests, mocked vendor responses, and PostgreSQL proofs do not constitute live vendor acceptance. Retain separate authorized live-tenant evidence before certifying Jira or GitLab enrollment, operations, refresh, and revocation.
+
 ## [0.6.151] - 2026-12-08 -- Remediated dependency security advisories
 
 ### Changed

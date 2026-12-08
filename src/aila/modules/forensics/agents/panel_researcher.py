@@ -54,9 +54,16 @@ from aila.modules.forensics.services.outcome_review import (
     upsert_review,
 )
 from aila.modules.forensics.services.panel_outcome import dispatch_panel_outcome
-from aila.platform.agents.prompt_sections import outcome_payload
+from aila.platform.agents.prompt_sections import (
+    outcome_payload,
+    render_available_tools_section,
+)
 from aila.platform.agents.turn_helpers import decode_case_state
-from aila.platform.agents.turn_runner import AgentTurnResult, AgentTurnRunnerBase
+from aila.platform.agents.turn_runner import (
+    AgentTurnResult,
+    AgentTurnRunnerBase,
+    guard_personal_tool_decision,
+)
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import SenderKind
@@ -377,7 +384,7 @@ class ForensicsPanelResearcher(AgentTurnRunnerBase):
     async def _fetch_tool_specs(
         self, *, target_kind: str | None = None, primary_language: str | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """No MCP servers: the analyzer actions are specified in the system prompt."""
+        """Analyzer actions are static; the shared runner adds personal tools."""
         del target_kind, primary_language
         return {}
 
@@ -395,7 +402,7 @@ class ForensicsPanelResearcher(AgentTurnRunnerBase):
         sibling_context: list[dict[str, Any]] | None = None,
         applicable_patterns: list[dict[str, Any]] | None = None,
     ) -> str:
-        del target_snapshot, tool_specs
+        del target_snapshot
         ctx = self._turn_ctx
         if ctx is None:
             raise ForensicsPanelResearcherError("user prompt requested before the turn loaded")
@@ -432,6 +439,19 @@ class ForensicsPanelResearcher(AgentTurnRunnerBase):
         # The domain layout ends with the pinned response-contract line; the
         # panel sections go in front of it.
         sections[-1:-1] = panel_sections
+        personal_specs = (tool_specs or {}).get("icuhub") or []
+        if personal_specs:
+            rendered_tools = render_available_tools_section(
+                tool_specs={"icuhub": personal_specs},
+                applicable_servers={"icuhub"},
+                applicable_servers_for_kind=lambda _kind: {"icuhub"},
+            )
+            sections[-1:-1] = [ContextSection(
+                tier=ContextTier.RECENT,
+                label="personal_icuhub_tools",
+                body=rendered_tools,
+                summary=f"Personal ICUHUB tools: {len(personal_specs)} (elided for budget)",
+            )]
         return self._engine.build_user_prompt(ReasoningPromptContext(
             turn=turn,
             max_turns=self._max_turns,
@@ -667,6 +687,7 @@ def _panel_sections(
 def _decision_to_message_payload(
     decision: ReasoningTurnDecision,
 ) -> tuple[PayloadKind, dict[str, Any]]:
+    decision = guard_personal_tool_decision(decision)
     if decision.action in ("tool_run", "script_execute", "artifact_query"):
         return PayloadKind.TOOL_CALL, {
             "action": decision.action,

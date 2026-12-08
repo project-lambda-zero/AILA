@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select as _select
 
 from aila.platform.agents.sibling_consensus import inject_sibling_consensus
+from aila.platform.agents.tool_execution import parse_command
 from aila.platform.agents.turn_helpers import (
     auto_resolve_live_on_terminal,
     decode_case_state,
@@ -59,12 +60,23 @@ from aila.platform.llm.idempotency_cache import (
     make_request_key,
     store_response,
 )
+from aila.platform.mcp.icuhub_gateway import list_current_icuhub_tool_specs
+from aila.platform.mcp.icuhub_safety import (
+    IcuHubSecretArgumentError,
+    assert_safe_agent_arguments,
+    redact_icuhub_sensitive,
+)
 from aila.platform.routing.persona_model import resolve_effective_task_type
 from aila.platform.services.ledger import LedgerPermissionError, LedgerService
 from aila.platform.services.oracle import Oracle, OracleError
 from aila.platform.uow import UnitOfWork
 
-__all__ = ["AgentTurnResult", "AgentTurnRunnerBase", "UnresolvedHypGateProse"]
+__all__ = [
+    "AgentTurnResult",
+    "AgentTurnRunnerBase",
+    "UnresolvedHypGateProse",
+    "guard_personal_tool_decision",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -78,6 +90,46 @@ _log = logging.getLogger(__name__)
 # window and matches the RFC-12 Phase 1 refresh-query ceiling VR
 # uses on the private retrieved path.
 _RFC24_QUERY_MAX_CHARS = 2000
+
+
+def guard_personal_tool_decision(
+    decision: ReasoningTurnDecision,
+) -> ReasoningTurnDecision:
+    """Reject unsafe personal tool arguments before any decision persistence.
+
+    The returned decision carries a recursively redacted command projection.
+    Non-ICUHUB commands are returned byte-for-byte unchanged. A malformed
+    command that nevertheless names ICUHUB fails closed because its argument
+    boundary cannot be established safely.
+    """
+    raw = decision.command or ""
+    if not raw.strip():
+        return decision
+    parsed = parse_command(raw)
+    if parsed is None:
+        if re.search(r"(?<![A-Za-z0-9_])icuhub(?:\.|\b)", raw):
+            raise IcuHubSecretArgumentError(
+                "Personal ICUHUB tool command must have valid tool and argument fields"
+            )
+        return decision
+    tool_id, arguments = parsed
+    server_id, separator, operation = tool_id.partition(".")
+    if server_id != "icuhub":
+        return decision
+    if not separator or not operation:
+        raise IcuHubSecretArgumentError("Personal ICUHUB tool name is incomplete")
+    assert_safe_agent_arguments(arguments, tool_name=operation)
+    safe_command = json.dumps(
+        {
+            "tool": tool_id,
+            "args": redact_icuhub_sensitive(arguments),
+        },
+        separators=(",", ":"),
+        default=str,
+    )
+    if safe_command == raw:
+        return decision
+    return decision.model_copy(update={"command": safe_command})
 
 
 def _answer_cites_hypothesis(answer: Any, hyp_id: str) -> bool:
@@ -1169,6 +1221,14 @@ class AgentTurnRunnerBase:
             target_kind=(target_snapshot or {}).get("kind"),
             primary_language=(target_snapshot or {}).get("primary_language"),
         )
+        # Personal ICUHUB tools are resolved from the execution context on
+        # EVERY turn. They never enter the process-global bridge/adapter
+        # registries, and an unlinked/system execution receives no tools.
+        personal_specs = await list_current_icuhub_tool_specs()
+        if personal_specs:
+            tool_specs = {**tool_specs, "icuhub": personal_specs}
+        elif "icuhub" in tool_specs:
+            tool_specs = {key: value for key, value in tool_specs.items() if key != "icuhub"}
         # RFC-12 Phase 1: refresh the RETRIEVED tier on the branch's current
         # focus before the prompt is built, so recalled knowledge tracks the
         # live pivot instead of the boot question. No-op by default.
@@ -1327,6 +1387,10 @@ class AgentTurnRunnerBase:
                 f"(inv={self.investigation_id} branch={self.branch_id} "
                 f"turn={turn_number}) -- logic bug",
             )
+
+        # This is the structured-decision boundary: rejection happens before
+        # absorb(), idempotency storage, message mapping, or any branch write.
+        decision = guard_personal_tool_decision(decision)
 
         decision = self._maybe_reject_unsupported_action(
             decision=decision,

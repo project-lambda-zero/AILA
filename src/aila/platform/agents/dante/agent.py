@@ -8,10 +8,11 @@ returns a :class:`DanteReply` carrying the reply text plus zero or
 more validated proposed actions the frontend can render as confirm
 buttons.
 
-The agent never mutates anything. It calls the LLM via
-:class:`aila.platform.llm.client.AilaLLMClient.chat_json` with a JSON
-schema for the ``{reply, actions}`` response shape, validates the raw
-actions against the frozen DanteAction contract, and returns.
+DanteAction values remain proposals for frontend confirmation. Personal
+ICUHUB operations are different: when the current user has an active grant,
+the agent exposes only that grant's live tools through bounded native tool
+calls. Every call revalidates the principal, and pending approval is never
+reported as successful execution.
 """
 from __future__ import annotations
 
@@ -32,6 +33,11 @@ from aila.platform.agents.dante.prompt import (
 from aila.platform.llm.client import AilaLLMClient
 from aila.platform.llm.correlation import correlation_scope
 from aila.platform.llm.errors import LLMError
+from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
+from aila.platform.mcp.icuhub_safety import (
+    assert_safe_agent_arguments,
+    redact_icuhub_sensitive,
+)
 from aila.platform.routing.persona_model import resolve_effective_task_type
 from aila.storage.database import async_session_scope
 
@@ -344,6 +350,84 @@ async def _build_investigations_context(
     return "\n".join(lines)
 
 
+def _icuhub_native_tools(
+    specs: Sequence[Mapping[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Translate arbitrary operation names into model-safe per-turn aliases."""
+    tools: list[dict[str, Any]] = []
+    aliases: dict[str, str] = {}
+    for spec in specs:
+        operation = spec.get("name")
+        schema = spec.get("inputSchema")
+        if not isinstance(operation, str) or not operation or not isinstance(schema, Mapping):
+            raise ValueError("ICUHUB returned a tool without a valid name or input schema")
+        alias = "icuhub_" + hashlib.sha256(operation.encode("utf-8")).hexdigest()[:20]
+        if alias in aliases and aliases[alias] != operation:
+            raise ValueError("ICUHUB tool alias collision")
+        aliases[alias] = operation
+        annotations = spec.get("annotations")
+        hints: list[str] = []
+        if isinstance(annotations, Mapping):
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint"):
+                if key in annotations:
+                    hints.append(f"{key}={bool(annotations[key])}")
+        description = _clean_str(spec.get("description"))[:2000]
+        if hints:
+            description = f"{description} ({', '.join(hints)})".strip()
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": alias,
+                "description": description or f"Personal ICUHUB operation {operation}",
+                "parameters": dict(schema),
+            },
+        })
+    return tools, aliases
+
+
+def _dante_tool_result(result: Mapping[str, Any]) -> str:
+    """Serialize only the gateway's redacted typed envelope, with a hard bound."""
+    encoded = json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)
+    if len(encoded) <= 32 * 1024:
+        return encoded
+    return json.dumps({
+        "state": result.get("state", "error"),
+        "truncated": True,
+        "text": encoded[:32 * 1024],
+    }, separators=(",", ":"))
+
+
+def _tool_interruption_reply(exc: LLMError) -> DanteReply:
+    """Describe every observed tool outcome without equating attempt with success."""
+    details: list[str] = []
+    if exc.tools_ready:
+        details.append(f"{exc.tools_ready} operation(s) succeeded and reached a ready state")
+    if exc.tools_pending:
+        details.append(
+            f"{exc.tools_pending} operation(s) are pending approval and have not completed"
+        )
+    if exc.tools_failed:
+        details.append(
+            f"{exc.tools_failed} operation(s) failed or were not authorized"
+        )
+    classified = exc.tools_ready + exc.tools_pending + exc.tools_failed + exc.tools_unknown
+    unknown = exc.tools_unknown + max(0, exc.tools_attempted - classified)
+    if unknown:
+        details.append(
+            f"{unknown} operation(s) have an unknown outcome (including timeouts); "
+            "they may or may not have executed"
+        )
+    outcome_text = "; ".join(details) or "No executor outcome was available"
+    return DanteReply(
+        text=(
+            f"I could not finish the response after personal ICUHUB tool execution. "
+            f"{outcome_text}. I did not replay any tool call. Check the operation "
+            "or approval state before requesting another action."
+        ),
+        actions=[],
+    )
+
+
 def _fallback_reply(reason: str) -> DanteReply:
     _log.debug("dante fallback: %s", reason)
     return DanteReply(
@@ -382,6 +466,9 @@ class DanteAgent:
         *,
         query: str,
         history: Sequence[Mapping[str, str]],
+        session_id: str,
+        execution_id: str,
+        user_id: str | None = None,
         team_id: str | None = None,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
@@ -390,7 +477,10 @@ class DanteAgent:
 
         ``history`` is the prior conversation as ``{role, content}``
         entries (roles are ``"user"`` or ``"assistant"``). ``query`` is
-        the new operator message. Bound-case context is appended to
+        the new operator message. ``session_id`` and ``execution_id`` identify
+        the durable conversation and persisted user-message execution; their
+        pair, rather than message content, scopes personal-tool idempotency.
+        Bound-case context is appended to
         the system prompt when the operator is chatting from inside a
         module investigation view.
         """
@@ -425,6 +515,50 @@ class DanteAgent:
                 messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": query})
 
+        gateway = IcuHubMcpGateway()
+        personal_specs = await gateway.list_tool_specs(
+            user_id=user_id,
+            team_id=team_id,
+        )
+        tools, aliases = _icuhub_native_tools(personal_specs)
+        if not session_id.strip() or not execution_id.strip():
+            raise ValueError("Dante tool execution requires session and execution IDs")
+        turn_namespace = f"dante:{session_id}:{execution_id}"
+        if tools:
+            system_prompt += (
+                "\n\nPersonal ICUHUB tools are available under safe aliases. Their "
+                "descriptions name the underlying operation. Use them only when the "
+                "operator requested the operation. A ready state is success; "
+                "pending_approval means no execution has completed; error means the "
+                "operation failed or was not authorized. Never claim a mutation "
+                "succeeded from a pending or error result, and never repeat an action "
+                "after an unknown transport outcome."
+            )
+            messages[0]["content"] = system_prompt
+
+        async def _execute_personal_tool(alias: str, arguments: dict[str, Any]) -> str:
+            operation = aliases.get(alias)
+            if operation is None:
+                return _dante_tool_result({
+                    "state": "error",
+                    "error": {"kind": "unknown_tool", "message": "Unknown per-turn tool alias"},
+                })
+            assert_safe_agent_arguments(arguments, tool_name=operation)
+            result = await gateway.call(
+                operation,
+                arguments,
+                user_id=user_id,
+                team_id=team_id,
+                idempotency_namespace=turn_namespace,
+            )
+            redacted_result = redact_icuhub_sensitive(result)
+            return _dante_tool_result(redacted_result)
+
+        # The native-tool boundary uses this explicit map to validate and
+        # redact personal calls before their arguments enter a later prompt.
+        # Other tool executors do not carry the marker and keep their behavior.
+        setattr(_execute_personal_tool, "_aila_icuhub_tool_names", aliases)
+
         try:
             effective_task_type = await resolve_effective_task_type(
                 _DANTE_BASE_TASK_TYPE,
@@ -453,8 +587,13 @@ class DanteAgent:
                     messages,
                     _RESPONSE_SCHEMA,
                     team_id=team_id,
+                    tools=tools or None,
+                    tool_executor=_execute_personal_tool if tools else None,
+                    max_tool_steps=8 if tools else None,
                 )
         except LLMError as exc:
+            if exc.tools_attempted > 0:
+                return _tool_interruption_reply(exc)
             _log.warning("dante: chat_json raised LLMError (%s) -- falling back to plain chat", exc)
             try:
                 with correlation_scope(

@@ -142,6 +142,9 @@ export interface PageAction {
   /** Optional JSON body template; `{id}`/`{scope}` substitute like the path.
    * Values collected via `fields` merge OVER this template. */
   body?: ActionBody;
+  /** Attach the caller's current active ICUHUB grant to the JSON body when
+   * one exists. Empty bodies stay bodiless for system/legacy work. */
+  includeIcuHubGrant?: boolean;
   /** Only show/enable when the gate field matches one of these (lowercased
    * compare). Empty means always available. The gate field is `whenField`
    * when set, else the row's `status` (with `is_active` fallback). */

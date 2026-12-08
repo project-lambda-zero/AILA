@@ -69,7 +69,6 @@ async def _enqueue_writeup(*, investigation_id: str, team_id: str | None) -> str
         track="forensics",
         fn=run_forensics_panel_writeup,
         kwargs={"investigation_id": investigation_id},
-        user_id="system",
         group_id="forensics_panel_finalize",
         team_id=team_id,
     )

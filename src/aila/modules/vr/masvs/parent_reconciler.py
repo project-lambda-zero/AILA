@@ -379,7 +379,6 @@ async def _refill_apk_batches(uow: UnitOfWork) -> int:
                     track="vr",
                     fn=run_vr_investigate,
                     kwargs={"investigation_id": child_id},
-                    user_id="system",
                     group_id="system",
                     team_id=None,
                 )
@@ -806,7 +805,6 @@ async def _wake_stale_branches(uow: UnitOfWork) -> int:
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": inv_id_local, "branch_id": bid},
-                user_id="system",
                 group_id="vr_escalator_wake",
             )
             enqueued += 1

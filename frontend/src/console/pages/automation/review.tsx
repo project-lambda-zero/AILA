@@ -59,6 +59,16 @@ export function ScheduleReview({
         </span>
         <span style={css("color:var(--text-faint);")}>arguments</span>
         <div style={css("min-width:0;color:var(--text-primary);")}>{kwargsPreview}</div>
+        {selectedAction?.requires_icuhub_grant ? (
+          <>
+            <span style={css("color:var(--text-faint);")}>ICUHUB grant</span>
+            <span style={css("color:var(--text-primary);")}>
+              {enabled
+                ? "current active personal grant -- validated and attached on create"
+                : "not attached while the schedule is created paused"}
+            </span>
+          </>
+        ) : null}
         <span style={css("color:var(--text-faint);")}>enabled</span>
         <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
           <input

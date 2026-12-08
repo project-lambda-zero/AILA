@@ -28,9 +28,15 @@ from aila.api.schemas.automation import (
     AutomationScheduleUpdate,
 )
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
-from aila.platform.automation.models import AutomationScheduleRecord
-from aila.platform.automation.registry import AutomationRegistry
+from aila.platform.automation.grants import require_schedule_principal
+from aila.platform.automation.models import (
+    ICUHUB_GRANT_REQUIRED_DISABLE_REASON,
+    AutomationScheduleRecord,
+)
+from aila.platform.automation.registry import AutomationAction, AutomationRegistry
 from aila.platform.contracts import utc_now
+from aila.platform.services.icuhub import IcuHubPrincipalError
+from aila.platform.tasks.queue import set_transaction_local_identity
 from aila.storage.database import async_session_scope
 
 __all__ = ["router"]
@@ -84,13 +90,54 @@ def _record_to_response(record: AutomationScheduleRecord) -> AutomationScheduleR
         cron_expression=record.cron_expression,
         action_kwargs=action_kwargs,
         enabled=record.enabled,
+        disable_reason=record.disable_reason,
         team_id=getattr(record, "team_id", None),
         created_by=record.created_by,
+        icuhub_grant_id=record.icuhub_grant_id,
         created_at=record.created_at.isoformat() if record.created_at else "",
         updated_at=record.updated_at.isoformat() if record.updated_at else "",
         last_run_at=record.last_run_at.isoformat() if record.last_run_at else None,
         last_run_result=record.last_run_result,
     )
+
+
+async def _validated_schedule_grant(
+    session,
+    *,
+    action: AutomationAction,
+    auth: AuthContext,
+    grant_id: str | None,
+    creator_id: str,
+    team_id: str | None,
+) -> str | None:
+    """Validate an explicit grant without ever selecting a user's current link."""
+    if not action.requires_icuhub_grant:
+        if grant_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="This automation action does not use an ICUHUB grant",
+            )
+        return None
+    if grant_id is None:
+        return None
+    if auth.auth_type != "user" or auth.user_id != creator_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An integration schedule grant must be selected by its human creator",
+        )
+    try:
+        principal = await require_schedule_principal(
+            creator_id,
+            team_id=team_id,
+            grant_id=grant_id,
+            session=session,
+        )
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"{type(exc).__name__}: schedule grant is not active and creator-owned",
+        ) from exc
+    return principal.grant_id
 
 
 @router.get(
@@ -187,13 +234,33 @@ async def create_schedule(
     action_kwargs_json = json.dumps(body.action_kwargs) if body.action_kwargs else "{}"
 
     async with async_session_scope() as session:
+        await set_transaction_local_identity(
+            session,
+            user_id=auth.user_id if auth.auth_type == "user" else None,
+            team_id=auth.team_id,
+        )
+        grant_id = await _validated_schedule_grant(
+            session,
+            action=action,
+            auth=auth,
+            grant_id=body.icuhub_grant_id,
+            creator_id=auth.user_id,
+            team_id=auth.team_id,
+        )
+        enabled = body.enabled
+        disable_reason = None
+        if action.requires_icuhub_grant and grant_id is None:
+            enabled = False
+            disable_reason = ICUHUB_GRANT_REQUIRED_DISABLE_REASON
         record = AutomationScheduleRecord(
             action_id=body.action_id,
             target_name=body.target_name,
             cron_expression=body.cron_expression,
             action_kwargs_json=action_kwargs_json,
-            enabled=body.enabled,
+            enabled=enabled,
+            disable_reason=disable_reason,
             created_by=auth.user_id,
+            icuhub_grant_id=grant_id,
         )
         # Set team_id from auth context
         record.team_id = auth.team_id  # type: ignore[attr-defined]
@@ -225,6 +292,11 @@ async def update_schedule(
         _validate_cron(body.cron_expression)
 
     async with async_session_scope() as session:
+        await set_transaction_local_identity(
+            session,
+            user_id=auth.user_id if auth.auth_type == "user" else None,
+            team_id=auth.team_id,
+        )
         # #114: use a team-scoped SELECT and return 404 on out-of-scope so the
         # endpoint is not a cross-tenant existence oracle. session.get() takes
         # the identity-map fast path that bypasses the do_orm_execute team
@@ -242,12 +314,38 @@ async def update_schedule(
                 detail=f"Schedule '{schedule_id}' not found",
             )
 
+        action = _get_registry(request).get_action(record.action_id)
+        if body.icuhub_grant_id is not None:
+            if action is None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Unknown automation action: {record.action_id!r}",
+                )
+            record.icuhub_grant_id = await _validated_schedule_grant(
+                session,
+                action=action,
+                auth=auth,
+                grant_id=body.icuhub_grant_id,
+                creator_id=record.created_by,
+                team_id=getattr(record, "team_id", None),
+            )
+
         if body.cron_expression is not None:
             record.cron_expression = body.cron_expression
         if body.action_kwargs is not None:
             record.action_kwargs_json = json.dumps(body.action_kwargs)
         if body.enabled is not None:
             record.enabled = body.enabled
+        if (
+            action is not None
+            and action.requires_icuhub_grant
+            and record.icuhub_grant_id is None
+            and record.enabled
+        ):
+            record.enabled = False
+            record.disable_reason = ICUHUB_GRANT_REQUIRED_DISABLE_REASON
+        elif record.enabled and (body.enabled is True or body.icuhub_grant_id is not None):
+            record.disable_reason = None
         record.updated_at = utc_now()
 
         session.add(record)
@@ -270,6 +368,11 @@ async def delete_schedule(
 ) -> None:
     """Delete an automation schedule. Verifies team ownership."""
     async with async_session_scope() as session:
+        await set_transaction_local_identity(
+            session,
+            user_id=auth.user_id if auth.auth_type == "user" else None,
+            team_id=auth.team_id,
+        )
         # #114: same rationale as update_schedule -- team-scoped SELECT and
         # 404 on out-of-scope avoids leaking existence of other teams' rows.
         stmt = select(AutomationScheduleRecord).where(
@@ -312,6 +415,7 @@ async def list_actions(
                 description=a.description,
                 module_id=a.module_id,
                 param_schema=a.param_schema,
+                requires_icuhub_grant=a.requires_icuhub_grant,
             )
             for a in actions
         ],

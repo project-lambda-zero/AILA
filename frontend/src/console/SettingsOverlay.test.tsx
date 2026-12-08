@@ -12,6 +12,10 @@ vi.mock("../api/auth", () => ({
   useAuth: (selector: (state: { logout: () => void }) => unknown) => selector({ logout }),
 }));
 
+vi.mock("./IcuHubConnectors", () => ({
+  default: ({ userId }: { userId: string }) => <div data-testid="icuhub-connectors">personal connectors: {userId}</div>,
+}));
+
 function Harness() {
   const [open, setOpen] = useState(false);
   return (
@@ -71,6 +75,19 @@ describe("SettingsOverlay identity and actions", () => {
     expect(screen.getAllByText("Not recorded")).toHaveLength(2);
     expect(screen.queryByText("admin")).toBeNull();
     expect(screen.queryByText("Admin")).toBeNull();
+  });
+
+  it("makes personal connectors available to an ordinary team user without administration", async () => {
+    render(
+      <SettingsOverlay
+        user={{ id: "user-operator", username: "operator", role: "operator", team_id: "team-1" }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
+    expect(screen.getByText("Connectors")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /open platform onboarding wizard/ })).toBeNull();
   });
 
   it("preserves supplied identity, page navigation, and sign-out", () => {

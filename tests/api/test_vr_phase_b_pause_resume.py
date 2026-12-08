@@ -15,8 +15,10 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from sqlmodel import select
 
+from aila.modules.vr.config_schema import VRConfigSchema
 from aila.modules.vr.contracts.investigation import InvestigationStatus
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
@@ -25,10 +27,15 @@ from aila.modules.vr.db_models import (
     VRWorkspaceRecord,
 )
 from aila.platform.contracts._common import utc_now
+from aila.platform.services.investigation_lifecycle import PreparedSubmit
+from aila.platform.services.investigation_lifecycle import (
+    reenqueue_investigation as platform_reenqueue,
+)
 from aila.platform.tasks.models import TaskRecord
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.types import RESERVED_PAUSED
 from aila.storage.db_models import WorkflowStateCursor
+from aila.storage.registry import ConfigRegistry
 from tests.support.vr_lifecycle import (
     PauseInvestigationError,
     ReenqueueInvestigationError,
@@ -39,7 +46,15 @@ from tests.support.vr_lifecycle import (
 )
 
 
-async def _seed_target(slug: str) -> str:
+@pytest_asyncio.fixture
+async def vr_config(test_db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register VR defaults as application startup does for direct workflow tests."""
+    registry = ConfigRegistry()
+    await registry.register("vr", VRConfigSchema)
+    monkeypatch.setattr("aila.platform.config_base._registry", registry)
+
+
+async def _seed_target(slug: str, *, analysis_state: str = "pending") -> str:
     async with UnitOfWork() as uow:
         ws = VRWorkspaceRecord(
             name=f"pb-{slug}", slug=f"pb-{slug}",
@@ -54,6 +69,7 @@ async def _seed_target(slug: str) -> str:
             primary_language=None, secondary_languages_json="[]",
             tags_json="[]", mcp_handles_json="{}", status="active",
             capability_profile_json="{}",
+            analysis_state=analysis_state,
         )
         uow.session.add(target)
         await uow.session.commit()
@@ -417,10 +433,14 @@ async def test_resume_requires_task_queue() -> None:
 
 
 @pytest.mark.usefixtures("test_db")
-async def test_resume_with_no_paused_cursors_returns_zero_resumed() -> None:
-    """Investigation in PAUSED status but no cursors archived (legacy or
-    operator-edited state). Resume should still flip inv.status to
-    RUNNING but report resumed_cursors=0."""
+async def test_resume_with_no_paused_cursors_reenqueues_fresh_start() -> None:
+    """No cursor and no active legacy branch falls back to a fresh dispatch.
+
+    The lifecycle must not report RUNNING without work. It performs the
+    same full reset as operator re-enqueue and returns CREATED with one
+    submitted setup task. No personal identity is fabricated for a row
+    without an original owner.
+    """
     target_id = await _seed_target("re5")
     inv_id = await _seed_inv(target_id, status=InvestigationStatus.PAUSED)
 
@@ -431,8 +451,14 @@ async def test_resume_with_no_paused_cursors_returns_zero_resumed() -> None:
         auth_user_id="x", auth_role="operator", auth_team_id="admin",
     )
     assert summary["resumed_cursors"] == 0
-    assert summary["submitted_tasks"] == 0
-    assert summary["inv_status"] == InvestigationStatus.RUNNING.value
+    assert summary["submitted_tasks"] == 1
+    assert summary["action"] == "reenqueued"
+    assert summary["inv_status"] == InvestigationStatus.CREATED.value
+    submit = mock_queue.submit.await_args.kwargs
+    assert submit["user_id"] == "system"
+    assert submit["owner_user_id"] is None
+    assert submit["execution_user_id"] is None
+    assert submit["icuhub_grant_id"] is None
 
 
 # ----------------------------------------------------------------------
@@ -440,7 +466,7 @@ async def test_resume_with_no_paused_cursors_returns_zero_resumed() -> None:
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("test_db")
+@pytest.mark.usefixtures("test_db", "vr_config")
 async def test_dispatch_variant_hunt_order_enqueues_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -600,7 +626,7 @@ async def test_branch_summary_carries_none_when_no_cursor() -> None:
 # ----------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("test_db")
+@pytest.mark.usefixtures("test_db", "vr_config")
 async def test_investigation_loop_llm_cancel_is_clean_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -625,7 +651,7 @@ async def test_investigation_loop_llm_cancel_is_clean_exit(
         clear_for_investigation,
     )
 
-    target_id = await _seed_target("cancel1")
+    target_id = await _seed_target("cancel1", analysis_state="ready")
     inv_id = await _seed_inv(target_id)
     branch_id = await _seed_branch(inv_id)
     # Cursor keyed on branch_id in the investigation_loop state -- matches
@@ -780,13 +806,6 @@ async def test_reenqueue_per_branch_fan_out() -> None:
     reset/cancel/wipe still runs; only the submit differs from the VR
     submit-once mode. An inactive branch is excluded.
     """
-    from aila.platform.services.investigation_lifecycle import (  # noqa: PLC0415
-        PreparedSubmit,
-    )
-    from aila.platform.services.investigation_lifecycle import (
-        reenqueue_investigation as platform_reenqueue,
-    )
-
     target_id = await _seed_target("refb")
     inv_id = await _seed_inv(target_id, status=InvestigationStatus.RUNNING)
     br1 = await _seed_branch(inv_id)
@@ -837,13 +856,6 @@ async def test_reenqueue_no_active_branch_single_submit() -> None:
     submits exactly one task with ``branch_id=None`` so the setup state
     respawns the branches on dispatch.
     """
-    from aila.platform.services.investigation_lifecycle import (  # noqa: PLC0415
-        PreparedSubmit,
-    )
-    from aila.platform.services.investigation_lifecycle import (
-        reenqueue_investigation as platform_reenqueue,
-    )
-
     target_id = await _seed_target("renb")
     inv_id = await _seed_inv(target_id, status=InvestigationStatus.RUNNING)
 

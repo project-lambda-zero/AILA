@@ -2987,3 +2987,145 @@ button:disabled {
     background: CanvasText;
   }
 }
+
+.icuhub-connectors {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 13px;
+}
+
+.icuhub-account-header,
+.icuhub-account-actions,
+.icuhub-account-metadata,
+.icuhub-array-row,
+.icuhub-map-row,
+.icuhub-rotate-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.icuhub-account-header {
+  justify-content: space-between;
+}
+
+.icuhub-account-header p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+}
+
+.icuhub-status {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+
+.icuhub-status--active {
+  color: var(--success, #42be65);
+}
+
+.icuhub-status--reauthorization_required,
+.icuhub-status--unavailable {
+  color: var(--warning, #f1c21b);
+}
+
+.icuhub-connectors button,
+.icuhub-connectors input,
+.icuhub-connectors select,
+.icuhub-connectors textarea {
+  font: inherit;
+}
+
+.icuhub-connectors button {
+  border: 1px solid var(--border);
+  background: var(--surface-page);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.icuhub-connectors button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.icuhub-connectors button.danger {
+  color: var(--danger, #da1e28);
+}
+
+.icuhub-connectors section,
+.icuhub-connection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.icuhub-connectors h3,
+.icuhub-connectors p {
+  margin: 0;
+}
+
+.icuhub-connection {
+  border-top: 1px solid var(--border-faint);
+  padding-top: 10px;
+}
+
+.icuhub-connection > div:first-child {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.icuhub-connection-management,
+.icuhub-schema-form,
+.icuhub-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.icuhub-fieldset,
+.icuhub-connectors fieldset {
+  border: 1px solid var(--border-faint);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.icuhub-field input:not([type="checkbox"]),
+.icuhub-field select,
+.icuhub-field textarea,
+.icuhub-connectors > section > select,
+.icuhub-rotate-row input,
+.icuhub-map-row input {
+  background: var(--surface-page);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.icuhub-field textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.icuhub-field small,
+.icuhub-fieldset small {
+  color: var(--text-muted);
+}
+
+.icuhub-null-toggle,
+.icuhub-field--boolean label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

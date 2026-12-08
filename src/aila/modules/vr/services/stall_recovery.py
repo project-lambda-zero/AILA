@@ -96,9 +96,9 @@ async def _default_submit_fn(
         track="vr",
         fn=run_vr_investigate,
         kwargs=kwargs,
-        user_id="system",
         group_id="vr_stall_recovery",
         team_id=team_id,
+        recover_identity=True,
         # Without this flag, the dedup query matches either:
         #  (a) the killed task's stale running-status row whose
         #      reaper hasn't fired yet, OR

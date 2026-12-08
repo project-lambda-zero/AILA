@@ -36,6 +36,7 @@ from aila.platform.contracts.mcp_payload import PayloadKind
 from aila.platform.llm.correlation import correlation_scope
 from aila.platform.mcp.adapters import (
     AdapterContext,
+    adapt_icuhub,
     get_adapter,
     get_read_tools,
     registered_tools,
@@ -43,6 +44,11 @@ from aila.platform.mcp.adapters import (
 from aila.platform.mcp.capability_registry import default_capability_registry
 from aila.platform.mcp.client import ResolvedInstance
 from aila.platform.mcp.factory import make_bridge, middleware_family
+from aila.platform.mcp.icuhub_gateway import (
+    _INTERNAL_IDEMPOTENCY_NAMESPACE,
+    ICUHUB_SERVER_ID,
+    IcuHubMcpGateway,
+)
 from aila.platform.mcp.instance_catalog import (
     McpInstanceCatalog,
     decode_capability_tags,
@@ -769,6 +775,12 @@ class ToolExecutorHelpersBase:
         override = overrides.get(server_id)
         if override is not None:
             return override
+        if server_id == ICUHUB_SERVER_ID:
+            # Never cache a principal-bearing personal bridge on the shared
+            # executor. The gateway resolves the principal anew on every call.
+            return IcuHubMcpGateway(
+                recorder=getattr(self, "_bridge_recorder_fn", None),
+            )
         cache = self.__dict__.setdefault("_bridge_cache", {})
         if server_id in cache:
             return cache[server_id]
@@ -923,6 +935,10 @@ class ToolExecutorHelpersBase:
         logs -- the router MUST NEVER break a tool call that would
         otherwise succeed.
         """
+        if server_id == ICUHUB_SERVER_ID:
+            # Personal operations have no instance-pool failover or shared
+            # catalog fallback. The grant's live catalog is the only authority.
+            return await bridge.forward(action=tool_name, **args)
         module_scope = self._router_module_scope()
         if not module_scope:
             return await bridge.forward(action=tool_name, **args)
@@ -1161,7 +1177,11 @@ class ToolExecutorHelpersBase:
                 message_id=msg_id, success=False, error=err,
             )
 
-        adapter = get_adapter(server_id, tool_name)
+        adapter = (
+            adapt_icuhub
+            if server_id == ICUHUB_SERVER_ID
+            else get_adapter(server_id, tool_name)
+        )
         if adapter is None:
             err = (
                 f"No tool '{server_id}.{tool_name}' is available for this "
@@ -1296,8 +1316,16 @@ class ToolExecutorHelpersBase:
                     branch_id=branch_id,
                     turn_number=at_turn,
                 ):
+                    dispatch_args = args
+                    if server_id == ICUHUB_SERVER_ID:
+                        dispatch_args = {
+                            **args,
+                            _INTERNAL_IDEMPOTENCY_NAMESPACE: (
+                                f"{investigation_id}:{branch_id}:{at_turn}"
+                            ),
+                        }
                     raw = await self._dispatch_via_router(
-                        bridge, server_id, tool_name, args,
+                        bridge, server_id, tool_name, dispatch_args,
                     )
         except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError) as exc:
             # fix §197 -- broadened from (OSError, TimeoutError,
@@ -1328,7 +1356,7 @@ class ToolExecutorHelpersBase:
         # "no payload yet", and any unknown/malformed status string the
         # bridge let slip through.
         _status = raw.get("status")
-        if _status not in _SUCCESS_STATUSES:
+        if _status not in _SUCCESS_STATUSES and _status != "pending_approval":
             # Error detail is not carried in a single canonical key across
             # servers: audit_mcp / build_call_tree use ``error``, while
             # reverser tools such as ``call_chain`` put the actionable
@@ -1576,6 +1604,25 @@ class ToolExecutorHelpersBase:
             observables_delta=sanitized_delta,
             at_turn=at_turn,
         )
+        if _status == "pending_approval":
+            _log.info(
+                "tool_executor PENDING_APPROVAL server=%s tool=%s action=%s",
+                server_id,
+                tool_name,
+                raw.get("action_id") or "-",
+            )
+            return ToolExecutionResult(
+                server_id=server_id,
+                tool_name=tool_name,
+                message_id=msg_id,
+                success=False,
+                pending_approval=True,
+                approval_id=(
+                    raw.get("action_id")
+                    if isinstance(raw.get("action_id"), str)
+                    else None
+                ),
+            )
 
         # Module hook: durable cross-investigation observation for
         # the subset of tools whose results are lasting facts about
@@ -1739,7 +1786,7 @@ class ToolExecutorHelpersBase:
         ``at_turn`` is None (test / cold call), both fields are safe
         no-op values: ``(None, None)`` short-circuits the enqueue seam.
         """
-        if at_turn is None:
+        if at_turn is None or server_id == ICUHUB_SERVER_ID:
             return None, None
         # Fast off-path: one cached-registry boolean read. When the flag
         # is off we skip the deferred speculator import entirely so the

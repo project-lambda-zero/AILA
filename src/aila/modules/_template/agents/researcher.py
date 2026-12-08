@@ -41,6 +41,7 @@ from aila.platform.agents.prompt_sections import outcome_payload
 from aila.platform.agents.turn_runner import (
     AgentTurnResult,
     AgentTurnRunnerBase,
+    guard_personal_tool_decision,
 )
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import SenderKind
@@ -150,7 +151,6 @@ class TemplateResearcher(AgentTurnRunnerBase):
             track="template",
             fn=run_template_outcome_dispatch,
             kwargs={"outcome_id": outcome_id},
-            user_id="system",
             group_id="template_dispatcher",
         )
 
@@ -437,11 +437,7 @@ async def _fetch_tool_specs(
     target_kind: str | None = None,
     primary_language: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Return the per-server tool spec map the prompt renders.
-
-    The template scaffold ships ZERO MCP bridges so the map is always
-    empty. A copier adds one entry per applicable bridge here.
-    """
+    """Return module-local tools; shared turns add personal ICUHUB tools."""
     del target_kind, primary_language
     return {}
 
@@ -455,6 +451,7 @@ def _decision_to_message_payload(
     OUTCOME_PENDING, submit_outcome_review -> OUTCOME_REVIEW, anything
     else -> TEXT.
     """
+    decision = guard_personal_tool_decision(decision)
     if decision.action == "tool_run":
         return PayloadKind.TOOL_CALL, {
             "command": decision.command or "",

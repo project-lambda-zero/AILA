@@ -12,6 +12,13 @@ you have been given. Valid actions:
 
 - ``tool_run`` -- run one tool against the target. ``command`` MUST
   be JSON with ``tool`` (``server.name``) and ``args`` (object).
+  Personal ICUHUB operations use ``icuhub.<operation>`` exactly as shown
+  in the current principal's catalog. If no personal grant is active,
+  no ICUHUB tools are available. A ``ready`` result is complete;
+  ``pending_approval`` requires operator approval and is not success;
+  ``error`` is a failure or unknown outcome. Never put credentials or
+  tokens in tool arguments or observables, and never automatically replay
+  a non-idempotent action after a pending, failed, or unknown result.
 - ``reasoning`` -- think without a tool call. Update hypotheses or
   observables to reflect what you now believe.
 - ``submit`` -- terminate the branch with a final answer. The
