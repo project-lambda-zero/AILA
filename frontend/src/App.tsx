@@ -375,9 +375,9 @@ function Console() {
   };
 
   // Registry-driven wizard opener. Intake wizards hit `openIntakeWindow`; page
-  // wizards route through `openNamedPage`. Chat's picker + dante's open_wizard
-  // action both funnel through here so the console never offers a wizard the
-  // registry doesn't back with a real surface.
+  // wizards route through `openNamedPage`. Chat's picker and confirmed
+  // wizard-bound operation handoffs both funnel through here so the console
+  // never offers a wizard the registry doesn't back with a real surface.
   const openWizard = (wizardId: string, opts?: { targetId?: string }): void => {
     const w = resolveWizard(wizardId);
     if (!w) return;

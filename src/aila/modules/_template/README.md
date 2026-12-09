@@ -15,10 +15,17 @@ Scaffold for new AILA modules. The `_template/` directory is skipped at boot (le
    - `TEMPLATE_SAMPLE_TOOL` -> `MY_MODULE_SAMPLE_TOOL`
    - `TemplateSampleTool` -> `MyModuleSampleTool`
 
-3. Update `capabilities.py`:
+3. Update `capabilities.py` and the profile in `module.py`:
    - Set `MODULE_DESCRIPTION` to a real description
    - Set `MODULE_TOOLS` to your tool keys
    - Set `MODULE_EXAMPLES` to example prompts
+   - Point `payload_model` / `options_model` at the exact runtime contracts
+   - Set the real `risk`, `delivery`, and minimum `required_role`
+   - Leave `include_in_chat=True` for an executable action, or provide a precise
+     `chat_exclusion_reason` naming its canonical replacement
+
+   Generic chat discovery consumes this profile automatically. Do not add a
+   module-specific Dante tool, chat API branch, or chat React component.
 
 4. Update `tool_keys.py` -- tool key constants MUST be prefixed with the module id (`my_module.<tool_name>`).
 

@@ -9,6 +9,9 @@ from .directive import AnalystDirective, AnalystDirectiveCreate
 from .finding_suppression import FindingSuppression, FindingSuppressionRequest
 from .investigation import (
     AgentStep,
+    ForensicsAnalysisPayload,
+    ForensicsIntegration,
+    ForensicsInvestigationPayload,
     ForensicsOptions,
     ForensicsPayload,
     InvestigationRequest,
@@ -42,6 +45,9 @@ __all__ = [
     "FetchRawRequest",
     "FindingSuppression",
     "FindingSuppressionRequest",
+    "ForensicsAnalysisPayload",
+    "ForensicsIntegration",
+    "ForensicsInvestigationPayload",
     "ForensicsOptions",
     "ForensicsOutcomeKind",
     "ForensicsPayload",

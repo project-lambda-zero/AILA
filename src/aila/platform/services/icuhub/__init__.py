@@ -14,6 +14,7 @@ from .context import (
 )
 from .errors import (
     IcuHubConfigurationError,
+    IcuHubDeploymentIdentityMismatchError,
     IcuHubError,
     IcuHubGrantInactiveError,
     IcuHubGrantNotFoundError,
@@ -33,6 +34,7 @@ from .models import (
     IcuHubIssuedToken,
     IcuHubLinkCompletion,
     IcuHubSourceArchive,
+    normalize_deployment_identity,
 )
 from .tokens import (
     IcuHubTokenBroker,
@@ -49,6 +51,7 @@ __all__ = [
     "IcuHubConfigurationError",
     "IcuHubConnectionMetadata",
     "IcuHubDeploymentIdentity",
+    "IcuHubDeploymentIdentityMismatchError",
     "IcuHubDeploymentSettings",
     "IcuHubError",
     "IcuHubExecutionPrincipal",
@@ -70,6 +73,7 @@ __all__ = [
     "bind_icuhub_principal",
     "icuhub_invalidations",
     "load_deployment_settings",
+    "normalize_deployment_identity",
     "register_icuhub_invalidation_listener",
     "resolve_icuhub_principal",
 ]

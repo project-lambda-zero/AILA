@@ -74,20 +74,17 @@ def _parse_sse_events(raw_text: str) -> list[dict]:
 async def async_client_with_platform(
     test_db,
 ) -> AsyncGenerator[tuple[AsyncClient, MagicMock], None]:
-    """Async HTTP client with a stub platform whose async handle() resolves.
+    """Async HTTP client with a stub Dante console reply.
 
-    handle() is awaited by the router and returns a result carrying a summary
-    and run_id; both the SSE and JSON paths consume that summary.
+    Both SSE and JSON paths consume the same reply text and generic action list.
     """
     from aila.api.app import create_app
+    from aila.platform.agents.dante import DanteReply
 
     stub_platform = MagicMock()
-
-    result_obj = MagicMock()
-    result_obj.summary = "test response from platform"
-    result_obj.run_id = "run-test-001"
-
-    stub_platform.handle = AsyncMock(return_value=result_obj)
+    stub_platform.console_reply = AsyncMock(
+        return_value=DanteReply(text="test response from platform")
+    )
 
     app = create_app()
     app.state.platform = stub_platform
@@ -442,12 +439,12 @@ async def test_post_message_sse_platform_none(
 
 
 @pytest.mark.asyncio
-async def test_done_sentinel_contains_run_id(
+async def test_done_sentinel_contains_generic_action_envelope(
     async_client_with_platform: tuple[AsyncClient, MagicMock],
     admin_key_record,
     admin_token: str,
 ) -> None:
-    """SSE done sentinel must contain type=done and the correct run_id."""
+    """The done sentinel carries the same generic actions and message shape as JSON."""
     client, _platform = async_client_with_platform
     _seed_session(user_id=admin_key_record.id, session_id="sess-done-rid-001")
 
@@ -471,4 +468,7 @@ async def test_done_sentinel_contains_run_id(
     # Done sentinel
     done_events = [e for e in events if e.get("type") == "done"]
     assert len(done_events) == 1, f"Expected exactly 1 done event, got {len(done_events)}"
-    assert done_events[0]["run_id"] == "run-test-001"
+    assert done_events[0]["run_id"] is None
+    assert done_events[0]["actions"] == []
+    assert done_events[0]["message"]["content"] == "test response from platform"
+    assert done_events[0]["message"]["actions"] == []

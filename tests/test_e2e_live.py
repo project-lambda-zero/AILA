@@ -85,7 +85,7 @@ def test_full_analysis_real_infrastructure(platform):
     Run first -- subsequent report-mode tests depend on this report existing.
     """
     response = platform.handle("run a full vulnerability analysis on ubuntu-vm")
-    assert response.action_id == "vulnerability.analyze_fleet"
+    assert response.action_id == "vulnerability.full_analysis"
     assert response.message  # non-empty
     # Report artifact written
     assert any("report" in k for k in response.artifacts), (
@@ -105,7 +105,7 @@ def test_report_summary_uses_persisted_data(platform):
     Real DB read, no SSH, no external APIs.
     """
     response = platform.handle("give me a summary of the latest vulnerability report")
-    assert response.action_id == "vulnerability.analyze_fleet"
+    assert response.action_id == "vulnerability.report_summary"
     assert response.message
     # Summary payload must contain some structured data
     payload = response.module_payload
@@ -119,7 +119,7 @@ def test_report_count_returns_integer(platform):
     Result must be a non-negative integer.
     """
     response = platform.handle("how many CVEs are in the latest vulnerability report")
-    assert response.action_id == "vulnerability.analyze_fleet"
+    assert response.action_id == "vulnerability.report_count"
     payload = response.module_payload
     # Count must be present and numeric
     count_value = None
@@ -140,7 +140,7 @@ def test_report_findings_returns_ranked_list(platform):
     Must return a non-empty list of findings with CVE identifiers.
     """
     response = platform.handle("show me the most exploitable CVEs from the last report")
-    assert response.action_id == "vulnerability.analyze_fleet"
+    assert response.action_id == "vulnerability.report_findings"
     payload = response.module_payload
     findings = payload.get("findings") or payload.get("items") or payload.get("rows") or payload.get("results")
     assert findings is not None, f"No findings key found in payload: {payload}"
@@ -158,7 +158,7 @@ def test_explain_cves_returns_explanations(platform):
     Must return non-empty explanation text for at least one CVE.
     """
     response = platform.handle("explain the top 3 CVEs from the last vulnerability report")
-    assert response.action_id == "vulnerability.analyze_fleet"
+    assert response.action_id == "vulnerability.explain_cves"
     assert response.message, "explain_cves response must contain explanation text"
     # Message must mention at least one CVE ID
     assert "CVE-" in response.message or "cve" in response.message.lower(), (

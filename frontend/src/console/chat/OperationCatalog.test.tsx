@@ -1,0 +1,240 @@
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { OperationDescriptor, SessionOperationAction } from "../../api/operations";
+import OperationCatalog from "./OperationCatalog";
+
+const clients: QueryClient[] = [];
+
+function descriptor(operationId: string, summary: string, risk: "read" | "write"): OperationDescriptor {
+  return {
+    operation_id: operationId,
+    origin: "http",
+    module_id: "new_module",
+    server_id: null,
+    summary,
+    description: `${summary} without any chat-specific component`,
+    examples: [],
+    input_schema: risk === "read"
+      ? {
+          type: "object",
+          required: ["path"],
+          properties: {
+            path: {
+              type: "object",
+              required: ["target_id"],
+              properties: { target_id: { type: "string", minLength: 3 } },
+            },
+            query: {
+              type: "object",
+              properties: { mode: { type: "string", enum: ["safe", "fast"], default: "safe" } },
+            },
+          },
+        }
+      : { type: "object", properties: {} },
+    output_schema: null,
+    risk,
+    delivery: "json",
+    required_role: null,
+    grant_required: false,
+    fingerprint: `fp-${operationId}`,
+    presentation: "structured",
+    binding: { method: risk === "read" ? "GET" : "POST", path: `/new-module/${operationId}` },
+  };
+}
+
+function action(operationId: string): SessionOperationAction {
+  return {
+    id: "action-1",
+    kind: "operation",
+    operation_id: operationId,
+    label: "Create report",
+    summary: "Create a report after approval",
+    arguments: {},
+    risk: "write",
+    delivery: "json",
+    fingerprint: `fp-${operationId}`,
+    idempotency_key: "session-operation:hash",
+    status: "pending",
+    result: null,
+    error: null,
+    created_at: "2026-12-08T00:00:00Z",
+    updated_at: "2026-12-08T00:00:00Z",
+    confirmed_at: null,
+    completed_at: null,
+  };
+}
+
+function json(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+}
+
+function renderCatalog(onOpenAction = vi.fn()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  const onClose = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <OperationCatalog sessionId="session-1" onClose={onClose} onOpenAction={onOpenAction} />
+    </QueryClientProvider>,
+  );
+  return { onOpenAction, onClose };
+}
+
+afterEach(() => {
+  cleanup();
+  for (const client of clients.splice(0)) client.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("OperationCatalog", () => {
+  it("discovers a new module, validates its generated schema, and runs a safe read", async () => {
+    const read = descriptor("http.inspect_target", "Inspect target", "read");
+    const write = descriptor("http.create_report", "Create report", "write");
+    const invoke = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        return json({ items: [read, write], total: 2, module_counts: { new_module: 2 }, origin_counts: { http: 2 } });
+      }
+      if (url.pathname === `/operations/${read.operation_id}`) return json(read);
+      if (url.pathname === `/sessions/session-1/operations/${read.operation_id}/invoke`) {
+        invoke(init?.body);
+        return json({
+          action: null,
+          result: { status: "completed", operation_id: read.operation_id, data: { target: "target-1", findings: 0 }, error: null, proposal: null },
+          message: null,
+        });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    renderCatalog();
+
+    expect(await screen.findByText("Inspect target")).toBeTruthy();
+    expect(screen.getByText("2 shown · 2 matching operations")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "new_module (2)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Inspect target/ }));
+    const target = await screen.findByLabelText("target id") as HTMLInputElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "run read operation" }));
+    expect(await screen.findByText("path.target_id requires at least 3 character(s).")).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalled();
+
+    fireEvent.change(target, { target: { value: "target-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "run read operation" }));
+    expect(await screen.findByText("success")).toBeTruthy();
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(invoke.mock.calls[0][0] as string)).toEqual({
+      arguments: { path: { target_id: "target-1" }, query: { mode: "safe" } },
+    });
+    expect(target.value).toBe("target-1");
+  });
+
+  it("hands a durable write proposal to the generic approval dialog", async () => {
+    const write = descriptor("http.create_report", "Create report", "write");
+    const proposed = action(write.operation_id);
+    const onOpenAction = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        return json({ items: [write], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
+      }
+      if (url.pathname === `/operations/${write.operation_id}`) return json(write);
+      if (url.pathname === `/sessions/session-1/operations/${write.operation_id}/invoke`) {
+        return json({
+          action: proposed,
+          result: {
+            status: "awaiting_confirmation",
+            operation_id: write.operation_id,
+            data: null,
+            error: null,
+            proposal: { descriptor: write, arguments: {}, fingerprint: write.fingerprint },
+          },
+          message: null,
+        });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    renderCatalog(onOpenAction);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Create report/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "prepare operation" }));
+    await waitFor(() => expect(onOpenAction).toHaveBeenCalledWith(proposed, {}, {}));
+  });
+
+  it("submits raw secure inputs once and retains them only beside the returned action", async () => {
+    const secure = {
+      ...descriptor("http.create_campaign", "Create campaign", "write"),
+      input_schema: {
+        type: "object",
+        required: ["body"],
+        properties: {
+          body: {
+            type: "object",
+            required: ["cookie"],
+            properties: { cookie: { type: "string", writeOnly: true } },
+          },
+        },
+      },
+    } satisfies OperationDescriptor;
+    const storedArguments = {
+      body: {
+        cookie: {
+          __aila_secure_input__: { salt: "a".repeat(64), sha256: "b".repeat(64) },
+        },
+      },
+    };
+    const proposed = { ...action(secure.operation_id), arguments: storedArguments };
+    const onOpenAction = vi.fn();
+    let invocationBody = "";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        return json({ items: [secure], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
+      }
+      if (url.pathname === `/operations/${secure.operation_id}`) return json(secure);
+      if (url.pathname === `/sessions/session-1/operations/${secure.operation_id}/invoke`) {
+        invocationBody = String(init?.body);
+        return json({
+          action: proposed,
+          result: {
+            status: "awaiting_confirmation",
+            operation_id: secure.operation_id,
+            data: null,
+            error: null,
+            proposal: { descriptor: secure, arguments: storedArguments, fingerprint: secure.fingerprint },
+          },
+          message: null,
+        });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    const rendered = renderCatalog(onOpenAction);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Create campaign/ }));
+    const cookie = await screen.findByLabelText("cookie") as HTMLInputElement;
+    expect(cookie.type).toBe("password");
+    fireEvent.change(cookie, { target: { value: "raw-cookie-value" } });
+    fireEvent.click(screen.getByRole("button", { name: "prepare operation" }));
+
+    await waitFor(() => expect(onOpenAction).toHaveBeenCalledWith(proposed, {}, {
+      "/body/cookie": "raw-cookie-value",
+    }));
+    expect(JSON.parse(invocationBody)).toEqual({ arguments: { body: { cookie: "raw-cookie-value" } } });
+    expect(JSON.stringify(proposed.arguments)).not.toContain("raw-cookie-value");
+    expect(rendered.onOpenAction.mock.calls[0][0].arguments).toEqual(storedArguments);
+  });
+
+  it("keeps the catalog keyboard-dismissible", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ items: [], total: 0, module_counts: {}, origin_counts: {} })));
+    const { onClose } = renderCatalog();
+    const search = await screen.findByRole("searchbox", { name: "search operations" });
+    await waitFor(() => expect(document.activeElement).toBe(search));
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

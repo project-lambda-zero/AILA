@@ -34,7 +34,7 @@ from .modules.vulnerability.db_models import (
     CacheRecord,
     InventoryArtifactRecord,
 )
-from .modules.vulnerability.module import VulnerabilityModule
+from .modules.vulnerability.module import VulnerabilityModule, vulnerability_action_id
 from .modules.vulnerability.runtime import VulnerabilityRuntime
 from .modules.vulnerability.tools.baseline import baseline_compare as _baseline_compare
 from .modules.vulnerability.tools.baseline import baseline_create as _baseline_create
@@ -62,6 +62,7 @@ from .platform.config import PlatformConfigSchema, build_platform_settings
 from .platform.contracts.platform import ProgressUpdate, SSHIntegrationInput
 from .platform.exceptions import AILAError
 from .platform.modules import load_builtin_modules
+from .platform.operations.models import OperationContext
 from .platform.routing import get_agent_stats, get_registered_schemas
 from .platform.runtime import AILAPlatform
 from .platform.runtime.tools import ToolRegistry
@@ -1135,16 +1136,37 @@ def analyze(
             raise typer.Exit(code=1)
         typer.echo("\nAll connections succeeded. No packages collected.")
         return
+    selected_mode = "full_analysis" if execution_mode == "auto" else execution_mode
     try:
-        response = asyncio.run(AILAPlatform(progress_callback=emit_progress).handle(
-            query="analyze the registered fleet for package cves",
-            module_payload={"target_names": list(target or [])},
-            module_options={
-                "execution_mode": execution_mode,
-                "refresh_intel": refresh_intel,
-                "refresh_advisories": refresh_advisories,
-                "refresh_scoring": refresh_scoring,
-            },
+        action_id = vulnerability_action_id(selected_mode)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--execution-mode") from exc
+    if selected_mode != "full_analysis" and any(
+        (refresh_intel, refresh_advisories, refresh_scoring)
+    ):
+        raise typer.BadParameter(
+            "Refresh flags require --execution-mode full_analysis.",
+            param_hint="--execution-mode",
+        )
+    try:
+        response = asyncio.run(AILAPlatform(progress_callback=emit_progress).execute_action(
+            action_id=action_id,
+            payload={"target_names": list(target or [])},
+            options=(
+                {
+                    "refresh_intel": refresh_intel,
+                    "refresh_advisories": refresh_advisories,
+                    "refresh_scoring": refresh_scoring,
+                }
+                if selected_mode == "full_analysis"
+                else {}
+            ),
+            operation_context=OperationContext(
+                user_id="system",
+                team_id=None,
+                role="admin",
+                auth_type="system",
+            ),
         ))
     except AILAError as exc:  # pragma: no cover - typer surface
         fail(exc)

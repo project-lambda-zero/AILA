@@ -26,11 +26,13 @@ Authorization is enforced upstream by the FastAPI route layer
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import inspect
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -70,6 +72,56 @@ _dispatch_log = structlog.get_logger(__name__)
 # ``ctx`` is ARQ's own context dict (job_id, job_try, redis, ...). ``kwargs``
 # is the user payload from ``TaskQueue.submit``.
 _ArqJob = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectDispatchIdentity:
+    """Trusted caller identity for in-process module workflow dispatch."""
+
+    user_id: str
+    team_id: str | None
+    auth_type: str
+    icuhub_grant_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.user_id.strip() or self.user_id == "__unknown__":
+            raise ValueError("Direct module dispatch requires an identified caller")
+        if self.auth_type not in {"user", "api_key", "system"}:
+            raise ValueError("Direct module dispatch requires a known authentication type")
+        if self.auth_type != "user" and self.icuhub_grant_id is not None:
+            raise ValueError("Only interactive users can bind a personal grant")
+
+
+@dataclass(slots=True)
+class _DirectDispatchState:
+    """Mutable execution facts used to classify the durable action outcome."""
+
+    identity: _DirectDispatchIdentity
+    module_dispatched: bool = False
+    task_started: bool = False
+    task_exception: bool = False
+    terminal_error: str | None = None
+
+
+_DIRECT_DISPATCH_STATE: contextvars.ContextVar[_DirectDispatchState | None] = (
+    contextvars.ContextVar("aila_direct_module_dispatch_state", default=None)
+)
+
+
+@contextmanager
+def _direct_dispatch_scope(
+    identity: _DirectDispatchIdentity,
+) -> Iterator[_DirectDispatchState]:
+    """Bind trusted identity without consulting a TaskRecord or run row."""
+
+    if _DIRECT_DISPATCH_STATE.get() is not None:
+        raise RuntimeError("Nested direct module dispatch is not supported")
+    state = _DirectDispatchState(identity=identity)
+    token = _DIRECT_DISPATCH_STATE.set(state)
+    try:
+        yield state
+    finally:
+        _DIRECT_DISPATCH_STATE.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -543,14 +595,23 @@ def platform_task(
 
             job_id = str(ctx.get("job_id", ""))
             job_try = int(ctx.get("job_try", 1))
+            direct_dispatch = _DIRECT_DISPATCH_STATE.get()
 
-            (
-                user_id,
-                team_id,
-                owner_user_id,
-                execution_user_id,
-                icuhub_grant_id,
-            ) = await _load_task_identity(job_id)
+            if direct_dispatch is None:
+                (
+                    user_id,
+                    team_id,
+                    owner_user_id,
+                    execution_user_id,
+                    icuhub_grant_id,
+                ) = await _load_task_identity(job_id)
+            else:
+                identity = direct_dispatch.identity
+                user_id = identity.user_id
+                team_id = identity.team_id
+                owner_user_id = identity.user_id if identity.auth_type == "user" else None
+                execution_user_id = owner_user_id
+                icuhub_grant_id = identity.icuhub_grant_id
             task_context = TaskContext(
                 task_id=job_id,
                 job_try=job_try,
@@ -600,6 +661,8 @@ def platform_task(
                     _principal_cm = bind_icuhub_principal(principal)
                     await _principal_cm.__aenter__()
 
+                if direct_dispatch is not None:
+                    direct_dispatch.task_started = True
                 if definition is not None:
                     if definition.is_dispatcher:
                         # Phase 183: platform-owned two-phase dispatch. The
@@ -642,12 +705,23 @@ def platform_task(
                 # closed: a failed or crashed run is not a success, and a
                 # cancelled run is recorded cancelled.
                 outcome = _JobOutcome(kind="success", result=result)
+                run_status: str | None = None
                 if definition is not None:
                     run_status = await _workflow_run_status(task_context.task_id)
                     if run_status == "failed":
                         outcome = _JobOutcome(kind="workflow_failed", result=result)
                     elif run_status == "cancelled":
                         outcome = _JobOutcome(kind="cancelled", result=result)
+                if direct_dispatch is not None:
+                    result_error = result.get("error") if isinstance(result, dict) else None
+                    if run_status == "failed" or (
+                        isinstance(result, dict)
+                        and result.get("response") is None
+                        and result_error is not None
+                    ):
+                        direct_dispatch.terminal_error = str(
+                            result_error or "Module workflow reached a failed terminal state"
+                        )
                 _stash_outcome(job_id, job_try, outcome)
                 return result
 
@@ -685,6 +759,8 @@ def platform_task(
                 raise
 
             except asyncio.CancelledError as cancel_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -697,6 +773,8 @@ def platform_task(
                 raise
 
             except TimeoutError as timeout_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -709,6 +787,8 @@ def platform_task(
                 raise
 
             except BaseException as exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,

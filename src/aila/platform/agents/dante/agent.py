@@ -1,18 +1,10 @@
-"""dante -- the AILA console conversational agent.
+"""Platform-owned conversational agent backed by generic operations.
 
-Owned by the platform (not any module). Called from
-:meth:`aila.platform.runtime.orchestrator.AILAPlatform.console_reply`.
-It receives the operator's chat message, the prior conversation
-history, and (optionally) a bound module/investigation context, then
-returns a :class:`DanteReply` carrying the reply text plus zero or
-more validated proposed actions the frontend can render as confirm
-buttons.
-
-DanteAction values remain proposals for frontend confirmation. Personal
-ICUHUB operations are different: when the current user has an active grant,
-the agent exposes only that grant's live tools through bounded native tool
-calls. Every call revalidates the principal, and pending approval is never
-reported as successful execution.
+Dante discovers, describes, and invokes the live operation catalog through a
+bounded native tool loop. Reads return truthful results immediately. Writes and
+UI deliveries become exact server proposals; only the durable session-action
+confirmation path can execute them. Personal ICUHUB operations remain scoped to
+the calling principal inside ``OperationService``.
 """
 from __future__ import annotations
 
@@ -22,7 +14,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
@@ -33,15 +25,22 @@ from aila.platform.agents.dante.prompt import (
 from aila.platform.llm.client import AilaLLMClient
 from aila.platform.llm.correlation import correlation_scope
 from aila.platform.llm.errors import LLMError
-from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
 from aila.platform.mcp.icuhub_safety import (
     assert_safe_agent_arguments,
     redact_icuhub_sensitive,
 )
+from aila.platform.operations.models import (
+    OperationContext,
+    OperationProposal,
+    OperationResult,
+)
 from aila.platform.routing.persona_model import resolve_effective_task_type
 from aila.storage.database import async_session_scope
 
-__all__ = ["DanteAgent", "DanteReply", "validate_dante_actions"]
+if TYPE_CHECKING:
+    from aila.platform.operations.service import OperationService
+
+__all__ = ["DanteAgent", "DanteReply"]
 
 _log = logging.getLogger(__name__)
 
@@ -54,65 +53,23 @@ _log = logging.getLogger(__name__)
 # ``persona_model_role_map`` without touching this constant.
 _DANTE_BASE_TASK_TYPE = "routing"
 
-_ALLOWED_MODULE_IDS = frozenset({"vr", "malware", "vulnerability", "forensics"})
-
-# JSON-Schema for the model's structured response. Only ``kind``,
-# ``label``, and ``summary`` are required on each action; the
-# kind-specific params are optional at the schema level and are
-# enforced (per-kind) by ``validate_dante_actions`` so we can drop
-# malformed actions without failing the whole turn.
+# The model writes only conversational text. Actions come exclusively from
+# trusted OperationProposal objects returned by the platform tool executor.
 _RESPONSE_SCHEMA: dict[str, Any] = {
     "title": "DanteResponse",
     "type": "object",
-    "properties": {
-        "reply": {"type": "string"},
-        "actions": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "kind": {
-                        "type": "string",
-                        "enum": [
-                            "open_wizard",
-                            "enqueue_scan",
-                            "create_tag",
-                            "delete_tag",
-                            "steer_investigation",
-                        ],
-                    },
-                    "label": {"type": "string"},
-                    "summary": {"type": "string"},
-                    "module_id": {"type": "string"},
-                    "target_id": {"type": ["string", "null"]},
-                    "investigation_id": {"type": ["string", "null"]},
-                    "steering_text": {"type": ["string", "null"]},
-                    "query": {"type": "string"},
-                    "system_ids": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                    },
-                    "key": {"type": "string"},
-                },
-                "required": ["kind", "label", "summary"],
-            },
-        },
-    },
-    "required": ["reply", "actions"],
+    "properties": {"reply": {"type": "string"}},
+    "required": ["reply"],
+    "additionalProperties": False,
 }
 
 
 @dataclass(frozen=True, slots=True)
 class DanteReply:
-    """Return value of :meth:`DanteAgent.respond`.
-
-    ``text`` is the conversational reply shown in the chat. ``actions``
-    is the validated list of DanteAction dicts to persist on the
-    assistant message and hand back to the frontend.
-    """
+    """Conversational text plus exact proposals produced by operation tools."""
 
     text: str
-    actions: list[dict[str, Any]] = field(default_factory=list)
+    actions: list[OperationProposal] = field(default_factory=list)
 
 
 def _clean_str(value: object) -> str:
@@ -121,116 +78,12 @@ def _clean_str(value: object) -> str:
     return value.strip()
 
 
-def _clean_optional_str(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        return None
-    stripped = value.strip()
-    return stripped or None
-
-
-def _clean_str_list(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        if isinstance(item, str):
-            stripped = item.strip()
-            if stripped:
-                out.append(stripped)
-    return out
-
-
-def _validate_one(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Return a normalized DanteAction dict, or ``None`` if it fails
-    the frozen contract for its ``kind``.
-
-    Every valid action carries ``kind``, ``label``, ``summary``, plus
-    exactly the kind-specific params defined in the contract; other
-    incoming fields are dropped.
-    """
-    kind = _clean_str(raw.get("kind"))
-    label = _clean_str(raw.get("label"))
-    summary = _clean_str(raw.get("summary"))
-    if not kind or not label or not summary:
-        return None
-    # Cap label length at 60 chars per the frozen contract.
-    if len(label) > 60:
-        label = label[:60]
-
-    base: dict[str, Any] = {"kind": kind, "label": label, "summary": summary}
-
-    if kind == "open_wizard":
-        module_id = _clean_str(raw.get("module_id"))
-        if module_id not in _ALLOWED_MODULE_IDS:
-            return None
-        base["module_id"] = module_id
-        target_id = _clean_optional_str(raw.get("target_id"))
-        base["target_id"] = target_id
-        return base
-
-    if kind == "enqueue_scan":
-        query = _clean_str(raw.get("query"))
-        if not query:
-            return None
-        base["query"] = query
-        system_ids = _clean_str_list(raw.get("system_ids"))
-        if system_ids:
-            base["system_ids"] = system_ids
-        return base
-
-    if kind in ("create_tag", "delete_tag"):
-        key = _clean_str(raw.get("key"))
-        if not key:
-            return None
-        base["key"] = key
-        return base
-
-    if kind == "steer_investigation":
-        inv_id = _clean_str(raw.get("investigation_id"))
-        steering_text = _clean_str(raw.get("steering_text"))
-        if not inv_id or not steering_text:
-            return None
-        base["investigation_id"] = inv_id
-        base["steering_text"] = steering_text
-        mod = _clean_str(raw.get("module_id")) or "vr"
-        base["module_id"] = mod if mod in _ALLOWED_MODULE_IDS else "vr"
-        target_id = _clean_optional_str(raw.get("target_id"))
-        if target_id:
-            base["target_id"] = target_id
-        return base
-
-    # Unknown kind -- schema enum should already reject it, but be
-    # defensive against a lenient provider.
-    return None
-
-
-def validate_dante_actions(raw_actions: object) -> list[dict[str, Any]]:
-    """Filter a raw actions payload down to valid, contract-shaped rows.
-
-    Every returned dict is safe to persist as ``actions_json`` and to
-    return in the API response.
-    """
-    if not isinstance(raw_actions, list):
-        return []
-    validated: list[dict[str, Any]] = []
-    for entry in raw_actions:
-        if not isinstance(entry, Mapping):
-            continue
-        cleaned = _validate_one(entry)
-        if cleaned is not None:
-            validated.append(cleaned)
-    return validated
-
-
 async def _build_investigations_context(
     query: str = "",
     team_id: str | None = None,
     bound_investigation_id: str | None = None,
 ) -> str:
-    """Build real-time summary of active and recent investigations for Dante."""
-    del team_id
+    """Build a team-scoped summary of active and recent investigations."""
     lines: list[str] = [
         "## Real-Time Platform Investigations Summary (LIVE DATA)",
         "The following active investigations are currently loaded in platform memory and database:",
@@ -247,6 +100,7 @@ async def _build_investigations_context(
         matched_prefixes.append(m.group(1).lower())
     for m in re.finditer(r"\b([0-9a-fA-F]{4,8})\b", query):
         matched_prefixes.append(m.group(1).lower())
+    matched_prefixes = list(dict.fromkeys(matched_prefixes))
 
     try:
         async with async_session_scope() as db:
@@ -256,9 +110,10 @@ async def _build_investigations_context(
                        t.display_name, t.kind as target_kind, t.analysis_state
                 FROM vr_investigations i
                 LEFT JOIN vr_targets t ON i.target_id = t.id
+                WHERE (:team_id IS NULL OR i.team_id = :team_id)
                 ORDER BY i.created_at DESC
                 LIMIT 6
-            """)
+            """).bindparams(team_id=team_id)
             vr_res = list((await db.exec(vr_q)).all())
 
             # Targeted VR lookups if matched
@@ -269,8 +124,9 @@ async def _build_investigations_context(
                     FROM vr_investigations i
                     LEFT JOIN vr_targets t ON i.target_id = t.id
                     WHERE i.id LIKE :p
+                      AND (:team_id IS NULL OR i.team_id = :team_id)
                     LIMIT 2
-                """).bindparams(p=f"{prefix}%")
+                """).bindparams(p=f"{prefix}%", team_id=team_id)
                 t_res = list((await db.exec(t_q)).all())
                 vr_res.extend(t_res)
 
@@ -303,9 +159,10 @@ async def _build_investigations_context(
                     SELECT i.id, i.status, i.title, t.display_name, t.kind as target_kind
                     FROM malware_investigations i
                     LEFT JOIN malware_targets t ON i.target_id = t.id
+                    WHERE (:team_id IS NULL OR i.team_id = :team_id)
                     ORDER BY i.created_at DESC
                     LIMIT 4
-                """)
+                """).bindparams(team_id=team_id)
                 mw_res = list((await db.exec(mw_q)).all())
                 if mw_res:
                     lines.append("\n### Malware Investigations:")
@@ -327,9 +184,10 @@ async def _build_investigations_context(
                 for_q = text("""
                     SELECT id, status, question
                     FROM forensics_investigations
+                    WHERE (:team_id IS NULL OR team_id = :team_id)
                     ORDER BY created_at DESC
                     LIMIT 4
-                """)
+                """).bindparams(team_id=team_id)
                 for_res = list((await db.exec(for_q)).all())
                 if for_res:
                     lines.append("\n### Forensics Investigations:")
@@ -350,92 +208,162 @@ async def _build_investigations_context(
     return "\n".join(lines)
 
 
-def _icuhub_native_tools(
-    specs: Sequence[Mapping[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Translate arbitrary operation names into model-safe per-turn aliases."""
-    tools: list[dict[str, Any]] = []
-    aliases: dict[str, str] = {}
-    for spec in specs:
-        operation = spec.get("name")
-        schema = spec.get("inputSchema")
-        if not isinstance(operation, str) or not operation or not isinstance(schema, Mapping):
-            raise ValueError("ICUHUB returned a tool without a valid name or input schema")
-        alias = "icuhub_" + hashlib.sha256(operation.encode("utf-8")).hexdigest()[:20]
-        if alias in aliases and aliases[alias] != operation:
-            raise ValueError("ICUHUB tool alias collision")
-        aliases[alias] = operation
-        annotations = spec.get("annotations")
-        hints: list[str] = []
-        if isinstance(annotations, Mapping):
-            for key in ("readOnlyHint", "destructiveHint", "idempotentHint"):
-                if key in annotations:
-                    hints.append(f"{key}={bool(annotations[key])}")
-        description = _clean_str(spec.get("description"))[:2000]
-        if hints:
-            description = f"{description} ({', '.join(hints)})".strip()
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": alias,
-                "description": description or f"Personal ICUHUB operation {operation}",
-                "parameters": dict(schema),
+_OPERATION_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "operation_search",
+            "description": (
+                "Search the caller-authorized live operation catalog. Returns bounded "
+                "descriptors plus complete module and origin counts. Discover and "
+                "describe an operation before invoking it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "module_id": {"type": ["string", "null"]},
+                    "origin": {
+                        "type": ["string", "null"],
+                        "enum": ["module_action", "http", "tool", "mcp", None],
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                },
+                "required": ["query"],
+                "additionalProperties": False,
             },
-        })
-    return tools, aliases
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "operation_describe",
+            "description": "Return the full trusted schema and execution policy for one operation.",
+            "parameters": {
+                "type": "object",
+                "properties": {"operation_id": {"type": "string"}},
+                "required": ["operation_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "operation_invoke",
+            "description": (
+                "Invoke a described operation with canonical arguments. Safe JSON reads "
+                "execute now. Writes and non-JSON deliveries return an exact proposal "
+                "without side effects; the operator must confirm that durable proposal. "
+                "There is no model-controlled confirmation flag."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "operation_id": {"type": "string"},
+                    "arguments": {"type": "object", "default": {}},
+                },
+                "required": ["operation_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+
+def _proposal_key(proposal: OperationProposal) -> str:
+    canonical = json.dumps(
+        proposal.arguments,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return f"{proposal.descriptor.operation_id}:{proposal.fingerprint}:{canonical}"
+
+
+def _operation_result_payload(result: OperationResult) -> dict[str, Any]:
+    payload = result.model_dump(mode="json")
+    if result.status in ("ready", "completed", "accepted"):
+        state = "ready"
+    elif result.status in ("awaiting_confirmation", "requires_ui", "pending_approval"):
+        state = "pending_approval"
+    elif result.status in ("failed", "denied", "cancelled", "conflict"):
+        state = "error"
+    elif result.status == "unknown":
+        state = "unknown"
+    else:
+        state = "pending"
+    payload["state"] = state
+    payload["pending_approval"] = state == "pending_approval"
+    return payload
 
 
 def _dante_tool_result(result: Mapping[str, Any]) -> str:
-    """Serialize only the gateway's redacted typed envelope, with a hard bound."""
-    encoded = json.dumps(result, sort_keys=True, separators=(",", ":"), default=str)
+    """Serialize a redacted typed tool envelope with a hard prompt-size bound."""
+    redacted = redact_icuhub_sensitive(dict(result))
+    safe = dict(redacted) if isinstance(redacted, Mapping) else {
+        "state": "unknown",
+        "data": redacted,
+    }
+    encoded = json.dumps(safe, sort_keys=True, separators=(",", ":"), default=str)
     if len(encoded) <= 32 * 1024:
         return encoded
-    return json.dumps({
-        "state": result.get("state", "error"),
+    truncated: dict[str, Any] = {
+        "state": safe.get("state", "unknown"),
         "truncated": True,
         "text": encoded[:32 * 1024],
-    }, separators=(",", ":"))
+    }
+    for key in ("total", "module_counts", "origin_counts", "operation_id", "status"):
+        if key in safe:
+            truncated[key] = safe[key]
+    return json.dumps(truncated, separators=(",", ":"), default=str)
 
 
-def _tool_interruption_reply(exc: LLMError) -> DanteReply:
-    """Describe every observed tool outcome without equating attempt with success."""
+def _tool_interruption_reply(
+    exc: LLMError,
+    actions: list[OperationProposal],
+) -> DanteReply:
+    """Describe observed outcomes without replay or fabricated completion."""
     details: list[str] = []
     if exc.tools_ready:
-        details.append(f"{exc.tools_ready} operation(s) succeeded and reached a ready state")
+        details.append(f"{exc.tools_ready} tool call(s) succeeded or were accepted")
     if exc.tools_pending:
         details.append(
-            f"{exc.tools_pending} operation(s) are pending approval and have not completed"
+            f"{exc.tools_pending} operation(s) require operator action and have not completed"
         )
     if exc.tools_failed:
         details.append(
-            f"{exc.tools_failed} operation(s) failed or were not authorized"
+            f"{exc.tools_failed} operation(s) failed, conflicted, or were not authorized"
         )
     classified = exc.tools_ready + exc.tools_pending + exc.tools_failed + exc.tools_unknown
     unknown = exc.tools_unknown + max(0, exc.tools_attempted - classified)
     if unknown:
         details.append(
-            f"{unknown} operation(s) have an unknown outcome (including timeouts); "
+            f"{unknown} operation(s) have a pending or unknown outcome; "
             "they may or may not have executed"
         )
     outcome_text = "; ".join(details) or "No executor outcome was available"
     return DanteReply(
         text=(
-            f"I could not finish the response after personal ICUHUB tool execution. "
-            f"{outcome_text}. I did not replay any tool call. Check the operation "
-            "or approval state before requesting another action."
+            f"I could not finish the response after operation tool execution. "
+            f"{outcome_text}. I did not replay any tool call. Check the durable "
+            "operation state before requesting another action."
         ),
-        actions=[],
+        actions=actions,
     )
 
 
-def _fallback_reply(reason: str) -> DanteReply:
+def _fallback_reply(
+    reason: str,
+    actions: list[OperationProposal] | None = None,
+) -> DanteReply:
     _log.debug("dante fallback: %s", reason)
     return DanteReply(
         text=(
             "I could not produce a response this turn. Try rephrasing "
             "the request, or check that the platform LLM is enabled."
         ),
-        actions=[],
+        actions=list(actions or []),
     )
 
 
@@ -468,22 +396,15 @@ class DanteAgent:
         history: Sequence[Mapping[str, str]],
         session_id: str,
         execution_id: str,
-        user_id: str | None = None,
-        team_id: str | None = None,
+        operation_service: OperationService,
+        operation_context: OperationContext,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
     ) -> DanteReply:
-        """Run one dante turn and return the validated reply.
-
-        ``history`` is the prior conversation as ``{role, content}``
-        entries (roles are ``"user"`` or ``"assistant"``). ``query`` is
-        the new operator message. ``session_id`` and ``execution_id`` identify
-        the durable conversation and persisted user-message execution; their
-        pair, rather than message content, scopes personal-tool idempotency.
-        Bound-case context is appended to
-        the system prompt when the operator is chatting from inside a
-        module investigation view.
-        """
+        """Run one bounded tool-using turn for the exact interactive caller."""
+        if not session_id.strip() or not execution_id.strip():
+            raise ValueError("Dante tool execution requires session and execution IDs")
+        team_id = operation_context.team_id
         loaded = await _REGISTRY.resolve("dante")
         base_prompt = loaded.body
         inv_context = await _build_investigations_context(
@@ -498,11 +419,9 @@ class DanteAgent:
                 f"\n\nConsole context: the operator is currently viewing "
                 f"investigation {bound_investigation_id} in the "
                 f"{module_hint} module. The module worker owns that "
-                "investigation's deep analysis. You advise at the "
-                "console level -- for example, propose opening the "
-                "module wizard, review a finding with the operator, "
-                "or steer the investigation when requested -- but do not "
-                "restart the investigation yourself."
+                "investigation's deep analysis. Use operation discovery to "
+                "find the currently authorized read or steering operation; "
+                "never assume an operation exists from the module name alone."
             )
 
         messages: list[dict[str, Any]] = [
@@ -515,49 +434,95 @@ class DanteAgent:
                 messages.append({"role": role, "content": content})
         messages.append({"role": "user", "content": query})
 
-        gateway = IcuHubMcpGateway()
-        personal_specs = await gateway.list_tool_specs(
-            user_id=user_id,
-            team_id=team_id,
+        proposals: list[OperationProposal] = []
+        seen_proposals: set[str] = set()
+        system_prompt += (
+            "\n\nGeneric operation tools are available. Search first, describe the "
+            "selected operation, then invoke it with its exact schema. Never invent "
+            "an operation ID or arguments. Awaiting confirmation, requires_ui, "
+            "pending, queued, running, and unknown are not successful completion. "
+            "Never repeat a call after an unknown transport outcome."
         )
-        tools, aliases = _icuhub_native_tools(personal_specs)
-        if not session_id.strip() or not execution_id.strip():
-            raise ValueError("Dante tool execution requires session and execution IDs")
-        turn_namespace = f"dante:{session_id}:{execution_id}"
-        if tools:
-            system_prompt += (
-                "\n\nPersonal ICUHUB tools are available under safe aliases. Their "
-                "descriptions name the underlying operation. Use them only when the "
-                "operator requested the operation. A ready state is success; "
-                "pending_approval means no execution has completed; error means the "
-                "operation failed or was not authorized. Never claim a mutation "
-                "succeeded from a pending or error result, and never repeat an action "
-                "after an unknown transport outcome."
-            )
-            messages[0]["content"] = system_prompt
+        messages[0]["content"] = system_prompt
 
-        async def _execute_personal_tool(alias: str, arguments: dict[str, Any]) -> str:
-            operation = aliases.get(alias)
-            if operation is None:
-                return _dante_tool_result({
-                    "state": "error",
-                    "error": {"kind": "unknown_tool", "message": "Unknown per-turn tool alias"},
-                })
-            assert_safe_agent_arguments(arguments, tool_name=operation)
-            result = await gateway.call(
-                operation,
-                arguments,
-                user_id=user_id,
-                team_id=team_id,
-                idempotency_namespace=turn_namespace,
-            )
-            redacted_result = redact_icuhub_sensitive(result)
-            return _dante_tool_result(redacted_result)
+        async def _execute_operation_tool(name: str, arguments: dict[str, Any]) -> str:
+            if name == "operation_search":
+                query_text = arguments.get("query")
+                if not isinstance(query_text, str):
+                    return _dante_tool_result({
+                        "state": "error",
+                        "error": {"kind": "invalid_arguments", "message": "query must be a string"},
+                    })
+                module_id = arguments.get("module_id")
+                origin = arguments.get("origin")
+                raw_limit = arguments.get("limit", 20)
+                limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 20
+                page = await operation_service.search_page(
+                    query_text,
+                    context=operation_context,
+                    module_id=module_id if isinstance(module_id, str) and module_id else None,
+                    origin=origin if origin in ("module_action", "http", "tool", "mcp") else None,
+                    limit=max(1, min(50, limit)),
+                )
+                payload = page.model_dump(mode="json")
+                payload["state"] = "ready"
+                return _dante_tool_result(payload)
 
-        # The native-tool boundary uses this explicit map to validate and
-        # redact personal calls before their arguments enter a later prompt.
-        # Other tool executors do not carry the marker and keep their behavior.
-        setattr(_execute_personal_tool, "_aila_icuhub_tool_names", aliases)
+            if name == "operation_describe":
+                operation_id = _clean_str(arguments.get("operation_id"))
+                if not operation_id:
+                    return _dante_tool_result({
+                        "state": "error",
+                        "error": {"kind": "invalid_arguments", "message": "operation_id is required"},
+                    })
+                descriptor = await operation_service.describe(
+                    operation_id,
+                    context=operation_context,
+                )
+                payload = descriptor.model_dump(mode="json")
+                payload["state"] = "ready"
+                return _dante_tool_result(payload)
+
+            if name == "operation_invoke":
+                operation_id = _clean_str(arguments.get("operation_id"))
+                raw_arguments = arguments.get("arguments", {})
+                if not operation_id or not isinstance(raw_arguments, Mapping):
+                    return _dante_tool_result({
+                        "state": "error",
+                        "error": {
+                            "kind": "invalid_arguments",
+                            "message": "operation_id and object arguments are required",
+                        },
+                    })
+                canonical_input = dict(raw_arguments)
+                assert_safe_agent_arguments(canonical_input, tool_name=operation_id)
+                result = await operation_service.invoke(
+                    operation_id,
+                    canonical_input,
+                    context=operation_context,
+                    confirmed=False,
+                )
+                proposal = result.proposal
+                if proposal is not None:
+                    key = _proposal_key(proposal)
+                    if key not in seen_proposals:
+                        seen_proposals.add(key)
+                        proposals.append(proposal)
+                return _dante_tool_result(_operation_result_payload(result))
+
+            return _dante_tool_result({
+                "state": "error",
+                "error": {"kind": "unknown_tool", "message": "Unknown generic operation tool"},
+            })
+
+        # Treat invocation arguments/results as potentially secret-bearing at the
+        # native client logging boundary as well as inside this executor.
+        setattr(
+            _execute_operation_tool,
+            "_aila_icuhub_tool_names",
+            {"operation_invoke": "operation_invoke"},
+        )
+        tools = _OPERATION_TOOLS
 
         try:
             effective_task_type = await resolve_effective_task_type(
@@ -587,13 +552,13 @@ class DanteAgent:
                     messages,
                     _RESPONSE_SCHEMA,
                     team_id=team_id,
-                    tools=tools or None,
-                    tool_executor=_execute_personal_tool if tools else None,
-                    max_tool_steps=8 if tools else None,
+                    tools=tools,
+                    tool_executor=_execute_operation_tool,
+                    max_tool_steps=8,
                 )
         except LLMError as exc:
             if exc.tools_attempted > 0:
-                return _tool_interruption_reply(exc)
+                return _tool_interruption_reply(exc, proposals)
             _log.warning("dante: chat_json raised LLMError (%s) -- falling back to plain chat", exc)
             try:
                 with correlation_scope(
@@ -607,10 +572,10 @@ class DanteAgent:
                     )
             except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as chat_exc:
                 _log.exception("dante: plain chat fallback failed: %s", chat_exc)
-                return _fallback_reply(f"chat failed: {chat_exc}")
+                return _fallback_reply(f"chat failed: {chat_exc}", proposals)
         except (RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
             _log.exception("dante: chat_json call failed: %s", exc)
-            return _fallback_reply(f"chat_json raised: {exc}")
+            return _fallback_reply(f"chat_json raised: {exc}", proposals)
 
         if response.disabled:
             return DanteReply(
@@ -618,12 +583,12 @@ class DanteAgent:
                     "The platform LLM is currently disabled. An admin "
                     "can re-enable it under platform config."
                 ),
-                actions=[],
+                actions=proposals,
             )
 
         raw = response.content or ""
         if not raw.strip():
-            return _fallback_reply("empty content")
+            return _fallback_reply("empty content", proposals)
 
         try:
             parsed = json.loads(raw)
@@ -632,13 +597,12 @@ class DanteAgent:
             # Treat a non-JSON reply as pure conversational text so the
             # operator still sees the model's words instead of a
             # canned error.
-            return DanteReply(text=raw.strip(), actions=[])
+            return DanteReply(text=raw.strip(), actions=proposals)
 
         if not isinstance(parsed, Mapping):
-            return _fallback_reply("response was not an object")
+            return _fallback_reply("response was not an object", proposals)
 
         reply_text = _clean_str(parsed.get("reply"))
         if not reply_text:
             reply_text = "(no reply)"
-        actions = validate_dante_actions(parsed.get("actions"))
-        return DanteReply(text=reply_text, actions=actions)
+        return DanteReply(text=reply_text, actions=proposals)

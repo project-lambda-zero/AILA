@@ -8,55 +8,43 @@ import {
   type KeyboardEvent,
 } from "react";
 
+import type { SessionOperationAction } from "../api/operations";
 import {
   useCreateSession,
   usePostSessionMessage,
   useSessionMessages,
   useSessions,
-  type DanteAction,
   type SessionMessage,
 } from "../api/sessions";
-import { apiFetch } from "../api/client";
-import { useCreateVocabEntry, useDeleteVocabEntry } from "../api/systems";
-import { useSubmitVulnScan } from "../api/vulnerability";
-import type { ChatConsoleProps } from "./contract";
 import { useChatSession } from "./chatSessionStore";
+import type { ChatConsoleProps } from "./contract";
 import "./ChatConsole.css";
+import OperationActionCard from "./chat/OperationActionCard";
+import OperationActionDialog from "./chat/OperationActionDialog";
+import OperationCatalog from "./chat/OperationCatalog";
+import type { OperationBinaryFileMap } from "./chat/operationBinary";
+import type { OperationSecretMap } from "./chat/operationSecrets";
 import { shortCaseId } from "./ids";
 import { toast } from "./toast";
-import { primaryWizardIdForModule, wizardsForModule } from "./wizards";
+import { wizardsForModule } from "./wizards";
 
-/*
- * ChatConsole -- center panel of the console scene. Advanced + bound
- * investigation streams real messages from useMessages; basic (or unbound)
- * mode shows the boot copy only -- no fabricated data rows.
- */
+/* ChatConsole renders only durable generic operation actions. Catalog and
+ * module behavior stay behind operation descriptors; adding a module never
+ * adds a dispatch branch here. */
 
-/* -------------------------------- constants ------------------------------- */
-
-// Prompt chips map to real dante capabilities: the interview/advise voice
-// and the four proposal kinds (open_wizard / enqueue_scan / create_tag /
-// delete_tag). No decorative options; anything a chip suggests dante can
-// actually do.
-// Distance from the bottom (px) still counted as "following the thread".
 const BOTTOM_SLACK_PX = 40;
 
 const ADV_SUGGESTIONS: readonly string[] = [
-  "what can you do?",
-  "open a vr investigation on this target",
-  "scan this system for kev cves",
+  "what operations are available?",
+  "find read operations for this module",
+  "show pending operation approvals",
 ];
 
-// "+ new investigation" is rendered separately as an accent action (it opens
-// the intake wizard, not a prompt). These are the plain prompt chips.
 const BASIC_SUGGESTIONS: readonly string[] = [
   "what can you do?",
-  "open a vr investigation",
-  "scan a system for kev cves",
-  "add a tag to the vocabulary",
+  "show available operations",
+  "find an operation to create an investigation",
 ];
-
-/* --------------------------- message row rendering ------------------------ */
 
 type ChipTone = "info" | "ok" | "warn" | "acc" | "sig" | "mut";
 
@@ -65,137 +53,66 @@ interface RowProps {
   meta: string;
   body: string;
   chips: Array<{ label: string; tone: ChipTone }>;
-  card: { id: string; conf: string; body: string } | null;
-  actions?: DanteAction[];
-  messageId?: string;
+  actions: SessionOperationAction[];
 }
 
-interface RowRenderCtx {
-  acted: Set<string>;
-  onAction: (a: DanteAction, messageId?: string) => void;
-  onDismiss: (messageId?: string) => void;
-}
-
-function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
-  const you = r.who === "you";
-  const actions = r.actions ?? [];
-  const rowIsDante = r.who === "dante";
-  const isActed = Boolean(r.messageId && ctx?.acted.has(r.messageId));
-
+function renderRow(
+  key: string,
+  row: RowProps,
+  onReviewOperation: (action: SessionOperationAction) => void,
+): JSX.Element {
+  const you = row.who === "you";
   return (
     <div key={key} className={`chat-message chat-message--${you ? "you" : "dante"}`}>
       <div className="chat-message__meta">
-        <span className="chat-message__tag">{r.who}</span>
-        <span className="chat-message__stamp">{r.meta}</span>
+        <span className="chat-message__tag">{row.who}</span>
+        <span className="chat-message__stamp">{row.meta}</span>
       </div>
-      <div className="chat-message__bubble">{r.body}</div>
-      {r.card ? (
-        <div className="chat-message__card">
-          <div className="chat-message__card-header">
-            <span className="chat-message__card-badge">hypothesis</span>
-            <span className="chat-message__card-id">{r.card.id}</span>
-            <span className="chat-message__card-spacer" />
-            <span className="chat-message__card-confidence">{r.card.conf}</span>
-          </div>
-          <div className="chat-message__card-body">{r.card.body}</div>
-        </div>
-      ) : null}
-      {r.chips.length > 0 ? (
+      <div className="chat-message__bubble">{row.body}</div>
+      {row.chips.length > 0 ? (
         <div className="chat-message__chips">
-          {r.chips.map((c, i) => (
-            <span key={`${c.label}-${i}`} className={`chat-chip chat-chip--${c.tone}`}>
-              {c.label}
+          {row.chips.map((chip, index) => (
+            <span key={`${chip.label}-${index}`} className={`chat-chip chat-chip--${chip.tone}`}>
+              {chip.label}
             </span>
           ))}
         </div>
       ) : null}
-      {rowIsDante && actions.length > 0 && ctx ? (
-        <div className="chat-message__actions">
-          {actions.map((a, i) => {
-            const aKey = `${r.messageId ?? key}-a${i}`;
-            if (a.kind === "open_wizard") {
-              const label = a.label || `open ${a.module_id ?? "module"} wizard`;
-              return (
-                <button
-                  key={aKey}
-                  type="button"
-                  onClick={() => ctx.onAction(a, r.messageId)}
-                  className="chat-message__action chat-message__action--wizard"
-                >
-                  {label}
-                </button>
-              );
-            }
-            // Mutation kinds render a summary + confirm/dismiss pair. Once
-            // acted, the buttons flip inert (Set<messageId> in the root
-            // tracks this) so a proposal can be run at most once.
-            return (
-              <div key={aKey} className="chat-message__actions">
-                {a.summary ? <div className="chat-message__proposal-summary">{a.summary}</div> : null}
-                <button
-                  type="button"
-                  disabled={isActed}
-                  onClick={() => ctx.onAction(a, r.messageId)}
-                  className="chat-message__action chat-message__action--confirm"
-                >
-                  {isActed ? "done" : (a.label || "confirm")}
-                </button>
-                <button
-                  type="button"
-                  disabled={isActed}
-                  onClick={() => ctx.onDismiss(r.messageId)}
-                  className="chat-message__action chat-message__action--dismiss"
-                >
-                  dismiss
-                </button>
-              </div>
-            );
-          })}
+      {!you && row.actions.length > 0 ? (
+        <div className="chat-message__operations">
+          {row.actions.map((action) => (
+            <OperationActionCard key={action.id} action={action} onReview={onReviewOperation} />
+          ))}
         </div>
       ) : null}
     </div>
   );
 }
 
-// Bind one live Message to a RowProps -- no fabrication: every value
-function bindSessionMessage(m: SessionMessage): RowProps {
-  const you = m.role === "user";
-  const chips: Array<{ label: string; tone: ChipTone }> = [];
-  if (m.role === "assistant") chips.push({ label: "dante", tone: "acc" });
-
-  const meta = m.created_at ? new Date(m.created_at).toLocaleTimeString() : "";
+function bindSessionMessage(message: SessionMessage): RowProps {
   return {
-    who: you ? "you" : "dante",
-    meta,
-    body: m.content,
-    chips,
-    card: null,
-    actions: m.actions ?? [],
-    messageId: m.message_id,
+    who: message.role === "user" ? "you" : "dante",
+    meta: message.created_at ? new Date(message.created_at).toLocaleTimeString() : "",
+    body: message.content,
+    chips: message.role === "assistant" ? [{ label: "dante", tone: "acc" }] : [],
+    actions: message.actions ?? [],
   };
 }
 
-/* ---------------------------------- root ---------------------------------- */
-
 export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
-  const { mode, moduleId, investigationId, onToggleMode, onOpenIntake, onOpenWizard, onOpenXray, dockOpen } =
-    props;
+  const { mode, moduleId, investigationId, onToggleMode, onOpenIntake, onOpenWizard, onOpenXray, dockOpen } = props;
   const adv = mode === "advanced";
-
-  const [draft, setDraft] = useState<string>("");
-  // Chat's `+ open wizard \u25be` picker toggle. Closed by default; closes on
-  // selection or when the operator clicks the button again.
-  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
+  const [draft, setDraft] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  // Message ids for which the operator has already confirmed or dismissed a
-  // dante proposal. Prevents double-firing a mutation from the same row.
-  const [acted, setActed] = useState<Set<string>>(() => new Set<string>());
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [selectedAction, setSelectedAction] = useState<SessionOperationAction | null>(null);
+  const [actionFiles, setActionFiles] = useState<Record<string, OperationBinaryFileMap>>({});
+  const [actionSecrets, setActionSecrets] = useState<Record<string, OperationSecretMap>>({});
+  const [sending, setSending] = useState(false);
   const threadRef = useRef<HTMLDivElement | null>(null);
-  // Session|mode key whose initial scroll-to-latest has been applied.
   const scrolledKey = useRef<string | null>(null);
-  // True while the operator's view sits at (or within BOTTOM_SLACK_PX of) the
-  // bottom of the thread.
-  const pinnedToBottom = useRef<boolean>(true);
+  const pinnedToBottom = useRef(true);
 
   const sessionsQ = useSessions();
   const createSession = useCreateSession();
@@ -211,62 +128,44 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
   const postSessionMessage = usePostSessionMessage(chatSessionId);
   const sessionMessages: SessionMessage[] = sessionMessagesQ.data?.items ?? [];
 
-  // Mutation hooks dante's proposals invoke on operator confirm. Bound here
-  // (Rules of Hooks) and dispatched by kind inside onAction.
-  const submitVulnScan = useSubmitVulnScan();
-  const createVocab = useCreateVocabEntry();
-  const deleteVocab = useDeleteVocabEntry();
-
-  // Scroll policy: the first loaded page of a session (or after a mode switch)
-  // lands on the latest message. Later data updates follow the thread down only
-  // while the operator is already at the bottom, so reading older turns is never
-  // interrupted by a refetch or a new reply.
   const scrollKey = `${activeSessionId ?? ""}|${mode}`;
   const messagesData = sessionMessagesQ.data;
   useLayoutEffect(() => {
-    const el = threadRef.current;
-    if (!el) return;
+    const element = threadRef.current;
+    if (!element) return;
     if (scrolledKey.current !== scrollKey) {
       if (!messagesData) return;
       scrolledKey.current = scrollKey;
       pinnedToBottom.current = true;
-      el.scrollTop = el.scrollHeight;
+      element.scrollTop = element.scrollHeight;
       return;
     }
-    if (pinnedToBottom.current) el.scrollTop = el.scrollHeight;
+    if (pinnedToBottom.current) element.scrollTop = element.scrollHeight;
   }, [scrollKey, messagesData]);
 
   const onThreadScroll = (): void => {
-    const el = threadRef.current;
-    if (!el) return;
-    pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+    const element = threadRef.current;
+    if (!element) return;
+    pinnedToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= BOTTOM_SLACK_PX;
   };
 
   const bindLabel = investigationId ? shortCaseId(moduleId, investigationId) : moduleId;
-
   const promptGlyph = adv ? `${moduleId}:` : ">";
   const placeholder = adv
-    ? `ask about ${bindLabel} \u2014 dissent, evidence, next action\u2026`
-    : "describe a target or ask platform assistant\u2026";
+    ? `ask about ${bindLabel} \u2014 evidence or next operation\u2026`
+    : "describe a task or ask the platform assistant\u2026";
   const modeLabel = adv ? "advanced \u25be" : "basic \u25be";
   const suggestions = adv ? ADV_SUGGESTIONS : BASIC_SUGGESTIONS;
-
   const trimmed = draft.trim();
-  // Local flag spans the whole send (create-session then post), so the gap
-  // between the two mutations cannot admit a second send.
-  const [sending, setSending] = useState<boolean>(false);
-
   const canSend = trimmed.length > 0 && !sending;
 
-  // The draft is cleared only after the message is accepted; a failed send
-  // leaves the text in the composer and reports the error.
   const doSend = (): void => {
     if (!canSend) return;
     const content = trimmed;
     setSending(true);
-    const failSend = (err: unknown): void => {
+    const failSend = (error: unknown): void => {
       setSending(false);
-      toast.fail("send message", err);
+      toast.fail("send message", error);
     };
     const post = (sessionId?: string): void => {
       postSessionMessage.mutate(
@@ -274,7 +173,6 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
         {
           onSuccess: () => {
             setSending(false);
-            // Keep text the operator typed while the send was in flight.
             setDraft((current) => (current.trim() === content ? "" : current));
           },
           onError: failSend,
@@ -282,14 +180,12 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
       );
     };
     if (!activeSessionId) {
-      // Create the session, then post THIS message to it. Without the nested
-      // post the operator's first message is dropped.
       createSession.mutate(
         { title: content.slice(0, 40) },
         {
-          onSuccess: (newSess) => {
-            setActiveSessionId(newSess.session_id);
-            post(newSess.session_id);
+          onSuccess: (session) => {
+            setActiveSessionId(session.session_id);
+            post(session.session_id);
           },
           onError: failSend,
         },
@@ -299,124 +195,71 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
     post(undefined);
   };
 
-  const markActed = (messageId?: string): void => {
-    if (!messageId) return;
-    setActed((prev) => {
-      if (prev.has(messageId)) return prev;
-      const next = new Set(prev);
-      next.add(messageId);
-      return next;
-    });
-  };
-
-  // Dispatch a dante proposal against the existing hook that owns the
-  // matching real mutation. open_wizard is a pure UI gesture (no mutation,
-  // no acted flag needed). enqueue_scan / create_tag / delete_tag each map
-  // to the same hook the operator would trigger by hand elsewhere in the UI.
-  const onAction = (a: DanteAction, messageId?: string): void => {
-    if (a.kind === "open_wizard") {
-      // Resolve via the registry so dante can never propose a wizard that has
-      // no working surface. Falls through silently when the module has no
-      // registered primary wizard.
-      const wid = primaryWizardIdForModule(a.module_id ?? moduleId);
-      if (wid) onOpenWizard(wid, { targetId: a.target_id ?? undefined });
-      return;
-    }
-    if (a.kind === "enqueue_scan") {
-      const query = (a.query ?? "").trim();
-      if (!query) return;
-      submitVulnScan.mutate(
-        { query_text: query, targets: a.system_ids ?? [] },
-        { onSettled: () => markActed(messageId) },
-      );
-      markActed(messageId);
-      return;
-    }
-    if (a.kind === "create_tag") {
-      const key = (a.key ?? "").trim();
-      if (!key) return;
-      createVocab.mutate(
-        { tag_key: key, description: a.summary ?? "" },
-        { onSettled: () => markActed(messageId) },
-      );
-      markActed(messageId);
-      return;
-    }
-    if (a.kind === "delete_tag") {
-      const key = (a.key ?? "").trim();
-      if (!key) return;
-      deleteVocab.mutate(key, { onSettled: () => markActed(messageId) });
-      markActed(messageId);
-      return;
-    }
-    if (a.kind === "steer_investigation") {
-      const invId = a.investigation_id;
-      const text = a.steering_text;
-      if (!invId || !text) return;
-      const mod = a.module_id || "vr";
-      apiFetch(`/${mod}/investigations/${invId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ text }),
-      })
-        .then(() => {
-          markActed(messageId);
-        })
-        .catch((err) => {
-          console.error("Failed to post steering message to investigation:", err);
-          markActed(messageId);
-        });
-      return;
-    }
-  };
-
   const handleNewChat = (): void => {
     createSession.mutate(
       { title: "New Conversation" },
       {
-        onSuccess: (newSess) => {
-          setActiveSessionId(newSess.session_id);
+        onSuccess: (session) => {
+          setActiveSessionId(session.session_id);
           setDraft("");
-          setActed(new Set<string>());
+          setSelectedAction(null);
+          setCatalogOpen(false);
+          setActionFiles({});
+          setActionSecrets({});
         },
-        onError: (err) => toast.fail("new chat", err),
+        onError: (error) => toast.fail("new chat", error),
       },
     );
   };
 
-  const rowCtx: RowRenderCtx = { acted, onAction, onDismiss: markActed };
+  const openCatalog = (): void => {
+    if (activeSessionId) {
+      setCatalogOpen(true);
+      return;
+    }
+    createSession.mutate(
+      { title: "Operations" },
+      {
+        onSuccess: (session) => {
+          setActiveSessionId(session.session_id);
+          setCatalogOpen(true);
+        },
+        onError: (error) => toast.fail("open operation catalog", error),
+      },
+    );
+  };
 
-  // Publish the resolved chat session id + acted-message-id set to the shared
-  // store so the dante-actions widget can render pending proposals from the
-  // same session without duplicating this component's logic. Additive mirror
-  // only -- ChatConsole is the sole writer.
-  const publishSessionId = useChatSession((s) => s.setSessionId);
-  const publishActedIds = useChatSession((s) => s.setActedMessageIds);
+  const openAction = (
+    action: SessionOperationAction,
+    files?: OperationBinaryFileMap,
+    secrets?: OperationSecretMap,
+  ): void => {
+    if (files) setActionFiles((current) => ({ ...current, [action.id]: files }));
+    if (secrets) setActionSecrets((current) => ({ ...current, [action.id]: secrets }));
+    setSelectedAction(action);
+    setCatalogOpen(false);
+  };
+
+  const publishSessionId = useChatSession((state) => state.setSessionId);
   useEffect(() => {
     publishSessionId(chatSessionId ?? null);
   }, [chatSessionId, publishSessionId]);
-  useEffect(() => {
-    publishActedIds(Array.from(acted));
-  }, [acted, publishActedIds]);
 
-  const onKey = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
+  const onKey = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
       doSend();
     }
   };
 
-  /* ------------------------------- thread -------------------------------- */
-
   let threadContent: JSX.Element | JSX.Element[];
   if (sessionMessagesQ.isLoading && !sessionMessagesQ.data) {
     threadContent = <div key="_load" className="chat-console__empty">connecting to assistant session...</div>;
-  } else if (sessionMessages.length === 0) {
-    threadContent = [];
+  } else if (sessionMessagesQ.isError && !sessionMessagesQ.data) {
+    threadContent = <div key="_error" className="chat-console__empty" role="alert">assistant session is unavailable.</div>;
   } else {
-    threadContent = sessionMessages.map((m) => renderRow(m.message_id, bindSessionMessage(m), rowCtx));
+    threadContent = sessionMessages.map((message) => renderRow(message.message_id, bindSessionMessage(message), openAction));
   }
-
-  /* -------------------------------- render ------------------------------- */
 
   return (
     <div className="chat-console">
@@ -426,16 +269,18 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
         <span aria-hidden="true" className="chat-console__bar-hatch" />
         <button
           type="button"
+          onClick={openCatalog}
+          disabled={createSession.isPending}
+          className="chat-console__new-chat"
+        >operations</button>
+        <button
+          type="button"
           onClick={handleNewChat}
           title="Start a fresh chat session"
           className="chat-console__new-chat"
-        >
-          + new chat
-        </button>
+        >+ new chat</button>
         {adv && investigationId && onOpenXray ? (
-          <button type="button" onClick={onOpenXray} className="chat-console__xray">
-            x-ray {"\u25b8"}
-          </button>
+          <button type="button" onClick={onOpenXray} className="chat-console__xray">x-ray {"\u25b8"}</button>
         ) : null}
       </div>
 
@@ -446,60 +291,54 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
       <div className={dockOpen ? "chat-console__composer-wrap chat-console__composer-wrap--docked" : "chat-console__composer-wrap"}>
         <div className="chat-console__suggestions">
           {!adv ? (
-            <button key="_new" type="button" onClick={() => onOpenIntake()} className="chat-console__suggestion chat-console__suggestion--accent">
+            <button type="button" onClick={() => onOpenIntake()} className="chat-console__suggestion chat-console__suggestion--accent">
               {"\uff0b new investigation"}
             </button>
           ) : null}
           {wizardsForModule(moduleId).length > 0 ? (
-            <span key="_wizpick" className="chat-console__wizard-picker">
+            <span className="chat-console__wizard-picker">
               <button
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={pickerOpen}
-                onClick={() => setPickerOpen((v) => !v)}
+                onClick={() => setPickerOpen((value) => !value)}
                 className="chat-console__suggestion chat-console__suggestion--accent"
-              >
-                {"\uff0b open wizard \u25be"}
-              </button>
+              >{"\uff0b open wizard \u25be"}</button>
               {pickerOpen ? (
                 <div role="menu" className="chat-console__wizard-menu">
-                  {wizardsForModule(moduleId).map((w) => (
+                  {wizardsForModule(moduleId).map((wizard) => (
                     <button
-                      key={w.id}
+                      key={wizard.id}
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setPickerOpen(false);
-                        onOpenWizard(w.id);
+                        onOpenWizard(wizard.id);
                       }}
                       className="chat-console__wizard-option"
                     >
-                      <span className="chat-console__wizard-label">{w.label}</span>
-                      <span className="chat-console__wizard-purpose">{w.purpose}</span>
+                      <span className="chat-console__wizard-label">{wizard.label}</span>
+                      <span className="chat-console__wizard-purpose">{wizard.purpose}</span>
                     </button>
                   ))}
                 </div>
               ) : null}
             </span>
           ) : null}
-          {suggestions.map((s) => (
+          {suggestions.map((suggestion) => (
             <button
-              key={s}
+              key={suggestion}
               type="button"
-              onClick={() => setDraft(s)}
+              onClick={() => setDraft(suggestion)}
               className="chat-console__suggestion"
-            >
-              {s}
-            </button>
+            >{suggestion}</button>
           ))}
         </div>
         <div className="chat-console__composer">
           <span className="chat-console__prompt">{promptGlyph}</span>
           <input
             value={draft}
-            onChange={(e: ChangeEvent<HTMLInputElement>) =>
-              setDraft(e.target.value)
-            }
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setDraft(event.target.value)}
             onKeyDown={onKey}
             placeholder={placeholder}
             className="shell-text-input chat-console__input"
@@ -508,20 +347,46 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
             type="button"
             onClick={onToggleMode}
             className={adv ? "chat-console__mode chat-console__mode--advanced" : "chat-console__mode"}
-          >
-            {modeLabel}
-          </button>
-          <button
-            type="button"
-            onClick={doSend}
-            disabled={!canSend}
-            className="chat-console__send"
-          >
+          >{modeLabel}</button>
+          <button type="button" onClick={doSend} disabled={!canSend} className="chat-console__send">
             <span className="chat-console__send-label">{sending ? "sending..." : "send"}</span>
             <span className="chat-console__send-arrow">{"\u25b8"}</span>
           </button>
         </div>
       </div>
+
+      {catalogOpen && chatSessionId ? (
+        <OperationCatalog sessionId={chatSessionId} onClose={() => setCatalogOpen(false)} onOpenAction={openAction} />
+      ) : null}
+      {selectedAction && chatSessionId ? (
+        <OperationActionDialog
+          key={selectedAction.id}
+          sessionId={chatSessionId}
+          initialAction={selectedAction}
+          files={actionFiles[selectedAction.id]}
+          onFilesChange={(actionId, files) => setActionFiles((current) => ({ ...current, [actionId]: files }))}
+          secrets={actionSecrets[selectedAction.id]}
+          onSecretsChange={(actionId, secrets) => setActionSecrets((current) => ({ ...current, [actionId]: secrets }))}
+          onReplaceAction={(action, files, secrets) => {
+            setActionFiles((current) => {
+              const next = { ...current, [action.id]: files };
+              delete next[selectedAction.id];
+              return next;
+            });
+            setActionSecrets((current) => {
+              const next = { ...current, [action.id]: secrets };
+              delete next[selectedAction.id];
+              return next;
+            });
+            setSelectedAction(action);
+          }}
+          onClose={() => setSelectedAction(null)}
+          onOpenWizard={(wizardId) => {
+            setSelectedAction(null);
+            onOpenWizard(wizardId);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

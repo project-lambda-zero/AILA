@@ -813,6 +813,11 @@ def create_app() -> FastAPI:
     from aila.api.routers.tools import router as tools_router
     application.include_router(tools_router)
 
+    # Universal caller-scoped operation discovery. Invocation remains in the
+    # durable session-action flow; these routes expose search and describe only.
+    from aila.api.routers.operations import router as operations_router
+    application.include_router(operations_router)
+
     # Issue #147: platform sandbox exec (god-tier admin, rate-limited).
     # Drives SandboxService directly for operator ops -- module callers
     # reach the sandbox through the ``sandbox_exec`` tool instead.

@@ -133,6 +133,7 @@ class CorpusStatsResponse(BaseModel):
     "/export",
     response_model=DataEnvelope[CorpusExportResponse],
     summary="Trigger a trajectory -> SFT/DPO corpus export",
+    openapi_extra={"x-aila-delivery": "task"},
 )
 @limiter.limit("5/minute")
 async def trigger_corpus_export(

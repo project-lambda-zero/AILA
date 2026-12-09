@@ -29,6 +29,7 @@ from .config import (
 from .context import IcuHubExecutionPrincipal
 from .errors import (
     IcuHubConfigurationError,
+    IcuHubDeploymentIdentityMismatchError,
     IcuHubGrantInactiveError,
     IcuHubRequestError,
     IcuHubUnavailableError,
@@ -42,6 +43,7 @@ from .models import (
     IcuHubIssuedToken,
     IcuHubLinkCompletion,
     IcuHubSourceArchive,
+    normalize_deployment_identity,
 )
 
 __all__ = ["IcuHubClient"]
@@ -345,8 +347,21 @@ class IcuHubClient:
         principal: IcuHubExecutionPrincipal,
         audience: IcuHubAudience,
         scope: str,
+        *,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> IcuHubIssuedToken:
         settings = await load_deployment_settings(self._registry)
+        if expected_identity is not None:
+            current_identity = normalize_deployment_identity(
+                IcuHubDeploymentIdentity(
+                    base_url=settings.base_url,
+                    client_id=settings.client_id,
+                ),
+            )
+            if current_identity != normalize_deployment_identity(expected_identity):
+                raise IcuHubDeploymentIdentityMismatchError(
+                    "ICUHUB deployment identity changed; request fresh approval",
+                )
         return await self._issue_token(settings, principal, audience, scope)
 
     async def get_grant(self, grant_id: str) -> IcuHubGrantMetadata:

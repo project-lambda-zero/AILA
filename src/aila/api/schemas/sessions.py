@@ -1,20 +1,29 @@
-"""Pydantic schemas for conversation session endpoints (Phase 55, TASK-02/03/05/06)."""
+"""Pydantic schemas for conversation sessions and generic operation actions."""
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field, SecretStr
 
 from aila.api.schemas.common import APIModel, PaginatedResponse
+from aila.platform.operations.models import (
+    OperationDelivery,
+    OperationError,
+    OperationResult,
+    OperationRisk,
+)
 
 __all__ = [
-    "DanteActionModel",
+    "OperationConfirmationRequest",
+    "OperationInvocationRequest",
+    "OperationInvocationResponse",
     "SessionCreateRequest",
     "SessionMessageRequest",
     "SessionResponse",
     "SessionMessageResponse",
     "SessionMessagesResponse",
+    "SessionOperationAction",
     "SessionSummary",
     "SessionListResponse",
 ]
@@ -41,47 +50,73 @@ class SessionResponse(APIModel):
     created_at: datetime
 
 
-class DanteActionModel(BaseModel):
-    """One proposed DanteAction on a dante assistant turn (req 25).
+class SessionOperationAction(APIModel):
+    """One server-created operation proposal and its durable execution state."""
 
-    Frozen per-kind contract: ``kind`` + ``label`` + ``summary`` are
-    always present; each kind carries its own subset of the remaining
-    optional params (``module_id`` / ``target_id`` for ``open_wizard``,
-    ``query`` / ``system_ids`` for ``enqueue_scan``, ``key`` for
-    ``create_tag`` / ``delete_tag``, ``investigation_id`` / ``steering_text``
-    for ``steer_investigation``). Extras are ignored rather than
-    rejected so downstream additions to the contract cannot break the
-    response serializer.
-    """
-
-    model_config = ConfigDict(extra="ignore")
-
-    kind: str
+    id: str
+    kind: Literal["operation"] = "operation"
+    operation_id: str
     label: str
-    summary: str = ""
-    module_id: str | None = None
-    target_id: str | None = None
-    investigation_id: str | None = None
-    steering_text: str | None = None
-    query: str | None = None
-    system_ids: list[str] | None = None
-    key: str | None = None
+    summary: str
+    arguments: dict[str, object]
+    risk: OperationRisk
+    delivery: OperationDelivery
+    fingerprint: str
+    idempotency_key: str
+    status: Literal[
+        "pending",
+        "running",
+        "ready",
+        "requires_ui",
+        "completed",
+        "accepted",
+        "pending_approval",
+        "failed",
+        "denied",
+        "cancelled",
+        "conflict",
+        "unknown",
+        "expired",
+    ]
+    result: OperationResult | None = None
+    error: OperationError | None = None
+    created_at: datetime
+    updated_at: datetime
+    confirmed_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class OperationConfirmationRequest(APIModel):
+    """Exact secret values for the stored proposal, hidden from validation errors."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    secrets: dict[str, SecretStr] = Field(default_factory=dict)
+
+
+class OperationInvocationRequest(APIModel):
+    """Operator-supplied arguments for a trusted catalog operation."""
+
+    arguments: dict[str, object] = Field(default_factory=dict)
 
 
 class SessionMessageResponse(APIModel):
-    """Response after adding a message to a session (TASK-03).
-
-    run_id is populated when the assistant response triggered a background scan (TASK-06).
-    actions carries proposed DanteAction rows on dante assistant turns (req 25); empty
-    on user turns and on assistant turns that did not propose an action.
-    """
+    """A durable conversation message with generic operation actions."""
 
     message_id: str
     role: Literal["user", "assistant"]
     content: str
     run_id: str | None = None
     created_at: datetime
-    actions: list[DanteActionModel] = Field(default_factory=list)
+    actions: list[SessionOperationAction] = Field(default_factory=list)
+
+
+class OperationInvocationResponse(APIModel):
+    """Truthful operation result plus any durable proposal/result message."""
+
+    action: SessionOperationAction | None = None
+    result: OperationResult
+    message: SessionMessageResponse | None = None
 
 
 SessionMessagesResponse = PaginatedResponse[SessionMessageResponse]

@@ -5,6 +5,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.153] - 2026-12-08 -- Universal operation discovery and governed chat execution
+
+### Added
+- Added a typed operation catalog that discovers module HTTP routes, runtime actions, direct tools, and live personal MCP operations without per-module chat dispatch or static operation lists, with explicit exclusions and duplicate/coverage diagnostics.
+- Added Dante `operation_search`, `operation_describe`, and `operation_invoke` tools plus durable session invocation, revision, confirmation, rejection, and outcome records.
+- Added generic schema-driven chat forms, editable proposals, structured task/artifact/error results, multipart upload handoff, authenticated streaming, and browser downloads.
+- Added operation metadata to module capability profiles and split vulnerability analysis into explicit analysis, summary, count, findings, and CVE-explanation actions.
+- Added masked secure inputs for generic HTTP JSON operations, with salted SHA-256 commitments in durable proposals, plaintext supplied only during confirmation, and no raw-secret persistence in operation records, messages, errors, or logs.
+- Added composite credential-import guidance so Dante prepares one-confirmation resource creation and carries any unavoidable returned opaque handles into later proposals without operator copying.
+
+### Changed
+- Replaced Dante's fixed proposal types and module-specific chat execution with the bounded generic operation tool loop. New modules inherit chat through their existing HTTP, capability, and tool contracts.
+- Bound every confirmation to exact server-stored arguments, schema/policy fingerprint, principal, role, and operation binding. Personal MCP confirmations additionally bind the exact grant and resolved ICUHUB deployment identity.
+- Bound inline runtime task execution to the caller's user and team identity and preserved truthful accepted, failed, denied, conflict, and unknown outcomes across HTTP, module, and MCP execution.
+- Centralized recursive rejection of undeclared secret arguments while making HTTP catalog exclusion leaf-aware for opaque references and declared `writeOnly` secrets; non-`writeOnly` sensitive leaves remain excluded.
+- Generic HTTP POST execution now always forwards the operation-bound idempotency key, independently of middleware idempotency-cache opt-outs, so campaign creation reaches its required route contract.
+
+### Fixed
+- Secure-operation responses now redact confirmed values before truncation, identical secure retries retain stable idempotency, and opaque credential-bearing schemas fail closed.
+- Composite campaign imports now reject handle collisions and broader credential targets, and idempotent replay or conflict checks complete before any credential mutation.
+
+### Removed
+- Removed module-specific scan, steering, and vocabulary dispatch from the console chat path and retired the legacy five-proposal execution model. Historical proposals are preserved as inert expired records.
+
+### Upgrade notes
+- Apply Alembic migration `181_session_operations`, rebuild the frontend, and restart the backend and workers. Upload arguments persist only file metadata; selected file contents remain in browser memory until the operator confirms delivery.
+- Catalog tests and mocked gateway proofs do not constitute live vendor acceptance. Retain separate authorized evidence before certifying personal ICUHUB case creation or other external effects.
+
 ## [0.6.152] - 2026-12-08 -- Personal ICUHUB connections and user-scoped execution
 
 ### Added

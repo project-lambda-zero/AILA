@@ -17,6 +17,7 @@ __all__ = [
     "IcuHubIssuedToken",
     "IcuHubLinkCompletion",
     "IcuHubSourceArchive",
+    "normalize_deployment_identity",
 ]
 
 IcuHubAudience = Literal["icuhub-api", "icuhub-mcp"]
@@ -31,6 +32,17 @@ class IcuHubDeploymentIdentity(_Contract):
 
     base_url: str
     client_id: str
+
+
+def normalize_deployment_identity(
+    identity: IcuHubDeploymentIdentity,
+) -> IcuHubDeploymentIdentity:
+    """Return the canonical nonsecret identity used by approval pins."""
+
+    return IcuHubDeploymentIdentity(
+        base_url=identity.base_url.strip().rstrip("/"),
+        client_id=identity.client_id.strip(),
+    )
 
 
 class IcuHubAuthorization(_Contract):

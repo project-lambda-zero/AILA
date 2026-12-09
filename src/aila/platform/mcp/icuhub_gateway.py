@@ -34,12 +34,15 @@ from aila.platform.mcp.icuhub_safety import (
 from aila.platform.mcp.instance_catalog import TRANSPORT_MCP_HTTP
 from aila.platform.mcp.mcp_session import McpRequestContext, close_shared_session
 from aila.platform.mcp.tool_hash import (
+    ToolDescriptionMismatchError,
     invalidate_tool_hash_namespace,
     snapshot_tool_hashes,
     verify_or_record_tool_specs,
 )
 from aila.platform.services.icuhub import (
     ICUHUB_EXECUTION_PRINCIPAL,
+    IcuHubDeploymentIdentity,
+    IcuHubDeploymentIdentityMismatchError,
     IcuHubExecutionPrincipal,
     IcuHubGrantInactiveError,
     IcuHubGrantNotFoundError,
@@ -49,6 +52,7 @@ from aila.platform.services.icuhub import (
     IcuHubTokenBroker,
     IcuHubUnavailableError,
     icuhub_invalidations,
+    normalize_deployment_identity,
     register_icuhub_invalidation_listener,
     resolve_icuhub_principal,
 )
@@ -173,13 +177,21 @@ def _namespace_key(
     base_url: str,
     client_id: str,
 ) -> tuple[str, ...]:
+    identity = normalize_deployment_identity(
+        IcuHubDeploymentIdentity(
+            base_url=base_url,
+            client_id=client_id,
+        ),
+    )
+    base_url = identity.base_url
+    client_id = identity.client_id
     parsed = urlsplit(base_url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise IcuHubUnavailableError("ICUHUB base_url must be an absolute HTTP(S) URL")
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise IcuHubUnavailableError("ICUHUB base_url must not contain credentials, query, or fragment")
     origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
-    if not client_id.strip():
+    if not client_id:
         raise IcuHubUnavailableError("ICUHUB deployment client_id is not configured")
     return (
         origin,
@@ -188,7 +200,7 @@ def _namespace_key(
         principal.team_id or "",
         principal.icuhub_subject,
         principal.grant_id,
-        base_url.rstrip("/"),
+        base_url,
     )
 
 
@@ -662,7 +674,11 @@ def _validate_catalog(specs: list[dict[str, Any]]) -> None:
 
 def _is_read(spec: Mapping[str, Any]) -> bool:
     annotations = spec.get("annotations")
-    return isinstance(annotations, Mapping) and annotations.get("readOnlyHint") is True
+    return (
+        isinstance(annotations, Mapping)
+        and annotations.get("readOnlyHint") is True
+        and annotations.get("destructiveHint") is not True
+    )
 
 
 def _idempotency_key(
@@ -708,9 +724,29 @@ def _error_payload(message: str, *, kind: str = "upstream_error") -> dict[str, A
     }
 
 
-_READY_ACTION_STATES = frozenset({"ready", "completed", "complete", "succeeded", "success", "ok"})
+_ACTION_STATE_ALIASES = {
+    "ready": "ready",
+    "ok": "ready",
+    "completed": "completed",
+    "complete": "completed",
+    "succeeded": "completed",
+    "success": "completed",
+    "accepted": "accepted",
+    "pending": "pending",
+    "pending_approval": "pending_approval",
+    "queued": "queued",
+    "running": "running",
+    "failed": "failed",
+    "rejected": "failed",
+    "error": "failed",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "denied": "denied",
+    "conflict": "conflict",
+}
+_TERMINAL_SUCCESS_STATES = frozenset({"ready", "completed", "accepted"})
 _PENDING_ACTION_STATES = frozenset({"pending", "pending_approval", "queued", "running"})
-_FAILED_ACTION_STATES = frozenset({"failed", "rejected", "cancelled", "canceled", "denied", "error"})
+_TERMINAL_FAILURE_STATES = frozenset({"failed", "denied", "cancelled", "conflict"})
 _SAFE_UPSTREAM_ERROR_KINDS = frozenset({
     "upstream_error",
     "grant_inactive",
@@ -723,23 +759,35 @@ _SAFE_UPSTREAM_ERROR_KINDS = frozenset({
     "forbidden",
     "not_found",
     "invalid_request",
+    "conflict",
 })
 
 
 def _action_state(value: Any) -> str | None:
-    return value.strip().lower() if isinstance(value, str) and value.strip() else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    normalized = value.strip().lower()
+    return _ACTION_STATE_ALIASES.get(normalized, normalized)
+
+
+def _terminal_error_payload(
+    state: str,
+    raw: Mapping[str, Any],
+    structured: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    result = structured.get("result") if structured is not None else raw.get("result")
+    return {
+        "status": state,
+        "state": state,
+        "error": f"ICUHUB action ended in {state}",
+        "error_kind": "action_failed" if state == "failed" else state,
+        "is_error": True,
+        "pending_approval": False,
+        "result": _bounded_result(result),
+    }
 
 
 async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]) -> dict[str, Any]:
-    if raw.get("status") == "error":
-        supplied_kind = raw.get("error_kind")
-        kind = (
-            supplied_kind
-            if isinstance(supplied_kind, str) and supplied_kind in _SAFE_UPSTREAM_ERROR_KINDS
-            else "upstream_error"
-        )
-        # Never reflect upstream free text into prompts, observables, or SSE.
-        return _error_payload(f"ICUHUB operation failed ({kind})", kind=kind)
     structured = raw.get("_mcp_structured")
     structured_mapping = structured if isinstance(structured, Mapping) else None
     if structured is not None and structured_mapping is None:
@@ -764,17 +812,44 @@ async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]
         for key in ("state", "status")
         if (state := _action_state(container.get(key))) is not None
     }
-    unknown_states = states - _READY_ACTION_STATES - _PENDING_ACTION_STATES - _FAILED_ACTION_STATES
+    if raw.get("status") == "error":
+        supplied_kind = raw.get("error_kind")
+        kind = (
+            supplied_kind
+            if isinstance(supplied_kind, str) and supplied_kind in _SAFE_UPSTREAM_ERROR_KINDS
+            else "upstream_error"
+        )
+        explicit_failure = next(
+            (
+                state
+                for state in ("denied", "cancelled", "conflict")
+                if state in states
+            ),
+            None,
+        )
+        if kind == "conflict":
+            explicit_failure = "conflict"
+        if explicit_failure is not None:
+            return _terminal_error_payload(
+                explicit_failure,
+                raw,
+                structured_mapping,
+            ) | common
+        # Never reflect upstream free text into prompts, observables, or SSE.
+        return _error_payload(f"ICUHUB operation failed ({kind})", kind=kind) | common
+
+    unknown_states = states - _TERMINAL_SUCCESS_STATES - _PENDING_ACTION_STATES - _TERMINAL_FAILURE_STATES
     if unknown_states:
         return _error_payload(
             "ICUHUB operation returned an unknown action state",
             kind="invalid_response",
         ) | common
-    if states & _FAILED_ACTION_STATES:
-        return _error_payload(
-            "ICUHUB action did not complete successfully",
-            kind="action_failed",
-        ) | common
+    failed_state = next(
+        (state for state in ("failed", "denied", "cancelled", "conflict") if state in states),
+        None,
+    )
+    if failed_state is not None:
+        return _terminal_error_payload(failed_state, raw, structured_mapping) | common
     pending_states = states & _PENDING_ACTION_STATES
     if pending_states:
         state = (
@@ -829,11 +904,15 @@ async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]
                 key: value for key, value in raw.items() if key not in transport_keys
             }
     data = structured_mapping.get("result", structured_mapping)
+    terminal_state = next(
+        (state for state in ("completed", "accepted", "ready") if state in states),
+        "ready",
+    )
     return {
-        "status": "ready",
+        "status": terminal_state,
         "is_error": False,
         "pending_approval": False,
-        "state": "ready",
+        "state": terminal_state,
         "result": _bounded_result(data),
         **common,
     }
@@ -849,13 +928,29 @@ class IcuHubMcpGateway:
     def __init__(self, *, recorder: Any | None = None) -> None:
         self._recorder = recorder
 
+    async def deployment_identity(self) -> IcuHubDeploymentIdentity:
+        """Resolve the current nonsecret deployment identity for binding."""
+
+        return normalize_deployment_identity(
+            await IcuHubTokenBroker().deployment_identity(),
+        )
+
     async def _client(
         self,
         principal: IcuHubExecutionPrincipal,
+        *,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> tuple[McpClient, tuple[str, ...]]:
         broker = IcuHubTokenBroker()
-        identity = await broker.deployment_identity()
-        base_url = identity.base_url.rstrip("/")
+        identity = normalize_deployment_identity(await broker.deployment_identity())
+        if (
+            expected_identity is not None
+            and identity != normalize_deployment_identity(expected_identity)
+        ):
+            raise IcuHubDeploymentIdentityMismatchError(
+                "ICUHUB deployment identity changed; request fresh approval",
+            )
+        base_url = identity.base_url
         namespace_key = _namespace_key(
             principal,
             base_url=base_url,
@@ -863,10 +958,16 @@ class IcuHubMcpGateway:
         )
 
         async def authorize(context: McpRequestContext) -> Mapping[str, str]:
+            issue_options = (
+                {"expected_identity": identity}
+                if expected_identity is not None
+                else {}
+            )
             issued = await broker.issue(
                 principal,
                 audience="icuhub-mcp",
                 scope=context.scope or ICUHUB_MCP_SCOPE,
+                **issue_options,
             )
             return {"Authorization": f"Bearer {issued.access_token}"}
 
@@ -884,16 +985,25 @@ class IcuHubMcpGateway:
     async def _catalog_for(
         self,
         principal: IcuHubExecutionPrincipal,
+        *,
+        refresh: bool = False,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
         await _ensure_invalidation_listener()
-        client, namespace_key = await self._client(principal)
+        if expected_identity is None:
+            client, namespace_key = await self._client(principal)
+        else:
+            client, namespace_key = await self._client(
+                principal,
+                expected_identity=expected_identity,
+            )
         loop = asyncio.get_running_loop()
         lock = _CATALOG_LOCKS.setdefault(loop, asyncio.Lock())
         now = time.monotonic()
         async with lock:
             catalogs = _CATALOGS.setdefault(loop, OrderedDict())
             cached = catalogs.get(namespace_key)
-            if cached is not None and cached.expires_at > now:
+            if not refresh and cached is not None and cached.expires_at > now:
                 catalogs.move_to_end(namespace_key)
                 return copy.deepcopy(list(cached.specs)), namespace_key
             if cached is not None:
@@ -938,12 +1048,19 @@ class IcuHubMcpGateway:
         *,
         user_id: str | None = None,
         team_id: str | None = None,
+        refresh: bool = False,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> list[dict[str, Any]]:
         """Return only the current user's authorized operations; no link = none."""
         principal = await current_icuhub_call_principal(user_id=user_id, team_id=team_id)
         if principal is None:
             return []
-        specs, _ = await self._catalog_for(principal)
+        catalog_options: dict[str, Any] = {}
+        if refresh:
+            catalog_options["refresh"] = True
+        if expected_identity is not None:
+            catalog_options["expected_identity"] = expected_identity
+        specs, _ = await self._catalog_for(principal, **catalog_options)
         return specs
 
     async def call(
@@ -954,8 +1071,13 @@ class IcuHubMcpGateway:
         user_id: str | None = None,
         team_id: str | None = None,
         idempotency_namespace: str | None = None,
+        refresh_catalog: bool = False,
+        expected_spec: Mapping[str, Any] | None = None,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> dict[str, Any]:
         """Validate and execute one operation under the call-time principal."""
+        attempted = False
+        read_only = False
         try:
             assert_safe_agent_arguments(arguments, tool_name=tool_name)
             principal = await current_icuhub_call_principal(
@@ -970,12 +1092,25 @@ class IcuHubMcpGateway:
             if not isinstance(arguments, Mapping):
                 return _error_payload("ICUHUB tool arguments must be an object", kind="schema_validation")
             args = dict(arguments)
-            specs, _ = await self._catalog_for(principal)
+            catalog_options: dict[str, Any] = {}
+            if refresh_catalog:
+                catalog_options["refresh"] = True
+            if expected_identity is not None:
+                catalog_options["expected_identity"] = expected_identity
+            specs, _ = await self._catalog_for(principal, **catalog_options)
             spec = next((item for item in specs if item.get("name") == tool_name), None)
             if spec is None:
                 return _error_payload(
                     f"ICUHUB operation {tool_name!r} is not in this grant's live catalog",
                     kind="not_authorized",
+                )
+            if (
+                expected_spec is not None
+                and _canonical_json(spec) != _canonical_json(expected_spec)
+            ):
+                return _error_payload(
+                    "ICUHUB operation schema or annotations changed; request fresh approval",
+                    kind="schema_drift",
                 )
             try:
                 await asyncio.to_thread(validate_with_schema, args, spec["inputSchema"])
@@ -999,8 +1134,15 @@ class IcuHubMcpGateway:
                 )
                 meta["idempotency_key"] = key
                 correlation_id = hashlib.sha256(key.encode("ascii")).hexdigest()[:32]
-            client, _ = await self._client(principal)
+            if expected_identity is None:
+                client, _ = await self._client(principal)
+            else:
+                client, _ = await self._client(
+                    principal,
+                    expected_identity=expected_identity,
+                )
             try:
+                attempted = True
                 raw = await client.call_tool(
                     tool_name,
                     args,
@@ -1015,6 +1157,11 @@ class IcuHubMcpGateway:
             finally:
                 await client.aclose()
             return await _normalize_tool_result(raw, spec)
+        except IcuHubDeploymentIdentityMismatchError:
+            return _error_payload(
+                "ICUHUB deployment identity changed; request fresh approval",
+                kind="deployment_drift",
+            ) | {"outcome": "not_attempted"}
         except _GRANT_ABSENCE_ERRORS:
             return _error_payload(
                 "The personal ICUHUB grant is not active",
@@ -1024,11 +1171,21 @@ class IcuHubMcpGateway:
             return _error_payload(str(exc), kind="secret_arguments_rejected")
         except IcuHubSchemaError as exc:
             return _error_payload(str(exc), kind="schema_validation")
-        except _SERVICE_ERRORS as exc:
+        except ToolDescriptionMismatchError:
             return _error_payload(
+                "ICUHUB operation schema or annotations changed; request fresh approval",
+                kind="schema_drift",
+            )
+        except _SERVICE_ERRORS as exc:
+            result = _error_payload(
                 f"ICUHUB request failed ({type(exc).__name__})",
                 kind="upstream_error",
             )
+            if attempted:
+                result["outcome"] = "failed" if read_only else "unknown"
+            else:
+                result["outcome"] = "not_attempted"
+            return result
 
     async def forward(
         self,

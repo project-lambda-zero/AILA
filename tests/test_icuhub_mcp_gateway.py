@@ -30,6 +30,7 @@ from aila.platform.mcp.mcp_session import (
     shared_session,
 )
 from aila.platform.services.icuhub import (
+    IcuHubDeploymentIdentity,
     IcuHubExecutionPrincipal,
     IcuHubGrantInactiveError,
     IcuHubGrantRequiredError,
@@ -409,6 +410,110 @@ async def test_session_and_catalog_names_are_partitioned_by_full_principal(
     assert len(captured) == 3
     assert captured[0] == captured[1]
     assert captured[0] != captured[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "changed_value"),
+    [
+        ("base_url", "https://two.example.test"),
+        ("client_id", "other-client"),
+    ],
+)
+async def test_expected_identity_blocks_deployment_switch_between_catalog_and_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    changed_value: str,
+) -> None:
+    principal = _principal(f"deployment-switch-{field}")
+    expected = IcuHubDeploymentIdentity(
+        base_url="https://one.example.test/",
+        client_id="reviewed-client",
+    )
+    changed_values = expected.model_dump(mode="json")
+    changed_values[field] = changed_value
+    changed = IcuHubDeploymentIdentity(**changed_values)
+    identities = [expected, changed]
+    clients: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, Any]] = []
+    spec = _spec("connection.block", read_only=False)
+
+    class _Broker:
+        async def deployment_identity(self) -> IcuHubDeploymentIdentity:
+            return identities.pop(0)
+
+    class _Client:
+        def __init__(self, **kwargs: Any) -> None:
+            clients.append(kwargs)
+
+        async def list_tool_specs(self, *, context: Any) -> list[dict[str, Any]]:
+            return [spec]
+
+        async def call_tool(
+            self,
+            tool_name: str,
+            arguments: dict[str, Any],
+            *,
+            context: Any,
+        ) -> dict[str, Any]:
+            tool_calls.append({"tool_name": tool_name, "arguments": arguments})
+            return {"status": "completed", "state": "completed"}
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(gateway_module, "IcuHubTokenBroker", lambda: _Broker())
+    monkeypatch.setattr(gateway_module, "McpClient", _Client)
+    monkeypatch.setattr(gateway_module, "_ensure_invalidation_listener", AsyncMock())
+    monkeypatch.setattr(
+        gateway_module,
+        "verify_or_record_tool_specs",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        gateway_module,
+        "resolve_icuhub_principal",
+        AsyncMock(return_value=principal),
+    )
+
+    async with bind_icuhub_principal(principal):
+        result = await IcuHubMcpGateway().call(
+            spec["name"],
+            {"query": "blocked"},
+            idempotency_namespace="reviewed-execution",
+            refresh_catalog=True,
+            expected_spec=spec,
+            expected_identity=expected,
+        )
+
+    assert result["error_kind"] == "deployment_drift"
+    assert result["outcome"] == "not_attempted"
+    assert tool_calls == []
+    assert len(clients) == 1
+    assert clients[0]["base_url"] == "https://one.example.test"
+    assert identities == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["denied", "cancelled", "conflict"])
+async def test_explicit_structured_terminal_errors_keep_their_state(state: str) -> None:
+    result = await gateway_module._normalize_tool_result(
+        {
+            "status": "error",
+            "_mcp_structured": {
+                "state": state,
+                "action_id": f"action-{state}",
+                "result": {"reason": "bounded"},
+            },
+        },
+        _spec("connection.block", read_only=False),
+    )
+
+    assert result["status"] == state
+    assert result["state"] == state
+    assert result["is_error"] is True
+    assert result["error_kind"] == state
+    assert result["action_id"] == f"action-{state}"
 
 
 @pytest.mark.asyncio

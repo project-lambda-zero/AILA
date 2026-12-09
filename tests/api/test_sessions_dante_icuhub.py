@@ -1,4 +1,4 @@
-"""Console session identity and SSE tests for the personal Dante tool path."""
+"""Console identity, operation-context, and SSE tests for Dante sessions."""
 from __future__ import annotations
 
 import json
@@ -88,14 +88,21 @@ async def test_sync_console_message_forwards_authenticated_user(
     assert response.status_code == 200
     data = response.json()
     assert data["content"] == "response under current user"
-    assert platform.calls == [{
-        "query": "What tools do I have?",
-        "history": [],
-        "session_id": "dante-sync",
-        "execution_id": _user_message_id("dante-sync"),
-        "user_id": reader_key_record.id,
-        "team_id": getattr(reader_key_record, "team_id", None),
-    }]
+    call = platform.calls[0]
+    assert call["query"] == "What tools do I have?"
+    assert call["history"] == []
+    assert call["session_id"] == "dante-sync"
+    assert call["execution_id"] == _user_message_id("dante-sync")
+    context = call["operation_context"]
+    assert context.user_id == reader_key_record.id
+    assert context.team_id == getattr(reader_key_record, "team_id", None)
+    assert context.role == "reader"
+    assert context.auth_type == "api_key"
+    assert context.asgi_app is dante_app
+    assert context.auth_headers["authorization"] == f"Bearer {reader_token}"
+    assert context.session_id == "dante-sync"
+    assert context.message_id == call["execution_id"]
+    assert context.idempotency_key == f"dante:dante-sync:{call['execution_id']}"
 
 
 @pytest.mark.asyncio
@@ -127,7 +134,12 @@ async def test_sse_console_message_forwards_authenticated_user_and_still_streams
     assert token_event["token"] == "response under current user"
     assert done_event["type"] == "done"
     assert done_event["run_id"] is None
-    assert platform.calls[0]["user_id"] == reader_key_record.id
+    context = platform.calls[0]["operation_context"]
+    assert context.user_id == reader_key_record.id
+    assert context.team_id == getattr(reader_key_record, "team_id", None)
+    assert context.role == "reader"
+    assert context.auth_type == "api_key"
+    assert context.asgi_app is dante_app
     assert platform.calls[0]["session_id"] == "dante-sse"
     assert platform.calls[0]["execution_id"] == _user_message_id("dante-sse")
 

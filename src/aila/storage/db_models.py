@@ -949,13 +949,72 @@ class SessionMessageRecord(SQLModel, table=True):
     role: str = Field(sa_column=Column(Text, nullable=False))  # "user" | "assistant"
     content: str = Field(default="", sa_column=Column(Text, server_default=""))
     run_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    # req 25: JSON-encoded list of DanteAction dicts proposed on an
-    # assistant turn by the platform ``dante`` agent. NULL on legacy
-    # rows and on user turns. The frontend renders each action as a
-    # confirm/open button and executes the mapped mutation via the
-    # existing per-kind endpoint on operator confirm.
-    actions_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class SessionOperationRecord(SQLModel, table=True):
+    """Durable, principal-bound operation proposal and its truthful outcome.
+
+    Canonical arguments are stored so confirmation never trusts browser-supplied
+    execution input. Request authentication headers and vendor credentials are
+    deliberately absent: they live only in the confirmation request context.
+    """
+
+    __tablename__ = "session_operation_records"
+    __table_args__ = (
+        Index("ix_sor_session_id", "session_id"),
+        Index("ix_sor_message_id", "message_id"),
+        Index("ix_sor_request_id", "request_id"),
+        Index("ix_sor_user_id", "user_id"),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_sor_user_idempotency_key",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "session_id",
+            "request_id",
+            name="uq_sor_user_session_request",
+        ),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    session_id: str = Field(sa_column=Column(Text, nullable=False))
+    message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    request_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    role: str = Field(sa_column=Column(Text, nullable=False))
+    auth_type: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_grant_id: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
+    )
+    operation_id: str = Field(sa_column=Column(Text, nullable=False))
+    label: str = Field(sa_column=Column(Text, nullable=False))
+    summary: str = Field(default="", sa_column=Column(Text, server_default=""))
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    risk: str = Field(sa_column=Column(Text, nullable=False))
+    delivery: str = Field(sa_column=Column(Text, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    idempotency_key: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(default="pending", sa_column=Column(Text, server_default="pending"))
+    result: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    error: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    confirmed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
 class ExplainCacheRecord(SQLModel, table=True):

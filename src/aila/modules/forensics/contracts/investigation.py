@@ -9,10 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from aila.platform.contracts.reasoning import (
     ReasoningEvidenceGraph,
     ReasoningGraphDiff,
- )
+)
+
+from .project import AnalyzerOS
 
 __all__ = [
     "AgentStep",
+    "ForensicsAnalysisPayload",
+    "ForensicsIntegration",
+    "ForensicsInvestigationPayload",
     "ForensicsOptions",
     "ForensicsPayload",
     "InvestigationRequest",
@@ -22,22 +27,52 @@ __all__ = [
 ]
 
 
-class ForensicsPayload(BaseModel):
-    """Input payload for a forensics module action request."""
+class ForensicsIntegration(BaseModel):
+    """Analyzer SSH connection using secret references, never inline secrets."""
 
     model_config = ConfigDict(extra="forbid")
 
-    project_id: str = Field(default="")
-    question: str = Field(default="")
+    name: str = Field(min_length=1)
+    host: str = Field(min_length=1)
+    username: str = Field(min_length=1)
+    port: int = Field(default=22, ge=1, le=65535)
+    private_key_path: str | None = None
+    private_key_secret_id: str | None = None
+    private_key_passphrase_secret_id: str | None = None
+    password_secret_id: str | None = None
+    known_hosts_path: str | None = None
+    host_key_fingerprint: str | None = None
+
+
+class ForensicsPayload(BaseModel):
+    """Analyzer identity and connection shared by forensics runtime actions."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str = Field(min_length=1)
+    analyzer_os: AnalyzerOS = AnalyzerOS.LINUX
+    integration: ForensicsIntegration
+
+
+class ForensicsAnalysisPayload(ForensicsPayload):
+    """Input for full evidence analysis."""
+
+    evidence_directory: str = Field(default="/evidence", min_length=1)
+
+
+class ForensicsInvestigationPayload(ForensicsPayload):
+    """Input for a bounded free-flow investigation."""
+
+    investigation_id: str = Field(min_length=1, pattern=r"\S")
+    question: str = Field(min_length=1, pattern=r"\S")
 
 
 class ForensicsOptions(BaseModel):
-    """Runtime options for a forensics module action."""
+    """Options for a bounded free-flow forensics investigation."""
 
     model_config = ConfigDict(extra="forbid")
 
     max_attempts: int = Field(default=10, ge=1, le=50)
-    force_refresh: bool = False
 
 
 class InvestigationRequest(BaseModel):
@@ -107,7 +142,6 @@ class ReasoningGraphDiffResult(BaseModel):
 
 
 class WriteUp(BaseModel):
-    """Professional forensic investigation write-up."""
     """Professional forensic investigation write-up."""
 
     model_config = ConfigDict(extra="forbid")

@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from aila.modules._template.config_schema import TemplateConfigSchema
+from aila.modules._template.contracts import TemplateOptions, TemplatePayload
 from aila.modules._template.module import TemplateModule, create_module
 from aila.platform.config_base import ModuleConfigBase
 from aila.platform.modules.protocol import ModuleProtocol
@@ -63,3 +64,10 @@ class TestTemplateScaffold:
         assert profile.action_id == "_template.run"
         assert profile.tools
         assert profile.examples
+        assert profile.payload_model is TemplatePayload
+        assert profile.options_model is TemplateOptions
+        assert profile.risk == "read"
+        assert profile.delivery == "json"
+        assert profile.required_role == "reader"
+        assert profile.include_in_chat is True
+        assert profile.chat_exclusion_reason is None

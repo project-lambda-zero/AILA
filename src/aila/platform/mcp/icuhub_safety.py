@@ -212,9 +212,12 @@ def _schema_has_secret_fields(schema: Any, *, depth: int = 0) -> bool:
         return True
     if isinstance(schema, Mapping):
         for key, child in schema.items():
-            if key == "properties" and isinstance(child, Mapping):
-                if any(_is_secret_key(name) for name in child):
-                    return True
+            if (
+                key == "properties"
+                and isinstance(child, Mapping)
+                and any(_is_secret_key(name) for name in child)
+            ):
+                return True
             if _schema_has_secret_fields(child, depth=depth + 1):
                 return True
     elif isinstance(schema, (list, tuple)):

@@ -99,12 +99,19 @@ class _InvalidationCoordinator:
     async def _notify_local(
         self, principal: IcuHubExecutionPrincipal
     ) -> list[Exception]:
+        results = await asyncio.gather(
+            *(
+                self._invoke(registration, principal)
+                for registration in self._registrations()
+            ),
+            return_exceptions=True,
+        )
         failures: list[Exception] = []
-        for registration in self._registrations():
-            try:
-                await self._invoke(registration, principal)
-            except Exception as exc:
-                failures.append(exc)
+        for result in results:
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, Exception):
+                failures.append(result)
         return failures
 
     @staticmethod
@@ -214,13 +221,22 @@ class IcuHubTokenBroker:
         principal: IcuHubExecutionPrincipal,
         audience: IcuHubAudience,
         scope: str,
+        *,
+        expected_identity: IcuHubDeploymentIdentity | None = None,
     ) -> IcuHubIssuedToken:
         try:
-            return await self.client.issue_token(principal, audience, scope)
+            if expected_identity is None:
+                return await self.client.issue_token(principal, audience, scope)
+            return await self.client.issue_token(
+                principal,
+                audience,
+                scope,
+                expected_identity=expected_identity,
+            )
         except IcuHubGrantInactiveError as exc:
             # Local import avoids a module cycle: links owns account transitions,
             # while every API/MCP broker call shares this exact-grant update.
-            from .links import mark_exact_grant_inactive
+            from .links import mark_exact_grant_inactive  # noqa: PLC0415 -- breaks the links/broker cycle
 
             try:
                 await mark_exact_grant_inactive(principal, reason=str(exc))

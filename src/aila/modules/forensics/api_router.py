@@ -1101,6 +1101,7 @@ def create_forensics_router() -> APIRouter:
         "/projects/{project_id}/full-analysis",
         response_model=DataEnvelope[dict[str, str]],
         summary="Trigger a pre-investigation full-analysis scan of the project.",
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("5/minute")
     async def trigger_full_analysis(
@@ -1742,6 +1743,7 @@ def create_forensics_router() -> APIRouter:
         response_model=DataEnvelope[InvestigationSummary],
         summary="Start a free-flow or panel investigation.",
         status_code=status.HTTP_202_ACCEPTED,
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("10/minute")
     async def start_investigation(
@@ -1873,6 +1875,7 @@ def create_forensics_router() -> APIRouter:
         response_model=DataEnvelope[InvestigationSummary],
         summary="Rerun an investigation, carrying prior findings forward.",
         status_code=status.HTTP_201_CREATED,
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("20/minute")
     async def rerun_investigation(

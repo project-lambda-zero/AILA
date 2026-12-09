@@ -9,8 +9,9 @@
  * current step's field issues.
  *
  * The catalog (`WizardDef`, registry.ts) is the single source both the chat
- * `+ open wizard` picker and dante's `open_wizard` action resolve through, so
- * the chat can never offer a wizard that has no working implementation. */
+ * `+ open wizard` picker and confirmed generic wizard operation bindings
+ * resolve through, so the chat can never offer a wizard that has no working
+ * implementation. */
 
 import type { ReactNode } from "react";
 

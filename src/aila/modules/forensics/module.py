@@ -36,6 +36,11 @@ from aila.platform.tasks.sweeps import (
 )
 
 from .capabilities import CAPABILITY_DESCRIPTION, CAPABILITY_EXAMPLES
+from .contracts import (
+    ForensicsAnalysisPayload,
+    ForensicsInvestigationPayload,
+    ForensicsOptions,
+)
 from .db_models import ForensicsInvestigationBranchRecord, InvestigationRunRecord
 from .services.investigation_reconciler import sweep_investigations_reconcile
 from .services.stuck_healer import sweep_stuck_investigations
@@ -184,6 +189,10 @@ class ForensicsModule(ModuleProtocol):
                 description=CAPABILITY_DESCRIPTION,
                 tools=["registry.systems", "ssh.command", *all_tool_keys()],
                 examples=list(CAPABILITY_EXAMPLES[:3]),
+                payload_model=ForensicsAnalysisPayload,
+                options_model=None,
+                risk="sensitive",
+                required_role="operator",
             ),
             ModuleCapabilityProfile(
                 module_id=self.module_id,
@@ -195,6 +204,10 @@ class ForensicsModule(ModuleProtocol):
                 ),
                 tools=["ssh.command", *all_tool_keys()],
                 examples=list(CAPABILITY_EXAMPLES[3:]),
+                payload_model=ForensicsInvestigationPayload,
+                options_model=ForensicsOptions,
+                risk="sensitive",
+                required_role="operator",
             ),
         ]
 

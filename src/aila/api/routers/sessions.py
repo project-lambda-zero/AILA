@@ -1,24 +1,22 @@
-"""Conversation session router for AILA REST API.
+"""Conversation sessions and durable generic-operation actions.
 
-Endpoints:
-  POST /sessions -- create a conversation session (TASK-02)
-  POST /sessions/{session_id}/messages -- add message + get response (TASK-03, TASK-04, TASK-06)
-  GET /sessions/{session_id}/messages -- return full message history (TASK-05)
-
-All session endpoints require reader+ role (D-23: even readers can chat).
-Sessions are scoped by user_id from the JWT (D-25).
-Phase 56 adds SSE streaming via content negotiation on Accept: text/event-stream.
+Message turns run Dante with the caller's request-scoped OperationContext.
+Safe reads return truthful results; writes and UI deliveries persist exact
+server proposals. Confirmation claims those rows atomically before invoking
+through OperationService, never through browser-directed module dispatch.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from uuid import uuid4
 
+import sqlalchemy.exc
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import (
@@ -29,19 +27,40 @@ from aila.api.constants import (
 )
 from aila.api.limiter import limiter
 from aila.api.schemas.sessions import (
+    OperationConfirmationRequest,
+    OperationInvocationRequest,
+    OperationInvocationResponse,
     SessionCreateRequest,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
     SessionMessagesResponse,
+    SessionOperationAction,
     SessionResponse,
     SessionSummary,
 )
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.llm.errors import LLMError
+from aila.platform.operations import build_operation_service
+from aila.platform.operations.errors import EXPECTED_INVOCATION_ERRORS
+from aila.platform.operations.models import (
+    OperationContext,
+    OperationError,
+    OperationProposal,
+    OperationResult,
+)
 from aila.platform.services.audit import record_audit_event
+from aila.platform.services.icuhub import (
+    IcuHubPrincipalError,
+    bind_icuhub_principal,
+    resolve_icuhub_principal,
+)
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import SessionMessageRecord, SessionRecord
+from aila.storage.db_models import (
+    SessionMessageRecord,
+    SessionOperationRecord,
+    SessionRecord,
+)
 
 __all__ = ["router"]
 
@@ -73,33 +92,296 @@ def _session_to_response(record: SessionRecord) -> SessionResponse:
     )
 
 
-def _decode_actions(raw: str | None) -> list[dict[str, object]]:
-    """Parse the persisted ``actions_json`` blob into a list of dicts.
+def _operation_context(
+    request: Request,
+    auth: AuthContext,
+    *,
+    session_id: str,
+    message_id: str,
+    idempotency_key: str,
+    icuhub_grant_id: str | None = None,
+) -> OperationContext:
+    """Build the non-persisted caller context for one interactive invocation."""
+    auth_headers = {
+        name: value
+        for name in ("authorization", "cookie", "x-api-key", "x-csrf-token")
+        if (value := request.headers.get(name)) is not None
+    }
+    return OperationContext(
+        user_id=auth.user_id,
+        team_id=auth.team_id,
+        role=auth.role,
+        auth_type=auth.auth_type,
+        asgi_app=request.app,
+        auth_headers=auth_headers,
+        session_id=session_id,
+        message_id=message_id,
+        idempotency_key=idempotency_key,
+        icuhub_grant_id=icuhub_grant_id,
+    )
 
-    A NULL, blank, malformed, or wrongly-typed value degrades to an
-    empty list -- the frontend treats "no actions" as the same shape
-    regardless of source.
-    """
-    if not raw:
-        return []
-    try:
-        parsed = json.loads(raw)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [entry for entry in parsed if isinstance(entry, dict)]
+
+def _action_to_response(record: SessionOperationRecord) -> SessionOperationAction:
+    result = (
+        OperationResult.model_validate(record.result)
+        if isinstance(record.result, Mapping)
+        else None
+    )
+    error = (
+        OperationError.model_validate(record.error)
+        if isinstance(record.error, Mapping)
+        else None
+    )
+    return SessionOperationAction(
+        id=record.id,
+        operation_id=record.operation_id,
+        label=record.label,
+        summary=record.summary,
+        arguments=dict(record.arguments),
+        risk=record.risk,  # type: ignore[arg-type]
+        delivery=record.delivery,  # type: ignore[arg-type]
+        fingerprint=record.fingerprint,
+        idempotency_key=record.idempotency_key,
+        status=record.status,  # type: ignore[arg-type]
+        result=result,
+        error=error,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+        confirmed_at=record.confirmed_at,
+        completed_at=record.completed_at,
+    )
 
 
-def _message_to_response(record: SessionMessageRecord) -> SessionMessageResponse:
+def _message_to_response(
+    record: SessionMessageRecord,
+    actions: Sequence[SessionOperationRecord] = (),
+) -> SessionMessageResponse:
     return SessionMessageResponse(
         message_id=record.id,
-        role=record.role,
+        role=record.role,  # type: ignore[arg-type]
         content=record.content,
         run_id=record.run_id,
         created_at=record.created_at,
-        actions=_decode_actions(record.actions_json),
+        actions=[_action_to_response(action) for action in actions],
     )
+
+
+def _canonical_operation_arguments(arguments: Mapping[str, object]) -> str:
+    return json.dumps(
+        arguments,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _operation_idempotency_key(
+    *,
+    user_id: str,
+    session_id: str,
+    execution_id: str,
+    proposal: OperationProposal,
+    canonical_arguments: str | None = None,
+) -> str:
+    canonical = (
+        canonical_arguments
+        if canonical_arguments is not None
+        else _canonical_operation_arguments(proposal.arguments)
+    )
+    identity = (
+        f"{user_id}:{session_id}:{execution_id}:"
+        f"{proposal.descriptor.operation_id}:{proposal.fingerprint}:{canonical}"
+    )
+    return f"session-operation:{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def _operation_result_text(result: OperationResult) -> str:
+    """Render a truthful transcript message without equating handoff with success."""
+    proposal = result.proposal
+    subject = proposal.descriptor.summary if proposal is not None else result.operation_id
+    lines = [f"{subject}\n\nOperation status: {result.status}."]
+    if proposal is not None:
+        lines.append("The exact proposal is durable and has not been confirmed or executed.")
+    if result.status == "requires_ui":
+        lines.append("Operator UI delivery is still required; no transfer completion is recorded.")
+    if result.status == "unknown":
+        lines.append("The outcome is unknown; do not replay it blindly.")
+    if result.error is not None:
+        lines.append(result.error.message)
+    if result.data is not None:
+        encoded = json.dumps(result.data, sort_keys=True, default=str)
+        if len(encoded) > 16 * 1024:
+            encoded = encoded[:16 * 1024] + "…"
+        lines.append(encoded)
+    return "\n\n".join(lines)
+
+
+async def _persist_assistant_turn(
+    *,
+    session_id: str,
+    execution_id: str,
+    auth: AuthContext,
+    content: str,
+    proposals: Sequence[OperationProposal] = (),
+    request_id: str | None = None,
+    expected_idempotency_key: str | None = None,
+) -> tuple[SessionMessageRecord, list[SessionOperationRecord]]:
+    """Persist one assistant turn and its exact server proposals atomically."""
+    from aila.platform.contracts._common import utc_now
+
+    async with async_session_scope() as db:
+        assistant = SessionMessageRecord(
+            session_id=session_id,
+            role="assistant",
+            content=content,
+            run_id=None,
+        )
+        db.add(assistant)
+        await db.flush()
+        records: list[SessionOperationRecord] = []
+        seen_keys: set[str] = set()
+        for proposal in proposals:
+            idempotency_key = expected_idempotency_key or _operation_idempotency_key(
+                user_id=auth.user_id,
+                session_id=session_id,
+                execution_id=execution_id,
+                proposal=proposal,
+            )
+            if idempotency_key in seen_keys:
+                continue
+            seen_keys.add(idempotency_key)
+            descriptor = proposal.descriptor
+            now = utc_now()
+            record = SessionOperationRecord(
+                session_id=session_id,
+                message_id=assistant.id,
+                request_id=(
+                    hashlib.sha256(request_id.encode("utf-8")).hexdigest()
+                    if request_id is not None
+                    else None
+                ),
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                role=auth.role,
+                auth_type=auth.auth_type,
+                icuhub_grant_id=(
+                    descriptor.provider_state.get("grant_id")
+                    if isinstance(descriptor.provider_state.get("grant_id"), str)
+                    else None
+                ),
+                operation_id=descriptor.operation_id,
+                label=descriptor.summary.strip() or descriptor.operation_id,
+                summary=descriptor.description.strip() or descriptor.summary,
+                arguments=dict(proposal.arguments),
+                risk=descriptor.risk,
+                delivery=descriptor.delivery,
+                fingerprint=proposal.fingerprint,
+                idempotency_key=idempotency_key,
+                status="pending",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(record)
+            records.append(record)
+        await db.flush()
+        record_audit_event(
+            db,
+            run_id=session_id,
+            stage=AUDIT_STAGE_SESSION,
+            action=AUDIT_ACTION_SESSION_MESSAGE,
+            status=AUDIT_STATUS_COMPLETED,
+            target=session_id,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            details={
+                "message_id": assistant.id,
+                "operation_count": len(records),
+            },
+        )
+        await db.commit()
+        return assistant, records
+
+
+def _current_action_result(record: SessionOperationRecord) -> OperationResult:
+    if isinstance(record.result, Mapping):
+        return OperationResult.model_validate(record.result)
+    if record.status == "expired":
+        return OperationResult(
+            status="conflict",
+            operation_id=record.operation_id,
+            error=OperationError(
+                kind="expired",
+                message="Historical action expired; request a fresh operation proposal.",
+                retryable=False,
+            ),
+        )
+    status_map = {
+        "pending": "pending",
+        "running": "running",
+        "ready": "ready",
+        "requires_ui": "requires_ui",
+        "completed": "completed",
+        "accepted": "accepted",
+        "pending_approval": "pending_approval",
+        "failed": "failed",
+        "denied": "denied",
+        "cancelled": "cancelled",
+        "conflict": "conflict",
+        "unknown": "unknown",
+    }
+    return OperationResult(
+        status=status_map.get(record.status, "unknown"),  # type: ignore[arg-type]
+        operation_id=record.operation_id,
+        error=(
+            OperationError.model_validate(record.error)
+            if isinstance(record.error, Mapping)
+            else None
+        ),
+    )
+
+
+def _invocation_http_response(
+    payload: OperationInvocationResponse,
+) -> OperationInvocationResponse | JSONResponse:
+    if payload.result.status != "conflict":
+        return payload
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content=payload.model_dump(mode="json"),
+    )
+
+
+async def _invoke_operation(
+    request: Request,
+    context: OperationContext,
+    operation_id: str,
+    arguments: dict[str, object],
+    *,
+    confirmed: bool,
+    expected_fingerprint: str | None = None,
+    secrets: dict[str, str] | None = None,
+) -> OperationResult:
+    """Invoke through the personal-principal-bound generic operation service."""
+    principal = None
+    if context.user_id and context.user_id != "system":
+        try:
+            principal = await resolve_icuhub_principal(
+                context.user_id,
+                team_id=context.team_id,
+                grant_id=context.icuhub_grant_id,
+            )
+        except IcuHubPrincipalError:
+            principal = None
+    service = build_operation_service(request.app.state.platform, request.app)
+    async with bind_icuhub_principal(principal):
+        return await service.invoke(
+            operation_id,
+            arguments,
+            context=context,
+            confirmed=confirmed,
+            expected_fingerprint=expected_fingerprint,
+            secrets=secrets,
+        )
 
 
 @router.get(
@@ -304,7 +586,7 @@ async def _sync_message(
             detail="Platform not initialized -- check server logs for startup errors and restart the API server",
         )
 
-    async def _handle() -> SessionMessageRecord:
+    async def _handle() -> tuple[SessionMessageRecord, list[SessionOperationRecord]]:
         nonlocal execution_id
         from sqlmodel import select
 
@@ -315,14 +597,10 @@ async def _sync_message(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Session '{session_id}' not found or belongs to another user -- verify the session_id via POST /sessions",
                 )
-            # req 25: load prior turns BEFORE inserting the new user
-            # row so ``history`` is the conversation as it stood when
-            # the operator's message arrived. dante receives the new
-            # message separately via ``query=``.
             prior_stmt = (
                 select(SessionMessageRecord)
                 .where(SessionMessageRecord.session_id == session_id)
-                .order_by(SessionMessageRecord.created_at)  # type: ignore[arg-type]
+                .order_by(SessionMessageRecord.created_at)  # type: ignore[attr-defined]
             )
             prior_rows = list((await db.exec(prior_stmt)).all())
             history = [
@@ -341,62 +619,40 @@ async def _sync_message(
             execution_id = user_msg.id or execution_id
             await db.commit()
 
-        # req 25: route through the platform ``dante`` console agent
-        # instead of the ModuleRouter. dante proposes actions the
-        # frontend executes on confirm; the session router itself
-        # never enqueues a scan or writes to any module transcript.
-        actions_payload: list[dict[str, object]] = []
+        proposals: list[OperationProposal] = []
         try:
             reply = await platform.console_reply(
                 query=req.content,
                 history=history,
                 session_id=session_id,
                 execution_id=execution_id,
-                user_id=auth.user_id,
-                team_id=auth.team_id,
+                operation_context=_operation_context(
+                    request,
+                    auth,
+                    session_id=session_id,
+                    message_id=execution_id,
+                    idempotency_key=f"dante:{session_id}:{execution_id}",
+                ),
             )
             response_text = (reply.text or "").strip()
-            actions_payload = list(reply.actions)
+            proposals = list(reply.actions)
             if not response_text:
                 response_text = EMPTY_RESPONSE_TEXT
         except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
             _log.exception("dante console_reply failed for session %s: %s", session_id, exc)
             response_text = "I encountered an error processing your request."
-            actions_payload = []
-        # dante does not trigger a background scan directly; the
-        # frontend enqueues on operator confirm, so run_id stays None.
-        response_run_id: str | None = None
+            proposals = []
 
-        async with async_session_scope() as db:
-            asst_msg = SessionMessageRecord(
-                session_id=session_id,
-                role="assistant",
-                content=response_text,
-                run_id=response_run_id,
-                actions_json=json.dumps(actions_payload) if actions_payload else None,
-            )
-            db.add(asst_msg)
-            # #52-3.2: flush populates the PK so the audit payload references
-            # asst_msg.id, then stage the audit row and commit both in one
-            # transaction. expire_on_commit=False keeps the cached scalars
-            # readable after commit so _message_to_response needs no refresh.
-            await db.flush()
-            record_audit_event(
-                db,
-                run_id=session_id,
-                stage=AUDIT_STAGE_SESSION,
-                action=AUDIT_ACTION_SESSION_MESSAGE,
-                status=AUDIT_STATUS_COMPLETED,
-                target=session_id,
-                user_id=auth.user_id,
-                team_id=auth.team_id,
-                details={"message_id": asst_msg.id},
-            )
-            await db.commit()
-            return asst_msg
+        return await _persist_assistant_turn(
+            session_id=session_id,
+            execution_id=execution_id,
+            auth=auth,
+            content=response_text,
+            proposals=proposals,
+        )
 
-    asst_msg = await _handle()
-    return _message_to_response(asst_msg)
+    asst_msg, action_records = await _handle()
+    return _message_to_response(asst_msg, action_records)
 
 
 async def _stream_message(
@@ -482,28 +738,30 @@ async def _stream_message(
     execution_id = await _add_user_msg()
 
     async def _stream_generator() -> AsyncGenerator[str, None]:
-        # req 25: route through the platform ``dante`` console agent
-        # (see :meth:`AILAPlatform.console_reply`). Awaits the reply,
-        # streams the text as one token event, then a done event
-        # carrying the actions the frontend should render as confirm
-        # buttons.
+        # Await the generic-operation Dante turn, then emit the same durable
+        # action representations returned by the synchronous JSON path.
         # #60: count this live stream against the global SSE ceiling.
         # The try/finally guarantees .dec() runs on every exit path
         # including client disconnect (generator cancelled -> finally).
         ACTIVE_SSE.inc()
         try:
-            actions_payload: list[dict[str, object]] = []
+            proposals: list[OperationProposal] = []
             try:
                 reply = await platform.console_reply(
                     query=req.content,
                     history=history,
                     session_id=session_id,
                     execution_id=execution_id,
-                    user_id=auth.user_id,
-                    team_id=auth.team_id,
+                    operation_context=_operation_context(
+                        request,
+                        auth,
+                        session_id=session_id,
+                        message_id=execution_id,
+                        idempotency_key=f"dante:{session_id}:{execution_id}",
+                    ),
                 )
                 full_text = (reply.text or "").strip()
-                actions_payload = list(reply.actions)
+                proposals = list(reply.actions)
             except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
                 _log.exception(
                     "dante console_reply failed during SSE streaming for session %s: %s",
@@ -511,23 +769,25 @@ async def _stream_message(
                     exc,
                 )
                 full_text = "I encountered an error processing your request."
-                actions_payload = []
+                proposals = []
 
             if not full_text:
                 full_text = EMPTY_RESPONSE_TEXT
 
             yield f"data: {json.dumps({'token': full_text, 'type': 'token'})}\n\n"
 
-            # Persist the assistant message once the response resolves (D-07).
-            async with async_session_scope() as db:
-                db.add(SessionMessageRecord(
-                    session_id=session_id,
-                    role="assistant",
-                    content=full_text,
-                    run_id=None,
-                    actions_json=json.dumps(actions_payload) if actions_payload else None,
-                ))
-                await db.commit()
+            assistant, action_records = await _persist_assistant_turn(
+                session_id=session_id,
+                execution_id=execution_id,
+                auth=auth,
+                content=full_text,
+                proposals=proposals,
+            )
+            message = _message_to_response(assistant, action_records)
+            actions_payload = [
+                action.model_dump(mode="json")
+                for action in message.actions
+            ]
 
             yield (
                 "data: "
@@ -535,6 +795,7 @@ async def _stream_message(
                     "type": "done",
                     "run_id": None,
                     "actions": actions_payload,
+                    "message": message.model_dump(mode="json"),
                 })
                 + "\n\n"
             )
@@ -562,11 +823,16 @@ async def get_messages(
     """
     from sqlmodel import func, select
 
-    async def _query() -> tuple[bool, int, list[SessionMessageRecord]]:
+    async def _query() -> tuple[
+        bool,
+        int,
+        list[SessionMessageRecord],
+        dict[str, list[SessionOperationRecord]],
+    ]:
         async with async_session_scope() as db:
             sess_record = await db.get(SessionRecord, session_id)
             if sess_record is None or sess_record.user_id != auth.user_id:
-                return False, 0, []
+                return False, 0, [], {}
             count_stmt = select(func.count(SessionMessageRecord.id)).where(
                 SessionMessageRecord.session_id == session_id,
             )
@@ -574,13 +840,28 @@ async def get_messages(
             stmt = (
                 select(SessionMessageRecord)
                 .where(SessionMessageRecord.session_id == session_id)
-                .order_by(SessionMessageRecord.created_at, SessionMessageRecord.id)  # type: ignore[arg-type]  # SQLModel column expression
+                .order_by(SessionMessageRecord.created_at, SessionMessageRecord.id)  # type: ignore[arg-type]
                 .offset((page - 1) * page_size)
                 .limit(page_size)
             )
-            return True, total, list((await db.exec(stmt)).all())
+            rows = list((await db.exec(stmt)).all())
+            actions_by_message: dict[str, list[SessionOperationRecord]] = {}
+            message_ids = [row.id for row in rows]
+            if message_ids:
+                action_stmt = (
+                    select(SessionOperationRecord)
+                    .where(
+                        SessionOperationRecord.session_id == session_id,
+                        SessionOperationRecord.message_id.in_(message_ids),  # type: ignore[attr-defined]
+                    )
+                    .order_by(SessionOperationRecord.created_at, SessionOperationRecord.id)  # type: ignore[arg-type]
+                )
+                for action in (await db.exec(action_stmt)).all():
+                    if action.message_id is not None:
+                        actions_by_message.setdefault(action.message_id, []).append(action)
+            return True, total, rows, actions_by_message
 
-    found, total, rows = await _query()
+    found, total, rows, actions_by_message = await _query()
     if not found:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -592,5 +873,489 @@ async def get_messages(
         page=page,
         page_size=page_size,
         pages=math.ceil(total / page_size) if total > 0 else 0,
-        items=[_message_to_response(r) for r in rows],
+        items=[
+            _message_to_response(row, actions_by_message.get(row.id, ()))
+            for row in rows
+        ],
     )
+
+
+async def _require_owned_session(session_id: str, auth: AuthContext) -> None:
+    async with async_session_scope() as db:
+        record = await db.get(SessionRecord, session_id)
+    if record is None or record.user_id != auth.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Session '{session_id}' not found or belongs to another user",
+        )
+
+
+async def _operation_replay_response(
+    *,
+    session_id: str,
+    execution_id: str,
+    auth: AuthContext,
+    expected_idempotency_key: str | None,
+    proposal_result: OperationResult,
+) -> OperationInvocationResponse | None:
+    """Return an existing exact request, or conflict on reused-key drift."""
+    from sqlmodel import select
+
+    async with async_session_scope() as db:
+        stmt = (
+            select(SessionOperationRecord)
+            .where(
+                SessionOperationRecord.session_id == session_id,
+                SessionOperationRecord.user_id == auth.user_id,
+                SessionOperationRecord.request_id == hashlib.sha256(
+                    execution_id.encode("utf-8")
+                ).hexdigest(),
+            )
+            .order_by(SessionOperationRecord.created_at, SessionOperationRecord.id)  # type: ignore[arg-type]
+        )
+        record = (await db.exec(stmt)).first()
+        if record is None:
+            return None
+        if (
+            expected_idempotency_key is None
+            or record.idempotency_key != expected_idempotency_key
+        ):
+            result = OperationResult(
+                status="conflict",
+                operation_id=record.operation_id,
+                error=OperationError(
+                    kind="idempotency_conflict",
+                    message=(
+                        "This Idempotency-Key already identifies a different operation "
+                        "or payload; use a new key for a fresh proposal."
+                    ),
+                    retryable=False,
+                ),
+            )
+            return OperationInvocationResponse(
+                action=_action_to_response(record),
+                result=result,
+                message=None,
+            )
+        if record.result is None and record.confirmed_at is None:
+            result = proposal_result
+            message_record = (
+                await db.get(SessionMessageRecord, record.message_id)
+                if record.message_id is not None
+                else None
+            )
+            message = (
+                _message_to_response(message_record, [record])
+                if message_record is not None
+                else None
+            )
+        else:
+            result = _current_action_result(record)
+            message = None
+        return OperationInvocationResponse(
+            action=_action_to_response(record),
+            result=result,
+            message=message,
+        )
+
+
+@limiter.limit("60/minute")
+@router.post(
+    "/{session_id}/operations/{operation_id}/invoke",
+    response_model=OperationInvocationResponse,
+    summary="Invoke a generic operation from an owned chat session",
+)
+async def invoke_session_operation(
+    session_id: str,
+    operation_id: str,
+    req: OperationInvocationRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> OperationInvocationResponse | JSONResponse:
+    """Execute safe reads or persist the exact proposal for operator approval."""
+    await _require_owned_session(session_id, auth)
+    if request.app.state.platform is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Platform not initialized",
+        )
+    supplied_key = request.headers.get("idempotency-key", "").strip()
+    execution_id = supplied_key or str(uuid4())
+    context = _operation_context(
+        request,
+        auth,
+        session_id=session_id,
+        message_id=execution_id,
+        idempotency_key=f"operator:{session_id}:{execution_id}",
+    )
+    # Secure proposal sealing uses fresh randomness; request identity must not.
+    canonical_arguments = _canonical_operation_arguments(req.arguments)
+    result = await _invoke_operation(
+        request,
+        context,
+        operation_id,
+        dict(req.arguments),
+        confirmed=False,
+    )
+    proposal = result.proposal
+    expected_idempotency_key = (
+        _operation_idempotency_key(
+            user_id=auth.user_id,
+            session_id=session_id,
+            execution_id=execution_id,
+            proposal=proposal,
+            canonical_arguments=canonical_arguments,
+        )
+        if proposal is not None
+        else None
+    )
+    if supplied_key:
+        replay = await _operation_replay_response(
+            session_id=session_id,
+            execution_id=execution_id,
+            auth=auth,
+            expected_idempotency_key=expected_idempotency_key,
+            proposal_result=result,
+        )
+        if replay is not None:
+            return _invocation_http_response(replay)
+    proposals = [proposal] if proposal is not None else []
+    try:
+        assistant, action_records = await _persist_assistant_turn(
+            session_id=session_id,
+            execution_id=execution_id,
+            auth=auth,
+            content=_operation_result_text(result),
+            proposals=proposals,
+            request_id=execution_id if supplied_key else None,
+            expected_idempotency_key=expected_idempotency_key,
+        )
+    except sqlalchemy.exc.IntegrityError:
+        # A concurrent identical retry may win the unique idempotency insert.
+        # Its transaction contains the assistant row, so this path adds nothing.
+        if not supplied_key or proposal is None:
+            raise
+        replay = await _operation_replay_response(
+            session_id=session_id,
+            execution_id=execution_id,
+            auth=auth,
+            expected_idempotency_key=expected_idempotency_key,
+            proposal_result=result,
+        )
+        if replay is None:
+            raise
+        return _invocation_http_response(replay)
+    action = action_records[0] if action_records else None
+    message = _message_to_response(assistant, action_records)
+    return _invocation_http_response(OperationInvocationResponse(
+        action=_action_to_response(action) if action is not None else None,
+        result=result,
+        message=message,
+    ))
+
+
+def _check_action_principal(record: SessionOperationRecord, auth: AuthContext) -> None:
+    if record.user_id != auth.user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
+    if (
+        record.team_id != auth.team_id
+        or record.role != auth.role
+        or record.auth_type != auth.auth_type
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Caller role, team, or authentication type changed; request a fresh proposal",
+        )
+
+
+async def _load_owned_action(
+    session_id: str,
+    action_id: str,
+    auth: AuthContext,
+    *,
+    for_update: bool = False,
+) -> SessionOperationRecord:
+    from sqlmodel import select
+
+    async with async_session_scope() as db:
+        session_record = await db.get(SessionRecord, session_id)
+        if session_record is None or session_record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        stmt = select(SessionOperationRecord).where(
+            SessionOperationRecord.id == action_id,
+            SessionOperationRecord.session_id == session_id,
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        record = (await db.exec(stmt)).first()
+        if record is None or record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
+        return record
+
+
+@router.get(
+    "/{session_id}/actions/{action_id}",
+    response_model=SessionOperationAction,
+    summary="Get durable chat operation state",
+)
+async def get_session_action(
+    session_id: str,
+    action_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> SessionOperationAction:
+    record = await _load_owned_action(session_id, action_id, auth)
+    return _action_to_response(record)
+
+
+@limiter.limit("60/minute")
+@router.post(
+    "/{session_id}/actions/{action_id}/reject",
+    response_model=OperationInvocationResponse,
+    summary="Reject a pending chat operation",
+)
+async def reject_session_action(
+    session_id: str,
+    action_id: str,
+    request: Request,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> OperationInvocationResponse:
+    """Cancel an unclaimed proposal atomically; never cancel an executing call."""
+    from sqlmodel import select
+
+    from aila.platform.contracts._common import utc_now
+
+    async with async_session_scope() as db:
+        session_record = await db.get(SessionRecord, session_id)
+        if session_record is None or session_record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        stmt = (
+            select(SessionOperationRecord)
+            .where(
+                SessionOperationRecord.id == action_id,
+                SessionOperationRecord.session_id == session_id,
+            )
+            .with_for_update()
+        )
+        record = (await db.exec(stmt)).first()
+        if record is None or record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
+        _check_action_principal(record, auth)
+        if record.status == "cancelled":
+            result = _current_action_result(record)
+            return OperationInvocationResponse(
+                action=_action_to_response(record),
+                result=result,
+                message=None,
+            )
+        if record.confirmed_at is not None or record.status not in ("pending", "pending_approval"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Only an unconfirmed pending proposal can be rejected",
+            )
+        now = utc_now()
+        result = OperationResult(status="cancelled", operation_id=record.operation_id)
+        record.status = "cancelled"
+        record.result = result.model_dump(mode="json")
+        record.error = None
+        record.updated_at = now
+        record.completed_at = now
+        db.add(record)
+        assistant = SessionMessageRecord(
+            session_id=session_id,
+            role="assistant",
+            content=_operation_result_text(result),
+            run_id=None,
+        )
+        db.add(assistant)
+        await db.flush()
+        record_audit_event(
+            db,
+            run_id=session_id,
+            stage=AUDIT_STAGE_SESSION,
+            action=AUDIT_ACTION_SESSION_MESSAGE,
+            status=AUDIT_STATUS_COMPLETED,
+            target=action_id,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            details={"action_id": action_id, "status": "cancelled", "message_id": assistant.id},
+        )
+        await db.commit()
+        return OperationInvocationResponse(
+            action=_action_to_response(record),
+            result=result,
+            message=_message_to_response(assistant),
+        )
+
+
+@limiter.limit("60/minute")
+@router.post(
+    "/{session_id}/actions/{action_id}/confirm",
+    response_model=OperationInvocationResponse,
+    summary="Confirm and execute the exact stored chat operation",
+)
+async def confirm_session_action(
+    session_id: str,
+    action_id: str,
+    request: Request,
+    req: OperationConfirmationRequest | None = None,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> OperationInvocationResponse | JSONResponse:
+    """Claim once, close the DB transaction, then invoke the stored proposal."""
+    from sqlmodel import select
+
+    from aila.platform.contracts._common import utc_now
+
+    if request.app.state.platform is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Platform not initialized",
+        )
+
+    # The row lock and running claim commit before any nested ASGI/MCP call.
+    # A concurrent or retried confirmation observes running/terminal state and
+    # returns without replaying the provider.
+    async with async_session_scope() as db:
+        session_record = await db.get(SessionRecord, session_id)
+        if session_record is None or session_record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        stmt = (
+            select(SessionOperationRecord)
+            .where(
+                SessionOperationRecord.id == action_id,
+                SessionOperationRecord.session_id == session_id,
+            )
+            .with_for_update()
+        )
+        record = (await db.exec(stmt)).first()
+        if record is None or record.user_id != auth.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
+        _check_action_principal(record, auth)
+        claimed = (
+            record.confirmed_at is None
+            and record.status in ("pending", "pending_approval")
+        )
+        if claimed:
+            now = utc_now()
+            record.status = "running"
+            record.confirmed_at = now
+            record.updated_at = now
+            db.add(record)
+            await db.commit()
+
+    if not claimed:
+        result = _current_action_result(record)
+        return _invocation_http_response(OperationInvocationResponse(
+            action=_action_to_response(record),
+            result=result,
+            message=None,
+        ))
+
+    context = _operation_context(
+        request,
+        auth,
+        session_id=session_id,
+        message_id=record.message_id or record.id,
+        idempotency_key=record.idempotency_key,
+        icuhub_grant_id=record.icuhub_grant_id,
+    )
+    try:
+        result = await _invoke_operation(
+            request,
+            context,
+            record.operation_id,
+            dict(record.arguments),
+            confirmed=True,
+            expected_fingerprint=record.fingerprint,
+            secrets={
+                pointer: secret.get_secret_value()
+                for pointer, secret in (req.secrets if req is not None else {}).items()
+            },
+        )
+    except EXPECTED_INVOCATION_ERRORS as exc:
+        # Invocation may have reached an external side effect. Persist unknown,
+        # never failure-by-assumption, and never replay on a later confirmation.
+        _log.exception(
+            "session operation %s had an unknown outcome after its durable claim",
+            action_id,
+        )
+        result = OperationResult(
+            status="unknown",
+            operation_id=record.operation_id,
+            error=OperationError(
+                kind="outcome_unknown",
+                message=(
+                    "The operation outcome is unknown after invocation. "
+                    "Inspect the operation or external state before requesting another action."
+                ),
+                retryable=False,
+                details={"exception_type": type(exc).__name__},
+            ),
+        )
+
+    # Confirmation never returns a fresh proposal. requires_ui carries only the
+    # trusted handoff data and is not recorded as backend transfer completion.
+    result = result.model_copy(update={"proposal": None})
+    now = utc_now()
+    action_status = {
+        "awaiting_confirmation": "pending",
+        "queued": "pending",
+    }.get(result.status, result.status)
+    terminal_states = {
+        "ready",
+        "completed",
+        "accepted",
+        "failed",
+        "denied",
+        "cancelled",
+        "conflict",
+        "unknown",
+    }
+
+    # Fresh session: no action row lock/transaction was held during invocation.
+    # If this persistence fails, the durable row remains running and subsequent
+    # confirmations return it without replay, leaving a reconcilable outcome.
+    async with async_session_scope() as db:
+        current = await db.get(SessionOperationRecord, action_id)
+        if current is None or current.session_id != session_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
+        if current.status != "running" or current.confirmed_at != record.confirmed_at:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Action state changed during execution; inspect it before retrying",
+            )
+        current.status = action_status
+        current.result = result.model_dump(mode="json")
+        current.error = result.error.model_dump(mode="json") if result.error else None
+        current.updated_at = now
+        current.completed_at = now if result.status in terminal_states else None
+        db.add(current)
+        assistant = SessionMessageRecord(
+            session_id=session_id,
+            role="assistant",
+            content=_operation_result_text(result),
+            run_id=None,
+        )
+        db.add(assistant)
+        await db.flush()
+        record_audit_event(
+            db,
+            run_id=session_id,
+            stage=AUDIT_STAGE_SESSION,
+            action=AUDIT_ACTION_SESSION_MESSAGE,
+            status=AUDIT_STATUS_COMPLETED,
+            target=action_id,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            details={
+                "action_id": action_id,
+                "status": result.status,
+                "message_id": assistant.id,
+            },
+        )
+        await db.commit()
+
+    return _invocation_http_response(OperationInvocationResponse(
+        action=_action_to_response(current),
+        result=result,
+        message=_message_to_response(assistant),
+    ))

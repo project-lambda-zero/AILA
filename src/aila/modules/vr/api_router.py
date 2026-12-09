@@ -5216,6 +5216,7 @@ def create_vr_router() -> APIRouter:
             "re-enqueues run_vr_claim_verifier. Useful when prior "
             "verifier runs hit truncation / had stale prompts / etc."
         ),
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("20/minute")
     async def reverify_investigation(
@@ -6530,6 +6531,7 @@ def create_vr_router() -> APIRouter:
             "to call multiple times -- each call overwrites the "
             "previous draft."
         ),
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("5/minute")
     async def trigger_poc_draft(

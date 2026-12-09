@@ -4,6 +4,7 @@ from __future__ import annotations
 
 __all__ = [
     "IcuHubConfigurationError",
+    "IcuHubDeploymentIdentityMismatchError",
     "IcuHubError",
     "IcuHubGrantInactiveError",
     "IcuHubGrantNotFoundError",
@@ -17,6 +18,10 @@ __all__ = [
 
 class IcuHubError(RuntimeError):
     """Base class for safe ICUHUB integration failures."""
+
+
+class IcuHubDeploymentIdentityMismatchError(IcuHubError):
+    """The live deployment no longer matches the approved endpoint identity."""
 
 
 class IcuHubConfigurationError(IcuHubError):
