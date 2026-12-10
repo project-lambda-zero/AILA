@@ -23,6 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Generic HTTP POST execution now always forwards the operation-bound idempotency key, independently of middleware idempotency-cache opt-outs, so campaign creation reaches its required route contract.
 
 ### Fixed
+- Live pentest image CI now builds and publishes the intended `linux/arm64` toolchain on an ARM64 runner instead of failing with an executable-format mismatch.
 - Secure-operation responses now redact confirmed values before truncation, identical secure retries retain stable idempotency, and opaque credential-bearing schemas fail closed.
 - Composite campaign imports now reject handle collisions and broader credential targets, and idempotent replay or conflict checks complete before any credential mutation.
 
