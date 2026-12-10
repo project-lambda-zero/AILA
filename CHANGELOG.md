@@ -27,6 +27,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Composite campaign imports now reject handle collisions and broader credential targets, and idempotent replay or conflict checks complete before any credential mutation.
 
 ### Removed
+- Removed unused `tiktoken` and `openpyxl` runtime dependencies and the duplicate development-only `httpx` declaration.
 - Removed module-specific scan, steering, and vocabulary dispatch from the console chat path and retired the legacy five-proposal execution model. Historical proposals are preserved as inert expired records.
 
 ### Upgrade notes
