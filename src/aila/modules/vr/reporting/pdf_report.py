@@ -73,6 +73,7 @@ from aila.modules.vr.reporting.writer_agent import ReportContent, ReportWriter
 from aila.modules.vr.services.mcp_call_logger import record_call
 from aila.platform.config_base import _shared_registry
 from aila.platform.mcp.factory import make_bridge
+from aila.platform.services.git_source import redact_git_source_text
 from aila.platform.tasks.runtime_stats import active_task_runtime_seconds
 from aila.platform.uow import UnitOfWork
 
@@ -445,8 +446,10 @@ async def _collect_facts(investigation_id: str) -> dict[str, Any] | None:
         "cve_id": _extract_cve_id(inv.initial_question or inv.title or ""),
         "target_kind": target.kind if target else "unknown",
         "target_display": target.display_name if target else "(unknown)",
-        "target_repo": descriptor.get("repo_url"),
-        "target_ref": descriptor.get("vulnerable_ref") or descriptor.get("ref"),
+        "target_repo": redact_git_source_text(str(descriptor.get("repo_url") or "")) or None,
+        "target_ref": redact_git_source_text(str(
+            descriptor.get("vulnerable_ref") or descriptor.get("ref") or "",
+        )) or None,
         "hypotheses": hypotheses,
         "rejected_hypotheses": rejected,
         "key_insights": insights,
@@ -519,8 +522,11 @@ def _resolve_audit_metadata(
     # wants "how long was the agent actually working".
     duration_seconds = active_task_runtime_seconds(inv.id)
 
-    repo_url = descriptor.get("repo_url") or ""
-    ref = descriptor.get("vulnerable_ref") or descriptor.get("ref") or "HEAD"
+    repo_url_raw = str(descriptor.get("repo_url") or "")
+    repo_url = redact_git_source_text(repo_url_raw)
+    ref = redact_git_source_text(str(
+        descriptor.get("vulnerable_ref") or descriptor.get("ref") or "HEAD",
+    ))
 
     commit_hash: str | None = None
     commit_date: str | None = None
@@ -541,16 +547,27 @@ def _resolve_audit_metadata(
                 timeout=timeout, check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            _log.warning("git subcommand %s FAILED reason=%s", args, exc)
+            _log.warning(
+                "git subcommand %s FAILED reason=%s",
+                redact_git_source_text(str(args)),
+                redact_git_source_text(str(exc)),
+            )
             return None
         if result.returncode != 0:
             return None
         return result.stdout.strip() or None
 
     if repo_url:
-        parsed = urlparse(repo_url)
-        host = parsed.hostname or "unknown"
-        path = (parsed.path or "").lstrip("/").replace("/", "_").replace(".git", "")
+        try:
+            # Parse the original only to derive non-secret host/path cache
+            # components. Redacted userinfo placeholders are intentionally not
+            # valid URL authorities on every urllib version.
+            parsed = urlparse(repo_url_raw)
+            host = parsed.hostname or "unknown"
+            path = (parsed.path or "").lstrip("/").replace("/", "_").replace(".git", "")
+        except ValueError:
+            host = "unknown"
+            path = ""
         clone_dirname = f"{host}_{path}@{ref}"
         candidate = _audit_mcp_clone_dir() / clone_dirname
         if candidate.is_dir():
@@ -720,7 +737,7 @@ def _summarize_tool_calls(
             tool = cmd.get("tool", "?")
             args = cmd.get("args") or {}
             kv = [
-                f"{k}={str(v)[:60]}"
+                f"{k}={redact_git_source_text(str(v))[:60]}"
                 for k, v in args.items()
                 if k not in noise_keys
             ]
@@ -1384,9 +1401,11 @@ def _append_cover_meta_table(
         ["Target kind", facts.get("target_kind") or "unknown"],
     ]
     if meta.get("repo_url") or facts.get("target_repo"):
-        cover_meta.append(["Repository", meta.get("repo_url") or facts["target_repo"]])
+        repository = meta.get("repo_url") or facts["target_repo"]
+        cover_meta.append(["Repository", redact_git_source_text(str(repository))])
     if meta.get("ref") or facts.get("target_ref"):
-        cover_meta.append(["Ref", meta.get("ref") or facts["target_ref"]])
+        ref = meta.get("ref") or facts["target_ref"]
+        cover_meta.append(["Ref", redact_git_source_text(str(ref))])
     if meta.get("commit_hash"):
         cover_meta.append(["Commit (audited)", meta["commit_hash"]])
     if meta.get("commit_date"):

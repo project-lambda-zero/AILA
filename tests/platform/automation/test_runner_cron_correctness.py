@@ -289,6 +289,7 @@ class _RecordingQueue:
 class _StubAction:
     action_id: str
     module_id: str
+    requires_icuhub_grant: bool = False
 
     @staticmethod
     def handler_fn(**_kwargs: Any) -> None:

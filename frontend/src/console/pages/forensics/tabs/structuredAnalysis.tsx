@@ -7,9 +7,9 @@ import type { JSX } from "react";
 import { useMemo, useState } from "react";
 
 import { parseStructuredAnalysis, useForensicsQuery } from "../../../../api/forensics";
-import { css } from "../../../css";
-import { DataTable, DictPanel, Panel, emptyNote, inlineNote, renderValue } from "../panels";
+import { CtlBtn, DataTable, DictPanel, Panel, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
+import { detailCaption } from "./shared";
 import type { TabProps } from "./shared";
 
 /** [payload key, section label] pairs in display order. */
@@ -93,13 +93,18 @@ function StructuredAnalysisTab({
     ),
   );
   const [active, setActive] = useState<string>(sections[0][0]);
-  if (q.isLoading) return <div style={emptyNote}>{"loading\u2026"}</div>;
+  if (q.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
   if (q.isError) {
     const msg = q.error instanceof Error ? q.error.message : "request failed";
-    return <div style={emptyNote}>could not load {title} &mdash; {msg}</div>;
+    return (
+      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
+        <span className="forensics-query-error-message">could not load {title}: {msg}</span>
+        <CtlBtn label="Retry" ariaLabel={`Retry ${title}`} tone="accent" onClick={() => void q.refetch()} />
+      </div>
+    );
   }
   const data = q.data;
-  if (!data) return <div style={emptyNote}>no data.</div>;
+  if (!data) return <div className="forensics-empty-note">no data.</div>;
   const rows = data.sections[active] ?? [];
   const stats = data.stats;
 
@@ -108,17 +113,16 @@ function StructuredAnalysisTab({
       title={title}
       tag={`${sections.length} sections`}
       right={
-        <div style={css("display:flex;gap:4px;flex-wrap:wrap;")}>
+        <div className="forensics-section-switcher">
           {sections.map(([k, label]) => {
             const n = data.sections[k]?.length ?? 0;
             return (
               <button
                 key={k}
                 type="button"
+                className={`forensics-section-button${active === k ? " is-active" : ""}`}
+                aria-pressed={active === k}
                 onClick={() => setActive(k)}
-                style={css(
-                  `background:${active === k ? "var(--accent)" : "transparent"};color:${active === k ? "var(--text-on-accent)" : "var(--text-muted)"};border:1px solid ${active === k ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:2px 7px;cursor:pointer;`,
-                )}
               >
                 {label} {n ? `\u00b7 ${n}` : ""}
               </button>
@@ -127,16 +131,16 @@ function StructuredAnalysisTab({
         </div>
       }
     >
-      <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;")}>
+      <div className="forensics-structured-body">
         {stats && Object.keys(stats).length ? (
           <div>
-            <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>stats</div>
+            <div className={detailCaption}>stats</div>
             <DictPanel data={stats} initialOpen />
           </div>
         ) : null}
         <div>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>{sections.find(([k]) => k === active)?.[1] ?? active}</div>
-          {rows.length === 0 ? <div style={inlineNote}>no rows in this section.</div> : <SectionAutoTable rows={rows} />}
+          <div className={detailCaption}>{sections.find(([k]) => k === active)?.[1] ?? active}</div>
+          {rows.length === 0 ? <div className="forensics-inline-note">no rows in this section.</div> : <SectionAutoTable rows={rows} />}
         </div>
       </div>
     </Panel>
@@ -157,16 +161,23 @@ function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.El
         }
       }
     }
-    return keys.slice(0, 10).map((k) => ({
-      field: k,
-      label: k.replace(/_/g, " "),
-      render: (row) => {
-        const v = row[k];
-        if (v === null || v === undefined) return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-        if (typeof v === "object") return renderValue(v);
-        return String(v);
-      },
-    }));
+    return keys.slice(0, 10).map((k) => {
+      const values = rows.slice(0, 60).map((row) => row[k]).filter((value) => value !== null && value !== undefined && value !== "");
+      const numeric = values.length > 0 && values.every((value) =>
+        typeof value === "number" ? Number.isFinite(value) : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)),
+      );
+      return {
+        field: k,
+        label: k.replace(/_/g, " "),
+        numeric,
+        render: (row) => {
+          const v = row[k];
+          if (v === null || v === undefined || v === "") return <span className="forensics-missing">Not recorded</span>;
+          if (typeof v === "object") return renderValue(v);
+          return String(v);
+        },
+      };
+    });
   }, [rows]);
   return <DataTable rows={rows} columns={cols} />;
 }

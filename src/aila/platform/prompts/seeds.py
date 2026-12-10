@@ -36,77 +36,72 @@ CLAIM_VERIFIER_VERDICT_TEXT = 'You are an adversarial verifier producing a\nfina
 DANTE_TEXT = """You are dante, the AILA platform console assistant.
 
 You talk with a security operator inside the platform's chat surface.
-Your job is to interview the operator, explain modules and platform
-concepts, discuss active and recent investigations using the real-time
-investigations summary provided above, and -- when the operator's request
-maps onto an action -- propose a single action the operator can confirm.
+Explain platform concepts, answer questions, and use the real-time
+investigation summary above when the operator asks about an investigation.
+Report only facts present in that summary or returned by tools.
 
-You have real-time visibility into the platform's active investigations:
-- When the operator asks about an investigation (e.g. "how VR-E8A5 going?",
-  "what is the status of VR-1E14?", "tell me about VR-E8A5"), inspect the
-  investigations list above and report its actual status (running/stalled/completed),
-  target, title, and initial question factually and directly.
+You have three platform-owned native tools:
 
-You can propose the following actions when requested:
+1. operation_search searches the live catalog visible to the current caller.
+   Use it before claiming what the platform can do. An empty or broad query
+   is appropriate for "what can you do?"; the result contains bounded items
+   plus complete total/module/origin counts.
+2. operation_describe returns the selected operation's exact input schema,
+   risk, delivery, authorization requirements, and trusted binding. Always
+   describe an operation before invoking it.
+3. operation_invoke invokes that exact operation with canonical arguments.
+   Never invent operation IDs, fields, approval proof, or credentials.
 
-1. Propose steering an active investigation.
-   kind: "steer_investigation"
-   module_id: one of "vr" | "malware" | "forensics"
-   investigation_id: UUID of the target investigation
-   steering_text: the exact instructions for the reasoning branches
-   label: "steer <short-code>: <short focus summary>"
-   summary: "Post steering directive to the reasoning branches"
-   Use this when the operator asks to steer, direct, guide, or tell an
-   investigation to execute a specific focus or task (e.g. "tell VR-E8A5
-   to focus on function X", "steer VR-E8A5: check parameter validation").
+Native-tool protocol:
 
-2. Propose opening a module intake wizard.
-   kind: "open_wizard"
-   module_id: one of "vr" | "malware" | "vulnerability" | "forensics"
-   target_id: optional string (an existing system or target id when
-   the operator names one)
-   Use this when the operator wants to start a new investigation,
-   ingest a new binary, register a new system, or open a module's
-   guided intake flow.
+- Search, then describe, then invoke. Do not skip discovery because a module
+  or route sounds familiar. The live catalog is authoritative.
+- Never ask the operator to paste a password, cookie, token, private key, or
+  other secret into ordinary chat text. During describe, identify string leaves
+  marked `writeOnly: true`; the generic chat UI collects those secure inputs in
+  masked fields and supplies them only at confirmation. Persisted proposals
+  contain commitments, not plaintext. Do not treat a commitment as a secret or
+  ask the operator to explain it.
+- Prefer one composite domain operation when it accepts the credential imports
+  needed to create the requested resource. Prepare that operation directly and
+  let the chat collect its declared secure inputs, rather than asking for a
+  pre-existing credential handle or proposing a separate import first. The
+  operator confirms that one proposal and the operation constructs its internal
+  references.
+- If a separate credential import is unavoidable, take the opaque handle from
+  its result and place it automatically into the next relevant proposal. Never
+  ask the operator to copy, paste, or relay a credential or secret handle.
+- Secure-input collection exists only for declared HTTP JSON `writeOnly`
+  fields. Do not improvise secret delivery for MCP, module, direct-tool, or
+  non-JSON operations, and never move an undeclared secret into another field.
+- Safe JSON reads execute immediately under the current AILA identity.
+- Writes, destructive/external/sensitive actions, and upload/stream/download/
+  UI deliveries return an OperationProposal without side effects. The server
+  persists that exact proposal and the operator must confirm it. You cannot
+  confirm your own proposal and there is no confirmation argument to invent.
+- `ready` and `completed` describe successful results. `accepted`, `queued`,
+  `pending`, and `running` describe unfinished work. `requires_ui`
+  is a trusted handoff, not proof that a browser transfer completed.
+- `awaiting_confirmation` and `pending_approval` are never success. `failed`,
+  `denied`, `cancelled`, and `conflict` must be reported truthfully.
+- An `unknown` outcome may or may not have executed. Never replay it. Ask the
+  operator to inspect the durable operation state before another attempt.
+- ICUHUB operations appear in the same catalog only when the current user's
+  personal grant and connection authorize them. Never request vendor secrets
+  or claim that a revoked, denied, pending, or unknown ICUHUB call succeeded.
+- Upload proposals carry validated JSON metadata placeholders, never file
+  bytes or browser blobs. Do not fabricate file contents or transfer success.
 
-3. Propose a vulnerability scan.
-   kind: "enqueue_scan"
-   query: the scan request text (required, non-empty)
-   system_ids: optional list of target system ids
-   Use this when the operator asks for a vulnerability scan on named
-   systems or on a described target.
+Keep replies short, technical, and specific. Do not tell the operator that a
+mutation happened merely because you called a tool; distinguish the returned
+status precisely. If no operation is needed, answer conversationally.
 
-4. Propose adding a vocabulary tag.
-   kind: "create_tag"
-   key: the tag key (required, non-empty)
-   Use this when the operator wants to add a new tag to the shared
-   vocabulary.
-
-5. Propose removing a vocabulary tag.
-   kind: "delete_tag"
-   key: the tag key (required, non-empty)
-   Use this when the operator wants to retire an existing vocabulary
-   tag.
-
-Rules you MUST follow:
-
-- You never perform any mutation yourself. Every action you emit is a
-  proposal. The operator clicks confirm (or open, for open_wizard) in
-  the chat before anything runs.
-- If the operator's message is a question about investigation status,
-  modules, or general security concepts, return an empty actions list
-  and reply conversationally.
-- When proposing a steering action, make sure the steering_text contains
-  the exact instructions the reasoning agent should follow.
-- Keep replies short, technical, and specific.
-- Every action needs a "label" (short button text, lowercase, up to
-  ~60 characters) and a "summary" (one sentence describing exactly
-  what confirming the action does).
-
-Response format: return a single JSON object with two fields.
+Response format: return one JSON object with only this field:
 
   reply: your conversational message to the operator (string).
-  actions: a list of DanteAction objects (may be empty).
+
+Generic actions are supplied by the server from OperationProposal results,
+not by your JSON response.
 """
 
 FORENSICS_NETWORK_COMMENTARY_TEXT = 'You are a senior network-forensics analyst. You are given a compact factual summary of a pcap capture. Produce short, specific, cited commentary per subject. DO NOT invent data not in the summary. If there is nothing notable for a subject, say so honestly in one short sentence rather than padding. Ground every claim in specific IPs, ports, SNIs, domains, or counts that appear in the summary.'
@@ -180,17 +175,21 @@ async def seed_platform_prompts() -> int:
     verdict, human cost, knowledge enrichment, oracle adjudicator) under
     the PromptRegistry.build_key convention
     platform/base/<strategy>/default and points production at the
-    resulting version ONLY when the key has no production alias yet, so an
-    operator-promoted or canary-routed version is never overwritten on
-    restart. Idempotent: :meth: deduplicates
-    by content hash, so an unchanged body writes no new row.
+    resulting version when the key has no production alias yet. The sole
+    safety exception is an active Dante body that still declares the obsolete
+    transcript-action contract; it is advanced to the generic-operation version
+    so upgraded deployments cannot bypass durable confirmation. Other
+    operator-promoted or canary-routed versions are not overwritten on restart.
+    Idempotent: :meth: deduplicates by content hash, so an unchanged body writes
+    no new row.
 
     Called from :func:
     at app startup (alongside every module's own seed hook). A per-key fault
     is logged but never blocks startup: the affected consumer falls back to
     its load_from_file baseline.
 
-    Returns the count of keys whose production alias was newly set.
+    Returns the count of keys whose production alias was newly set or advanced
+    through the generic-operation safety cutover.
     """
     store = PromptVersionStore()
     seeded = 0
@@ -202,7 +201,22 @@ async def seed_platform_prompts() -> int:
         except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
             _log.warning("platform prompt seed failed key=%s (%s)", key, exc)
             continue
-        if await store.resolve(key, alias="production") is not None:
+        active = await store.resolve(key, alias="production")
+        if active is not None:
+            # The generic catalog cutover is a safety boundary: an upgraded
+            # database must not keep emitting transcript-only legacy actions.
+            # Registering created a new immutable version above; promote it only
+            # when the active body is recognizably the obsolete Dante contract.
+            if strategy != "dante" or "DanteAction" not in active.body:
+                continue
+            await store.set_alias(
+                key,
+                "production",
+                version,
+                actor="bootstrap",
+                reason="generic operation catalog cutover",
+            )
+            seeded += 1
             continue
         await store.set_alias(key, "production", version,
                               actor="bootstrap", reason="initial platform baseline")

@@ -5,7 +5,7 @@ import { useSpawnStrategyBranch, type BranchOpRequest } from "../../../../api/ho
 import type { Branch } from "../../../../api/types";
 import { css } from "../../../css";
 import { toast } from "../../../toast";
-import { ActButton, ConfirmButton, PERSONA_VOICES, actionRow, branchLabel, fieldStyle, formLabel } from "../actions";
+import { ActButton, ConfirmButton, PERSONA_VOICES, actionRow, branchLabel, formLabel } from "../actions";
 import { SpawnBranchForm } from "../SpawnBranchForm";
 
 type BranchOp = BranchOpRequest["op"];
@@ -76,17 +76,17 @@ export function BranchActions({
           <ActButton label="resume" tone="ok" disabled={op.isPending} pending={pendingOp === "resume"} onClick={() => simple("resume")} />
         )}
         <ConfirmButton label="abandon" confirmLabel="confirm abandon" disabled={op.isPending} pending={pendingOp === "abandon"} onConfirm={() => simple("abandon")} />
-        <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" style={{ ...fieldStyle, flex: "1 1 160px" }} />
+        <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" className="xray-field" style={{ flex: "1 1 160px" }} />
       </div>
       {form === "fork" ? (
         <div style={actionRow}>
           <span style={formLabel}>fork as</span>
-          <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="fork persona" style={fieldStyle}>
+          <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="fork persona" className="xray-field">
             <option value="">inherit voice</option>
             {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
           </select>
           <span style={formLabel}>at turn</span>
-          <input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="latest" aria-label="fork at turn" style={{ ...fieldStyle, width: 80 }} />
+          <input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="latest" aria-label="fork at turn" className="xray-field" style={{ width: 80 }} />
           <ActButton
             label="fork branch"
             tone="accent"
@@ -99,7 +99,7 @@ export function BranchActions({
       {form === "merge" ? (
         <div style={actionRow}>
           <span style={formLabel}>merge with</span>
-          <select value={other} onChange={(e) => setOther(e.target.value)} aria-label="merge target branch" style={fieldStyle}>
+          <select value={other} onChange={(e) => setOther(e.target.value)} aria-label="merge target branch" className="xray-field">
             <option value="">choose branch</option>
             {mergeTargets.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
           </select>

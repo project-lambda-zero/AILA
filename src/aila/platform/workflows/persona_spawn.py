@@ -458,7 +458,6 @@ async def spawn_persona_siblings(
                     "investigation_id": investigation_id,
                     "branch_id": sibling_branch_id,
                 },
-                user_id="system",
                 group_id=group_id,
                 team_id=team_id,
             )
@@ -551,7 +550,6 @@ async def spawn_specialist_branch(
                 "investigation_id": investigation_id,
                 "branch_id": branch_id,
             },
-            user_id="system",
             group_id=group_id,
             team_id=team_id,
         )

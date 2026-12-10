@@ -1,7 +1,5 @@
 import type { ReactNode } from "react";
 
-import { css } from "../css";
-
 /**
  * Shared status / severity badge rendering for DataPage columns and bespoke
  * pages. One color + label map so the whole console reads state the same way:
@@ -13,18 +11,27 @@ import { css } from "../css";
 type Tone = "ok" | "live" | "warn" | "err" | "muted" | "info";
 
 const TONE_COLOR: Record<Tone, string> = {
-  ok: "var(--status-ok)", // mint -- terminal success (completed / done / succeeded)
-  live: "var(--accent)", // hot pink -- actively running; the live state, must stand apart from settled `ok`
-  warn: "var(--status-warn, #e6b84c)",
-  err: "var(--status-err, #d64545)",
+  ok: "var(--status-ok)",
+  live: "var(--status-info)",
+  warn: "var(--status-warn)",
+  err: "var(--status-err)",
   muted: "var(--text-faint)",
-  info: "var(--status-info)", // lavender -- pre-run / neutral (created / queued / waiting)
+  info: "var(--status-info)",
+};
+
+const TONE_ICON: Record<Tone, string> = {
+  ok: "\u2713",
+  live: "\u25b6",
+  warn: "!",
+  err: "\u00d7",
+  muted: "\u2013",
+  info: "i",
 };
 
 const STATUS_TONE: Record<string, Tone> = {
   // live states -- distinct from settled `ok` so a running row never reads as done
   running: "live",
-  active: "live",
+  active: "muted",
   created: "info",
   queued: "info",
   waiting: "info",
@@ -65,16 +72,12 @@ function toneFor(map: Record<string, Tone>, raw: unknown): Tone {
   return map[key] ?? "muted";
 }
 
-export function StatusBadge({ value, tone }: { value: unknown; tone?: Tone }): ReactNode {
-  const t = tone ?? toneFor(STATUS_TONE, value);
-  const label = String(value ?? "");
-  const color = TONE_COLOR[t];
+export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Tone; label?: string }): ReactNode {
+  const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
   return (
-    <span
-      style={css(`display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid ${color}55;border-radius:2px;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${color};background:color-mix(in srgb,${color} 8%,transparent);white-space:nowrap;`)}
-    >
-      <span style={css(`width:6px;height:6px;border-radius:1px;background:${color};flex:0 0 auto;`)} />
-      {label}
+    <span className={`status-badge tone-${resolvedTone}`} style={{ fontSize: 13 }}>
+      <span className="status-icon" aria-hidden="true">{TONE_ICON[resolvedTone]}</span>
+      {label ?? String(value ?? "")}
     </span>
   );
 }
@@ -129,24 +132,27 @@ export function statusRailColor(value: unknown): string | null {
  * shared treatment (status/severity/timestamp/cost) instead of raw text. */
 export type ColumnKind = "status" | "severity" | "time" | "cost";
 
+function formatTimestamp(value: number | string): string {
+  if (typeof value === "string") {
+    const source = value.trim();
+    // An offset is part of the evidence value. Keep the original precision and
+    // offset verbatim rather than truncating either through a UTC conversion.
+    if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(source)) return source;
+  }
+  const date = new Date(typeof value === "number" ? value * 1000 : value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toISOString().replace("T", " ").replace(/Z$/, "+00:00");
+}
+
 export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
-  if (value === null || value === undefined) return "\u2014";
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) return "\u2014";
   switch (kind) {
     case "status":
       return <StatusBadge value={value} />;
     case "severity":
       return <SeverityBadge value={value} />;
-    case "time": {
-      if (typeof value === "number") {
-        const d = new Date(value * 1000);
-        return Number.isNaN(d.getTime()) ? String(value) : d.toISOString().slice(0, 19).replace("T", " ");
-      }
-      if (typeof value === "string") {
-        const d = new Date(value);
-        return Number.isNaN(d.getTime()) ? value : d.toISOString().slice(0, 19).replace("T", " ");
-      }
-      return String(value);
-    }
+    case "time":
+      return typeof value === "number" || typeof value === "string" ? formatTimestamp(value) : String(value);
     case "cost": {
       const n = typeof value === "number" ? value : Number(value);
       if (Number.isNaN(n)) return String(value);

@@ -7,6 +7,7 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { css } from "../css";
 import type { WidgetProps } from "./types";
@@ -36,23 +37,34 @@ const ROOT = css(
 );
 
 const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
   "color:var(--text-faint);margin-bottom:4px;",
 );
 
 const ROW = css(
   "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:11px;line-height:1.4;",
+  "font-size:13px;line-height:1.4;",
 );
 
-const EMPTY = css("font-size:11px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
 
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
+  const isGodTierAdmin = useIsGodTierAdmin();
   const q = useQuery({
     queryKey: ["tasks", "queue-depth"],
     queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
+    enabled: isGodTierAdmin,
     staleTime: 15000,
   });
+
+  if (!isGodTierAdmin) {
+    return (
+      <div style={ROOT}>
+        <div style={LABEL}>task queue by status</div>
+        <div style={EMPTY}>available to platform admins only</div>
+      </div>
+    );
+  }
 
   if (q.isLoading) {
     return (

@@ -18,11 +18,12 @@ import json
 import uuid
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 from sqlmodel import select
 
 from aila.modules.vr.agents.outcome_dispatcher import OutcomeDispatcher
-from aila.modules.vr.contracts import OutcomeDispatchStatus
+from aila.modules.vr.contracts import OutcomeDispatchStatus, OutcomeKind
 from aila.modules.vr.db_models import (
     VRFindingRecord,
     VRInvestigationBranchRecord,
@@ -237,3 +238,59 @@ async def test_no_workstation_skips_and_stamps_reason(test_db) -> None:
     assert runner.calls == []
     finding = await _load_finding()
     assert finding.poc_skip_reason == "no_analysis_workstation_registered"
+
+
+async def test_dispatch_threads_operator_identity_to_poc_writer(test_db, monkeypatch) -> None:
+    del test_db
+    parent_id = str(uuid.uuid4())
+    child_id = str(uuid.uuid4())
+    await _seed(parent_id, str(uuid.uuid4()))
+    await _seed(child_id, str(uuid.uuid4()))
+    async with UnitOfWork() as uow:
+        child = await uow.session.get(VRInvestigationRecord, child_id)
+        assert child is not None
+        child.parent_investigation_id = parent_id
+        uow.session.add(child)
+        await uow.session.commit()
+
+    class _Queue:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def submit(self, **kwargs: Any) -> SimpleNamespace:
+            self.calls.append(kwargs)
+            return SimpleNamespace(task_id="poc-task")
+
+    queue = _Queue()
+    monkeypatch.setattr(
+        "aila.modules.vr.agents.outcome_dispatcher.default_task_queue",
+        lambda: queue,
+    )
+    claim = SimpleNamespace(
+        found=True,
+        won=True,
+        skip_reason=None,
+        outcome_kind=OutcomeKind.DIRECT_FINDING.value,
+        payload_json=json.dumps({"answer": "heap overflow in parse_header"}),
+        investigation_id=child_id,
+    )
+    monkeypatch.setattr(
+        "aila.platform.agents.outcome_dispatcher.claim_outcome_for_dispatch",
+        AsyncMock(return_value=claim),
+    )
+    disp = OutcomeDispatcher(knowledge=_FakeKnowledge())
+    disp._load_outcome_row = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    disp._persist_dispatch_status = AsyncMock()  # type: ignore[method-assign]
+    disp._verify_before_dispatch = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+    await disp.dispatch(
+        "outcome-poc",
+        user_id="operator-1",
+        icuhub_grant_id="grant-exact",
+    )
+
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["user_id"] == "operator-1"
+    assert queue.calls[0]["icuhub_grant_id"] == "grant-exact"
+    assert queue.calls[0]["kwargs"]["investigation_id"] == child_id
+

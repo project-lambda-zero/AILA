@@ -25,6 +25,8 @@ from aila.modules.vr.agents.vuln_researcher import (
     _mcp_family_rule_for_kind,
     _prompt_key,
     _render_available_tools_section,
+    _render_prior_submissions_section,
+    _render_sibling_context_section,
     _render_target_snapshot_section,
     _terminal_outcome_kind,
 )
@@ -1237,3 +1239,132 @@ class TestReviewVoteAndCommentNotReady:
         vote, comment = self._researcher()._review_vote_and_comment(decision)
         assert vote == "reject"
         assert comment == "the PoC does not reproduce on the shipped build"
+
+
+class TestNegativeTerminalHypothesisSettlement:
+    def test_negative_close_records_live_hypotheses_as_disproven(self) -> None:
+        researcher = HonestVulnResearcher(
+            reasoning_engine=SimpleNamespace(),  # type: ignore[arg-type]
+            investigation_id="inv-negative",
+            branch_id="b-negative",
+        )
+        state = ReasoningCaseState(hypotheses=[
+            Hypothesis(
+                id="h-xss",
+                claim="profile rendering permits stored XSS",
+                why_plausible="user profile HTML reaches the DOM",
+                kill_criterion="output encoding is applied",
+            ),
+        ])
+
+        researcher._resolve_live_hypotheses_on_terminal(
+            case_state=state,
+            turn_number=7,
+            outcome_kind="audit_memo",
+        )
+
+        assert state.hypotheses == []
+        assert [(item.id, item.claim) for item in state.rejected] == [
+            ("h-xss", "profile rendering permits stored XSS"),
+        ]
+        assert "disproven at turn 7" in state.rejected[0].reason
+        assert state.resolved == []
+
+    def test_positive_close_keeps_neutral_resolution_semantics(self) -> None:
+        researcher = HonestVulnResearcher(
+            reasoning_engine=SimpleNamespace(),  # type: ignore[arg-type]
+            investigation_id="inv-positive",
+            branch_id="b-positive",
+        )
+        state = ReasoningCaseState(hypotheses=[
+            Hypothesis(
+                id="h-overflow",
+                claim="decoder has an overflow",
+                why_plausible="length reaches allocation",
+                kill_criterion="allocator bounds the copy",
+            ),
+        ])
+
+        researcher._resolve_live_hypotheses_on_terminal(
+            case_state=state,
+            turn_number=8,
+            outcome_kind="direct_finding",
+        )
+
+        assert state.hypotheses == []
+        assert state.rejected == []
+        assert [item.id for item in state.resolved] == ["h-overflow"]
+
+
+class TestActionableProjectionRendering:
+    def test_prior_projection_exposes_review_identity_and_state(self) -> None:
+        rendered = _render_prior_submissions_section([
+            {
+                "outcome_id": "ledger-discovery-41",
+                "branch_id": "branch-halvar",
+                "outcome_kind": "assessment_report",
+                "confidence": "unknown",
+                "state": "draft",
+                "dispatch_status": "pending",
+                "content_signature": "a" * 64,
+                "is_projection": True,
+                "ledger_discovery_id": 41,
+                "ledger_discovery_ids": [41, 42],
+                "review_state": "unverified",
+                "created_at": "2026-12-02T10:00:00+00:00",
+                "answer": "Profile encoding requires review",
+            },
+        ], "discovery")
+
+        assert "outcome_id=ledger-discovery-41" in rendered
+        assert "branch_id=branch-halvar state=draft" in rendered
+        assert "discovery_ids=[41, 42]" in rendered
+        assert "review_outcome_id=ledger-discovery-41" in rendered
+
+    def test_sibling_projection_exposes_review_identity_and_state(self) -> None:
+        rendered = _render_sibling_context_section([
+            {
+                "persona_voice": "maddie",
+                "turn_count": 4,
+                "terminal_outcome": {
+                    "outcome_id": "ledger-discovery-41",
+                    "branch_id": "branch-maddie",
+                    "outcome_kind": "assessment_report",
+                    "confidence": "unknown",
+                    "state": "draft",
+                    "dispatch_status": "pending",
+                    "is_projection": True,
+                    "ledger_discovery_id": 41,
+                    "review_state": "unverified",
+                    "answer": "Profile encoding requires review",
+                },
+            },
+        ], "halvar")
+
+        assert "outcome_id=ledger-discovery-41" in rendered
+        assert "branch_id=branch-maddie state=draft" in rendered
+        assert "review_outcome_id=ledger-discovery-41" in rendered
+
+
+def test_target_snapshot_prompt_redacts_legacy_git_url_credentials() -> None:
+    rendered = _render_target_snapshot_section({
+        "kind": "source_repo",
+        "display_name": "https://display-user:display-password@git.internal/team/repo.git",
+        "descriptor": {
+            "repo_url": "https://git-user:git-password@git.internal/team/repo.git",
+            "download_url": "https://git.internal/team/repo.git?private_token=download-secret",
+        },
+        "mcp_handles": {
+            "legacy_source_url": "ssh://handle-user:handle-password@git.internal/team/repo.git",
+        },
+    })
+
+    assert "display-user" not in rendered
+    assert "display-password" not in rendered
+    assert "handle-user" not in rendered
+    assert "handle-password" not in rendered
+    assert "git-user" not in rendered
+    assert "git-password" not in rendered
+    assert "download-secret" not in rendered
+    assert "[REDACTED]" in rendered
+    assert "git.internal/team/repo.git" in rendered

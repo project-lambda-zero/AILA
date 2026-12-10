@@ -19,6 +19,7 @@ from uuid import uuid4
 import pytest
 from sqlmodel import select
 
+from aila.modules.forensics.agents import panel_actions
 from aila.modules.forensics.agents.panel_actions import PanelActionDispatcher
 from aila.modules.forensics.agents.panel_researcher import (
     COST_CEILING_ERROR_PREFIX,
@@ -29,6 +30,7 @@ from aila.modules.forensics.db_models import (
     AgentStepRecord,
     AnswerCandidateRecord,
     ForensicsInvestigationBranchRecord,
+    ForensicsInvestigationMessageRecord,
     ForensicsInvestigationOutcomeRecord,
     ForensicsProjectRecord,
     InvestigationRunRecord,
@@ -355,3 +357,74 @@ async def test_unsupported_tool_run_fails_the_step_without_reaching_the_analyzer
             select(AgentStepRecord).where(AgentStepRecord.investigation_id == panel.inv_id),
         )).all()
     assert [(s.action, s.exit_code) for s in steps] == [("tool_run", 1)]
+
+
+async def test_icuhub_action_uses_stable_idempotency_and_persists_operation_name(
+    analyzer: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    panel = await _seed_panel()
+    calls: list[dict[str, Any]] = []
+
+    class _Gateway:
+        async def call(self, tool_name: str, arguments: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+            calls.append({
+                "tool_name": tool_name,
+                "arguments": arguments,
+                **kwargs,
+            })
+            return {
+                "state": "pending_approval",
+                "pending_approval": True,
+                "is_error": False,
+                "action_id": "approval-1",
+                "correlation_id": "corr-1",
+                "result": None,
+            }
+
+    monkeypatch.setattr(panel_actions, "IcuHubMcpGateway", _Gateway)
+    command = json.dumps({
+        "tool": "icuhub.forcepoint_dlp.block_connection",
+        "args": {"connection_id": "conn-1"},
+    })
+    result = await PanelActionDispatcher()(
+        investigation_id=panel.inv_id,
+        branch_id=panel.branches["renzo"],
+        decision=ReasoningTurnDecision(reasoning="stop exfiltration", action="tool_run", command=command),
+        at_turn=3,
+        phase_allowed_servers=None,
+    )
+
+    assert result is not None
+    assert result.success is False
+    assert result.pending_approval is True
+    assert result.server_id == "icuhub"
+    assert result.tool_name == "forcepoint_dlp.block_connection"
+    assert result.approval_id == "approval-1"
+    assert analyzer == []
+    assert calls == [{
+        "tool_name": "forcepoint_dlp.block_connection",
+        "arguments": {"connection_id": "conn-1"},
+        "idempotency_namespace": f"forensics:{panel.inv_id}:{panel.branches['renzo']}:3",
+    }]
+
+    async with async_session_scope() as session:
+        messages = (await session.exec(
+            select(ForensicsInvestigationMessageRecord).where(
+                ForensicsInvestigationMessageRecord.investigation_id == panel.inv_id,
+                ForensicsInvestigationMessageRecord.branch_id == panel.branches["renzo"],
+            ),
+        )).all()
+        steps = (await session.exec(
+            select(AgentStepRecord).where(AgentStepRecord.investigation_id == panel.inv_id),
+        )).all()
+    assert len(messages) == 1
+    payload = json.loads(messages[0].payload_json)
+    assert payload["tool"] == "icuhub.forcepoint_dlp.block_connection"
+    assert payload["status"] == "pending_approval"
+    assert payload["pending_approval"] is True
+    assert payload["action_id"] == "approval-1"
+    assert command not in json.dumps(payload)
+    assert len(steps) == 1
+    assert steps[0].exit_code is None
+    assert json.loads(steps[0].reasoning)["panel"]["branch_id"] == panel.branches["renzo"]

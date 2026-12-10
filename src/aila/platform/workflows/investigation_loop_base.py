@@ -10,6 +10,8 @@ module researcher the factory builds; the platform never names a module.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -29,6 +31,7 @@ from aila.platform.llm.cancellation import (
     LLMCancelledError,
     get_cancellation_token,
 )
+from aila.platform.services.investigation_caps import evaluate_investigation_caps
 from aila.platform.services.investigation_lifecycle import (
     PauseInvestigationError,
     pause_investigation,
@@ -64,10 +67,99 @@ __all__ = ["state_investigation_loop"]
 _MAX_HARD_BLOCK_STREAK: int = 3
 _HARD_BLOCK_STREAK_KEY: str = "_tool_hard_block_streak"
 _HARD_BLOCK_MARKER: str = "HARD-BLOCKED"
+_DECISION_HISTORY_KEY: str = "_decision_signature_history"
+_DECISION_HISTORY_LIMIT: int = 6
+_DECISION_REPEAT_LIMIT: int = 3
+
+
+def _stable_decision_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _stable_decision_value(item)
+            for key, item in value.items()
+            if not (
+                isinstance(key, str)
+                and key.startswith(("_gate.", "_draft_pending_", "_already_voted_"))
+            )
+        }
+    if isinstance(value, (list, tuple)):
+        return [_stable_decision_value(item) for item in value]
+    return value
+
+
+def _decision_signature(decision: Any) -> str:
+    """Hash semantic action content while ignoring gate counter churn."""
+    action = str(getattr(decision, "action", "") or "")
+    body = {
+        "action": action,
+        "command": getattr(decision, "command", None),
+        "script_content": getattr(decision, "script_content", None),
+        "answer": getattr(decision, "answer", None),
+        "payload": _stable_decision_value(getattr(decision, "payload", None) or {}),
+        "review_outcome_id": getattr(decision, "review_outcome_id", None),
+        "review_vote": getattr(decision, "review_vote", None),
+        "review_comment": getattr(decision, "review_comment", None),
+        "recall_keys": getattr(decision, "recall_keys", None),
+    }
+    if (
+        action not in {"tool_run", "submit", "submit_outcome_review"}
+        and not _is_gate_no_op(decision)
+    ):
+        body["reasoning"] = getattr(decision, "reasoning", None)
+    encoded = json.dumps(
+        body,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _is_gate_no_op(decision: Any) -> bool:
+    payload = getattr(decision, "payload", None)
+    return bool(isinstance(payload, dict) and payload.get("_loop_gate_no_op"))
+
+
+async def _update_decision_repetition(
+    branch_model: Any,
+    branch_id: str,
+    decision: Any,
+) -> int:
+    signature = _decision_signature(decision)
+    async with UnitOfWork() as uow:
+        branch = (await uow.session.exec(
+            _select(branch_model)
+            .where(branch_model.id == branch_id)
+            .with_for_update()
+        )).first()
+        if branch is None:
+            return 0
+        case_state = decode_case_state(branch.case_state_json)
+        raw_history = case_state.observables.get(_DECISION_HISTORY_KEY)
+        history = (
+            [item for item in raw_history if isinstance(item, str)]
+            if isinstance(raw_history, list)
+            else []
+        )
+        history = (history + [signature])[-_DECISION_HISTORY_LIMIT:]
+        case_state.observables[_DECISION_HISTORY_KEY] = history
+        branch.case_state_json = encode_case_state(case_state)
+        uow.session.add(branch)
+        await uow.session.commit()
+    return history.count(signature)
 
 
 async def _is_loop_alive(
-    inv_model: Any, branch_model: Any, investigation_id: str, branch_id: str,
+    inv_model: Any,
+    branch_model: Any,
+    investigation_id: str,
+    branch_id: str,
+    *,
+    message_model: Any | None = None,
+    turn_cap: int = 0,
+    message_cap: int = 0,
+    wallclock_hours: float = 0.0,
 ) -> tuple[bool, str]:
     """Return ``(alive, exit_reason)`` for the polling sites in the loop.
 
@@ -133,6 +225,19 @@ async def _is_loop_alive(
                 return False, "cursor_paused"
             if cursor_state in RESERVED_TERMINAL_STATES:
                 return False, f"cursor_terminal:{cursor_state}"
+
+        if message_model is not None:
+            cap_decision = await evaluate_investigation_caps(
+                uow.session,
+                investigation=inv,
+                branch_model=branch_model,
+                message_model=message_model,
+                turn_cap=turn_cap,
+                message_cap=message_cap,
+                wallclock_hours=wallclock_hours,
+            )
+            if cap_decision.reason is not None:
+                return False, cap_decision.reason
 
     # Phase B.5 -- per-investigation cancellation token. Process-local;
     # cross-process synchronization is via the cursor SSOT (which the
@@ -378,6 +483,23 @@ def state_investigation_loop(
         executor = (
             bindings.executor_factory() if bindings.executor_factory is not None else None
         )
+        cap_message_model: Any | None = None
+        investigation_turn_cap = 0
+        investigation_message_cap = 0
+        investigation_wallclock_hours = 0.0
+        if (
+            bindings.message_model is not None
+            and bindings.get_int is not None
+            and bindings.get_float is not None
+        ):
+            cap_message_model = bindings.message_model
+            investigation_turn_cap = await bindings.get_int("investigation_turn_cap")
+            investigation_message_cap = await bindings.get_int(
+                "investigation_message_cap",
+            )
+            investigation_wallclock_hours = await bindings.get_float(
+                "investigation_wall_clock_hours",
+            )
 
         last_turn_idx = 0
         last_outcome_id: str | None = None
@@ -435,6 +557,10 @@ def state_investigation_loop(
             alive, alive_reason = await _is_loop_alive(
                 bindings.inv_model, bindings.branch_model,
                 investigation_id, branch_id,
+                message_model=cap_message_model,
+                turn_cap=investigation_turn_cap,
+                message_cap=investigation_message_cap,
+                wallclock_hours=investigation_wallclock_hours,
             )
             if not alive:
                 exit_reason = alive_reason
@@ -537,17 +663,32 @@ def state_investigation_loop(
                     )
                     break
             else:
-                # Non-tool turn: clear any accumulated streak so
-                # HARD-BLOCK escalation requires CONSECUTIVE offenses.
-                await _update_hard_block_streak(
-                    bindings.branch_model, branch_id, bump=False,
-                )
+                # Genuine non-tool turns reset the streak. Gate-coerced empty
+                # tool calls are deliberately non-productive and must not
+                # erase an existing deterministic-failure sequence.
+                if not _is_gate_no_op(result.decision):
+                    await _update_hard_block_streak(
+                        bindings.branch_model, branch_id, bump=False,
+                    )
 
             if result.terminal:
                 exit_reason = "terminal_submit"
                 _log.info(
                     "investigation_loop TERMINAL investigation_id=%s turn=%d outcome_id=%s",
                     investigation_id, last_turn_idx, last_outcome_id,
+                )
+                break
+
+            repeat_count = await _update_decision_repetition(
+                bindings.branch_model, branch_id, result.decision,
+            )
+            if repeat_count >= _DECISION_REPEAT_LIMIT:
+                exit_reason = "idle_loop"
+                _log.warning(
+                    "investigation_loop EXIT investigation_id=%s branch_id=%s "
+                    "reason=idle_loop repeats=%d window=%d after_turn=%d",
+                    investigation_id, branch_id, repeat_count,
+                    _DECISION_HISTORY_LIMIT, result.turn,
                 )
                 break
 
@@ -592,6 +733,10 @@ def state_investigation_loop(
                 alive, alive_reason = await _is_loop_alive(
                     bindings.inv_model, bindings.branch_model,
                     investigation_id, branch_id,
+                    message_model=cap_message_model,
+                    turn_cap=investigation_turn_cap,
+                    message_cap=investigation_message_cap,
+                    wallclock_hours=investigation_wallclock_hours,
                 )
                 if alive:
                     raise RuntimeError(

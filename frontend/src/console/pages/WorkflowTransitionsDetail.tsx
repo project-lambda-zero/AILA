@@ -72,14 +72,14 @@ function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: b
       )}
     >
       <div style={css("display:flex;align-items:baseline;gap:8px;min-width:0;")}>
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
-        <span style={css(MONO + "font-size:11px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
+        <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
+        <span style={css(MONO + "font-size:13px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
           {t.from_state ?? "\u2205"} {"\u2192"} {t.to_state}
         </span>
         <span style={css("flex:1;")} />
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>{t.happened_at}</span>
+        <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>{t.happened_at}</span>
       </div>
-      <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;")}>
+      <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;")}>
         <span style={css(FAINT)}>event</span>
         <span style={css(MONO + "color:var(--text-muted);")}>{t.event}</span>
         {t.duration_ms != null ? (
@@ -93,7 +93,7 @@ function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: b
         ) : null}
       </div>
       {t.error_message ? (
-        <div style={css(MONO + "font-size:11px;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
+        <div style={css(MONO + "font-size:13px;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
           {t.error_message}
         </div>
       ) : null}
@@ -117,14 +117,14 @@ function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq:
         aria-expanded={open}
         style={css("text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:6px 8px;background:transparent;cursor:pointer;display:flex;align-items:baseline;gap:8px;min-width:0;")}
       >
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>
+        <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>
           {open ? "\u25be" : "\u25b8"} #{first.seq}{"\u2013"}{last.seq}
         </span>
-        <span style={css(MONO + "font-size:11px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
+        <span style={css(MONO + "font-size:13px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
           {first.from_state ?? "\u2205"} {"\u2192"} {first.to_state}
         </span>
         <span style={css("flex:1;")} />
-        <span style={css(MONO + "font-size:11px;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
+        <span style={css(MONO + "font-size:13px;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
       </button>
       {open ? (
         <div style={css("display:flex;flex-direction:column;gap:4px;padding-left:10px;margin-left:4px;border-left:1px solid var(--border-soft);")}>
@@ -209,7 +209,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
                 opacity={0.75}
                 markerEnd="url(#wfd-arrow)"
               />
-              <text x={cx + 30} y={y1 + 4} fontSize={9} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+              <text x={cx + 30} y={y1 + 4} fontSize={13} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
                 {"×"}{e.count}
               </text>
             </g>
@@ -234,7 +234,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
               opacity={0.75}
               markerEnd="url(#wfd-arrow)"
             />
-            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={9} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={13} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
               {"×"}{e.count}
             </text>
           </g>
@@ -243,7 +243,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
       {nodes.map((n) => (
         <g key={n.state}>
           <rect x={NODE_X} y={n.y - NODE_H / 2} width={NODE_W} height={NODE_H} rx={2} style={{ fill: "var(--surface-card)", stroke: "var(--border)" }} />
-          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={10} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
+          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={13} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
             {n.state}
           </text>
         </g>
@@ -276,15 +276,15 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
 
   let body: JSX.Element;
   if (q.isLoading) {
-    body = <div style={css(FAINT + MONO + "font-size:11px;")}>loading transitions{"\u2026"}</div>;
+    body = <div style={css(FAINT + MONO + "font-size:13px;")}>loading transitions{"\u2026"}</div>;
   } else if (q.error) {
     body = (
-      <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>
+      <div style={css("color:var(--status-warn);font-size:13px;" + MONO)}>
         could not load transitions {"\u2014"} {(q.error as Error).message}
       </div>
     );
   } else if (rows.length === 0) {
-    body = <div style={css(FAINT + MONO + "font-size:11px;")}>no transitions recorded</div>;
+    body = <div style={css(FAINT + MONO + "font-size:13px;")}>no transitions recorded</div>;
   } else {
     body = (
       <div style={css("display:flex;flex-direction:column;gap:4px;")}>
@@ -299,7 +299,7 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
 
   return (
     <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
         <span style={css(FAINT)}>run</span>
         <span style={css("color:var(--text-primary);word-break:break-all;" + MONO)}>{runId || "\u2014"}</span>
         <span style={css(FAINT)}>state</span>
@@ -314,24 +314,24 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
         <span style={css("color:var(--text-primary);" + MONO)}>{String(row["updated_at"] ?? "\u2014")}</span>
       </div>
       <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
+        <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
           transitions{rows.length > 0 ? ` (${rows.length})` : ""}
         </div>
         {body}
       </div>
       {selectedSeq !== null ? (
         <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
+          <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
             transition #{selectedSeq}
           </div>
           {seqQ.isLoading ? (
-            <div style={css(FAINT + MONO + "font-size:11px;")}>loading{"\u2026"}</div>
+            <div style={css(FAINT + MONO + "font-size:13px;")}>loading{"\u2026"}</div>
           ) : seqQ.error ? (
-            <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>
+            <div style={css("color:var(--status-warn);font-size:13px;" + MONO)}>
               could not load transition {"\u2014"} {(seqQ.error as Error).message}
             </div>
           ) : selected ? (
-            <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline;")}>
+            <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:baseline;")}>
               <span style={css(FAINT)}>from</span>
               <span style={css("color:var(--text-primary);" + MONO)}>{selected.from_state ?? "\u2205"}</span>
               <span style={css(FAINT)}>to</span>
@@ -362,7 +362,7 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
       ) : null}
       {rows.length > 0 ? (
         <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>state machine</div>
+          <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>state machine</div>
           <StateMachineDiagram rows={rows} />
         </div>
       ) : null}

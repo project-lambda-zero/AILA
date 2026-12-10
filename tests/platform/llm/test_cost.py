@@ -3,20 +3,30 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import sqlalchemy.exc
+from sqlmodel import select
 
+from aila.platform.config import _validate_boot_model_pricing
 from aila.platform.llm.client import AilaLLMClient
 from aila.platform.llm.cost import (
     CostTracker,
+    MissingModelPricingError,
     calculate_cost_usd,
     emit_missing_pricing_notification,
     persist_cost_record,
     reconcile_budget_state,
+)
+from aila.platform.llm.cost_record import (
+    LLMContextCalibrationRecord,
+    calibrated_chars_per_token,
+    record_context_calibration,
 )
 from aila.platform.llm.errors import BudgetExceededError, LLMError
 from aila.platform.llm.run_memory import RunMemory
@@ -141,12 +151,13 @@ class TestBudgetCheck:
         tracker.record("r1", {"prompt_tokens": 50, "completion_tokens": 40})
         tracker.check_budget("r1", "scoring")  # should not raise
 
-    def test_ceiling_zero_means_unlimited(self) -> None:
+    def test_ceiling_zero_fails_closed(self) -> None:
         reg = _StubRegistry({"platform.llm_budget_max_total_tokens_scoring": 0})
         mem = RunMemory()
         tracker = CostTracker(mem, reg)
         tracker.record("r1", {"prompt_tokens": 999999, "completion_tokens": 999999})
-        tracker.check_budget("r1", "scoring")  # should not raise
+        with pytest.raises(BudgetExceededError, match="must be positive"):
+            tracker.check_budget("r1", "scoring")
 
     def test_no_run_skipped(self) -> None:
         reg = _StubRegistry({"platform.llm_budget_max_total_tokens_scoring": 10})
@@ -155,12 +166,13 @@ class TestBudgetCheck:
         tracker.record(None, {"prompt_tokens": 999, "completion_tokens": 999})  # type: ignore[arg-type]
         tracker.check_budget(None, "scoring")  # type: ignore[arg-type]  # should not raise
 
-    def test_missing_config_defaults_unlimited(self) -> None:
+    def test_missing_config_uses_safe_finite_default(self) -> None:
         reg = _StubRegistry()  # no config at all
         mem = RunMemory()
         tracker = CostTracker(mem, reg)
         tracker.record("r1", {"prompt_tokens": 999999, "completion_tokens": 999999})
-        tracker.check_budget("r1", "scoring")  # should not raise
+        with pytest.raises(BudgetExceededError, match="1000000"):
+            tracker.check_budget("r1", "scoring")
 
     def test_error_message_contains_details(self) -> None:
         reg = _StubRegistry({"platform.llm_budget_max_total_tokens_scoring": 50})
@@ -561,6 +573,63 @@ class TestCostIntegration:
 
 
 # ---------------------------------------------------------------------------
+# Boot-time fail-closed pricing validation
+# ---------------------------------------------------------------------------
+
+
+def _patch_empty_boot_config_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Result:
+        def all(self) -> list[Any]:
+            return []
+
+    class _Session:
+        def exec(self, statement: Any) -> _Result:
+            return _Result()
+
+    class _Scope:
+        def __enter__(self) -> _Session:
+            return _Session()
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+    monkeypatch.setattr("aila.storage.database.session_scope", lambda: _Scope())
+    prefixes = (
+        "AILA_PLATFORM_LLM_MODEL_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_PROMPT_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_COMPLETION_",
+        "AILA_PLATFORM_LLM_PIPELINE_VERIFY_MODEL_",
+        "AILA_PLATFORM_LLM_PIPELINE_GATE_CONSENSUS_MODEL_",
+    )
+    for key in tuple(os.environ):
+        if key.upper().startswith(prefixes):
+            monkeypatch.delenv(key)
+
+
+def test_boot_rejects_unpriced_selected_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_empty_boot_config_store(monkeypatch)
+    with pytest.raises(RuntimeError, match="gpt-4o"):
+        _validate_boot_model_pricing({"platform": {
+            "llm_require_configured_pricing": True,
+            "llm_default_model": "gpt-4o",
+        }})
+
+
+def test_boot_accepts_explicitly_free_selected_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_empty_boot_config_store(monkeypatch)
+    _validate_boot_model_pricing({"platform": {
+        "llm_require_configured_pricing": True,
+        "llm_default_model": "local/free",
+        "llm_cost_per_1k_prompt_local_free": 0.0,
+        "llm_cost_per_1k_completion_local_free": 0.0,
+    }})
+
+
+# ---------------------------------------------------------------------------
 # Phase 175: calculate_cost_usd tests
 # ---------------------------------------------------------------------------
 
@@ -609,6 +678,49 @@ class TestCalculateCostUsd:
         )
         assert cost == 0.0
         assert configured is False
+
+    @pytest.mark.asyncio
+    async def test_enforced_missing_pricing_fails_before_zero_cost_recording(self) -> None:
+        registry = _AsyncStubRegistry({
+            "platform.llm_require_configured_pricing": True,
+        })
+        with pytest.raises(MissingModelPricingError, match="llm_cost_per_1k_prompt_gpt-4o"):
+            await calculate_cost_usd(
+                model_id="gpt-4o",
+                prompt_tokens=1000,
+                completion_tokens=500,
+                registry=registry,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.asyncio
+    async def test_enforced_free_model_has_explicit_zero_price(self) -> None:
+        registry = _AsyncStubRegistry({
+            "platform.llm_require_configured_pricing": True,
+            "platform.llm_cost_per_1k_prompt_free_model": 0.0,
+            "platform.llm_cost_per_1k_completion_free_model": 0.0,
+        })
+        cost, configured = await calculate_cost_usd(
+            model_id="free/model",
+            prompt_tokens=1000,
+            completion_tokens=500,
+            registry=registry,  # type: ignore[arg-type]
+        )
+        assert (cost, configured) == (0.0, True)
+
+    @pytest.mark.asyncio
+    async def test_enforced_non_finite_price_fails_closed(self) -> None:
+        registry = _AsyncStubRegistry({
+            "platform.llm_require_configured_pricing": True,
+            "platform.llm_cost_per_1k_prompt_gpt-4o": "nan",
+            "platform.llm_cost_per_1k_completion_gpt-4o": 0.015,
+        })
+        with pytest.raises(MissingModelPricingError, match="missing or invalid"):
+            await calculate_cost_usd(
+                model_id="gpt-4o",
+                prompt_tokens=1000,
+                completion_tokens=500,
+                registry=registry,  # type: ignore[arg-type]
+            )
 
     @pytest.mark.asyncio
     async def test_calculate_cost_usd_non_numeric_keys(self) -> None:
@@ -978,3 +1090,36 @@ class TestReconcileBudgetState:
         total = await reconcile_budget_state(budget, None)
         assert total is None
         assert budget.actual_cost_usd == 0.0
+
+
+@pytest.mark.asyncio
+async def test_context_calibration_persists_measurements_and_computes_ema(test_db: None) -> None:
+    from aila.storage.database import async_session_scope
+
+    await record_context_calibration(
+        model_id="test/model", task_type="planner", prompt_version="planner.v1",
+        prompt_content_hash="ab" * 32, prompt_chars=800,
+        estimated_prompt_tokens=200, actual_prompt_tokens=100,
+    )
+    base = datetime(2026, 12, 2, tzinfo=UTC)
+    async with async_session_scope() as session:
+        row = (await session.exec(select(LLMContextCalibrationRecord))).one()
+        assert row.prompt_chars == 800
+        assert row.estimated_prompt_tokens == 200
+        assert row.actual_prompt_tokens == 100
+        assert row.prompt_content_hash == "ab" * 32
+        assert "prompt" not in row.model_dump()
+        assert "messages" not in row.model_dump()
+        row.created_at = base
+        session.add(row)
+        session.add(LLMContextCalibrationRecord(
+            model_id="test/model", task_type="planner", prompt_version="planner.v1",
+            prompt_content_hash="cd" * 32, prompt_chars=400,
+            estimated_prompt_tokens=100, actual_prompt_tokens=200,
+            created_at=base + timedelta(seconds=1),
+        ))
+        await session.commit()
+
+    ratio = await calibrated_chars_per_token(model_id="test/model", prompt_version="planner.v1")
+    assert ratio == pytest.approx(4.25)
+    assert await calibrated_chars_per_token(model_id="test/model", prompt_version="other") == 4.0

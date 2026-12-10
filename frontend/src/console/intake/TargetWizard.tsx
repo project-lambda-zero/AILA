@@ -147,7 +147,7 @@ export function TargetWizard({
   }
 
   const autoStyle = css(
-    `display:inline-flex;align-items:center;gap:6px;padding:3px 9px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
+    `display:inline-flex;align-items:center;gap:6px;min-height:var(--control-h);padding:3px 9px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
       auto ? "var(--accent)" : "var(--border-soft)"
     };color:${auto ? "var(--accent)" : "var(--text-muted)"};background:${
       auto ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "transparent"

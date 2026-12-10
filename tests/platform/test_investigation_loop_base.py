@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlmodel import select
 
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
+    VRInvestigationMessageRecord,
     VRInvestigationRecord,
     VRTargetRecord,
     VRWorkspaceRecord,
@@ -35,12 +37,34 @@ class _StubError(Exception):
     pass
 
 
-def _result(turn: int, action: str, terminal: bool,
-            outcome_id: str | None = None, command: str | None = None,
-            confidence: str | None = None):
+def _result(
+    turn: int,
+    action: str,
+    terminal: bool,
+    outcome_id: str | None = None,
+    command: str | None = None,
+    confidence: str | None = None,
+    *,
+    reasoning: str = "",
+    answer: str | None = None,
+    payload: dict[str, Any] | None = None,
+    review_outcome_id: str | None = None,
+):
     return SimpleNamespace(
         turn=turn,
-        decision=SimpleNamespace(action=action, command=command, confidence=confidence),
+        decision=SimpleNamespace(
+            action=action,
+            command=command,
+            confidence=confidence,
+            reasoning=reasoning,
+            answer=answer,
+            payload=payload or {},
+            review_outcome_id=review_outcome_id,
+            review_vote=None,
+            review_comment=None,
+            script_content=None,
+            recall_keys=None,
+        ),
         terminal=terminal,
         outcome_id=outcome_id,
     )
@@ -84,13 +108,15 @@ def _handler(researcher: Any, executor: Any):
 async def _seed(
     status: InvestigationStatus, branch_status: str = "active", *, auto_pilot: bool = False,
 ) -> tuple[str, str]:
+    suffix = uuid4().hex[:8]
+    team_id = f"admin-{suffix}"
     async with UnitOfWork() as uow:
-        ws = VRWorkspaceRecord(name="lb", slug="lb", description="",
-                               theme="custom", team_id="admin")
+        ws = VRWorkspaceRecord(name=f"lb-{suffix}", slug=f"lb-{suffix}", description="",
+                               theme="custom", team_id=team_id)
         uow.session.add(ws)
         await uow.session.flush()
         tgt = VRTargetRecord(
-            workspace_id=ws.id, team_id="admin", display_name="t",
+            workspace_id=ws.id, team_id=team_id, display_name="t",
             kind="android_apk",
             descriptor_json=json.dumps({"apk_path": "/tmp/x.apk"}),  # noqa: S108
             primary_language=None, secondary_languages_json="[]",
@@ -100,7 +126,7 @@ async def _seed(
         uow.session.add(tgt)
         await uow.session.flush()
         inv = VRInvestigationRecord(
-            target_id=tgt.id, team_id="admin", kind="variant_hunt", title="t",
+            target_id=tgt.id, team_id=team_id, kind="variant_hunt", title="t",
             initial_question="q", status=status.value, auto_pilot=auto_pilot,
             strategy_family="vulnerability_research.variant_hunt",
             cost_budget_usd=50.0,
@@ -136,7 +162,8 @@ async def test_terminal_submit_exits() -> None:
 async def test_max_turns_cap() -> None:
     inv_id, br_id = await _seed(InvestigationStatus.RUNNING)
     researcher = _StubResearcher([
-        _result(i, "reason", terminal=False) for i in range(1, 4)
+        _result(i, "reason", terminal=False, reasoning=f"distinct analysis {i}")
+        for i in range(1, 4)
     ])
     handler = _handler(researcher, _StubExecutor())
 
@@ -335,13 +362,16 @@ def _dispatcher_handler(researcher: Any, dispatcher: Any):
 @pytest.mark.usefixtures("test_db")
 async def test_dispatcher_none_turn_resets_hard_block_streak() -> None:
     inv_id, br_id = await _seed(InvestigationStatus.RUNNING)
-    tool_run = '{"tool": "x", "args": {}}'
+    tool_runs = [
+        json.dumps({"tool": "x", "args": {"attempt": attempt}})
+        for attempt in range(4)
+    ]
     researcher = _StubResearcher([
-        _result(1, "tool_run", terminal=False, command=tool_run),
-        _result(2, "tool_run", terminal=False, command=tool_run),
-        _result(3, "reason", terminal=False),
-        _result(4, "tool_run", terminal=False, command=tool_run),
-        _result(5, "tool_run", terminal=False, command=tool_run),
+        _result(1, "tool_run", terminal=False, command=tool_runs[0]),
+        _result(2, "tool_run", terminal=False, command=tool_runs[1]),
+        _result(3, "reason", terminal=False, reasoning="new evidence review"),
+        _result(4, "tool_run", terminal=False, command=tool_runs[2]),
+        _result(5, "tool_run", terminal=False, command=tool_runs[3]),
         _result(6, "reason", terminal=True, outcome_id="o6"),
     ])
     dispatcher = _StubDispatcher([_hard_blocked(), _hard_blocked(), None,
@@ -378,6 +408,138 @@ async def test_consecutive_hard_blocks_from_dispatcher_exit_loop() -> None:
     assert len(dispatcher.calls) == 3
 
 
+@pytest.mark.usefixtures("test_db")
+async def test_repeated_nonterminal_decision_exits_idle_loop() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, auto_pilot=True)
+    researcher = _StubResearcher([
+        _result(
+            turn,
+            "reason",
+            terminal=False,
+            reasoning="the same unresolved plan",
+            payload={"_draft_pending_gate_reject_count": turn},
+        )
+        for turn in range(1, 4)
+    ])
+
+    result = await _handler(researcher, _StubExecutor())(
+        {"investigation_id": inv_id, "branch_id": br_id, "max_turns": 10},
+        SimpleNamespace(llm_client=None),
+    )
+
+    assert result.output["exit_reason"] == "idle_loop"
+    assert result.output["last_turn_idx"] == 3
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_alternating_gate_noops_exit_idle_loop() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, auto_pilot=True)
+    researcher = _StubResearcher([
+        _result(
+            turn,
+            "reason",
+            terminal=False,
+            reasoning=f"rephrased gate rationale {turn}",
+            answer=(
+                "draft pending gate"
+                if turn % 2
+                else "already voted gate"
+            ),
+            payload={
+                "_loop_gate_no_op": True,
+                (
+                    "_draft_pending_gate_reject_count"
+                    if turn % 2
+                    else "_already_voted_gate_reject_count"
+                ): turn,
+            },
+        )
+        for turn in range(1, 6)
+    ])
+
+    result = await _handler(researcher, _StubExecutor())(
+        {"investigation_id": inv_id, "branch_id": br_id, "max_turns": 10},
+        SimpleNamespace(llm_client=None),
+    )
+
+    assert result.output["exit_reason"] == "idle_loop"
+    assert result.output["last_turn_idx"] == 5
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_gate_noops_do_not_reset_hard_block_streak() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, auto_pilot=True)
+    command = '{"tool": "x", "args": {}}'
+    researcher = _StubResearcher([
+        _result(1, "tool_run", terminal=False, command=command),
+        _result(
+            2, "reason", terminal=False, answer="gate no-op",
+            payload={"_loop_gate_no_op": True},
+        ),
+        _result(3, "tool_run", terminal=False, command=command),
+        _result(
+            4, "reason", terminal=False, answer="another gate",
+            payload={"_loop_gate_no_op": True},
+        ),
+        _result(5, "tool_run", terminal=False, command=command),
+    ])
+    dispatcher = _StubDispatcher([
+        _hard_blocked(), None, _hard_blocked(), None, _hard_blocked(),
+    ])
+
+    result = await _dispatcher_handler(researcher, dispatcher)(
+        {"investigation_id": inv_id, "branch_id": br_id, "max_turns": 10},
+        SimpleNamespace(llm_client=None),
+    )
+
+    assert result.output["exit_reason"] == "tool_loop_blocked"
+    assert result.output["last_turn_idx"] == 5
+    assert len(dispatcher.calls) == 5
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_investigation_turn_cap_stops_loop_before_llm_turn() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, auto_pilot=True)
+    async with UnitOfWork() as uow:
+        branch = await uow.session.get(VRInvestigationBranchRecord, br_id)
+        assert branch is not None
+        branch.turn_count = 3
+        uow.session.add(branch)
+        await uow.session.commit()
+
+    async def get_int(key: str) -> int:
+        return {
+            "investigation_turn_cap": 3,
+            "investigation_message_cap": 1000,
+        }[key]
+
+    async def get_float(key: str) -> float:
+        assert key == "investigation_wall_clock_hours"
+        return 144.0
+
+    bindings = InvestigationStateBindings(
+        inv_model=VRInvestigationRecord,
+        branch_model=VRInvestigationBranchRecord,
+        message_model=VRInvestigationMessageRecord,
+        researcher_factory=lambda *args: _StubResearcher([]),
+        executor_factory=_StubExecutor,
+        max_turns_reader=lambda: _reader(5),
+        get_int=get_int,
+        get_float=get_float,
+        researcher_error=_StubError,
+        track="vr",
+        branch_table="vr_investigation_branches",
+    )
+
+    result = await state_investigation_loop(bindings, InvestigationStateHooks())(
+        {"investigation_id": inv_id, "branch_id": br_id, "max_turns": 5},
+        SimpleNamespace(llm_client=None),
+    )
+
+    assert result.output["exit_reason"] == "investigation_turn_cap:3/3"
+    assert result.output["last_turn_idx"] == 0
+
+
 @pytest.mark.parametrize(
     ("bind_executor", "bind_dispatcher"),
     [(True, True), (False, False)],
@@ -399,3 +561,11 @@ def test_loop_requires_exactly_one_action_binding(
 
     with pytest.raises(ValueError):
         state_investigation_loop(bindings, InvestigationStateHooks())
+
+
+def test_vr_loop_bindings_enable_shared_investigation_caps() -> None:
+    from aila.modules.vr.workflow.states.investigation_loop import _LOOP_BINDINGS
+
+    assert _LOOP_BINDINGS.message_model is VRInvestigationMessageRecord
+    assert _LOOP_BINDINGS.get_int is not None
+    assert _LOOP_BINDINGS.get_float is not None

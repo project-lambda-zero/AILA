@@ -8,12 +8,12 @@ import {
   useForensicsQuery,
 } from "../../../../api/forensics";
 import type { Artifact, InvestigationSummary, Lead, ProjectSummary } from "../../../../api/forensics";
-import { css } from "../../../css";
-import { DataTable, KV, Panel, StatusBadge, emptyNote } from "../panels";
+import { CtlBtn, DataTable, KV, Panel, StatusBadge, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
+import { queryState } from "./shared";
 
 const LEAD_COLS: TableColumn<Lead>[] = [
-  { field: "score", label: "score", width: 64, render: (r) => r.score.toFixed(1) },
+  { field: "score", label: "score", width: 64, numeric: true, render: (r) => r.score.toFixed(1) },
   { field: "artifact_family", label: "family", width: 90 },
   { field: "artifact_type", label: "type", width: 130 },
   { field: "reason", label: "reason" },
@@ -22,7 +22,7 @@ const LEAD_COLS: TableColumn<Lead>[] = [
 const INV_COLS: TableColumn<InvestigationSummary>[] = [
   { field: "question", label: "question" },
   { field: "status", label: "status", width: 120, render: (r) => <StatusBadge value={r.status} /> },
-  { field: "attempts_used", label: "turns", width: 70, render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}` },
+  { field: "attempts_used", label: "turns", width: 70, numeric: true, render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}` },
   { field: "confidence", label: "confidence", width: 100 },
 ];
 
@@ -30,16 +30,22 @@ const ART_COLS: TableColumn<Artifact>[] = [
   { field: "artifact_family", label: "family", width: 90 },
   { field: "artifact_type", label: "type" },
   { field: "source_tool", label: "tool", width: 130 },
-  { field: "lead_score", label: "score", width: 70, render: (r) => (r.lead_score == null ? "\u2014" : r.lead_score.toFixed(2)) },
+  { field: "lead_score", label: "score", width: 70, numeric: true, render: (r) => (r.lead_score == null ? renderValue(null) : r.lead_score.toFixed(2)) },
 ];
 
 export function OverviewTab({
   projectId,
   project,
+  projectError,
+  projectLoading,
+  onRetryProject,
   onOpenInvestigation,
 }: {
   projectId: string;
   project: ProjectSummary | null;
+  projectError?: unknown;
+  projectLoading?: boolean;
+  onRetryProject?: () => void;
   onOpenInvestigation: (id: string) => void;
 }): JSX.Element {
   const leadsQ = useForensicsQuery(projectId, ["leads-overview"], `/forensics/projects/${projectId}/leads?limit=10`, (raw) => parseRows(raw, parseLead));
@@ -55,17 +61,20 @@ export function OverviewTab({
   const leads = leadsQ.data ?? [];
   const invs = invQ.data ?? [];
   const arts = artQ.data?.items ?? [];
+  const leadsState = queryState(leadsQ, "no leads yet.", "/leads", leads.length === 0);
+  const investigationsState = queryState(invQ, "no investigations yet.", "/investigations", invs.length === 0);
+  const artifactsState = queryState(artQ, "no artifacts yet.", "/artifacts", arts.length === 0);
   const failureEntries: [string, unknown][] =
     project?.status === "failed" && project.failure_reason?.trim()
       ? [["failure reason", project.failure_reason]]
       : [];
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;padding:10px;min-height:0;overflow:auto;")}>
+    <div className="forensics-overview">
       {/* metadata row */}
       <Panel title="project" tag={project ? `#${projectId.slice(0, 8)}` : ""}>
         {project ? (
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:0;")}>
+          <div className="forensics-overview-metadata">
             <KV
               entries={[
                 ["name", project.name],
@@ -83,48 +92,39 @@ export function OverviewTab({
                 ["artifacts", project.artifact_count],
                 ["leads", project.lead_count],
                 ["investigations", project.investigation_count],
-                ["created", project.created_at ?? "\u2014"],
-                ["description", project.description || "\u2014"],
+                ["created", project.created_at],
+                ["description", project.description],
               ]}
             />
           </div>
+        ) : projectError ? (
+          <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
+            <span className="forensics-query-error-message">
+              could not load project: {projectError instanceof Error ? projectError.message : "request failed"}
+            </span>
+            {onRetryProject ? <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={onRetryProject} /> : null}
+          </div>
         ) : (
-          <div style={emptyNote}>project not loaded.</div>
+          <div className="forensics-empty-note">{projectLoading ? "loading project\u2026" : "project not loaded."}</div>
         )}
       </Panel>
 
       {/* leads + investigations row */}
-      <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:10px;min-height:180px;")}>
+      <div className="forensics-overview-grid">
         <Panel title="top leads" tag={`${leads.length}`}>
-          {leadsQ.isLoading ? (
-            <div style={emptyNote}>{"loading\u2026"}</div>
-          ) : leads.length === 0 ? (
-            <div style={emptyNote}>no leads yet.</div>
-          ) : (
-            <DataTable rows={leads} columns={LEAD_COLS} />
-          )}
+          {leadsState ?? <DataTable rows={leads} columns={LEAD_COLS} idOf={(row) => row.id} />}
         </Panel>
 
         <Panel title="investigations" tag={`${invs.length}`}>
-          {invQ.isLoading ? (
-            <div style={emptyNote}>{"loading\u2026"}</div>
-          ) : invs.length === 0 ? (
-            <div style={emptyNote}>no investigations yet.</div>
-          ) : (
-            <DataTable rows={invs} columns={INV_COLS} onSelect={(r) => onOpenInvestigation(r.id)} />
+          {investigationsState ?? (
+            <DataTable rows={invs} columns={INV_COLS} idOf={(row) => row.id} onSelect={(r) => onOpenInvestigation(r.id)} />
           )}
         </Panel>
       </div>
 
       {/* artifacts row */}
       <Panel title="recent artifacts" tag={`${arts.length}`} style={{ minHeight: 140 }}>
-        {artQ.isLoading ? (
-          <div style={emptyNote}>{"loading\u2026"}</div>
-        ) : arts.length === 0 ? (
-          <div style={emptyNote}>no artifacts yet.</div>
-        ) : (
-          <DataTable rows={arts} columns={ART_COLS} />
-        )}
+        {artifactsState ?? <DataTable rows={arts} columns={ART_COLS} idOf={(row) => row.id} />}
       </Panel>
     </div>
   );

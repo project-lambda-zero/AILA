@@ -80,12 +80,12 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
       </form>
 
       {q === "" ? (
-        <div style={css(FAINT + "font-size:11px;")}>Search across platform entities. Results group by type; click a result to open its window.</div>
+        <div style={css(FAINT + "font-size:13px;")}>Search across platform entities. Results group by type; click a result to open its window.</div>
       ) : (
         <>
           <QueryState loading={search.isLoading} error={search.error} empty={results.length === 0} emptyText={`no results for "${q}"`} />
           {search.data ? (
-            <span style={css(FAINT + MONO + "font-size:11px;")}>
+            <span style={css(FAINT + MONO + "font-size:12px;")}>
               {search.data.total} result{search.data.total === 1 ? "" : "s"}
             </span>
           ) : null}
@@ -103,13 +103,13 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
                         if (route) props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
                       }}
                       style={css(
-                        `display:flex;align-items:baseline;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:6px 4px;cursor:${route ? "pointer" : "default"};min-width:0;`,
+                        `display:flex;align-items:baseline;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:6px 4px;min-height:var(--control-h);cursor:${route ? "pointer" : "default"};min-width:0;`,
                       )}
                     >
-                      <span style={css(MONO + "font-size:11px;color:var(--text-primary);flex:0 0 auto;")}>{r.title || r.entity_id}</span>
-                      {r.snippet ? <span style={css("font-size:11px;color:var(--text-muted);min-width:0;word-break:break-word;")}>{r.snippet}</span> : null}
+                      <span style={css(MONO + "font-size:13px;color:var(--text-primary);flex:0 0 auto;")}>{r.title || r.entity_id}</span>
+                      {r.snippet ? <span style={css("font-size:13px;color:var(--text-muted);min-width:0;word-break:break-word;")}>{r.snippet}</span> : null}
                       <span style={css("flex:1;")} />
-                      {r.module_id ? <span style={css(FAINT + MONO + "font-size:11px;flex:0 0 auto;")}>{r.module_id}</span> : null}
+                      {r.module_id ? <span style={css(FAINT + MONO + "font-size:12px;flex:0 0 auto;")}>{r.module_id}</span> : null}
                     </button>
                   );
                 })}
@@ -117,7 +117,7 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
             </Section>
           ))}
           <div style={actionRow}>
-            <span style={css(FAINT + "font-size:11px;")}>First 100 results shown; narrow the query for more precision.</span>
+            <span style={css(FAINT + "font-size:13px;")}>First 100 results shown; narrow the query for more precision.</span>
           </div>
         </>
       )}

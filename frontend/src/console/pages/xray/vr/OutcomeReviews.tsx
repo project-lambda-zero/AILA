@@ -16,7 +16,7 @@ const STATE_TONE = {
   draft: H.amber,
   approved: H.mint,
   dispatched: H.mint,
-  rejected: H.acc,
+  rejected: H.err,
 } as const satisfies Record<OutcomeState, string>;
 
 function isOutcomeState(s: string): s is OutcomeState {
@@ -77,9 +77,9 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
 
   return (
     <div style={css("display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border-faint);padding-top:9px;")}>
-      <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>outcomes · sibling review ({list.length})</div>
-      {outcomes.isLoading ? <div style={css("font-size:11px;color:var(--text-faint);")}>loading outcomes…</div> : null}
-      {outcomes.isError ? <div style={css(`font-size:11px;color:${H.acc};`)}>outcomes unavailable</div> : null}
+      <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>outcomes · sibling review ({list.length})</div>
+      {outcomes.isLoading ? <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>loading outcomes…</div> : null}
+      {outcomes.isError ? <div role="alert" style={css("font-size:13px;line-height:1.45;color:var(--status-err);")}>outcomes unavailable</div> : null}
       {list.map((o) => {
         const open = openId === o.id;
         const tone = isOutcomeState(o.state) ? STATE_TONE[o.state] : H.lav;
@@ -92,7 +92,8 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
               type="button"
               onClick={() => setOpenId(open ? null : o.id)}
               aria-expanded={open}
-              style={css("width:100%;min-height:28px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:5px 9px;background:transparent;border:0;cursor:pointer;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);text-align:left;")}
+              className="xray-record-button"
+              style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}
             >
               <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${H.acc};`)}>{o.outcome_kind.replace(/_/g, " ")}</span>
               <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${tone};`)}>{o.state}</span>

@@ -58,7 +58,7 @@ export function envelopeTotal(data: unknown, pageSize: number, offsetParams: boo
 
 /** Table-cell text: scalars verbatim, arrays and objects as a short count. */
 export function cellText(v: unknown): string {
-  if (v === null || v === undefined) return "\u2014";
+  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return "\u2014";
   if (isScalar(v)) return String(v);
   if (Array.isArray(v)) return v.length ? `[${v.length}]` : "\u2014";
   const obj = asRecord(v);

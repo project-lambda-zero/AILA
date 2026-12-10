@@ -70,10 +70,24 @@ async def _default_submit_fn(
     recovery-sweep import.
     """
     from aila.modules.vr._task_queue import default_task_queue
+    from aila.modules.vr.db_models import VRInvestigationBranchRecord
     from aila.modules.vr.workflow.task import run_vr_investigate
+    from aila.platform.services.investigation_lifecycle import (
+        load_branch_recovery_kwargs,
+    )
 
     del inv_kind  # SubmitFn positional contract; every VR kind routes through run_vr_investigate
-    kwargs: dict[str, object] = {"investigation_id": inv_id}
+    recovery_kwargs = (
+        await load_branch_recovery_kwargs(
+            VRInvestigationBranchRecord, branch_id,
+        )
+        if branch_id
+        else {}
+    )
+    kwargs: dict[str, object] = {
+        "investigation_id": inv_id,
+        **recovery_kwargs,
+    }
     if branch_id:
         kwargs["branch_id"] = branch_id
 
@@ -82,9 +96,9 @@ async def _default_submit_fn(
         track="vr",
         fn=run_vr_investigate,
         kwargs=kwargs,
-        user_id="system",
         group_id="vr_stall_recovery",
         team_id=team_id,
+        recover_identity=True,
         # Without this flag, the dedup query matches either:
         #  (a) the killed task's stale running-status row whose
         #      reaper hasn't fired yet, OR

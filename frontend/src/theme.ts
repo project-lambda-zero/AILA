@@ -1,14 +1,17 @@
 /**
- * Theme registry + runtime theme switching.
+ * Canonical AILA palettes and synchronous runtime theme switching.
  *
- * The canonical theme list lives here so the Settings UI and the load-time
- * applier never drift. Each theme name maps to a slug that selects a
- * `[data-theme="<slug>"]` block in styles/globals.css; that block overrides the
- * base design-system tokens, so switching the slug on <html> restyles the whole
- * app. The default (`:root`) equals the first theme, Midnight Cloud 8.
+ * The display name is persisted for compatibility with the original console.
+ * data-theme selects the AILA palette; the Carbon class supplies only a
+ * light/dark fallback for tokens that the product palette does not override.
  */
 
-export type Theme = readonly [name: string, sub: string, mode: string, gradient: string];
+export type Theme = readonly [
+  name: string,
+  sub: string,
+  mode: "light" | "dark",
+  gradient: string,
+];
 
 export const THEMES: readonly Theme[] = [
   ["Midnight Cloud 8", "istanbul at dusk. cream on charcoal.", "dark", "linear-gradient(135deg,#0d0d0d,#2a1a20)"],
@@ -25,17 +28,13 @@ export const THEMES: readonly Theme[] = [
   ["Vendetta", "blood-red on black. remember.", "dark", "linear-gradient(160deg,#0a0000,#c00018)"],
 ];
 
-export const THEME_NAMES: readonly string[] = THEMES.map((t) => t[0]);
+export const THEME_NAMES: readonly string[] = THEMES.map((theme) => theme[0]);
 
-const DEFAULT_THEME_NAME = THEMES[0][0];
+const DEFAULT_THEME = THEMES[0];
 const STORAGE_KEY = "aila-theme";
+const MODE_STORAGE_KEY = "aila-mode";
+const CARBON_THEME_CLASSES = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
 
-/**
- * Theme name -> data-theme slug. "PlayStation 1" -> "playstation-1",
- * "Cyberpunk 2077" -> "cyberpunk-2077". Non-alphanumeric runs collapse to a
- * single hyphen; leading/trailing hyphens are trimmed. globals.css authors the
- * exact same slugs.
- */
 export function slugifyTheme(name: string): string {
   return name
     .toLowerCase()
@@ -43,22 +42,37 @@ export function slugifyTheme(name: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-/**
- * Apply a theme immediately: set the slug on <html> (so the matching
- * `[data-theme]` token block wins the cascade) and persist the name.
- */
+/** Apply and persist an AILA theme, defaulting unknown values to Midnight Cloud 8. */
 export function applyTheme(name: string): void {
-  document.documentElement.dataset.theme = slugifyTheme(name);
-  localStorage.setItem(STORAGE_KEY, name);
+  const theme = THEMES.find(([themeName]) => themeName === name) ?? DEFAULT_THEME;
+  const [themeName, , mode] = theme;
+  const root = document.documentElement;
+
+  root.classList.remove(...CARBON_THEME_CLASSES);
+  root.classList.add(mode === "light" ? "cds--white" : "cds--g100");
+  root.classList.toggle("dark", mode === "dark");
+  root.dataset.theme = slugifyTheme(themeName);
+  root.dataset.mode = mode;
+
+  try {
+    localStorage.setItem(STORAGE_KEY, themeName);
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // Disabled storage must not prevent the current page from being themed.
+  }
 }
 
-/**
- * Resolve the persisted theme (falling back to the default when absent or
- * unknown), apply it, and return the resolved name. Call once at startup.
- */
+/** Restore an original display name, safely falling back to Midnight Cloud 8. */
 export function loadTheme(): string {
-  const stored = localStorage.getItem(STORAGE_KEY);
-  const name = stored && THEME_NAMES.includes(stored) ? stored : DEFAULT_THEME_NAME;
-  applyTheme(name);
-  return name;
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // The default still applies when storage is unavailable.
+  }
+
+  const theme = THEMES.find(([name]) => name === stored) ?? DEFAULT_THEME;
+  const [themeName] = theme;
+  applyTheme(themeName);
+  return themeName;
 }

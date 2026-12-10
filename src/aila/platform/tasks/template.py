@@ -26,11 +26,13 @@ Authorization is enforced upstream by the FastAPI route layer
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import inspect
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -70,6 +72,56 @@ _dispatch_log = structlog.get_logger(__name__)
 # ``ctx`` is ARQ's own context dict (job_id, job_try, redis, ...). ``kwargs``
 # is the user payload from ``TaskQueue.submit``.
 _ArqJob = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True, slots=True)
+class _DirectDispatchIdentity:
+    """Trusted caller identity for in-process module workflow dispatch."""
+
+    user_id: str
+    team_id: str | None
+    auth_type: str
+    icuhub_grant_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.user_id.strip() or self.user_id == "__unknown__":
+            raise ValueError("Direct module dispatch requires an identified caller")
+        if self.auth_type not in {"user", "api_key", "system"}:
+            raise ValueError("Direct module dispatch requires a known authentication type")
+        if self.auth_type != "user" and self.icuhub_grant_id is not None:
+            raise ValueError("Only interactive users can bind a personal grant")
+
+
+@dataclass(slots=True)
+class _DirectDispatchState:
+    """Mutable execution facts used to classify the durable action outcome."""
+
+    identity: _DirectDispatchIdentity
+    module_dispatched: bool = False
+    task_started: bool = False
+    task_exception: bool = False
+    terminal_error: str | None = None
+
+
+_DIRECT_DISPATCH_STATE: contextvars.ContextVar[_DirectDispatchState | None] = (
+    contextvars.ContextVar("aila_direct_module_dispatch_state", default=None)
+)
+
+
+@contextmanager
+def _direct_dispatch_scope(
+    identity: _DirectDispatchIdentity,
+) -> Iterator[_DirectDispatchState]:
+    """Bind trusted identity without consulting a TaskRecord or run row."""
+
+    if _DIRECT_DISPATCH_STATE.get() is not None:
+        raise RuntimeError("Nested direct module dispatch is not supported")
+    state = _DirectDispatchState(identity=identity)
+    token = _DIRECT_DISPATCH_STATE.set(state)
+    try:
+        yield state
+    finally:
+        _DIRECT_DISPATCH_STATE.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +226,11 @@ async def _ensure_run_record(run_id: str, query_text: str) -> None:
     record is absent. This helper ensures the record exists before the engine
     starts. Concurrent retries are safe -- INSERT ON CONFLICT DO NOTHING.
     """
-    from aila.platform.tasks.queue import _current_task_team_id
+    from aila.platform.tasks.queue import (
+        _current_task_execution_user_id,
+        _current_task_team_id,
+        set_transaction_local_identity,
+    )
     from aila.storage.database import async_session_scope
     from aila.storage.db_models import WorkflowRunRecord
 
@@ -183,6 +239,11 @@ async def _ensure_run_record(run_id: str, query_text: str) -> None:
     team_id = _current_task_team_id.get()
     tbl = WorkflowRunRecord.__table__  # type: ignore[attr-defined]
     async with async_session_scope() as session:
+        await set_transaction_local_identity(
+            session,
+            user_id=_current_task_execution_user_id.get(),
+            team_id=team_id,
+        )
         await session.execute(
             pg_insert(tbl)
             .values(id=run_id, query_text=query_text, status="running", team_id=team_id)
@@ -439,14 +500,14 @@ async def _run_two_phase_dispatch(
     return {"response": response}
 
 
-async def _load_task_identity(task_id: str) -> tuple[str, str | None]:
-    """Load ``(user_id, team_id)`` from TaskRecord for TaskContext construction.
+async def _load_task_identity(
+    task_id: str,
+) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """Load legacy attribution plus personal execution identity for TaskContext.
 
-    Returns ``("__unknown__", None)`` when the record is missing. Callers
-    log-and-continue; an absent TaskRecord for a running ARQ job means
-    submit raced with a hard delete, which we surface in the hook (not
-    the wrapper) so the exception path is consistent with the rest of
-    the matrix.
+    Returns ``("__unknown__", None, None, None, None)`` when the record is
+    missing. Nullable fields remain unset for historical, API-key, and system
+    records rather than guessing a principal from their legacy user_id.
     """
     # Imports deferred so template.py is safe to import at ARQ worker boot
     # before the DB is reachable (registry population must not hit Postgres).
@@ -458,8 +519,14 @@ async def _load_task_identity(task_id: str) -> tuple[str, str | None]:
             await session.exec(select(TaskRecord).where(TaskRecord.id == task_id))
         ).first()
     if record is None:
-        return "__unknown__", None
-    return record.user_id, getattr(record, "team_id", None)
+        return "__unknown__", None, None, None, None
+    return (
+        record.user_id,
+        getattr(record, "team_id", None),
+        record.owner_user_id,
+        record.execution_user_id,
+        record.icuhub_grant_id,
+    )
 
 
 def platform_task(
@@ -512,22 +579,47 @@ def platform_task(
             # worker.py at boot, so a top-level import would form a cycle
             # during `aila.platform.tasks` package init.
             from aila.api.auth import TeamContext
+            from aila.platform.services.icuhub import (
+                bind_icuhub_principal,
+                resolve_icuhub_principal,
+            )
             from aila.platform.services.team_scope import team_context_scope
             from aila.platform.tasks.hooks import _JobOutcome, _stash_outcome
             from aila.platform.tasks.queue import (
+                _current_task_execution_user_id,
+                _current_task_icuhub_grant_id,
+                _current_task_owner_user_id,
                 _current_task_team_id,
                 _current_task_user_id,
             )
 
             job_id = str(ctx.get("job_id", ""))
             job_try = int(ctx.get("job_try", 1))
+            direct_dispatch = _DIRECT_DISPATCH_STATE.get()
 
-            user_id, team_id = await _load_task_identity(job_id)
+            if direct_dispatch is None:
+                (
+                    user_id,
+                    team_id,
+                    owner_user_id,
+                    execution_user_id,
+                    icuhub_grant_id,
+                ) = await _load_task_identity(job_id)
+            else:
+                identity = direct_dispatch.identity
+                user_id = identity.user_id
+                team_id = identity.team_id
+                owner_user_id = identity.user_id if identity.auth_type == "user" else None
+                execution_user_id = owner_user_id
+                icuhub_grant_id = identity.icuhub_grant_id
             task_context = TaskContext(
                 task_id=job_id,
                 job_try=job_try,
                 user_id=user_id,
                 team_id=team_id,
+                owner_user_id=owner_user_id,
+                execution_user_id=execution_user_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
 
             # #53: expose this task's team_id so a follow-up submitted from the
@@ -539,6 +631,9 @@ def platform_task(
             # audit rows can bind identity to the caller instead of trusting
             # agent-supplied strings (AuditLogTool).
             _user_token = _current_task_user_id.set(user_id)
+            _owner_token = _current_task_owner_user_id.set(owner_user_id)
+            _execution_token = _current_task_execution_user_id.set(execution_user_id)
+            _grant_token = _current_task_icuhub_grant_id.set(icuhub_grant_id)
             # #53: bind the ambient TeamContext for this task so bare
             # ``UnitOfWork()`` / ``async_session_scope()`` opened inside the
             # body auto-inherit tenant scope. team_id=None means an
@@ -549,7 +644,25 @@ def platform_task(
             )
             _team_ctx_cm.__enter__()
 
+            # Clear any outer principal immediately. A personal task with a
+            # grant then resolves that exact grant -- never the user's newer
+            # current link -- and binds it for token brokers and MCP/REST.
+            _principal_cm = bind_icuhub_principal(None)
+            await _principal_cm.__aenter__()
+
             try:
+                if execution_user_id is not None and icuhub_grant_id is not None:
+                    principal = await resolve_icuhub_principal(
+                        execution_user_id,
+                        team_id=team_id,
+                        grant_id=icuhub_grant_id,
+                    )
+                    await _principal_cm.__aexit__(None, None, None)
+                    _principal_cm = bind_icuhub_principal(principal)
+                    await _principal_cm.__aenter__()
+
+                if direct_dispatch is not None:
+                    direct_dispatch.task_started = True
                 if definition is not None:
                     if definition.is_dispatcher:
                         # Phase 183: platform-owned two-phase dispatch. The
@@ -592,12 +705,23 @@ def platform_task(
                 # closed: a failed or crashed run is not a success, and a
                 # cancelled run is recorded cancelled.
                 outcome = _JobOutcome(kind="success", result=result)
+                run_status: str | None = None
                 if definition is not None:
                     run_status = await _workflow_run_status(task_context.task_id)
                     if run_status == "failed":
                         outcome = _JobOutcome(kind="workflow_failed", result=result)
                     elif run_status == "cancelled":
                         outcome = _JobOutcome(kind="cancelled", result=result)
+                if direct_dispatch is not None:
+                    result_error = result.get("error") if isinstance(result, dict) else None
+                    if run_status == "failed" or (
+                        isinstance(result, dict)
+                        and result.get("response") is None
+                        and result_error is not None
+                    ):
+                        direct_dispatch.terminal_error = str(
+                            result_error or "Module workflow reached a failed terminal state"
+                        )
                 _stash_outcome(job_id, job_try, outcome)
                 return result
 
@@ -635,6 +759,8 @@ def platform_task(
                 raise
 
             except asyncio.CancelledError as cancel_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -647,6 +773,8 @@ def platform_task(
                 raise
 
             except TimeoutError as timeout_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -659,6 +787,8 @@ def platform_task(
                 raise
 
             except BaseException as exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -670,7 +800,11 @@ def platform_task(
                 )
                 raise
             finally:
+                await _principal_cm.__aexit__(None, None, None)
                 _team_ctx_cm.__exit__(None, None, None)
+                _current_task_icuhub_grant_id.reset(_grant_token)
+                _current_task_execution_user_id.reset(_execution_token)
+                _current_task_owner_user_id.reset(_owner_token)
                 _current_task_user_id.reset(_user_token)
                 _current_task_team_id.reset(_team_token)
 

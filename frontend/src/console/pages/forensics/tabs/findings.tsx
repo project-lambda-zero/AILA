@@ -4,12 +4,11 @@ import { useState } from "react";
 import { RAW_DIRECTORY_KIND, parseFinding, parseRows, useDiskImages, useForensicsQuery } from "../../../../api/forensics";
 import type { ForensicsFinding, ProjectSummary } from "../../../../api/forensics";
 import { legalNextStates, useFindingWorkflowStates, useTransitionFinding } from "../../../../api/findingWorkflow";
-import { css } from "../../../css";
 import { WorkflowStateBadge } from "../../badges";
 import { SuppressFindingForm } from "../forms";
-import { CtlBtn, DataTable, DictPanel, H, KV } from "../panels";
+import { CtlBtn, DataTable, DictPanel, KV, renderValue, rowRecordId } from "../panels";
 import type { TableColumn } from "../panels";
-import { ExtractBtn, TableWithDetail, detailCaption, queryState } from "./shared";
+import { ExtractBtn, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 /** A value the analyzer can address inside a disk image: a non-empty path
@@ -44,32 +43,31 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
 
   if (!row.fingerprint) {
     return (
-      <div style={css("border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;padding:10px 12px;font-size:11px;color:var(--text-muted);")}>
-        no fingerprint on this row {"\u2014"} workflow transitions unavailable.
+      <div className="forensics-workflow-note">
+        no fingerprint on this row; workflow transitions unavailable.
       </div>
     );
   }
   return (
-    <div style={css("border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;padding:11px 12px;display:flex;flex-direction:column;gap:8px;")}>
-      <div style={css("display:flex;align-items:center;gap:9px;")}>
-        <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          workflow transition
-        </span>
-        <span style={css("flex:1;")} />
+    <div className="forensics-workflow-panel">
+      <div className="forensics-workflow-heading">
+        <span className="forensics-detail-caption">workflow transition</span>
+        <span className="forensics-panel-spacer" />
         <WorkflowStateBadge value={current} />
       </div>
       {machineQ.isLoading ? (
-        <div style={css("font-size:11px;color:var(--text-faint);")}>loading state machine {"\u2026"}</div>
+        <div className="forensics-workflow-message">loading state machine {"\u2026"}</div>
       ) : allowed.length === 0 ? (
-        <div style={css("font-size:11px;color:var(--text-muted);")}>
+        <div className="forensics-workflow-message">
           no valid transitions from {"\u201c" + current + "\u201d"}.
         </div>
       ) : (
-        <div style={css("display:flex;flex-wrap:wrap;gap:6px;")}>
+        <div className="forensics-workflow-actions">
           {allowed.map((target) => (
-            <button
+            <CtlBtn
               key={target}
-              type="button"
+              label={"\u2192 " + target}
+              tone="accent"
               disabled={transitionM.isPending}
               onClick={() => {
                 if (transitionM.isPending) return;
@@ -79,21 +77,14 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
                   target_state: target,
                 });
               }}
-              style={css(
-                "padding:0 11px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);border:1px solid " + H.acc + "59;background:" + H.acc + "1c;border-radius:3px;cursor:" + (transitionM.isPending ? "not-allowed" : "pointer") + ";",
-              )}
-            >
-              {"\u2192 " + target}
-            </button>
+            />
           ))}
         </div>
       )}
-      {transitionM.isSuccess ? (
-        <div style={css("font-size:11px;color:" + H.mint + ";")}>transition applied.</div>
-      ) : null}
+      {transitionM.isSuccess ? <div className="forensics-workflow-message tone-ok">transition applied.</div> : null}
       {transitionM.isError ? (
-        <div style={css("font-size:11px;color:var(--status-warn);")}>
-          {"transition failed \u2014 " + (transitionM.error instanceof Error ? transitionM.error.message : "unknown")}
+        <div className="forensics-workflow-message tone-err" role="alert">
+          {"transition failed: " + (transitionM.error instanceof Error ? transitionM.error.message : "request failed")}
         </div>
       ) : null}
     </div>
@@ -109,7 +100,8 @@ const COLS: TableColumn<ForensicsFinding>[] = [
   {
     field: "suspicious_reasons",
     label: "reasons",
-    render: (r) => (r.suspicious_reasons.length ? r.suspicious_reasons.join(", ") : "\u2014"),
+    sortValue: (r) => r.suspicious_reasons.join(", "),
+    render: (r) => (r.suspicious_reasons.length ? r.suspicious_reasons.join(", ") : renderValue(null)),
   },
   {
     field: "workflow_state",
@@ -121,6 +113,7 @@ const COLS: TableColumn<ForensicsFinding>[] = [
     field: "occurrences",
     label: "count",
     width: 70,
+    numeric: true,
     render: (r) => String(r.occurrences),
   },
 ];
@@ -147,13 +140,16 @@ function emptyFindingsLabel(project: ProjectSummary | null): string {
   }
 }
 
+const findingId = (row: ForensicsFinding): string => row.fingerprint;
+
 export function FindingsTab({ projectId, project }: TabProps & { project: ProjectSummary | null }): JSX.Element {
   const q = useForensicsQuery(projectId, ["findings"], `/forensics/projects/${projectId}/findings`, (raw) => parseRows(raw, parseFinding));
   const diskImagesQ = useDiskImages(projectId, project !== null && project.project_kind !== RAW_DIRECTORY_KIND);
   const diskImages = diskImagesQ.data?.items ?? [];
   const rows = q.data ?? [];
-  const [sel, setSel] = useState<ForensicsFinding | null>(null);
-  const [suppress, setSuppress] = useState<ForensicsFinding | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, findingId, !q.isLoading && !q.isError);
+  const [suppressId, setSuppressId] = useState<string | null>(null);
+  const suppress = suppressId === null ? null : rows.find((row) => rowRecordId(row, findingId) === suppressId) ?? null;
   const state = queryState(q, emptyFindingsLabel(project), "/findings", rows.length === 0);
   return (
     <>
@@ -165,8 +161,9 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
             <DataTable
               rows={rows}
               columns={COLS}
-              selected={sel}
-              onSelect={(r) => setSel((c) => (c === r ? null : r))}
+              selectedId={selectedId}
+              onSelect={toggleRow}
+              idOf={findingId}
               rowActions={(r) => {
                 const filePath = extractablePath(r.path);
                 return (
@@ -174,7 +171,7 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
                     {filePath !== null ? (
                       <ExtractBtn projectId={projectId} virtualPath={filePath} diskImages={diskImages} />
                     ) : null}
-                    <CtlBtn label="suppress" tone="warn" onClick={() => setSuppress(r)} />
+                    <CtlBtn label="suppress" tone="warn" onClick={() => setSuppressId(rowRecordId(r, findingId))} />
                   </>
                 );
               }}
@@ -182,16 +179,17 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
           )
         }
         detail={sel}
-        onClose={() => setSel(null)}
+        detailId={selectedId}
+        onClose={close}
         detailRenderer={(row) => {
           const filePath = extractablePath(row.path);
           const exePath = extractablePath(executableSourcePath(row.raw_record));
           return (
-            <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
+            <div className="forensics-detail-body">
               <KV
                 entries={[
-                  ["fingerprint", row.fingerprint || "\u2014"],
-                  ["artifact type", row.artifact_type || "\u2014"],
+                  ["fingerprint", row.fingerprint],
+                  ["artifact type", row.artifact_type],
                   ["artifact family", row.artifact_family],
                   ["source tool", row.source_tool],
                   [
@@ -201,7 +199,7 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
                         {exePath} <ExtractBtn projectId={projectId} virtualPath={exePath} diskImages={diskImages} />
                       </span>
                     ) : (
-                      row.executable ?? "\u2014"
+                      row.executable
                     ),
                   ],
                   [
@@ -211,11 +209,11 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
                         {row.path} <ExtractBtn projectId={projectId} virtualPath={filePath} diskImages={diskImages} />
                       </span>
                     ) : (
-                      row.path ?? "\u2014"
+                      row.path
                     ),
                   ],
-                  ["name", row.name ?? "\u2014"],
-                  ["user", row.user ?? "\u2014"],
+                  ["name", row.name],
+                  ["user", row.user],
                   ["reasons", row.suspicious_reasons],
                   ["last run", row.last_run],
                   ["run count", row.run_count],
@@ -224,14 +222,14 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
               />
               <ForensicsFindingTransition row={row} />
               <div>
-                <div style={detailCaption}>raw record</div>
+                <div className={detailCaption}>raw record</div>
                 <DictPanel data={row.raw_record} />
               </div>
             </div>
           );
         }}
       />
-      {suppress ? <SuppressFindingForm projectId={projectId} row={suppress} onClose={() => setSuppress(null)} /> : null}
+      {suppress ? <SuppressFindingForm projectId={projectId} row={suppress} onClose={() => setSuppressId(null)} /> : null}
     </>
   );
 }

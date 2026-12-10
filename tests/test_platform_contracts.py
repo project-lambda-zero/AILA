@@ -117,6 +117,17 @@ def test_budget_state_rejects_undeclared_kwarg() -> None:
         BudgetState(turns_use=5)  # type: ignore[call-arg]
 
 
+def test_budget_state_has_no_unbounded_extension_api() -> None:
+    state = BudgetState(config=BudgetConfig(max_turns=2))
+    assert not hasattr(state, "grant_extension")
+    with pytest.raises(ValidationError):
+        BudgetState(extensions_granted=1)  # type: ignore[call-arg]
+    state.record_turn()
+    state.record_turn()
+    assert state.turns_remaining == 0
+    assert state.exhausted
+
+
 # ---------------------------------------------------------------------------
 # Public-module ``__all__`` hygiene (#61 residual): every non-underscore
 # contract module MUST declare its public surface so ``import *`` and

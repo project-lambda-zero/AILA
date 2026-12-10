@@ -76,8 +76,8 @@ class TestFullAnalysisPipeline:
     """Tests the complete SSH -> advisory -> intel -> scoring -> report pipeline."""
 
     def test_response_action_id(self, full_analysis_response):
-        """Platform must route to vulnerability.analyze_fleet."""
-        assert full_analysis_response.action_id == "vulnerability.analyze_fleet"
+        """Platform must route to vulnerability.full_analysis."""
+        assert full_analysis_response.action_id == "vulnerability.full_analysis"
 
     def test_response_has_message(self, full_analysis_response):
         """Response must contain a non-empty human-readable message."""
@@ -187,7 +187,7 @@ class TestMultiDistro:
     def test_single_target_analysis(self, platform, target):
         """Each registered VM must complete analysis or report lookup without error."""
         resp = platform.handle(f"run a full vulnerability analysis on {target}", debug=True)
-        assert resp.action_id == "vulnerability.analyze_fleet"
+        assert resp.action_id == "vulnerability.full_analysis"
         assert resp.message
         stages = [e.state for e in resp.state_history]
         # Accept either a fresh scan (inventory present) or cached report mode (report_lookup present)

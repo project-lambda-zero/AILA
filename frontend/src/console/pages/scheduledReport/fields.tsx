@@ -33,10 +33,10 @@ export function KindCatalog({
   onPick: (reportType: string) => void;
 }): JSX.Element {
   if (loading) {
-    return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading report kinds\u2026"}</span>;
+    return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading report kinds\u2026"}</span>;
   }
   if (error) {
-    return <span style={css("font-size:11px;color:var(--status-warn);")}>{error}</span>;
+    return <span style={css("font-size:13px;color:var(--status-warn);")}>{error}</span>;
   }
   return (
     <div style={css("display:flex;flex-direction:column;gap:16px;")}>
@@ -58,16 +58,16 @@ export function KindCatalog({
               type="button"
               onClick={() => onPick(k.report_type)}
               style={css(
-                `text-align:left;padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);`,
+                `text-align:left;min-height:var(--control-h);padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);font-size:13px;`,
               )}
             >
-              <span style={css("font-size:11.5px;color:var(--text-primary);letter-spacing:0.04em;")}>
+              <span style={css("font-size:13px;color:var(--text-primary);letter-spacing:0.04em;")}>
                 {k.name}
               </span>
-              <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>
+              <span style={css("font-size:12px;color:var(--text-faint);letter-spacing:0.06em;")}>
                 {k.report_type}
               </span>
-              <span style={css("font-size:11px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
+              <span style={css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
                 {k.description}
               </span>
             </button>
@@ -98,7 +98,7 @@ export function TypedOptionsForm({
         let control: ReactNode;
         if (opt.type === "boolean") {
           control = (
-            <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
+            <label style={css("display:flex;align-items:center;gap:7px;min-height:var(--control-h);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
               <input
                 type="checkbox"
                 checked={cur === true}
@@ -186,7 +186,7 @@ export function KeyvalEditor({
               type="button"
               onClick={(): void => onChange(rows.filter((_, j) => j !== i))}
               style={css(
-                "padding:0 10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;border-radius:2px;",
+                "padding:0 10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:var(--control-h);display:inline-flex;align-items:center;border-radius:2px;",
               )}
             >
               remove
@@ -198,7 +198,7 @@ export function KeyvalEditor({
         type="button"
         onClick={(): void => onChange([...rows, { key: "", value: "" }])}
         style={css(
-          "align-self:flex-start;padding:4px 10px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+          "align-self:flex-start;min-height:var(--control-h);padding:4px 10px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
         )}
       >
         {"+ add pair"}

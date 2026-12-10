@@ -359,6 +359,14 @@ def test_scoped_network_when_granted() -> None:
     assert any("network rm" in command for command in ssh.commands)
 
 
+def test_d270_scoped_hostname_is_pinned_to_its_resolved_address() -> None:
+    egress = SandboxEgressPolicy(destinations=[
+        SandboxEgressDestination(address="192.0.2.10", port=443, protocol="tcp", host="example.test"),
+    ])
+    argv = _argv(_spec(network=True, egress=egress), network_mode="aila-egress-test")
+    assert _flag_value(argv, "--add-host") == "example.test:192.0.2.10"
+
+
 def test_network_without_egress_is_refused_before_ssh() -> None:
     ssh = _OciSSH()
     with pytest.raises(SandboxExecutionError, match="requires SandboxSpec.egress"):

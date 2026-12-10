@@ -1,5 +1,7 @@
+import { Button, IconButton, SideNav, SideNavItems, SideNavLink, SideNavMenu } from "@carbon/react";
+import { Add, Pin, PinFilled, Settings } from "@carbon/icons-react";
 import { Fragment, useMemo, useState } from "react";
-import type { MouseEvent, ReactElement } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from "react";
 
 import { useAuth } from "../api/auth";
 import { useForensicsProjects } from "../api/forensicsRail";
@@ -7,28 +9,44 @@ import type { RailRow } from "../api/forensicsRail";
 import { useInvestigations } from "../api/hooks";
 import { useMalwareInvestigations } from "../api/malwareHooks";
 import type { LeftRailProps } from "./contract";
-import { css } from "./css";
 import { shortCaseId } from "./ids";
 import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
 import { selectRailRows } from "./railRows";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
 
-/** Literal accent hex, mirrors --accent (#ff5f87). Needed where the mock
- * concatenates an alpha suffix onto the color (T.acc+"66"), which var()
- * refs cannot express in a raw CSS declaration. */
-const ACCENT_HEX_A66 = "#ff5f8766";
-const ACCENT_HEX_A73 = "#ff5f8773";
-
 function toneForStatus(status: string | undefined | null): string {
   const s = (status ?? "").toLowerCase();
-  if (s === "running" || s === "active") return "var(--status-ok)";
-  if (s === "review" || s === "triage") return "var(--status-info)";
+  if (s === "running" || s === "active") return "tone-live";
+  if (s === "review" || s === "triage") return "tone-info";
   if (s === "completed" || s === "shipped" || s === "resolved" || s === "done") {
-    return "var(--text-faint)";
+    return "tone-ok";
   }
-  if (s === "failed" || s === "paused") return "var(--status-warn)";
-  return "var(--text-faint)";
+  if (s === "failed") return "tone-err";
+  if (s === "paused") return "tone-warn";
+  return "tone-muted";
+}
+
+function isOwnMenuTrigger(
+  event: ReactMouseEvent<HTMLLIElement> | ReactKeyboardEvent<HTMLLIElement>,
+): boolean {
+  const trigger = event.currentTarget.firstElementChild;
+  return trigger instanceof HTMLButtonElement && event.target instanceof Node && trigger.contains(event.target);
+}
+
+function synchronizeMenuEscape(
+  event: ReactKeyboardEvent<HTMLLIElement>,
+  expanded: boolean,
+  onToggle: () => void,
+): void {
+  if (event.key !== "Escape") return;
+  if (!isOwnMenuTrigger(event)) {
+    // Carbon closes a menu on Escape from any descendant. Keep its internal
+    // state aligned with the rail's state when a page action owns the key.
+    event.preventDefault();
+    return;
+  }
+  if (expanded) onToggle();
 }
 
 export default function LeftRail(props: LeftRailProps): ReactElement {
@@ -37,6 +55,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   const godTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
   const {
     moduleId,
+    activeRegistryKey,
     onSelectModule,
     bound,
     onBind,
@@ -93,244 +112,158 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
           ? "no cases yet"
           : "no investigations yet";
 
+  const toggleAdmin = (): void => {
+    setAdminCatOpen({});
+    onToggleAdmin();
+  };
+  const toggleAdminCategory = (category: string): void => {
+    setAdminCatOpen((current) => ({ ...current, [category]: !current[category] }));
+  };
+
   return (
-    <aside
-      style={css(
-        `height:100%;display:flex;flex-direction:column;overflow:hidden;background:color-mix(in srgb,#131314 90%,transparent);border-right:1px solid var(--border-soft);`,
-      )}
+    <SideNav
+      className="rail-content rail-side-nav"
+      aria-label="Workspace navigation"
+      expanded
+      isFixedNav
+      isChildOfHeader={false}
+      addFocusListeners={false}
+      addMouseListeners={false}
     >
-      {/* 1. module header */}
-      <div
-        style={css(
-          `flex:0 0 auto;padding:9px 11px;border-bottom:1px solid var(--border-soft);display:flex;align-items:center;gap:8px;`,
-        )}
-      >
-        <span
-          style={css(
-            `font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
-        >
-          module
-        </span>
+      <div className="rail-header">
+        <span className="rail-label">module</span>
       </div>
 
-      {/* 2. modules */}
-      <div style={css(`flex:0 0 auto;display:flex;flex-direction:column;`)}>
-        {MODULES.map((m) => {
-          const on = m.id === moduleId;
-          const dot = css(
-            `width:7px;height:7px;flex:0 0 auto;background:${on ? "var(--accent)" : "var(--text-faint)"};${on ? "box-shadow:0 0 7px var(--accent);" : ""}`,
-          );
-          const style = css(
-            `display:flex;align-items:center;gap:8px;padding:7px 11px;border:0;border-left:2px solid ${on ? "var(--accent)" : "transparent"};background:${on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "transparent"};color:${on ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-align:left;cursor:pointer;width:100%;`,
-          );
+      <SideNavItems className="rail-modules">
+        {MODULES.map((module) => {
+          const active = module.id === moduleId;
           return (
-            <button key={m.id} type="button" onClick={() => onSelectModule(m.id)} style={style}>
-              <span style={dot} />
-              {m.id}
-            </button>
+            <SideNavLink
+              key={module.id}
+              as="button"
+              type="button"
+              className={`rail-module${active ? " is-active" : ""}`}
+              isActive={active}
+              title={module.label}
+              onClick={() => onSelectModule(module.id)}
+            >
+              {module.id}
+            </SideNavLink>
           );
         })}
-      </div>
+      </SideNavItems>
 
-      {/* 3. collapsible pages (only when the module has pages, mirroring the mock) */}
       {activeModule.pages.length > 0 ? (
-        <div
-          style={css(
-            `flex:0 0 auto;max-height:190px;display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--border-soft);`,
-          )}
-        >
-          <button
-            type="button"
-            onClick={onTogglePages}
-            style={css(
-              `display:flex;align-items:center;gap:7px;width:100%;padding:10px 11px 6px;background:transparent;border:0;cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-            )}
-          >
-            <span style={css(`color:var(--accent);font-size:11px;`)}>{pagesOpen ? "\u25bc" : "\u25b6"}</span>
-            pages
-          </button>
-          <div
-            style={css(
-              `max-height:150px;overflow:auto;flex-direction:column;padding:0 7px 6px;gap:2px;display:${pagesOpen ? "flex" : "none"};`,
-            )}
-          >
-            {activeModule.pages.map((p, i) => {
-              // Every page now resolves to a real window (a DataPage or a
-              // bespoke screen), so all page rows are clickable.
-              const enabled = true;
-              // A workflow group renders a small label before its first page.
-              // Flat (group-less) page lists show no separators, so ungrouped
-              // modules render exactly as before.
-              const prevGroup = i > 0 ? activeModule.pages[i - 1]?.group : undefined;
-              const showGroup = p.group != null && p.group !== prevGroup;
-              const style = css(
-                `display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.03em;color:${enabled ? "var(--text-muted)" : "var(--text-faint)"};text-align:left;text-decoration:none;border:1px solid transparent;background:var(--surface-card);cursor:${enabled ? "pointer" : "default"};opacity:${enabled ? "1" : "0.55"};`,
-              );
-              return (
-                <Fragment key={p.id}>
-                  {showGroup ? (
-                    <div
-                      style={css(
-                        `padding:${i === 0 ? "0" : "7px"} 8px 3px;font-family:var(--font-mono);font-weight:400;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);`,
-                      )}
+        <section className="rail-pages" aria-label="Module pages">
+          <SideNavItems>
+            <SideNavMenu
+              title="pages"
+              defaultExpanded={pagesOpen}
+              onClick={(event) => {
+                if (isOwnMenuTrigger(event)) onTogglePages();
+              }}
+              onKeyDown={(event) => synchronizeMenuEscape(event, pagesOpen, onTogglePages)}
+            >
+              {pagesOpen ? activeModule.pages.map((page, index) => {
+                const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
+                const showGroup = page.group != null && page.group !== previousGroup;
+                const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+                const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
+                const active = activeRegistryKey === registryKey;
+                return (
+                  <Fragment key={page.id}>
+                    {showGroup ? <li className="rail-page-group">{page.group}</li> : null}
+                    <SideNavLink
+                      as="button"
+                      type="button"
+                      className={`rail-page${active ? " is-active" : ""}`}
+                      isActive={active}
+                      onClick={() => onOpenPage(activeModule.id, section, page.label)}
                     >
-                      {p.group}
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    disabled={!enabled}
-                    onClick={
-                      enabled
-                        ? () => {
-                            const section = p.href ? p.href.split("#")[1] ?? p.id : p.id;
-                            onOpenPage(activeModule.id, section, p.label);
-                          }
-                        : undefined
-                    }
-                    style={style}
-                  >
-                    <span
-                      style={css(
-                        `width:5px;height:5px;flex:0 0 auto;background:${enabled ? "var(--accent)" : "var(--text-faint)"};`,
-                      )}
-                    />
-                    {p.label}
-                  </button>
-                </Fragment>
-              );
-            })}
-          </div>
-        </div>
+                      {page.label}
+                    </SideNavLink>
+                  </Fragment>
+                );
+              }) : null}
+            </SideNavMenu>
+          </SideNavItems>
+        </section>
       ) : null}
 
-      {/* 4. investigations / advisories / cases / reports header */}
-      <div
-        style={css(
-          `flex:0 0 auto;padding:11px 11px 5px;display:flex;align-items:center;gap:8px;border-top:1px solid var(--border-soft);`,
-        )}
-      >
-        <span
-          style={css(
-            `font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
-        >
-          {activeModule.noun}
-        </span>
-        <span style={css(`flex:1;`)} />
-        <span
+      <div className="rail-header">
+        <span className="rail-label">{activeModule.noun}</span>
+        <Button
+          type="button"
+          kind="primary"
+          size="sm"
+          renderIcon={Add}
+          className="rail-new-work"
+          aria-label={`Open new work intake for ${activeModule.label}`}
           onClick={() => onOpenIntake()}
-          style={css(
-            `min-height:28px;display:inline-flex;align-items:center;border:1px solid var(--border);padding:0 5px;font-size:12px;color:var(--accent);cursor:pointer;`,
-          )}
         >
-          +
-        </span>
+          new
+        </Button>
       </div>
 
-      {/* 5. investigation list */}
-      <div
-        style={css(
-          `flex:1;min-height:0;overflow:auto;padding:0 7px 7px;display:flex;flex-direction:column;gap:5px;`,
-        )}
-      >
+      <div className="rail-list">
         {source.isLoading ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.04em;`,
-            )}
-          >
-            loading...
-          </div>
+          <div className="rail-empty" role="status">loading...</div>
         ) : source.isError ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.04em;`,
-            )}
-          >
-            unavailable
-          </div>
+          <div className="rail-empty" role="status">unavailable</div>
         ) : rows.length === 0 ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;`,
-            )}
-          >
-            {emptyLabel}
-          </div>
+          <div className="rail-empty">{emptyLabel}</div>
         ) : (
           rows.map((inv) => {
             const isPinned = pinned.includes(inv.id) || Boolean(inv.is_favorite);
             const isActive = bound?.id === inv.id;
             const tone = toneForStatus(inv.status);
-            const borderColor = isPinned
-              ? ACCENT_HEX_A73
-              : isActive
-                ? ACCENT_HEX_A66
-                : "var(--border-soft)";
-            const bg = isPinned || isActive
-              ? "color-mix(in srgb,var(--accent) 7%,transparent)"
-              : "var(--surface-card)";
-            const rowStyle = css(
-              `padding:6px 8px;border:1px solid ${borderColor};background:${bg};border-radius:2px;cursor:pointer;`,
-            );
-            const dot = css(
-              `width:7px;height:7px;flex:0 0 auto;border-radius:1px;background:${tone};`,
-            );
-            const pinStyle = css(
-              `flex:0 0 auto;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;padding:0 3px;border:1px solid ${isPinned ? ACCENT_HEX_A66 : "transparent"};color:${isPinned ? "var(--accent)" : "var(--text-faint)"};border-radius:2px;`,
-            );
-            const stateStyle = css(
-              `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${tone};`,
-            );
+            const caseId = shortCaseId(activeModule.id, inv.id);
             return (
               <div
                 key={inv.id}
-                onClick={() => {
-                  if (isActive) {
-                    onBind(null);
-                  } else {
-                    onBind({ id: inv.id, title: inv.title });
-                  }
-                }}
-                title={isActive ? "Click to unbind investigation" : "Click to bind & open investigation"}
-                style={rowStyle}
+                className={`rail-row${isActive ? " is-active" : ""}${isPinned ? " is-pinned" : ""}`}
               >
-                <div style={css(`display:flex;align-items:center;gap:7px;`)}>
-                  <span style={dot} />
-                  <span
-                    style={css(
-                      `font-size:11px;color:var(--text-primary);letter-spacing:0.04em;white-space:nowrap;`,
-                    )}
-                  >
-                    {shortCaseId(activeModule.id, inv.id)}
+                <button
+                  type="button"
+                  className="rail-row-main"
+                  aria-pressed={isActive}
+                  aria-label={`${isActive ? "Unbind" : "Bind and open"} ${inv.title} (${caseId})`}
+                  title={isActive ? "Activate to unbind investigation" : "Activate to bind and open investigation"}
+                  onClick={() => {
+                    if (isActive) {
+                      onBind(null);
+                    } else {
+                      onBind({ id: inv.id, title: inv.title });
+                    }
+                  }}
+                >
+                  <span className="rail-row-line">
+                    <span className={`status-icon ${tone}`} aria-hidden="true" />
+                    <span className="rail-row-id">{caseId}</span>
+                    {isActive ? <span className="rail-row-bound">bound</span> : null}
+                    <span className={`rail-row-state ${tone}`}>{(inv.status ?? "").toUpperCase()}</span>
                   </span>
-                  {isActive ? (
-                    <span style={css("font-size:11px;padding:0 3px;background:var(--accent);color:var(--text-on-accent);border-radius:2px;letter-spacing:0.06em;text-transform:uppercase;")}>bound</span>
-                  ) : null}
-                  <span style={css(`flex:1;`)} />
-                  <span
-                    onClick={(e: MouseEvent<HTMLSpanElement>) => {
-                      e.stopPropagation();
-                      setPinned((prev) =>
-                        prev.includes(inv.id)
-                          ? prev.filter((x) => x !== inv.id)
-                          : [...prev, inv.id],
+                  <span className="rail-row-title">{inv.title}</span>
+                </button>
+                <div className="rail-row-actions">
+                  <IconButton
+                    type="button"
+                    kind="ghost"
+                    size="sm"
+                    className="rail-row-pin"
+                    label={`Toggle pin for ${inv.title} (${caseId})`}
+                    aria-label={`Toggle pin for ${inv.title} (${caseId})`}
+                    aria-pressed={isPinned}
+                    onClick={() => {
+                      setPinned((previous) =>
+                        previous.includes(inv.id)
+                          ? previous.filter((id) => id !== inv.id)
+                          : [...previous, inv.id],
                       );
                     }}
-                    style={pinStyle}
                   >
-                    {isPinned ? "\u25c6 pin" : "\u25c7"}
-                  </span>
-                  <span style={stateStyle}>{(inv.status ?? "").toUpperCase()}</span>
-                </div>
-                <div
-                  style={css(
-                    `margin-top:3px;font-size:11px;color:var(--text-faint);letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`,
-                  )}
-                >
-                  {inv.title}
+                    {isPinned ? <PinFilled size={16} /> : <Pin size={16} />}
+                  </IconButton>
                 </div>
               </div>
             );
@@ -338,84 +271,63 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
         )}
       </div>
 
-      {/* 6. collapsible admin settings */}
-      <div style={css(`flex:0 0 auto;max-height:230px;display:flex;flex-direction:column;min-height:0;`)}>
-        <button
-          type="button"
-          aria-expanded={adminOpen}
-          onClick={() => {
-            setAdminCatOpen({});
-            onToggleAdmin();
-          }}
-          style={css(
-            `display:flex;align-items:center;gap:7px;width:100%;padding:9px 11px;background:var(--surface-chrome);border:0;border-top:1px solid var(--border-soft);cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
-        >
-          <span style={css(`color:var(--accent);font-size:11px;`)}>{adminOpen ? "\u25bc" : "\u25b6"}</span>
-          admin settings
-        </button>
-        <div
-          style={css(
-            `max-height:190px;overflow:auto;flex-direction:column;padding:0 7px 7px;gap:2px;display:${adminOpen ? "flex" : "none"};`,
-          )}
-        >
-          {ADMIN_CATS.map((g) => {
-            const catExpanded = Boolean(adminCatOpen[g.cat]);
-            return (
-              <Fragment key={g.cat}>
-                <button
-                  type="button"
-                  aria-expanded={catExpanded}
-                  onClick={() =>
-                    setAdminCatOpen((prev) => ({ ...prev, [g.cat]: !prev[g.cat] }))
-                  }
-                  style={css(
-                    `display:flex;align-items:center;gap:6px;width:100%;padding:7px 9px 3px;background:transparent;border:0;cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:var(--accent);text-align:left;`,
-                  )}
+      <div className="rail-footer">
+        <SideNavItems>
+          <SideNavMenu
+            id="rail-admin-pages"
+            title="admin settings"
+            defaultExpanded={adminOpen}
+            onClick={(event) => {
+              if (isOwnMenuTrigger(event)) toggleAdmin();
+            }}
+            onKeyDown={(event) => synchronizeMenuEscape(event, adminOpen, toggleAdmin)}
+          >
+            {adminOpen ? ADMIN_CATS.map((group) => {
+              const expanded = Boolean(adminCatOpen[group.cat]);
+              return (
+                <SideNavMenu
+                  key={group.cat}
+                  title={group.cat}
+                  className="rail-admin-category"
+                  defaultExpanded={expanded}
+                  onClick={(event) => {
+                    if (isOwnMenuTrigger(event)) toggleAdminCategory(group.cat);
+                  }}
+                  onKeyDown={(event) => synchronizeMenuEscape(event, expanded, () => toggleAdminCategory(group.cat))}
                 >
-                  <span style={css(`font-size:11px;`)}>{catExpanded ? "\u25bc" : "\u25b6"}</span>
-                  {g.cat}
-                </button>
-                <div
-                  style={css(
-                    `flex-direction:column;gap:2px;padding-bottom:3px;display:${catExpanded ? "flex" : "none"};`,
-                  )}
-                >
-                  {g.items
+                  {expanded ? group.items
                     .filter((label) => godTier || !GOD_TIER_ONLY[label])
-                    .map((label) => (
-                    <button
-                      key={`${g.cat}:${label}`}
-                      type="button"
-                      onClick={() => onOpenPage("admin", label.replace(/\s+/g, "-"), label)}
-                      style={css(
-                        `display:flex;align-items:center;gap:8px;padding:5px 8px;border:0;border-radius:2px;background:var(--surface-card);font-family:var(--font-mono);font-size:11px;letter-spacing:0.03em;color:var(--text-muted);cursor:pointer;text-align:left;`,
-                      )}
-                    >
-                      <span
-                        style={css(`width:5px;height:5px;flex:0 0 auto;background:var(--text-faint);`)}
-                      />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </Fragment>
-            );
-          })}
-        </div>
+                    .map((label) => {
+                      const pageId = label.replace(/\s+/g, "-");
+                      const active = activeRegistryKey === `admin:${pageId}`;
+                      return (
+                        <SideNavLink
+                          key={`${group.cat}:${label}`}
+                          as="button"
+                          type="button"
+                          className={`rail-page${active ? " is-active" : ""}`}
+                          isActive={active}
+                          onClick={() => onOpenPage("admin", pageId, label)}
+                        >
+                          {label}
+                        </SideNavLink>
+                      );
+                    }) : null}
+                </SideNavMenu>
+              );
+            }) : null}
+          </SideNavMenu>
+          <SideNavLink
+            as="button"
+            type="button"
+            className="rail-user-settings"
+            renderIcon={Settings}
+            onClick={onOpenSettings}
+          >
+            user settings
+          </SideNavLink>
+        </SideNavItems>
       </div>
-
-      {/* 7. user settings */}
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        style={css(
-          `display:flex;align-items:center;gap:7px;width:100%;flex:0 0 auto;padding:9px 11px;border:0;border-top:1px solid var(--border-soft);background:var(--surface-chrome);color:var(--text-muted);font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;`,
-        )}
-      >
-        <span style={css(`color:var(--accent);`)}>{"\u2699"}</span>
-        user settings
-      </button>
-    </aside>
+    </SideNav>
   );
 }

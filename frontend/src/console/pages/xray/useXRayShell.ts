@@ -30,8 +30,8 @@ export interface XRayShell {
 // plus the window keyboard model (mirrors the mock's handleKey): 1-5 switch
 // layout, h/k and l/j move pane focus, f zooms the focused pane, P pins an
 // overview drawer, p pauses / resumes, ? toggles the keymap, / or Ctrl-K opens
-// the palette, Esc closes zoom / help. Refs hold the live values so the window
-// listener registers exactly once.
+// the palette, Esc closes the topmost palette / keymap / zoom layer. Refs hold
+// the live values so the window listener registers exactly once.
 export function useXRayShell({
   view,
   panes: layoutPanes,
@@ -63,6 +63,7 @@ export function useXRayShell({
   const controllableRef = useRef(controllable);
   const zoomRef = useRef(zoom);
   const helpRef = useRef(help);
+  const paletteRef = useRef(palette);
   const panesRef = useRef(layoutPanes);
   focusRef.current = focus;
   viewRef.current = view;
@@ -72,6 +73,7 @@ export function useXRayShell({
   controllableRef.current = controllable;
   zoomRef.current = zoom;
   helpRef.current = help;
+  paletteRef.current = palette;
   panesRef.current = layoutPanes;
 
   // Reset pane focus to the first pane whenever the layout changes.
@@ -106,14 +108,20 @@ export function useXRayShell({
       }
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") {
-        // Only consume Esc when a local overlay owns it; otherwise let it reach
-        // the window primitive (which closes the window). Capture phase +
-        // stopImmediatePropagation guarantees this handler wins when it fires.
-        if (zoomRef.current || helpRef.current) {
+        // Close exactly one layer: palette, then keymap, then zoom. Capture
+        // phase keeps Escape from also closing the containing console window.
+        if (paletteRef.current || helpRef.current || zoomRef.current) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          setZoom(null);
-          setHelp(false);
+          if (paletteRef.current) {
+            setPalette(false);
+            setPalQuery("");
+            setPalSel(0);
+          } else if (helpRef.current) {
+            setHelp(false);
+          } else {
+            setZoom(null);
+          }
         }
         return;
       }

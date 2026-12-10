@@ -26,12 +26,18 @@ class TaskContext:
             ARQ job id are the same string end-to-end.
         job_try: 1-based retry counter (ARQ's ``ctx['job_try']``). First
             attempt is ``1``, second attempt is ``2``, etc.
-        user_id: Owner of the ``TaskRecord`` (used for structlog binding
-            and Phase 180 authorization checks).
+        user_id: Legacy audit attribution; for new personal work this is the
+            current execution user, not necessarily the immutable owner.
         team_id: Team scope. ``None`` for admin / system tasks.
+        owner_user_id: Immutable human owner; NULL for historical/API-key/system work.
+        execution_user_id: Current human executor; changes only on explicit resume.
+        icuhub_grant_id: Opaque grant owned by execution_user_id, never a token.
     """
 
     task_id: str
     job_try: int
     user_id: str
     team_id: str | None
+    owner_user_id: str | None = None
+    execution_user_id: str | None = None
+    icuhub_grant_id: str | None = None

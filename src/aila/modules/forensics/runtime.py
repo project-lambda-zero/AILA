@@ -12,7 +12,11 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from aila.modules.forensics.contracts import ForensicsOptions, ForensicsPayload
+from aila.modules.forensics.contracts import (
+    ForensicsAnalysisPayload,
+    ForensicsInvestigationPayload,
+    ForensicsOptions,
+)
 from aila.platform.contracts.runtime import PlatformResponse
 from aila.platform.modules import ModuleCapabilityProfile, ModuleRequest
 
@@ -46,12 +50,14 @@ class ForensicsRuntime:
         Uses the platform's durable workflow engine for execution, giving us
         cursor persistence, audit logging, retries, and resumability.
         """
-        payload = ForensicsPayload.model_validate(request.payload or {})
-        options = ForensicsOptions.model_validate(request.options or {})
-
         if request.action_id == self.analyze_action_id:
-            return await self._run_analysis(request, payload, options)
+            if request.options:
+                raise ValueError("Forensics analysis does not accept options.")
+            payload = ForensicsAnalysisPayload.model_validate(request.payload or {})
+            return await self._run_analysis(request, payload)
         if request.action_id == self.investigate_action_id:
+            payload = ForensicsInvestigationPayload.model_validate(request.payload or {})
+            options = ForensicsOptions.model_validate(request.options or {})
             return await self._run_investigation(request, payload, options)
 
         raise ValueError(
@@ -62,8 +68,7 @@ class ForensicsRuntime:
     async def _run_analysis(
         self,
         request: ModuleRequest,
-        payload: ForensicsPayload,
-        _options: ForensicsOptions,
+        payload: ForensicsAnalysisPayload,
     ) -> PlatformResponse:
         """Execute the full evidence analysis workflow via DurableStateMachine."""
         from aila.modules.forensics.workflow.task import run_forensics_analysis
@@ -74,14 +79,14 @@ class ForensicsRuntime:
         }
 
         project_id = payload.project_id
-        integration = self._resolve_integration(request)
+        integration = payload.integration.model_dump(mode="json", exclude_none=True)
 
         result = await run_forensics_analysis(
             synthetic_ctx,
             project_id=project_id,
-            evidence_directory=self._resolve_evidence_directory(request),
+            evidence_directory=payload.evidence_directory,
             integration=integration,
-            analyzer_os=self._resolve_analyzer_os(request),
+            analyzer_os=payload.analyzer_os.value,
             run_id=request.run_id,
         )
         return PlatformResponse(
@@ -95,7 +100,7 @@ class ForensicsRuntime:
     async def _run_investigation(
         self,
         request: ModuleRequest,
-        payload: ForensicsPayload,
+        payload: ForensicsInvestigationPayload,
         options: ForensicsOptions,
     ) -> PlatformResponse:
         """Execute a bounded free-flow investigation via DurableStateMachine."""
@@ -106,18 +111,21 @@ class ForensicsRuntime:
             "job_try": 1,
         }
 
-        integration = self._resolve_integration(request)
-        module_payload = request.payload or {}
-        investigation_id = module_payload.get("investigation_id", "")
+        if not payload.investigation_id.strip():
+            raise ValueError("Forensics investigation requires investigation_id.")
+        if not payload.question.strip():
+            raise ValueError("Forensics investigation requires a non-empty question.")
+
+        integration = payload.integration.model_dump(mode="json", exclude_none=True)
 
         result = await run_forensics_investigation(
             synthetic_ctx,
-            investigation_id=investigation_id,
+            investigation_id=payload.investigation_id,
             project_id=payload.project_id,
             question=payload.question,
             max_attempts=options.max_attempts,
             integration=integration,
-            analyzer_os=self._resolve_analyzer_os(request),
+            analyzer_os=payload.analyzer_os.value,
             run_id=request.run_id,
         )
         return PlatformResponse(
@@ -127,16 +135,3 @@ class ForensicsRuntime:
             module_payload=result,
             artifacts={},
         )
-
-    def _resolve_integration(self, request: ModuleRequest) -> dict[str, Any]:
-        """Extract SSH integration fields from the request payload."""
-        mp = request.payload or {}
-        return mp.get("integration", {})
-
-    def _resolve_evidence_directory(self, request: ModuleRequest) -> str:
-        mp = request.payload or {}
-        return mp.get("evidence_directory", "/evidence")
-
-    def _resolve_analyzer_os(self, request: ModuleRequest) -> str:
-        mp = request.payload or {}
-        return mp.get("analyzer_os", "linux")

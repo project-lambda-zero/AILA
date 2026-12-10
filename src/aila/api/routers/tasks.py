@@ -53,6 +53,7 @@ from aila.api.schemas.tasks import (
     TaskActionResponse,
     TaskListResponse,
     TaskResponse,
+    TaskResumeRequest,
 )
 from aila.api.schemas.transitions import TransitionView
 from aila.config import get_settings
@@ -90,6 +91,9 @@ def _record_to_response(record: TaskRecord) -> TaskResponse:
         track=record.track,
         status=record.status,
         user_id=record.user_id,
+        owner_user_id=record.owner_user_id,
+        execution_user_id=record.execution_user_id,
+        icuhub_grant_id=record.icuhub_grant_id,
         group_id=record.group_id,
         fn_path=record.fn_path,
         fn_module=record.fn_module,
@@ -426,6 +430,7 @@ async def resume_task(
     request: Request,
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
+    body: TaskResumeRequest | None = None,
 ) -> TaskActionResponse:
     """Transition a PAUSED task back to QUEUED (MOD-09/D-11).
 
@@ -435,9 +440,25 @@ async def resume_task(
 
     async def _resume() -> bool:
         async with async_session_scope() as session:
-            return await TaskRepository.set_queued_from_paused(session, task_id, auth)
+            return await TaskRepository.set_queued_from_paused(
+                session,
+                task_id,
+                auth,
+                icuhub_grant_id=body.icuhub_grant_id if body is not None else None,
+            )
 
-    updated = await _resume()
+    from aila.platform.services.icuhub import IcuHubPrincipalError
+
+    try:
+        updated = await _resume()
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"{type(exc).__name__}: personal resume requires the "
+                "resumer's own active ICUHUB grant"
+            ),
+        ) from exc
     if not updated:
         async def _exists() -> bool:
             async with async_session_scope() as session:

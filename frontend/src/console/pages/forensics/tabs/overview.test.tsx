@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "../../../../api/forensics";
@@ -34,11 +34,15 @@ function jsonResponse(data: unknown): Response {
   });
 }
 
-function renderOverview(project: ProjectSummary | null) {
+function renderOverview(
+  project: ProjectSummary | null,
+  projectError?: unknown,
+  onRetryProject?: () => void,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const { container } = render(
     <QueryClientProvider client={client}>
-      <OverviewTab projectId="p1" project={project} onOpenInvestigation={() => {}} />
+      <OverviewTab projectId="p1" project={project} projectError={projectError} onRetryProject={onRetryProject} onOpenInvestigation={() => {}} />
     </QueryClientProvider>,
   );
   return { container, client };
@@ -101,6 +105,48 @@ describe("OverviewTab", () => {
     expect(await screen.findByText("no leads yet.")).toBeTruthy();
     expect(await screen.findByText("no investigations yet.")).toBeTruthy();
     expect(await screen.findByText("no artifacts yet.")).toBeTruthy();
+    client.clear();
+  });
+
+  it("distinguishes a section query error from empty and retries the real request", async () => {
+    let failLeads = true;
+    let leadCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes("/leads")) {
+        leadCalls += 1;
+        if (failLeads) {
+          return new Response(JSON.stringify({ detail: "lead service unavailable" }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return jsonResponse([]);
+      }
+      return url.includes("/artifacts") ? jsonResponse({ items: [], total: 0 }) : jsonResponse([]);
+    }));
+    const { client } = renderOverview(PROJECT);
+
+    expect(await screen.findByText(/could not load \/leads:/)).toBeTruthy();
+    expect(screen.queryByText("no leads yet.")).toBeNull();
+    expect(leadCalls).toBe(1);
+
+    failLeads = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry /leads" }));
+
+    expect(await screen.findByText("no leads yet.")).toBeTruthy();
+    expect(leadCalls).toBe(2);
+    client.clear();
+  });
+
+  it("distinguishes a project metadata error from an unloaded project and retries it", async () => {
+    const retry = vi.fn();
+    const { client } = renderOverview(null, new Error("project service unavailable"), retry);
+
+    expect(await screen.findByText(/could not load project: project service unavailable/)).toBeTruthy();
+    expect(screen.queryByText("project not loaded.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry project" }));
+    expect(retry).toHaveBeenCalledOnce();
     client.clear();
   });
 });

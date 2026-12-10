@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aila"
-version = "0.6.144"
+version = "0.6.153"
 description = "Modular AI security platform with pluggable analysis modules."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "croniter==6.2.2",
   "cryptography==50.0.0",  # security bump (GHSA-g6cj-pr64-35w5; vulnerable range < 50.0.0)
-  "filelock==4.2.4",  # nine advisories across <= 4.2.0 (one high); first patched 4.2.1
+  "filelock==4.3.0",  # security floor: advisories affect >=4.2.1, <=4.2.12
   "fastapi==0.135.3",
   "httpx==0.28.1",
   "websockets==15.0.1",
@@ -35,8 +35,6 @@ dependencies = [
   "redis==5.3.1",
   "openai==2.30.0",
   "prometheus-client==0.22.1",
-  "tiktoken==0.12.0",
-  "openpyxl==3.1.5",
   "structlog==25.5.0",
   "sqlalchemy==2.0.45",
   "jinja2==3.1.6",
@@ -69,7 +67,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.27.0",
   "mypy>=1.10.0",
   "pytest>=9.0.3",  # CVE-2025-71176 fixed in 9.0.3
   "pytest-asyncio>=1.3.0,<1.4.0",  # asyncio_mode=auto (conftest.py); 1.4 loop-factory change breaks session-scoped async fixtures
@@ -164,6 +161,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
+"aila.modules.pentest.live" = ["wordlist_data/*.json", "wordlist_data/*.txt", "wordlist_data/*.LICENSE"]
 "aila.modules.pentest.live.runners" = ["*.cjs"]
 "aila.modules.pentest.services" = ["*.mjs"]
 "aila.modules.forensics.workflow.states.collectors" = ["*.tpl"]

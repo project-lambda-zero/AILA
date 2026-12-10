@@ -6,7 +6,9 @@ from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy.exc
+from pydantic import BaseModel
 
+from ...api.auth import TeamContext
 from ...config import get_settings, init_directories
 from ...storage.database import async_session_scope
 from ...storage.db_models import WorkflowRunRecord
@@ -19,11 +21,21 @@ from ..config import (
     build_platform_settings,
 )
 from ..contracts._common import JsonObject, utc_now
-from ..contracts.platform import ProgressUpdate
+from ..contracts.platform import ProgressUpdate, RouteDecision
 from ..contracts.runtime import PlatformResponse, RunState
 from ..events import PlatformEvent, build_emitter
 from ..modules.protocol import UNROUTABLE_ACTION_ID, ModuleExecutionContext, ModuleRequest
+from ..operations import build_operation_service
+from ..operations.errors import EXPECTED_INVOCATION_ERRORS, ModuleActionExecutionError
+from ..operations.models import OperationContext
 from ..routing import ModuleRouter
+from ..services.icuhub import (
+    IcuHubPrincipalError,
+    bind_icuhub_principal,
+    resolve_icuhub_principal,
+)
+from ..services.team_scope import team_context_scope
+from ..tasks.template import _direct_dispatch_scope, _DirectDispatchIdentity
 from .builder import build_platform_runtime
 from .platform import PlatformRuntime
 
@@ -157,30 +169,162 @@ class AILAPlatform:
         *,
         query: str,
         history: list[dict[str, str]] | None = None,
-        team_id: str | None = None,
+        session_id: str,
+        execution_id: str,
+        operation_context: OperationContext,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
     ) -> DanteReply:
-        """Route a console chat turn through the platform ``dante`` agent (req 25).
-
-        Unlike :meth:`handle`, this path never runs the ModuleRouter and
-        never creates a :class:`WorkflowRunRecord`. dante is a
-        conversational assistant that proposes actions the frontend
-        executes on operator confirm. Returns the validated
-        :class:`DanteReply` (reply text + zero or more DanteAction dicts).
-        """
+        """Run Dante against the caller-authorized live operation catalog."""
         await self._ensure_initialized()
+        if operation_context.asgi_app is None:
+            raise ValueError("Interactive console operations require the current ASGI app")
+
         agent = DanteAgent(
             client=self.runtime.runtime_model,
             config_registry=self.runtime.config_registry,
         )
-        return await agent.respond(
-            query=query,
-            history=list(history or []),
-            team_id=team_id,
-            bound_module_id=bound_module_id,
-            bound_investigation_id=bound_investigation_id,
+        operation_service = build_operation_service(self, operation_context.asgi_app)
+        principal = None
+        if operation_context.user_id and operation_context.user_id != "system":
+            try:
+                principal = await resolve_icuhub_principal(
+                    operation_context.user_id,
+                    team_id=operation_context.team_id,
+                    grant_id=operation_context.icuhub_grant_id,
+                )
+            except IcuHubPrincipalError:
+                # A user without a personal link still receives the AILA-only catalog.
+                principal = None
+        async with bind_icuhub_principal(principal):
+            return await agent.respond(
+                query=query,
+                history=list(history or []),
+                session_id=session_id,
+                execution_id=execution_id,
+                operation_service=operation_service,
+                operation_context=operation_context,
+                bound_module_id=bound_module_id,
+                bound_investigation_id=bound_investigation_id,
+            )
+
+    async def execute_action(
+        self,
+        action_id: str,
+        payload: JsonObject | None = None,
+        options: JsonObject | None = None,
+        *,
+        operation_context: OperationContext,
+    ) -> PlatformResponse:
+        """Execute one registered runtime action under the exact caller identity."""
+        await self._ensure_initialized()
+        profile = next(
+            (
+                candidate
+                for candidate in self.runtime.module_registry.capability_profiles()
+                if candidate.action_id == action_id
+            ),
+            None,
         )
+        if profile is None:
+            raise ValueError(f"Unknown runtime action '{action_id}'")
+
+        identity = _DirectDispatchIdentity(
+            user_id=operation_context.user_id,
+            team_id=operation_context.team_id,
+            auth_type=operation_context.auth_type,
+            icuhub_grant_id=operation_context.icuhub_grant_id,
+        )
+        run_record = WorkflowRunRecord(query_text=f"operation:{action_id}")
+        run_record.action_id = action_id
+        run_record.team_id = operation_context.team_id
+        route = RouteDecision(
+            action_id=action_id,
+            selected_module=profile.module_id,
+            confidence=1.0,
+            rationale="Trusted operation catalog binding",
+            decision_source="operation",
+        )
+        run_state = RunState(
+            run_id=run_record.id,
+            query=run_record.query_text,
+            route=route,
+        )
+        with (
+            _direct_dispatch_scope(identity) as direct_dispatch,
+            team_context_scope(
+                TeamContext(
+                    team_id=operation_context.team_id,
+                    is_admin=operation_context.team_id is None,
+                )
+            ),
+        ):
+            try:
+                async with async_session_scope(self.settings) as dispatch_session:
+                    emitter = build_emitter(
+                        session=dispatch_session,
+                        run_state=run_state,
+                        progress_callback=None,
+                    )
+                    execution_context = ModuleExecutionContext(
+                        memory_store=self.memory_store,
+                        report_artifact_store=self.report_artifact_store,
+                        progress_callback=None,
+                        emitter=emitter,
+                    )
+                    direct_dispatch.module_dispatched = True
+                    response = await _dispatch_module_request(
+                        runtime=self.runtime,
+                        session=dispatch_session,
+                        action_id=action_id,
+                        run_id=run_record.id,
+                        run_state=run_state,
+                        execution_context=execution_context,
+                        module_payload=dict(payload or {}),
+                        module_options=dict(options or {}),
+                    )
+                if direct_dispatch.terminal_error is not None:
+                    raise RuntimeError(direct_dispatch.terminal_error)
+                async with async_session_scope(self.settings) as finalize_session:
+                    await _finalize_run(
+                        finalize_session,
+                        run_record,
+                        run_state,
+                        "completed",
+                        response,
+                    )
+            except EXPECTED_INVOCATION_ERRORS as exc:
+                if direct_dispatch.terminal_error is not None:
+                    outcome_status = "failed"
+                elif direct_dispatch.task_exception:
+                    outcome_status = "unknown" if direct_dispatch.task_started else "failed"
+                elif isinstance(exc, (ValueError, TypeError)):
+                    outcome_status = "failed"
+                elif direct_dispatch.module_dispatched:
+                    outcome_status = "unknown"
+                else:
+                    outcome_status = "failed"
+                try:
+                    async with async_session_scope(self.settings) as failure_session:
+                        await _finalize_run(
+                            failure_session,
+                            run_record,
+                            run_state,
+                            outcome_status,
+                            None,
+                            error={"type": type(exc).__name__, "message": str(exc)},
+                        )
+                except (OSError, RuntimeError, sqlalchemy.exc.SQLAlchemyError):
+                    _log.warning(
+                        "Unable to open failure-finalization session for run %s",
+                        run_record.id,
+                        exc_info=True,
+                    )
+                raise ModuleActionExecutionError(
+                    str(exc) or type(exc).__name__,
+                    status=outcome_status,
+                ) from exc
+        return response.model_copy(update={"state_history": []})
 
     async def handle(
         self,
@@ -402,8 +546,9 @@ async def _finalize_run(
 
     Writes run status, route JSON, run_state snapshot, summary JSON (action,
     module, payload, artifacts, error), and completed_at timestamp. Called for
-    both successful and failed runs so every handle() call always produces a
-    persisted WorkflowRunRecord.
+    successful, failed, and post-dispatch-unknown runs so every handle() call
+    produces a persisted WorkflowRunRecord with the same outcome returned to
+    the operation caller.
 
     #54 fix: every ``run_state.route`` dereference now guards ``run_state.route
     is None`` BEFORE reading an attribute (previous code parsed as
@@ -427,7 +572,12 @@ async def _finalize_run(
 
         run_record.status = status
         run_record.route_json = route_payload
-        response_payload = dict(response.module_payload) if response else {}
+        if response is None:
+            response_payload = {}
+        elif isinstance(response.module_payload, BaseModel):
+            response_payload = response.module_payload.model_dump(mode="json")
+        else:
+            response_payload = dict(response.module_payload or {})
         artifacts = dict(run_state.artifacts)
         if response:
             artifacts.update(response.artifacts)

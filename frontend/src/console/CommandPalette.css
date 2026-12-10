@@ -1,0 +1,122 @@
+.command-palette {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: center;
+  padding: 12vh var(--space-4) var(--space-4);
+  background: color-mix(in srgb, var(--surface-chrome) 55%, transparent);
+}
+
+.command-palette__dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 90vw);
+  height: fit-content;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--bevel-raised);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.command-palette__search {
+  flex: 0 0 auto;
+  width: 100%;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.command-palette__search .cds--search-input {
+  min-height: 48px;
+  padding-inline: var(--space-3);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.command-palette__search .cds--search-input:focus-visible {
+  outline-offset: -2px;
+}
+
+.command-palette__results {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.command-palette__empty {
+  padding: 10px var(--space-3);
+  color: var(--text-faint);
+  font-size: 13px;
+}
+
+.command-palette__result {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 32px;
+  padding: 7px var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.command-palette__result.is-selected {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text-primary);
+}
+
+.command-palette__result-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-palette__result-hint {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+@media (pointer: coarse) {
+  .command-palette__search .cds--search-input,
+  .command-palette__result {
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .command-palette__dialog {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .command-palette__search .cds--search-input {
+    border-color: CanvasText;
+  }
+
+  .command-palette__result {
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .command-palette__result.is-selected {
+    background: Highlight;
+    color: HighlightText;
+  }
+}

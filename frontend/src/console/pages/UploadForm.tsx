@@ -282,16 +282,16 @@ export interface UploadFormProps extends WindowChromeProps {
 const panelBox =
   "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
 const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
 );
 const labelStyle = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
 const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:11.5px;border-radius:2px;",
+  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
 );
 const selectStyle = inputStyle;
 
@@ -566,7 +566,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           <div key={g}>
             <div
               style={css(
-                "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;",
+                "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;",
               )}
             >
               {gl}
@@ -580,7 +580,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
                     type="button"
                     onClick={(): void => onPickKind(k.key)}
                     style={css(
-                      `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:${
+                      `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
                         on ? "var(--accent)" : "var(--text-primary)"
                       };background:${
                         on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -612,13 +612,13 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           <FieldHelp text="The workspace this target is filed under. Defaults to the first workspace on the account -- change it if a different team owns this target." />
         </span>
         {wsLoading ? (
-          <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
+          <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
         ) : wsError ? (
-          <span style={css("font-size:11px;color:var(--status-warn);")}>
+          <span style={css("font-size:13px;color:var(--status-warn);")}>
             failed to load workspaces
           </span>
         ) : wsRows.length === 0 ? (
-          <span style={css("font-size:11px;color:var(--text-faint);")}>
+          <span style={css("font-size:13px;color:var(--text-faint);")}>
             no workspaces -- create one from {module} {"\u00b7"} workspaces first
           </span>
         ) : (
@@ -681,10 +681,10 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         accept={spec.file?.accept ?? ""}
         onChange={(e): void => setFile(e.target.files?.[0] ?? null)}
         style={css(
-          "background:var(--surface-sunk);border:1px solid var(--border-soft);padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;",
+          "background:var(--surface-sunk);border:1px solid var(--border-soft);padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
         )}
       />
-      <span style={css("font-size:11px;color:var(--text-faint);")}>
+      <span style={css("font-size:13px;color:var(--text-faint);")}>
         {spec.file?.hint ?? ""}
         {file ? ` \u00b7 ${file.name} \u00b7 ${file.size.toLocaleString()} bytes` : ""}
       </span>
@@ -738,7 +738,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
                 disabled={busy}
                 onClick={(): void => onPickSource(s)}
                 style={css(
-                  `min-height:28px;padding:0 12px;font-family:var(--font-mono);font-size:11px;color:${
+                  `min-height:var(--control-h);padding:0 12px;font-family:var(--font-mono);font-size:13px;color:${
                     on ? "var(--accent)" : "var(--text-primary)"
                   };background:${
                     on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -872,14 +872,14 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
               <div style={doneStyle}>
                 <div
                   style={css(
-                    "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);",
+                    "font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);",
                   )}
                 >
                   {"target created \u00b7 ingestion enqueued"}
                 </div>
                 <div
                   style={css(
-                    "display:grid;grid-template-columns:120px 1fr;gap:5px 10px;font-size:11px;",
+                    "display:grid;grid-template-columns:120px 1fr;gap:5px 10px;font-size:13px;",
                   )}
                 >
                   <span style={css("color:var(--text-faint);")}>id</span>

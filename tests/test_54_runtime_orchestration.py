@@ -42,6 +42,7 @@ from aila.platform.exceptions import (
     UpstreamError,
     ValidationError,
 )
+from aila.platform.operations.models import OperationContext
 from aila.platform.rate_limiter import TokenBucketRateLimiter
 from aila.platform.runtime import orchestrator as orch_mod
 from aila.platform.runtime.orchestrator import AILAPlatform
@@ -564,3 +565,99 @@ async def test_handle_failure_path_finalizes_on_a_fresh_session(
     assert sessions_log == ["session-0", "session-1"]
     # Finalize was called exactly once with status="failed".
     assert finalize_calls == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_execute_action_dispatches_registered_runtime_and_finalizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform = _make_platform_stub()
+    profile = SimpleNamespace(action_id="m.act", module_id="m")
+    platform.runtime.module_registry.capability_profiles = lambda: [profile]
+    sessions: list[_FakeRunSession] = []
+
+    @asynccontextmanager
+    async def fake_scope(_settings):
+        session = _FakeRunSession(f"session-{len(sessions)}", [])
+        sessions.append(session)
+        yield session
+
+    dispatch_calls: list[dict[str, object]] = []
+    finalized: list[tuple[str, WorkflowRunRecord, RunState]] = []
+
+    async def fake_dispatch(**kwargs):
+        dispatch_calls.append(kwargs)
+        return PlatformResponse(
+            run_id=kwargs["run_id"],
+            action_id="m.act",
+            message="accepted",
+            module_payload={"task_id": "task-1"},
+        )
+
+    async def fake_finalize(_session, record, state, status, _response, error=None):
+        assert error is None
+        finalized.append((status, record, state))
+
+    monkeypatch.setattr(orch_mod, "async_session_scope", fake_scope)
+    monkeypatch.setattr(orch_mod, "build_emitter", lambda **_kwargs: MagicMock())
+    monkeypatch.setattr(orch_mod, "_dispatch_module_request", fake_dispatch)
+    monkeypatch.setattr(orch_mod, "_finalize_run", fake_finalize)
+
+    response = await platform.execute_action(
+        "m.act",
+        {"value": "payload"},
+        {"resume": True},
+        operation_context=OperationContext(
+            user_id="user-a",
+            team_id="team-a",
+            role="operator",
+            auth_type="user",
+        ),
+    )
+
+    assert response.module_payload == {"task_id": "task-1"}
+    assert len(sessions) == 2
+    assert dispatch_calls[0]["action_id"] == "m.act"
+    assert dispatch_calls[0]["module_payload"] == {"value": "payload"}
+    assert dispatch_calls[0]["module_options"] == {"resume": True}
+    assert finalized[0][0] == "completed"
+    assert finalized[0][1].team_id == "team-a"
+    assert finalized[0][2].route is not None
+    assert finalized[0][2].route.selected_module == "m"
+
+
+@pytest.mark.asyncio
+async def test_execute_action_failure_session_cannot_mask_module_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform = _make_platform_stub()
+    profile = SimpleNamespace(action_id="m.act", module_id="m")
+    platform.runtime.module_registry.capability_profiles = lambda: [profile]
+    scope_calls = 0
+
+    @asynccontextmanager
+    async def fake_scope(_settings):
+        nonlocal scope_calls
+        scope_calls += 1
+        if scope_calls == 2:
+            raise OSError("failure database unavailable")
+        yield _FakeRunSession("dispatch", [])
+
+    async def fake_dispatch(**_kwargs):
+        raise RuntimeError("module exploded")
+
+    monkeypatch.setattr(orch_mod, "async_session_scope", fake_scope)
+    monkeypatch.setattr(orch_mod, "build_emitter", lambda **_kwargs: MagicMock())
+    monkeypatch.setattr(orch_mod, "_dispatch_module_request", fake_dispatch)
+
+    with pytest.raises(RuntimeError, match="module exploded"):
+        await platform.execute_action(
+            "m.act",
+            operation_context=OperationContext(
+                user_id="user-a",
+                team_id="team-a",
+                role="operator",
+                auth_type="user",
+            ),
+        )
+    assert scope_calls == 2

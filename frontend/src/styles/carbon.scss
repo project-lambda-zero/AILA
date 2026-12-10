@@ -1,0 +1,17 @@
+@use "sass:string";
+
+// Carbon components consume the same locally hosted families as the console.
+@use "@carbon/react" with (
+  $css--font-face: false,
+  $font-families: (
+    "sans": string.unquote("var(--font-sans, sans-serif)"),
+    "mono": string.unquote("var(--font-mono, monospace)"),
+    "serif": string.unquote("var(--font-display, serif)"),
+  )
+);
+
+.cds--btn--secondary,
+.cds--btn--secondary:hover,
+.cds--btn--secondary:active {
+  color: var(--text-primary);
+}

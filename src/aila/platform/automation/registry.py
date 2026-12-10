@@ -24,6 +24,8 @@ class AutomationAction:
     description:  Human-readable summary shown in the API listing.
     module_id:    Owning module (or 'platform' for maintenance jobs).
     param_schema: Optional JSON Schema dict describing accepted kwargs.
+    requires_icuhub_grant: Whether every occurrence needs the creator's
+        explicit, active personal ICUHUB grant. Unrelated actions leave False.
     """
 
     action_id: str
@@ -31,6 +33,7 @@ class AutomationAction:
     description: str
     module_id: str
     param_schema: dict | None = None
+    requires_icuhub_grant: bool = False
 
 
 class AutomationRegistry:
@@ -68,6 +71,7 @@ class AutomationRegistry:
         description: str,
         module_id: str,
         param_schema: dict | None = None,
+        requires_icuhub_grant: bool = False,
     ) -> None:
         """Register an automatable action.
 
@@ -79,6 +83,7 @@ class AutomationRegistry:
             description=description,
             module_id=module_id,
             param_schema=param_schema,
+            requires_icuhub_grant=requires_icuhub_grant,
         )
         with self._lock:
             if action_id in self._actions:

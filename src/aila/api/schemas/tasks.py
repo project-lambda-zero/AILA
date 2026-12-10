@@ -24,6 +24,7 @@ __all__ = [
     "TaskActionResponse",
     "TaskListResponse",
     "TaskResponse",
+    "TaskResumeRequest",
     "TaskSubmitResponse",
 ]
 
@@ -45,7 +46,10 @@ class TaskResponse(APIModel):
     status: Literal[
         "queued", "waiting", "running", "paused", "done", "failed", "cancelled", "dead_letter"
     ] = Field(description="Task lifecycle status")
-    user_id: str = Field(description="User ID from ApiKeyRecord.id (D-21)")
+    user_id: str = Field(description="Legacy attribution; the execution user for new personal tasks")
+    owner_user_id: str | None = Field(default=None, description="Immutable human task owner")
+    execution_user_id: str | None = Field(default=None, description="Human principal executing this task")
+    icuhub_grant_id: str | None = Field(default=None, description="Opaque ICUHUB grant selected for execution")
     group_id: str | None = Field(
         default=None,
         description="Group ID from ApiKeyRecord.role (D-21). Tolerant of NULL for legacy rows and system-submitted tasks.",
@@ -78,6 +82,16 @@ class TaskSubmitResponse(APIModel):
 
     run_id: str
     status: Literal["submitted"] = "submitted"
+
+
+class TaskResumeRequest(APIModel):
+    """Explicit grant selection for resuming a personal task.
+
+    System and historical tasks may omit the body. Personal tasks require the
+    resumer's own active grant; the task's previous grant is never reused.
+    """
+
+    icuhub_grant_id: str = Field(min_length=1)
 
 
 class TaskActionResponse(APIModel):

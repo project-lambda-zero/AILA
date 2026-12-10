@@ -32,8 +32,8 @@ export function nodeStateOf(
 // Colour key under a phase graph.
 export function PhaseLegend(): JSX.Element {
   return (
-    <div style={css("flex:0 0 auto;display:flex;gap:16px;padding:8px 12px;border-top:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
-      {([["active", H.mint], ["done", H.cream], ["eligible", "#3a3a3a"], ["gated", H.amber], ["blocked", H.acc]] as const).map(([lbl, c]) => (
+    <div style={css("flex:0 0 auto;display:flex;gap:16px;padding:8px 12px;border-top:1px solid var(--border-soft);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
+      {([["active", H.mint], ["done", H.cream], ["eligible", "var(--status-muted)"], ["gated", H.amber], ["blocked", H.err]] as const).map(([lbl, c]) => (
         <span key={lbl} style={css("display:flex;align-items:center;gap:5px;")}>
           <span style={css(`width:7px;height:7px;background:${c};border-radius:1px;`)} />{lbl}
         </span>
@@ -57,19 +57,19 @@ export function DispatchHubState({
       <div style={kv}>
         <span style={kLabel}>active phase</span><span style={kVal}>{activePhase ?? "\u2014"}</span>
       </div>
-      <div style={css("padding:0 13px 8px;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>gate evaluation</div>
+      <div style={css("padding:0 13px 8px;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>gate evaluation</div>
       {dispatchState && dispatchState.phases.length > 0 ? (
         dispatchState.phases.map((p) => {
           const st = nodeState(p.id);
-          const col = st === "active" ? H.mint : st === "done" ? H.cream : "#3a3a3a";
+          const col = st === "active" ? H.mint : st === "done" ? H.cream : "var(--status-muted)";
           return (
-            <div key={p.id} style={css("display:flex;align-items:center;gap:9px;padding:4px 13px;font-size:11px;")}>
+            <div key={p.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:9px;padding:4px 13px;font-size:13px;")}>
               <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${col};`)} />
               <span style={css("color:var(--text-primary);")}>{p.id}</span>
-              {p.capability ? <span style={css("font-size:11px;color:var(--text-faint);")}>{p.capability}</span> : null}
+              {p.capability ? <span style={css("font-size:12px;color:var(--text-faint);")}>{p.capability}</span> : null}
               <span style={css("flex:1;")} />
-              {p.trust ? <span style={css("font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{p.trust}</span> : null}
-              <span style={css(`color:${st === "eligible" ? "var(--text-faint)" : col};font-size:11px;letter-spacing:0.08em;text-transform:uppercase;`)}>{st === "done" ? "visited" : st}</span>
+              {p.trust ? <span style={css("font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{p.trust}</span> : null}
+              <span style={css(`color:${st === "eligible" ? "var(--text-faint)" : col};font-size:12px;letter-spacing:0.08em;text-transform:uppercase;`)}>{st === "done" ? "visited" : st}</span>
             </div>
           );
         })
@@ -78,7 +78,7 @@ export function DispatchHubState({
       )}
       {dispatchState ? (
         <>
-          <div style={css("padding:8px 13px 6px;margin-top:4px;border-top:1px solid var(--border-faint);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>hub state</div>
+          <div style={css("padding:8px 13px 6px;margin-top:4px;border-top:1px solid var(--border-faint);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>hub state</div>
           <div style={kv}>
             <span style={kLabel}>visited</span><span style={kVal}>{dispatchState.visited.length ? dispatchState.visited.join(", ") : "\u2014"}</span>
             <span style={kLabel}>last</span><span style={kVal}>{dispatchState.last ?? "\u2014"}</span>

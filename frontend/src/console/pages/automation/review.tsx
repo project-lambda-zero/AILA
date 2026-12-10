@@ -32,7 +32,7 @@ export function ScheduleReview({
     <div style={css("display:flex;flex-direction:column;gap:12px;")}>
       <div
         style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:11.5px;",
+          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:13px;",
         )}
       >
         <span style={css("color:var(--text-faint);")}>action</span>
@@ -59,8 +59,18 @@ export function ScheduleReview({
         </span>
         <span style={css("color:var(--text-faint);")}>arguments</span>
         <div style={css("min-width:0;color:var(--text-primary);")}>{kwargsPreview}</div>
+        {selectedAction?.requires_icuhub_grant ? (
+          <>
+            <span style={css("color:var(--text-faint);")}>ICUHUB grant</span>
+            <span style={css("color:var(--text-primary);")}>
+              {enabled
+                ? "current active personal grant -- validated and attached on create"
+                : "not attached while the schedule is created paused"}
+            </span>
+          </>
+        ) : null}
         <span style={css("color:var(--text-faint);")}>enabled</span>
-        <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
+        <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
           <input
             type="checkbox"
             checked={enabled}
@@ -81,10 +91,10 @@ export function CreatedSchedulePanel({ created }: { created: AutomationSchedule 
         "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
       )}
     >
-      <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
+      <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
         {"schedule created"}
       </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:11.5px;")}>
+      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
         <span style={css("color:var(--text-faint);")}>id</span>
         <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
         <span style={css("color:var(--text-faint);")}>action</span>

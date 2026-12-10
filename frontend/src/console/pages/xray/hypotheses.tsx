@@ -23,19 +23,22 @@ export function HypothesisListPanel({
   onSelect: (h: Hypothesis) => void;
 }): JSX.Element {
   return (
-    <Panel {...pane} title="hypotheses" tag="H" signature="held privately" right={<span style={css("font-size:11px;color:var(--text-faint);")}>{liveHyps} live</span>}>
+    <Panel {...pane} title="hypotheses" tag="H" signature="held privately" right={<span style={css("font-size:12px;color:var(--text-faint);")}>{liveHyps} live</span>}>
       {hypList.length === 0 ? (
         <div style={emptyNote}>no hypotheses filed yet.</div>
       ) : (
         hypList.map((h) => (
-          <div
+          <button
             key={h.id}
+            type="button"
+            aria-pressed={selected?.id === h.id}
             onClick={() => onSelect(h)}
-            style={css(`display:flex;align-items:center;gap:9px;padding:8px 11px;border-bottom:1px solid var(--border-faint);cursor:pointer;${selected?.id === h.id ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : ""}`)}
+            className="xray-record-button"
+            style={css("display:flex;align-items:center;gap:9px;")}
           >
-            <span style={css("flex:1;min-width:0;font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
-            <span style={css(`flex:0 0 auto;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
-          </div>
+            <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
+            <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
+          </button>
         ))
       )}
     </Panel>
@@ -70,7 +73,7 @@ export function HypothesisDetailPanel({
         </div>
       ) : (
         <div style={css("padding:13px;")}>
-          <div style={css("font-size:11px;color:var(--text-muted);")}>Select a hypothesis on the left.</div>
+          <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select a hypothesis on the left.</div>
           <div style={kv}>
             <span style={kLabel}>states</span><span style={kVal}>live, rejected, resolved</span>
             <span style={kLabel}>held by</span><span style={kVal}>each branch privately</span>
@@ -89,11 +92,17 @@ export function HypothesisDrawerList({ hypList, onOpen }: { hypList: readonly Hy
   ) : (
     <>
       {hypList.map((h) => (
-        <div key={h.id} onClick={() => onOpen(h)} style={css("display:flex;align-items:center;gap:8px;padding:6px 11px;border-bottom:1px solid var(--border-faint);cursor:pointer;")}>
-          <span style={css("flex:0 0 auto;font-size:11px;color:var(--text-faint);")}>{h.id}</span>
-          <span style={css("flex:1;min-width:0;font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
-          <span style={css(`flex:0 0 auto;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
-        </div>
+        <button
+          key={h.id}
+          type="button"
+          onClick={() => onOpen(h)}
+          className="xray-record-button"
+          style={css("display:flex;align-items:center;gap:8px;")}
+        >
+          <span style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{h.id}</span>
+          <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
+          <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
+        </button>
       ))}
     </>
   );
@@ -108,11 +117,11 @@ export function ActivityFeed({ recentMsgs, resolvePersona }: { recentMsgs: reado
       {recentMsgs.slice(0, 50).map((m) => {
         const pr = resolvePersona(m);
         return (
-          <div key={m.id} style={css("display:flex;align-items:center;gap:7px;padding:5px 11px;border-bottom:1px solid var(--border-faint);")}>
+          <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:7px;padding:5px 11px;")}>
             <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${pr.tone};`)} />
-            <span style={css(`flex:0 0 auto;font-size:11px;font-weight:700;color:${pr.tone};`)}>{pr.name}</span>
-            <span style={css("flex:1;min-width:0;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{turnProse(m)}</span>
-            <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{turnType(m.payload_kind || "text")}</span>
+            <span style={css(`flex:0 0 auto;font-size:12px;font-weight:700;color:${pr.tone};`)}>{pr.name}</span>
+            <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{turnProse(m)}</span>
+            <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{turnType(m.payload_kind || "text")}</span>
           </div>
         );
       })}

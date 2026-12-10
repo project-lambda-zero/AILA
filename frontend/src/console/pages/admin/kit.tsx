@@ -1,6 +1,17 @@
 /** Shared chrome for the admin console pages: the window frame, a titled
- * section card, a key/value grid, query-state lines, and a compact table. */
-import type { JSX, ReactNode } from "react";
+ * section card, a key/value grid, Carbon query states, and a compact table. */
+import {
+  InlineLoading,
+  InlineNotification,
+  Table as CarbonTable,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
+import type { JSX, KeyboardEvent, ReactNode } from "react";
 
 import { apiErrDetail } from "../../../api/parse";
 import type { ModulePageProps } from "../../contract";
@@ -36,7 +47,7 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
     <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0;")}>
       <header style={css("display:flex;align-items:center;gap:9px;")}>
         <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
-        <span style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
+        <span style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
         <span style={css("flex:1;")} />
         {aside}
       </header>
@@ -47,15 +58,25 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
 
 /** Loading / error / empty line for a query; renders nothing once data is ready. */
 export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
-  if (loading) return <div style={css(FAINT + MONO + "font-size:11px;")}>loading{"…"}</div>;
-  if (error) return <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>{apiErrDetail(error)}</div>;
-  if (empty) return <div style={css(FAINT + "font-size:11px;font-style:italic;")}>{emptyText}</div>;
+  if (loading) return <InlineLoading status="active" description="Loading…" />;
+  if (error) {
+    return (
+      <InlineNotification
+        kind="error"
+        lowContrast
+        hideCloseButton
+        title="Request failed"
+        subtitle={apiErrDetail(error)}
+      />
+    );
+  }
+  if (empty) return <InlineNotification kind="info" lowContrast hideCloseButton title={emptyText} />;
   return null;
 }
 
 export function KvGrid({ rows }: { rows: readonly (readonly [label: string, value: ReactNode])[] }): JSX.Element {
   return (
-    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline;")}>
+    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:13px;align-items:baseline;")}>
       {rows.map(([label, value]) => (
         <div key={label} style={css("display:contents;")}>
           <span style={css(FAINT)}>{label}</span>
@@ -69,50 +90,81 @@ export function KvGrid({ rows }: { rows: readonly (readonly [label: string, valu
 export interface Column<T> {
   label: string;
   cell: (row: T) => ReactNode;
+  numeric?: boolean;
 }
 
-export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey }: {
+function activateRow(event: KeyboardEvent<HTMLTableRowElement>, activate: () => void): void {
+  if (event.target !== event.currentTarget) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    activate();
+  }
+}
+
+export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, caption = "Admin records" }: {
   rows: readonly T[];
   columns: readonly Column<T>[];
   rowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   selectedKey?: string | null;
+  caption?: string;
 }): JSX.Element {
   return (
-    <div style={css("overflow:auto;border:1px solid var(--border-soft);border-radius:2px;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;" + MONO)}>
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.label} style={css("text-align:left;padding:6px 8px;font-weight:400;letter-spacing:0.08em;text-transform:uppercase;background:var(--surface-sunk);border-bottom:1px solid var(--border-soft);white-space:nowrap;" + FAINT)}>
-                {c.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const k = rowKey(r);
-            const selected = selectedKey === k;
-            return (
-              <tr
-                key={k}
-                onClick={onRowClick ? () => onRowClick(r) : undefined}
-                style={css(
-                  `border-bottom:1px solid var(--border-soft);${onRowClick ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 10%,transparent);" : ""}`,
-                )}
+    <TableContainer
+      title={caption}
+      role="region"
+      aria-label={caption}
+      tabIndex={0}
+      style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
+    >
+      <CarbonTable size="sm">
+        <TableHead>
+          <TableRow>
+            {columns.map((column) => (
+              <TableHeader
+                key={column.label}
+                scope="col"
+                style={{ textAlign: column.numeric ? "right" : "left" }}
               >
-                {columns.map((c) => (
-                  <td key={c.label} style={css("padding:6px 8px;color:var(--text-primary);vertical-align:top;word-break:break-word;")}>
-                    {c.cell(r)}
-                  </td>
+                {column.label.length === 0
+                  ? column.label
+                  : `${column.label[0].toUpperCase()}${column.label.slice(1)}`}
+              </TableHeader>
+            ))}
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((row) => {
+            const key = rowKey(row);
+            const selected = selectedKey != null && selectedKey === key;
+            const activate = onRowClick ? () => onRowClick(row) : undefined;
+            return (
+              <TableRow
+                key={key}
+                isSelected={selected}
+                aria-selected={activate ? selected : undefined}
+                tabIndex={activate ? 0 : undefined}
+                onClick={activate}
+                onKeyDown={activate ? (event) => activateRow(event, activate) : undefined}
+                style={activate ? { cursor: "pointer" } : undefined}
+              >
+                {columns.map((column) => (
+                  <TableCell
+                    key={column.label}
+                    style={{
+                      overflowWrap: "anywhere",
+                      textAlign: column.numeric ? "right" : "left",
+                    }}
+                  >
+                    {column.cell(row)}
+                  </TableCell>
                 ))}
-              </tr>
+              </TableRow>
             );
           })}
-        </tbody>
-      </table>
-    </div>
+        </TableBody>
+      </CarbonTable>
+    </TableContainer>
   );
 }
 
@@ -126,7 +178,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   );
 }
 
-/** Submit button for the lookup forms; 28px tall to match the action row. */
+/** Submit button for the lookup forms; matches the shared action-row field sizing. */
 export function SubmitButton({ label, disabled, pending = false }: { label: string; disabled: boolean; pending?: boolean }): JSX.Element {
   return (
     <button

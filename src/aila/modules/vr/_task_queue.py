@@ -40,6 +40,7 @@ async def enqueue_downstream_target_stages(
     user_id: str = "system",
     group_id: str = "system",
     team_id: str | None = None,
+    icuhub_grant_id: str | None = None,
 ) -> list[dict[str, str]]:
     """Fan out the post-ingestion enrichment work for a target.
 
@@ -86,5 +87,6 @@ async def enqueue_downstream_target_stages(
         user_id=user_id,
         group_id=group_id,
         team_id=team_id,
+        icuhub_grant_id=icuhub_grant_id,
     )
     return [{"stage": "enrichment", "task_id": handle.task_id}]

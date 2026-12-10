@@ -141,10 +141,10 @@ export function SchedulePicker({
           "padding:9px 11px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:6px;",
         )}
       >
-        <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
+        <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
           {"resolved schedule"}
         </span>
-        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:11.5px;")}>
+        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:13px;")}>
           <span style={css("color:var(--text-faint);")}>cron</span>
           <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{expr || "\u2014"}</span>
           <span style={css("color:var(--text-faint);")}>in plain english</span>

@@ -159,14 +159,14 @@ const chipStrip = css(
 );
 const chipWrap = css("display:inline-flex;align-items:baseline;gap:5px;min-width:0;");
 const chipLabel = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
 );
 const chipValue = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-primary);font-variant-numeric:tabular-nums;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);font-variant-numeric:tabular-nums;",
 );
 const scrollArea = css("flex:1;min-height:0;overflow:auto;padding:12px 14px;");
 const emptyNote = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 const paneStackWrap = css("display:flex;flex-direction:column;gap:10px;min-height:0;");
 // Two panes side by side above ~720px, stacked below. `flex-wrap` on the
@@ -179,14 +179,14 @@ const pane = css(
   "flex:1 1 320px;min-width:280px;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
 );
 const paneHeader = css(
-  "flex:0 0 auto;display:flex;align-items:center;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const paneBodyBox = css("flex:1;min-height:0;overflow:auto;padding:10px 12px;");
 const bannerPreview = css(
-  "border:1px solid #ffb85f;border-radius:2px;padding:8px 10px;background:color-mix(in srgb,#ffb85f 12%,transparent);color:#ffb85f;font-family:var(--font-mono);font-size:11px;line-height:1.5;letter-spacing:0.02em;",
+  "border:1px solid #ffb85f;border-radius:2px;padding:8px 10px;background:color-mix(in srgb,#ffb85f 12%,transparent);color:#ffb85f;font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
 );
 const bannerMissing = css(
-  "border:1px solid var(--border);border-radius:2px;padding:8px 10px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;line-height:1.5;letter-spacing:0.02em;",
+  "border:1px solid var(--border);border-radius:2px;padding:8px 10px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
 );
 
 export default LlmLogViewer;

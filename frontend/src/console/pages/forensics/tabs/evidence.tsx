@@ -14,9 +14,9 @@ import type { EvidenceItem, ProjectSummary } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
 import { TextInput } from "../formControls";
-import { CtlBtn, DataTable } from "../panels";
+import { CtlBtn, DataTable, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
-import { ExtractBtn, FilterField, TableWithDetail, queryState } from "./shared";
+import { ExtractBtn, FilterField, TableWithDetail, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 function humanBytes(n: number): string {
@@ -34,7 +34,8 @@ const EVIDENCE_COLS: TableColumn<EvidenceItem>[] = [
     field: "size_bytes",
     label: "size",
     width: 110,
-    render: (r) => (r.size_bytes == null ? "\u2014" : humanBytes(r.size_bytes)),
+    numeric: true,
+    render: (r) => (r.size_bytes == null ? renderValue(null) : humanBytes(r.size_bytes)),
   },
 ];
 
@@ -58,6 +59,8 @@ function FetchRawBtn({ projectId, evidence }: { projectId: string; evidence: Evi
   );
 }
 
+const evidenceId = (row: EvidenceItem): string => row.id;
+
 export function EvidenceTab({ projectId, project }: TabProps & { project: ProjectSummary | null }): JSX.Element {
   const [page, setPage] = useState(1);
   const [path, setPath] = useState("");
@@ -68,7 +71,7 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
   const diskImages = diskImagesQ.data?.items ?? [];
   const rows = q.data?.items ?? [];
   const total = q.data?.total ?? null;
-  const [sel, setSel] = useState<EvidenceItem | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, evidenceId, !q.isLoading && !q.isError);
   const state = queryState(q, "no evidence files.", "/evidence", rows.length === 0);
   return (
     <TableWithDetail
@@ -76,8 +79,26 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
       tag={`page ${page} \u00b7 ${rows.length} rows${total != null ? ` \u00b7 total ${total}` : ""}`}
       right={
         <>
-          <CtlBtn label={"\u25c0"} title="prev page" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} />
-          <CtlBtn label={"\u25b6"} title="next page" onClick={() => setPage((p) => p + 1)} disabled={total != null ? page * PAGE_SIZE >= total : rows.length < PAGE_SIZE} />
+          <CtlBtn
+            label={"\u25c0"}
+            title="prev page"
+            ariaLabel="Previous page"
+            onClick={() => {
+              close();
+              setPage((p) => Math.max(1, p - 1));
+            }}
+            disabled={page === 1}
+          />
+          <CtlBtn
+            label={"\u25b6"}
+            title="next page"
+            ariaLabel="Next page"
+            onClick={() => {
+              close();
+              setPage((p) => p + 1);
+            }}
+            disabled={total != null ? page * PAGE_SIZE >= total : rows.length < PAGE_SIZE}
+          />
         </>
       }
       filters={
@@ -93,14 +114,16 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
           <DataTable
             rows={rows}
             columns={EVIDENCE_COLS}
-            selected={sel}
-            onSelect={(r) => setSel((c) => (c === r ? null : r))}
+            selectedId={selectedId}
+            onSelect={toggleRow}
+            idOf={evidenceId}
             rowActions={isRaw ? (r) => <FetchRawBtn projectId={projectId} evidence={r} /> : undefined}
           />
         )
       }
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
     />
   );
 }

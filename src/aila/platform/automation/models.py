@@ -10,7 +10,19 @@ from sqlmodel import Field, SQLModel
 from aila.platform.contracts import utc_now
 from aila.storage.mixins import TeamScopedMixin
 
-__all__ = ["AutomationRunRecord", "AutomationScheduleRecord"]
+__all__ = [
+    "AutomationRunRecord",
+    "AutomationScheduleRecord",
+    "ICUHUB_GRANT_INACTIVE_DISABLE_REASON",
+    "ICUHUB_GRANT_NOT_FOUND_DISABLE_REASON",
+    "ICUHUB_GRANT_REQUIRED_DISABLE_REASON",
+    "ICUHUB_PRINCIPAL_DISABLE_REASON",
+]
+
+ICUHUB_GRANT_REQUIRED_DISABLE_REASON = "icuhub_grant_required"
+ICUHUB_GRANT_NOT_FOUND_DISABLE_REASON = "icuhub_grant_not_found"
+ICUHUB_GRANT_INACTIVE_DISABLE_REASON = "icuhub_grant_inactive"
+ICUHUB_PRINCIPAL_DISABLE_REASON = "icuhub_principal_invalid"
 
 
 class AutomationScheduleRecord(TeamScopedMixin, SQLModel, table=True):
@@ -44,6 +56,9 @@ class AutomationScheduleRecord(TeamScopedMixin, SQLModel, table=True):
     enabled: bool = Field(default=True, index=True)
     disable_reason: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_by: str = Field(index=True)
+    # Opaque, creator-owned ICUHUB grant selected explicitly for this schedule.
+    # No token, subject credential, connection secret, or vendor config is stored.
+    icuhub_grant_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     last_run_at: datetime | None = Field(default=None, nullable=True, sa_type=DateTime(timezone=True))

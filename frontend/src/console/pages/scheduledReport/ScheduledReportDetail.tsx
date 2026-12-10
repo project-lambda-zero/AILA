@@ -16,9 +16,9 @@ import { humanizeCron } from "../cronPreview";
 import { StructuredValue } from "../StructuredValue";
 
 const detailChip = css(
-  "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
+  "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
 );
-const detailLabel = css("color:var(--text-faint);letter-spacing:0.04em;word-break:break-word;");
+const detailLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
 const detailValue = css(
   "color:var(--text-primary);word-break:break-word;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;",
 );
@@ -127,7 +127,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
           "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:4px;",
         )}
       >
-        <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
+        <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
           last run
         </span>
         <span style={css("font-size:13px;color:var(--text-primary);font-family:var(--font-mono);")}>
@@ -141,7 +141,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
           onClick={onTrigger}
           disabled={id === "" || triggerMut.isPending}
           style={css(
-            `align-self:flex-start;padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:${
+            `align-self:flex-start;padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:${
               id === "" || triggerMut.isPending ? "not-allowed" : "pointer"
             };`,
           )}
@@ -149,22 +149,22 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
           {"trigger now"}
         </button>
         {triggerError ? (
-          <span style={css("font-size:11px;color:var(--status-warn);")}>{triggerError}</span>
+          <span style={css("font-size:13px;color:var(--status-warn);")}>{triggerError}</span>
         ) : null}
         {manualQueued ? (
-          <span style={css("font-size:11px;color:var(--text-muted);")}>
+          <span style={css("font-size:13px;color:var(--text-muted);")}>
             {"queued -- no worker attached; the run happens on the next worker cycle"}
           </span>
         ) : null}
         {pollStatus !== null ? (
-          <span style={css("font-size:11px;color:var(--text-muted);font-family:var(--font-mono);")}>
+          <span style={css("font-size:13px;color:var(--text-muted);font-family:var(--font-mono);")}>
             {pollStatus}
           </span>
         ) : null}
         {runOutcome ? (
           <span
             style={css(
-              `font-size:11px;${runOutcome.ok ? "color:var(--status-ok);" : "color:var(--status-warn);"}`,
+              `font-size:13px;${runOutcome.ok ? "color:var(--status-ok);" : "color:var(--status-warn);"}`,
             )}
           >
             {runOutcome.text}
@@ -174,7 +174,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
 
       <div
         style={css(
-          "display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:11px;align-content:start;",
+          "display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:13px;align-content:start;",
         )}
       >
         <span style={{ display: "contents" }}>
@@ -220,7 +220,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
           <span style={detailValue}>
             <span style={css("font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
             {cronExpr ? (
-              <span style={css("color:var(--text-faint);font-size:11px;")}>{humanizeCron(cronExpr)}</span>
+              <span style={css("color:var(--text-faint);font-size:12px;")}>{humanizeCron(cronExpr)}</span>
             ) : null}
           </span>
         </span>

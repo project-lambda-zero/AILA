@@ -3,11 +3,10 @@ import { useState } from "react";
 
 import { parseLead, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { Lead } from "../../../../api/forensics";
-import { css } from "../../../css";
 import { Select } from "../formControls";
-import { DataTable, KV, emptyNote } from "../panels";
+import { DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
-import { FilterField, TableWithDetail, queryState } from "./shared";
+import { FilterField, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const LEAD_COLS: TableColumn<Lead>[] = [
@@ -15,6 +14,7 @@ const LEAD_COLS: TableColumn<Lead>[] = [
     field: "score",
     label: "score",
     width: 70,
+    numeric: true,
     render: (r) => r.score.toFixed(1),
   },
   { field: "artifact_family", label: "family", width: 100 },
@@ -26,11 +26,13 @@ const LEAD_COLS: TableColumn<Lead>[] = [
 // The leads route accepts a limit of 1 to 100; every option stays inside it.
 const LIMIT_OPTIONS = ["25", "50", "100"] as const;
 
+const leadId = (row: Lead): string => row.id;
+
 export function LeadsTab({ projectId }: TabProps): JSX.Element {
   const [limit, setLimit] = useState(100);
   const q = useForensicsQuery(projectId, ["leads", String(limit)], `/forensics/projects/${projectId}/leads?limit=${limit}`, (raw) => parseRows(raw, parseLead));
   const rows = q.data ?? [];
-  const [sel, setSel] = useState<Lead | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, leadId, !q.isLoading && !q.isError);
   const state = queryState(q, "no leads yet.", "/leads", rows.length === 0);
   return (
     <TableWithDetail
@@ -40,6 +42,7 @@ export function LeadsTab({ projectId }: TabProps): JSX.Element {
         <>
           <FilterField label="limit">
             <Select
+              ariaLabel="Lead limit"
               value={String(limit)}
               onChange={(v) => setLimit(Number(v))}
               options={LIMIT_OPTIONS.map((v) => ({ value: v, label: v }))}
@@ -47,11 +50,12 @@ export function LeadsTab({ projectId }: TabProps): JSX.Element {
           </FilterField>
         </>
       }
-      table={state ?? <DataTable rows={rows} columns={LEAD_COLS} selected={sel} onSelect={(r) => setSel((c) => (c === r ? null : r))} />}
+      table={state ?? <DataTable rows={rows} columns={LEAD_COLS} selectedId={selectedId} onSelect={toggleRow} idOf={leadId} />}
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
       detailRenderer={(row) => (
-        <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
+        <div className="forensics-detail-body">
           <KV
             entries={[
               ["score", row.score.toFixed(2)],
@@ -64,23 +68,18 @@ export function LeadsTab({ projectId }: TabProps): JSX.Element {
             ]}
           />
           <div>
-            <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin:8px 0 5px;")}>evidence</div>
+            <div className={detailCaption}>evidence</div>
             {row.evidence.length === 0 ? (
-              <div style={emptyNote}>none.</div>
+              <div className="forensics-empty-note">none.</div>
             ) : (
-              <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+              <div className="forensics-lead-evidence">
                 {row.evidence.map((e, i) => (
-                  <div
-                    key={i}
-                    style={css(
-                      "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);padding:7px 9px;font-size:11px;color:var(--text-primary);",
-                    )}
-                  >
-                    <div style={css("display:flex;gap:9px;font-size:11px;color:var(--text-muted);margin-bottom:4px;")}>
-                      <span style={css("color:var(--accent);")}>{e.keyword}</span>
+                  <div key={`${e.keyword}:${e.path}:${i}`} className="forensics-lead-evidence-card">
+                    <div className="forensics-lead-evidence-meta">
+                      <span className="forensics-lead-keyword">{e.keyword}</span>
                       <span>{e.path}</span>
                     </div>
-                    <div style={css("white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>{e.excerpt}</div>
+                    <div className="forensics-lead-excerpt">{e.excerpt}</div>
                   </div>
                 ))}
               </div>

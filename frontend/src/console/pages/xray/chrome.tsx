@@ -12,19 +12,40 @@ export function CtlButton({ label, onClick, enabled }: { label: string; onClick:
       type="button"
       onClick={enabled ? onClick : undefined}
       disabled={!enabled}
-      style={css(
-        `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;height:26px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);cursor:${enabled ? "pointer" : "default"};${enabled ? "" : "opacity:0.4;"}`,
-      )}
+      className="xray-control-button"
     >
       {label}
     </button>
   );
 }
 
+type RunStatusTone = "active" | "success" | "info" | "warn" | "muted" | "err";
+
+const RUN_STATUS_PRESENTATION: Record<string, { tone: RunStatusTone; icon: string }> = {
+  running: { tone: "active", icon: "\u25b6" },
+  active: { tone: "active", icon: "\u25b6" },
+  created: { tone: "info", icon: "i" },
+  queued: { tone: "info", icon: "i" },
+  waiting: { tone: "info", icon: "i" },
+  paused: { tone: "warn", icon: "!" },
+  stalled: { tone: "warn", icon: "!" },
+  pending: { tone: "warn", icon: "!" },
+  completed: { tone: "success", icon: "\u2713" },
+  done: { tone: "success", icon: "\u2713" },
+  success: { tone: "success", icon: "\u2713" },
+  succeeded: { tone: "success", icon: "\u2713" },
+  failed: { tone: "err", icon: "\u00d7" },
+  error: { tone: "err", icon: "\u00d7" },
+  crashed: { tone: "err", icon: "\u00d7" },
+  abandoned: { tone: "muted", icon: "\u2013" },
+};
+
+const UNKNOWN_RUN_STATUS = { tone: "muted", icon: "\u2013" } as const;
+
 // Window footer: run status, the five layout tabs and the focus / zoom / pin
-// readout; `children` render after the flexible spacer.
-// `inactive` marks a status that is not a live run (loading, error, unknown):
-// it renders muted instead of the active green badge.
+// readout; `children` render after the flexible spacer. The badge derives its
+// color and icon from the actual lifecycle status; `inactive` only retains the
+// existing loaded/unknown grouping exposed by `data-status-tone`.
 export function StatusStrip({
   status,
   inactive = false,
@@ -41,29 +62,32 @@ export function StatusStrip({
   children: ReactNode;
 }): JSX.Element {
   const { focus, zoom, pinned } = shell;
+  const statusLabel = status?.trim() || "unknown";
+  const presentation = RUN_STATUS_PRESENTATION[statusLabel.toLowerCase()] ?? UNKNOWN_RUN_STATUS;
   return (
     <>
       <span
+        className="xray-run-status"
         data-status-tone={inactive ? "inactive" : "active"}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 12px",
-          background: inactive ? "var(--surface-chrome)" : "var(--status-ok)",
-          color: inactive ? "var(--text-muted)" : "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
+        data-status-state={presentation.tone}
       >
-        {status ?? "running"}
+        <span className="xray-run-status-icon" aria-hidden="true">{presentation.icon}</span>
+        {statusLabel}
       </span>
       {VIEWS.map(([id, label], i) => {
         const on = id === view;
         return (
-          <button key={id} type="button" onClick={() => onNavigate(id)} style={css(`display:flex;align-items:center;padding:0 11px;background:${on ? "color-mix(in srgb,var(--accent) 16%,transparent)" : "transparent"};color:${on ? "var(--accent)" : "var(--text-faint)"};border:0;border-right:1px solid var(--border-soft);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;`)}>{i + 1} {label}</button>
+          <button
+            key={id}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onNavigate(id)}
+            className="xray-status-tab"
+            style={css(`display:flex;align-items:center;min-height:var(--control-h);padding:0 11px;background:${on ? "color-mix(in srgb,var(--accent-interactive) 16%,transparent)" : "transparent"};color:${on ? "var(--accent-interactive)" : "var(--text-faint)"};border:0;border-right:1px solid var(--border-soft);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;`)}
+          >{i + 1} {label}</button>
         );
       })}
-      <span style={{ display: "flex", alignItems: "center", padding: "0 10px", color: "var(--accent)", letterSpacing: "0.1em" }}>focus {focus}{zoom ? " \u00b7 zoom" : ""}{pinned.length ? ` \u00b7 pin ${pinned.join("+")}` : ""}</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 10px", color: "var(--accent-interactive)", letterSpacing: "0.1em" }}>focus {focus}{zoom ? " \u00b7 zoom" : ""}{pinned.length ? ` \u00b7 pin ${pinned.join("+")}` : ""}</span>
       <span style={{ flex: 1 }} />
       {children}
     </>
@@ -92,9 +116,9 @@ export function OverviewDrawers({
         const drawerFocused = focus === id;
         const drawerPinned = pinned.includes(id);
         const open = openDrawer === id || drawerFocused || drawerPinned;
-        const ring = drawerFocused ? "var(--accent)" : drawerPinned ? H.sig : open ? "var(--border)" : "var(--border-soft)";
+        const ring = drawerFocused ? "var(--accent-interactive)" : drawerPinned ? H.sig : open ? "var(--border)" : "var(--border-soft)";
         const glow = drawerFocused
-          ? "box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent),0 0 20px color-mix(in srgb,var(--accent) 12%,transparent);"
+          ? "box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-interactive) 30%,transparent),0 0 20px color-mix(in srgb,var(--accent-interactive) 12%,transparent);"
           : drawerPinned
             ? `box-shadow:0 0 0 1px color-mix(in srgb,${H.sig} 34%,transparent);`
             : "";
@@ -115,14 +139,16 @@ export function OverviewDrawers({
             {open ? (
               <>
                 <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);")}>
-                  <span style={css(`width:6px;height:6px;background:${drawerFocused ? "var(--accent)" : drawerPinned ? H.sig : "var(--accent)"};box-shadow:0 0 6px var(--accent);flex:0 0 auto;`)} />
-                  <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{id}</span>
+                  <span style={css(`width:6px;height:6px;background:${drawerFocused ? "var(--accent-interactive)" : drawerPinned ? H.sig : "var(--accent-interactive)"};box-shadow:0 0 6px var(--accent-interactive);flex:0 0 auto;`)} />
+                  <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{id}</span>
                   <span style={css("flex:1;")} />
                   <button
                     type="button"
                     onClick={togglePin}
                     title={drawerPinned ? "unpin (P)" : "pin (P)"}
-                    style={css(`min-height:28px;flex:0 0 auto;background:transparent;border:1px solid ${drawerPinned ? H.sig : "var(--border-soft)"};color:${drawerPinned ? H.sig : "var(--text-faint)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border-radius:2px;cursor:pointer;`)}
+                    aria-pressed={drawerPinned}
+                    className="xray-control-button"
+                    style={css(`flex:0 0 auto;border-color:${drawerPinned ? H.sig : "var(--border-soft)"};color:${drawerPinned ? H.sig : "var(--text-faint)"};`)}
                   >
                     {drawerPinned ? "pinned" : "pin"}
                   </button>
@@ -130,8 +156,8 @@ export function OverviewDrawers({
                 <div style={css("flex:1;min-height:0;overflow:auto;")}>{renderBody(id)}</div>
               </>
             ) : (
-              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:9px;writing-mode:vertical-rl;text-orientation:mixed;padding:9px 0;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
-                <span style={css("width:6px;height:6px;background:var(--accent);flex:0 0 auto;")} />
+              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:9px;writing-mode:vertical-rl;text-orientation:mixed;padding:9px 0;font-size:12px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
+                <span style={css("width:6px;height:6px;background:var(--accent-interactive);flex:0 0 auto;")} />
                 {id}
               </div>
             )}

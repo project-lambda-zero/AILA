@@ -284,14 +284,12 @@ async def test_purge_returns_zero_when_no_matching_investigation(test_db) -> Non
 
 
 @pytest.mark.asyncio
-async def test_reenqueue_nulls_wall_clock_origin(test_db) -> None:
-    """``reenqueue_investigation`` resets ``started_at`` to NULL.
+async def test_reenqueue_preserves_first_started_at_lifetime_origin(test_db) -> None:
+    """Re-enqueue may reset the current-attempt stamp, never lifetime age.
 
-    A re-enqueued investigation had a stall gap between the old run and
-    the resumed one; those dead hours are not real work time and must not
-    count against the wall-clock cap. The dispatch-hub setup re-stamps
-    ``started_at = now`` on the next worker pick-up, so nulling here gives
-    the resumed run a fresh 6h budget instead of inheriting the stall.
+    ``started_at`` remains the per-dispatch value. The absolute cap reads
+    ``first_started_at``, which must survive unchanged so recovery cannot
+    restart the investigation's wall-clock budget.
     """
     del test_db
     async with UnitOfWork() as uow:
@@ -314,6 +312,7 @@ async def test_reenqueue_nulls_wall_clock_origin(test_db) -> None:
         await uow.session.refresh(target)
         target_id = target.id
 
+    lifetime_start = datetime.now(UTC) - timedelta(hours=16)
     async with async_session_scope() as session:
         inv = VRInvestigationRecord(
             target_id=target_id,
@@ -326,7 +325,8 @@ async def test_reenqueue_nulls_wall_clock_origin(test_db) -> None:
             auto_pilot=True,
             strategy_family="vulnerability_research.discovery_research",
             cost_budget_usd=50.0,
-            started_at=datetime.now(UTC) - timedelta(hours=16),
+            started_at=lifetime_start,
+            first_started_at=lifetime_start,
             updated_at=datetime.now(UTC),
         )
         session.add(inv)
@@ -356,7 +356,7 @@ async def test_reenqueue_nulls_wall_clock_origin(test_db) -> None:
         row = await session.get(VRInvestigationRecord, inv_id)
         assert row is not None
         assert row.status == "created"
-        assert row.started_at is None, (
-            "re-enqueue must null started_at so the wall-clock cap "
-            "restarts from the resumed run, not the stall gap"
+        assert row.started_at is None
+        assert row.first_started_at == lifetime_start, (
+            "re-enqueue must not restart the absolute lifetime clock"
         )

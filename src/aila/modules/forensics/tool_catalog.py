@@ -6,8 +6,10 @@ module-level constants.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
+from importlib import import_module
+from pkgutil import iter_modules
 from typing import Any
 
 from aila.config import Settings
@@ -36,41 +38,38 @@ class ToolSpec:
         return self.factory_fn(settings)
 
 
-def iter_tool_specs() -> Iterator[ToolSpec]:
-    """Yield ToolSpec for every forensics tool module that defines TOOL_ALIAS."""
-    from aila.modules.forensics.tools import (
-        artifact_query,
-        carving_runner,
-        dd_runner,
-        dissect_runner,
-        evidence_intake,
-        ghidra_runner,
-        registry_viewer,
-        script_tool,
-        strings_runner,
-        tshark_runner,
-        volatility_runner,
-        yara_runner,
-        zeek_runner,
-    )
+@lru_cache(maxsize=1)
+def iter_tool_specs() -> tuple[ToolSpec, ...]:
+    """Discover every tool declared in ``forensics.tools``.
 
-    modules = [
-        evidence_intake,
-        artifact_query,
-        dissect_runner,
-        volatility_runner,
-        tshark_runner,
-        zeek_runner,
-        strings_runner,
-        script_tool,
-        ghidra_runner,
-        yara_runner,
-        registry_viewer,
-        carving_runner,
-        dd_runner,
-    ]
-    for mod in modules:
-        alias = getattr(mod, "TOOL_ALIAS", None)
-        factory_fn = getattr(mod, "create_tool", None)
-        if alias and factory_fn:
-            yield ToolSpec(alias=alias, module_id="forensics", factory_fn=factory_fn)
+    Helper modules without ``TOOL_ALIAS`` and ``create_tool`` are ignored. A
+    partial declaration or duplicate alias fails startup instead of silently
+    removing a tool from both registration and operation discovery.
+    """
+    from aila.modules.forensics import tools
+
+    specs: list[ToolSpec] = []
+    seen_aliases: set[str] = set()
+    for module_info in iter_modules(tools.__path__):
+        if module_info.ispkg or module_info.name.startswith("_"):
+            continue
+        module = import_module(f"{tools.__name__}.{module_info.name}")
+        alias = getattr(module, "TOOL_ALIAS", None)
+        factory_fn = getattr(module, "create_tool", None)
+        if alias is None and factory_fn is None:
+            continue
+        if not isinstance(alias, str) or not alias.strip() or not callable(factory_fn):
+            raise ValueError(
+                f"Forensics tool module '{module.__name__}' must declare both "
+                "a non-empty TOOL_ALIAS and callable create_tool."
+            )
+        normalized = alias.strip()
+        if normalized != normalized.lower() or normalized in seen_aliases:
+            raise ValueError(
+                f"Forensics tool alias {normalized!r} must be lowercase and unique."
+            )
+        seen_aliases.add(normalized)
+        specs.append(
+            ToolSpec(alias=normalized, module_id="forensics", factory_fn=factory_fn)
+        )
+    return tuple(specs)

@@ -22,7 +22,7 @@ User: "scan raspi"
   +-- [3] LLM Router (two-tier)
   |     Tier 1: DecisionCache (keyed on query + profile hash, TTL-based)
   |     Tier 2: LLM call with all module CapabilityProfiles as candidates
-  |     Output: RouteDecision(action_id="vulnerability.analyze_fleet", confidence=0.87)
+  |     Output: RouteDecision(action_id="vulnerability.full_analysis", confidence=0.87)
   |
   +-- [4] Module dispatch
   |     PlatformRuntime.require_module("vulnerability") -> VulnerabilityRuntime
@@ -161,7 +161,7 @@ Effective middleware order (outer to inner): `_prometheus_request_middleware -> 
   "candidates": [
     {
       "module_id": "vulnerability",
-      "action_id": "vulnerability.analyze_fleet",
+      "action_id": "vulnerability.full_analysis",
       "description": "Analyze registered systems over SSH...",
       "tools": ["registry.systems", "ssh.command", ...],
       "examples": ["scan my fleet", "check for CVEs on arch-vm", ...]
@@ -292,7 +292,7 @@ For complex modules (vulnerability, forensics), handle() calls the module's `@pl
 ModuleRequest(
     session: Session,                # active DB session (do not create new ones)
     run_id: str,                    # unique run identifier
-    action_id: str,                 # "vulnerability.analyze_fleet"
+    action_id: str,                 # "vulnerability.full_analysis"
     run_state: RunState,            # contains RouteDecision + events
     execution_context: ModuleExecutionContext(
         memory_store: PermanentMemoryStore,

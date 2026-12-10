@@ -42,14 +42,17 @@ export function RecordsView({
   return (
     <div style={grid2}>
       <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
-        <span style={css("display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-faint);")}>
+        <span style={css("display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-faint);")}>
           <span>{narrativeLedger.length} entries</span>
           {auditLedger.length > 0 ? (
-            <span
+            <button
+              type="button"
+              aria-pressed={showAudit}
               onClick={(ev) => { ev.stopPropagation(); setShowAudit((v) => !v); }}
-              style={css(`min-height:28px;cursor:pointer;padding:1px 6px;border-radius:2px;letter-spacing:0.06em;text-transform:uppercase;border:1px solid ${showAudit ? H.amber + "88" : "var(--border-faint)"};color:${showAudit ? H.amber : "var(--text-faint)"};`)}
+              className="xray-control-button"
+              style={css(`border-color:${showAudit ? "var(--status-warn)" : "var(--border-faint)"};color:${showAudit ? "var(--status-warn)" : "var(--text-faint)"};`)}
               title={showAudit ? "hide recovery / audit events" : "show recovery / audit events"}
-            >{auditLedger.length} audit</span>
+            >{auditLedger.length} audit</button>
           ) : null}
         </span>
       }>
@@ -64,17 +67,20 @@ export function RecordsView({
             const who = (branchMap.get(e.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase();
             const isAudit = e.kind === "recovery";
             return (
-              <div
+              <button
                 key={e.id}
+                type="button"
+                aria-pressed={ledgerSel?.id === e.id}
                 onClick={() => setLedgerSel(e)}
-                style={css(`display:flex;align-items:center;gap:9px;padding:7px 11px;border-bottom:1px solid var(--border-faint);cursor:pointer;${isAudit ? "opacity:0.55;" : ""}${ledgerSel?.id === e.id ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : ""}`)}
+                className="xray-record-button"
+                style={css(`display:flex;align-items:center;gap:9px;${isAudit ? "opacity:0.55;" : ""}`)}
               >
-                <span style={css("flex:0 0 auto;min-width:52px;font-size:11px;font-variant-numeric:tabular-nums;color:var(--text-faint);")}>{clockTime(e.created_at) || "\u2014"}</span>
-                <span style={css(`flex:0 0 auto;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;min-width:64px;color:${e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream};`)}>{e.intent ? e.intent.replace(/_/g, " ") : e.kind}</span>
-                <span style={css(`flex:0 0 auto;min-width:50px;font-size:11px;font-weight:700;letter-spacing:0.06em;color:${who ? personaTone(who) : "var(--text-faint)"};`)}>{who || "\u2014"}</span>
-                <span style={css("flex:1;min-width:0;font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(e.text)}</span>
-                {e.status ? <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{e.status}</span> : null}
-              </div>
+                <span style={css("flex:0 0 auto;min-width:52px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-faint);")}>{clockTime(e.created_at) || "\u2014"}</span>
+                <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;min-width:64px;color:${e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream};`)}>{e.intent ? e.intent.replace(/_/g, " ") : e.kind}</span>
+                <span style={css(`flex:0 0 auto;min-width:50px;font-size:12px;font-weight:700;letter-spacing:0.06em;color:${who ? personaTone(who) : "var(--text-faint)"};`)}>{who || "\u2014"}</span>
+                <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(e.text)}</span>
+                {e.status ? <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{e.status}</span> : null}
+              </button>
             );
           })
         )}
@@ -94,7 +100,7 @@ export function RecordsView({
           </div>
         ) : (
           <div style={css("padding:13px;")}>
-            <div style={css("font-size:11px;color:var(--text-muted);")}>Select an entry on the left.</div>
+            <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select an entry on the left.</div>
             <div style={css("margin-top:11px;")}>
               <div style={kv}>
                 <span style={kLabel}>entries</span><span style={kVal}>{narrativeLedger.length} narrative, {auditLedger.length} audit</span>

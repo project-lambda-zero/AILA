@@ -1,0 +1,512 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+import pytest
+from fastapi import HTTPException, Response
+from sqlmodel import select
+
+from aila.api.auth import AuthContext
+from aila.api.routers import icuhub as icuhub_router
+from aila.api.schemas.icuhub import IcuHubBrowserTokenRequest, IcuHubLinkStartResponse
+from aila.platform.services.icuhub import (
+    IcuHubAuthorization,
+    IcuHubDeploymentIdentity,
+    IcuHubDeploymentSettings,
+    IcuHubExecutionPrincipal,
+    IcuHubGrantInactiveError,
+    IcuHubGrantMetadata,
+    IcuHubInvalidationError,
+    IcuHubIssuedToken,
+    IcuHubLinkCompletion,
+    IcuHubLinkService,
+    IcuHubRequestError,
+    IcuHubTokenBroker,
+    IcuHubUnavailableError,
+    register_icuhub_invalidation_listener,
+    resolve_icuhub_principal,
+)
+from aila.platform.services.icuhub.models import IcuHubConnectionMetadata
+from aila.storage.database import async_session_scope
+from aila.storage.db_models import IcuHubAccountLinkRecord, UserRecord
+
+
+def _settings() -> IcuHubDeploymentSettings:
+    return IcuHubDeploymentSettings(
+        base_url="https://icuhub.example.test",
+        client_id="aila",
+        client_secret_ref="deployment-secret-ref",
+        callback_url="https://aila.example.test/me/integrations/icuhub/callback",
+        link_return_url="https://aila.example.test/settings",
+    )
+
+
+class _Client:
+    def __init__(self) -> None:
+        self.started: dict[str, str] = {}
+        self.consumed: set[str] = set()
+        self.completions: dict[str, IcuHubLinkCompletion] = {}
+        self.revoke_failure: IcuHubUnavailableError | None = None
+        self.revoked: list[str] = []
+        self.token_counter = 0
+
+    async def start_authorization(self, *, state: str, nonce: str, code_challenge: str) -> IcuHubAuthorization:
+        self.started = {"state": state, "nonce": nonce, "code_challenge": code_challenge}
+        return IcuHubAuthorization(
+            authorization_url="https://icuhub.example.test/oauth/authorize?" + urlencode(
+                {"state": state, "nonce": nonce, "code_challenge": code_challenge}
+            ),
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        )
+
+    async def exchange_authorization_code(self, *, code: str, code_verifier: str) -> IcuHubLinkCompletion:
+        assert code_verifier
+        if code in self.consumed:
+            raise IcuHubRequestError("invalid_grant", status_code=400)
+        self.consumed.add(code)
+        return self.completions.get(
+            code,
+            IcuHubLinkCompletion(
+                grant_id=f"grant-{code}",
+                icuhub_subject="icuhub-user",
+                tenant_id="tenant-1",
+                scopes=["offline_access", "connections.read", "connections.manage"],
+                connection_ids=["connection-1"],
+            ),
+        )
+
+    async def revoke_grant(self, grant_id: str) -> None:
+        if self.revoke_failure:
+            raise self.revoke_failure
+        self.revoked.append(grant_id)
+
+    async def get_grant(self, grant_id: str) -> IcuHubGrantMetadata:
+        return IcuHubGrantMetadata(
+            grant_id=grant_id,
+            icuhub_subject="icuhub-user",
+            client_id="aila",
+            status="active",
+            scopes=["connections.read", "connections.manage"],
+            connection_ids=["connection-1"],
+        )
+
+    async def list_connections(self, principal) -> list[IcuHubConnectionMetadata]:
+        assert principal.grant_id
+        return [IcuHubConnectionMetadata(
+            connection_id="connection-1",
+            kind="generic",
+            slug="personal",
+            display_name="Personal",
+            status="active",
+            allowed_operations=["read_items"],
+            owner_user_id="icuhub-user",
+            configured_secrets=["credential"],
+        )]
+
+    async def issue_token(self, principal, audience, scope) -> IcuHubIssuedToken:
+        self.token_counter += 1
+        return IcuHubIssuedToken(
+            access_token=f"browser-token-{self.token_counter}",
+            expires_at=datetime.now(UTC) + timedelta(minutes=1),
+            expires_in=60,
+            scope=scope,
+            grant_id=principal.grant_id,
+            subject=principal.icuhub_subject,
+        )
+
+    async def deployment_identity(self) -> IcuHubDeploymentIdentity:
+        return IcuHubDeploymentIdentity(base_url="https://icuhub.example.test", client_id="aila")
+
+
+def _service(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, client: _Client | None = None
+) -> tuple[IcuHubLinkService, _Client]:
+    client = client or _Client()
+
+    async def settings_loader(*_args, **_kwargs):
+        return _settings()
+
+    monkeypatch.setattr("aila.platform.services.icuhub.links.load_deployment_settings", settings_loader)
+    monkeypatch.setattr(
+        "aila.platform.services.icuhub.links.get_settings",
+        lambda: SimpleNamespace(
+            secret_keyring_path=tmp_path / "icuhub-test-keyring.json",
+            secret_active_key_version="v1",
+        ),
+    )
+    return IcuHubLinkService(client=client), client  # type: ignore[arg-type]
+
+
+async def _user(user_id: str = "user-1", team_id: str | None = "team-1") -> UserRecord:
+    user = UserRecord(
+        id=user_id,
+        username=f"user-{user_id}",
+        role="operator",
+        is_active=True,
+    )
+    user.team_id = team_id
+    async with async_session_scope() as session:
+        session.add(user)
+        await session.commit()
+    return user
+
+
+@pytest.mark.asyncio
+async def test_api_key_cannot_use_real_user_link_dependency() -> None:
+    with pytest.raises(HTTPException) as error:
+        await icuhub_router._real_user(
+            AuthContext(user_id="api-key", role="operator", auth_type="api_key", team_id="team-1")
+        )
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_link_transaction_binds_user_state_pkce_and_reauthorization_generation(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    invalidated: list[IcuHubExecutionPrincipal] = []
+
+    async def invalidate(principal: IcuHubExecutionPrincipal) -> None:
+        invalidated.append(principal)
+
+    unregister = await register_icuhub_invalidation_listener(invalidate)
+    try:
+        first = await service.start_link(user)
+        await service.complete_link(
+            user, state=client.started["state"], code="first", cookie_value=first.cookie_value
+        )
+        second = await service.start_link(user)
+        with pytest.raises(IcuHubRequestError):
+            await service.complete_link(
+                user, state="wrong-state", code="second", cookie_value=second.cookie_value
+            )
+        assert "second" not in client.consumed
+        await service.complete_link(
+            user, state=client.started["state"], code="second", cookie_value=second.cookie_value
+        )
+        with pytest.raises(IcuHubRequestError):
+            await service.complete_link(
+                user, state=client.started["state"], code="second", cookie_value=second.cookie_value
+            )
+    finally:
+        unregister()
+
+    async with async_session_scope() as session:
+        link = (await session.exec(select(IcuHubAccountLinkRecord))).one()
+    assert link.grant_id == "grant-second"
+    assert link.grant_generation == 2
+    assert link.status == "active"
+    assert invalidated == [IcuHubExecutionPrincipal(
+        user_id="user-1", team_id="team-1", grant_id="grant-first", icuhub_subject="icuhub-user"
+    )]
+    assert not hasattr(link, "access_token")
+
+
+@pytest.mark.asyncio
+async def test_link_cookie_cannot_be_used_by_another_real_user(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user("owner")
+    other = await _user("other")
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(user)
+
+    with pytest.raises(IcuHubRequestError) as error:
+        await service.complete_link(
+            other, state=client.started["state"], code="code", cookie_value=started.cookie_value
+        )
+    assert error.value.code == "invalid_link_transaction"
+    assert not client.consumed
+
+
+@pytest.mark.asyncio
+async def test_expired_transaction_is_rejected_before_code_exchange(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(user)
+    real_datetime = datetime
+
+    class LaterDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(UTC) + timedelta(minutes=11)
+
+    monkeypatch.setattr("aila.platform.services.icuhub.links.datetime", LaterDateTime)
+    with pytest.raises(IcuHubRequestError) as error:
+        await service.complete_link(
+            user, state=client.started["state"], code="code", cookie_value=started.cookie_value
+        )
+    assert error.value.code == "link_transaction_expired"
+    assert not client.consumed
+
+
+@pytest.mark.asyncio
+async def test_resync_persists_only_grant_and_nonsecret_metadata(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+
+    snapshot = await service.resync(user)
+
+    assert snapshot.link is not None and snapshot.link.last_verified_at is not None
+    view = icuhub_router._snapshot_view(snapshot)
+    assert view.grant_id == "grant-first"
+    assert view.status == "active"
+    assert len(snapshot.connections) == 1
+    row = snapshot.connections[0]
+    assert row.connection_id == "connection-1"
+    assert row.configured_secrets_json == '["credential"]'
+    assert not hasattr(row, "config")
+    assert not hasattr(row, "credentials")
+    assert not hasattr(row, "access_token")
+
+
+@pytest.mark.asyncio
+async def test_revoke_failure_is_not_reported_as_revoked_and_fails_local_access_closed(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+    client.revoke_failure = IcuHubUnavailableError("down")
+
+    with pytest.raises(IcuHubUnavailableError):
+        await service.revoke(user)
+
+    snapshot = await service.status(user)
+    assert snapshot.link is not None
+    assert snapshot.link.status == "reauthorization_required"
+    assert snapshot.link.status_reason == "revocation_unconfirmed"
+    assert snapshot.link.revoked_at is None
+    assert icuhub_router._snapshot_view(snapshot).grant_id is None
+    with pytest.raises(IcuHubGrantInactiveError):
+        await resolve_icuhub_principal(user.id, team_id="team-1")
+
+
+@pytest.mark.asyncio
+async def test_browser_token_response_is_no_store_and_not_persisted(test_db, monkeypatch) -> None:
+    user = await _user()
+    client = _Client()
+    service = SimpleNamespace(client=client)
+
+    async def principal_resolver(*_args, **_kwargs):
+        return IcuHubExecutionPrincipal(user.id, "team-1", "grant-1", "icuhub-user")
+
+    monkeypatch.setattr(icuhub_router, "resolve_icuhub_principal", principal_resolver)
+    response = Response()
+    result = await icuhub_router.browser_token(
+        IcuHubBrowserTokenRequest(scope="connections.read"),
+        response,
+        user,
+        service,  # type: ignore[arg-type]
+    )
+
+    assert response.headers["cache-control"] == "no-store, private"
+    assert result.data.access_token == "browser-token-1"
+    assert result.data.service_url == "https://icuhub.example.test"
+    assert "grant-1" not in result.model_dump_json()
+    assert set(IcuHubAccountLinkRecord.model_fields).isdisjoint(
+        {"access_token", "refresh_token", "client_secret", "config", "secrets"}
+    )
+
+
+def test_link_api_requests_have_no_vendor_secret_or_callback_override_fields() -> None:
+    assert set(IcuHubBrowserTokenRequest.model_fields) == {"scope"}
+    assert set(IcuHubLinkStartResponse.model_fields) == {"authorization_url", "expires_at"}
+
+
+@pytest.mark.asyncio
+async def test_revoked_row_retries_failed_cleanup_without_repeating_upstream(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+    cleanup_calls = 0
+
+    async def flaky_cleanup(_principal: IcuHubExecutionPrincipal) -> None:
+        nonlocal cleanup_calls
+        cleanup_calls += 1
+        if cleanup_calls == 1:
+            raise OSError("session close failed")
+
+    unregister = await register_icuhub_invalidation_listener(flaky_cleanup)
+    try:
+        with pytest.raises(IcuHubInvalidationError):
+            await service.revoke(user)
+        snapshot = await service.status(user)
+        assert snapshot.link is not None and snapshot.link.status == "revoked"
+
+        await service.revoke(user)
+    finally:
+        unregister()
+
+    assert cleanup_calls == 2
+    assert client.revoked == ["grant-first"]
+
+
+@pytest.mark.asyncio
+async def test_relink_cleanup_failure_cannot_invert_committed_success(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    first = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=first.cookie_value
+    )
+
+    async def failed_old_grant_cleanup(_principal: IcuHubExecutionPrincipal) -> None:
+        raise OSError("old session close failed")
+
+    unregister = await register_icuhub_invalidation_listener(failed_old_grant_cleanup)
+    try:
+        second = await service.start_link(user)
+        linked = await service.complete_link(
+            user,
+            state=client.started["state"],
+            code="second",
+            cookie_value=second.cookie_value,
+        )
+    finally:
+        unregister()
+
+    assert linked.grant_id == "grant-second"
+    assert linked.status == "active"
+    assert service.return_url(_settings(), "linked").endswith("icuhub=linked")
+
+
+@pytest.mark.asyncio
+async def test_inactive_transition_is_exact_and_does_not_deactivate_superseding_grant(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    first = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=first.cookie_value
+    )
+    second = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="second", cookie_value=second.cookie_value
+    )
+    invalidated: list[IcuHubExecutionPrincipal] = []
+
+    async def invalidate(principal: IcuHubExecutionPrincipal) -> None:
+        invalidated.append(principal)
+
+    unregister = await register_icuhub_invalidation_listener(invalidate)
+    try:
+        await service.mark_grant_inactive(
+            user, grant_id="grant-first", reason="grant_revoked"
+        )
+        current = await service.status(user)
+        assert current.link is not None and current.link.status == "active"
+        assert invalidated == []
+
+        await service.mark_grant_inactive(
+            user, grant_id="grant-second", reason="grant_disabled"
+        )
+        await service.mark_grant_inactive(
+            user, grant_id="grant-second", reason="grant_disabled"
+        )
+    finally:
+        unregister()
+
+    inactive = await service.status(user)
+    assert inactive.link is not None
+    assert inactive.link.status == "reauthorization_required"
+    assert inactive.link.status_reason == "grant_disabled"
+    assert inactive.connections == []
+    assert [item.grant_id for item in invalidated] == ["grant-second", "grant-second"]
+    with pytest.raises(IcuHubGrantInactiveError):
+        await resolve_icuhub_principal(user.id, team_id="team-1", grant_id="grant-second")
+
+
+@pytest.mark.asyncio
+async def test_resync_persists_upstream_inactive_before_returning_error(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    class InactiveGrantClient(_Client):
+        async def get_grant(self, grant_id: str) -> IcuHubGrantMetadata:
+            raise IcuHubGrantInactiveError("grant_disabled")
+
+    user = await _user()
+    client = InactiveGrantClient()
+    service, _ = _service(monkeypatch, tmp_path, client)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+    invalidated: list[IcuHubExecutionPrincipal] = []
+
+    async def invalidate(principal: IcuHubExecutionPrincipal) -> None:
+        invalidated.append(principal)
+
+    unregister = await register_icuhub_invalidation_listener(invalidate)
+    try:
+        with pytest.raises(IcuHubGrantInactiveError):
+            await service.resync(user)
+    finally:
+        unregister()
+
+    snapshot = await service.status(user)
+    assert snapshot.link is not None
+    assert snapshot.link.status == "reauthorization_required"
+    assert snapshot.link.status_reason == "grant_disabled"
+    assert snapshot.connections == []
+    assert [item.grant_id for item in invalidated] == ["grant-first"]
+
+
+@pytest.mark.asyncio
+async def test_token_broker_marks_rejected_exact_grant_inactive(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    class InactiveClient(_Client):
+        async def issue_token(self, principal, audience, scope) -> IcuHubIssuedToken:
+            raise IcuHubGrantInactiveError("grant_revoked")
+
+    user = await _user()
+    client = InactiveClient()
+    service, _ = _service(monkeypatch, tmp_path, client)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+    principal = await resolve_icuhub_principal(user.id, team_id="team-1")
+    invalidated: list[IcuHubExecutionPrincipal] = []
+
+    async def invalidate(item: IcuHubExecutionPrincipal) -> None:
+        invalidated.append(item)
+
+    unregister = await register_icuhub_invalidation_listener(invalidate)
+    try:
+        with pytest.raises(IcuHubGrantInactiveError):
+            await IcuHubTokenBroker(client).issue(
+                principal, "icuhub-mcp", "operations.execute"
+            )
+    finally:
+        unregister()
+
+    snapshot = await service.status(user)
+    assert snapshot.link is not None
+    assert snapshot.link.status == "reauthorization_required"
+    assert snapshot.link.status_reason == "grant_revoked"
+    assert invalidated == [principal]

@@ -19,26 +19,16 @@ REGISTRY_VIEWER = "forensics.registry_viewer"
 CARVING_RUNNER = "forensics.carving_runner"
 DD_RUNNER = "forensics.dd_runner"
 
-_ALL_TOOL_KEYS: tuple[str, ...] = (
-    EVIDENCE_INTAKE,
-    ARTIFACT_QUERY,
-    DISSECT_RUNNER,
-    VOLATILITY_RUNNER,
-    TSHARK_RUNNER,
-    ZEEK_RUNNER,
-    STRINGS_RUNNER,
-    SCRIPT_EXECUTOR,
-    GHIDRA_RUNNER,
-    YARA_RUNNER,
-    REGISTRY_VIEWER,
-    CARVING_RUNNER,
-    DD_RUNNER,
-)
-
 
 def all_tool_keys() -> list[str]:
-    """Return all forensics tool keys in registration order."""
-    return list(_ALL_TOOL_KEYS)
+    """Return every discovered tool key in package discovery order."""
+    # Deferred because catalog discovery imports tool modules that consume
+    # these stable key constants; importing the catalog here would close that
+    # discovery cycle during module initialization.
+    from .tool_catalog import iter_tool_specs  # noqa: PLC0415
+
+    return [spec.key() for spec in iter_tool_specs()]
+
 
 __all__ = [
     "EVIDENCE_INTAKE",

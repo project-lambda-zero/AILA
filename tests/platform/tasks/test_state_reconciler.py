@@ -89,11 +89,14 @@ async def _seed_task(
     return task_id
 
 
-async def _seed_cursor(task_id: str, current_state: str) -> None:
+async def _seed_cursor(
+    task_id: str, current_state: str, *, archived_state: str | None = None,
+) -> None:
     async with async_session_scope() as session:
         session.add(WorkflowStateCursor(
             run_id=task_id,
             current_state=current_state,
+            archived_state=archived_state,
             state_input={},
             definition_id="test.v1",
         ))
@@ -226,8 +229,8 @@ class TestDriftHeal:
         "terminal | resumable | absent". The run is over (terminal task,
         no ARQ lock) but a non-terminal cursor survives -- a fresh
         dispatch would load a stale resumable position -- so the stale
-        cursor is deleted. `__paused__` counts as non-reserved-terminal
-        here and is cleaned too when its task has gone terminal."""
+        cursor is deleted. Paused cursors are covered separately and must
+        survive as operator-owned checkpoints."""
         del test_db
         task_id = await _seed_task(status=TaskStatus.FAILED.value)
         await _seed_cursor(task_id, "investigation_loop")  # resumable
@@ -241,6 +244,22 @@ class TestDriftHeal:
         rec = await _read_task(task_id)
         assert rec is not None
         assert rec.status == TaskStatus.FAILED.value
+
+    async def test_terminal_task_paused_cursor_no_lock_is_preserved(
+        self, test_db,
+    ) -> None:
+        del test_db
+        task_id = await _seed_task(status=TaskStatus.DONE.value)
+        await _seed_cursor(
+            task_id, "__paused__", archived_state="investigation_loop",
+        )
+        report = await _NoLockReconciler(lock_present=False).reconcile(task_id)
+        assert report.healed is False
+        assert report.actions == ()
+        cursor = await _read_cursor(task_id)
+        assert cursor is not None
+        assert cursor.current_state == "__paused__"
+        assert cursor.archived_state == "investigation_loop"
 
     async def test_running_no_lock_no_cursor_flips_failed(
         self, test_db,

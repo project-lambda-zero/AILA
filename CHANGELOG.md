@@ -5,6 +5,155 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.153] - 2026-12-08 -- Universal operation discovery and governed chat execution
+
+### Added
+- Added a typed operation catalog that discovers module HTTP routes, runtime actions, direct tools, and live personal MCP operations without per-module chat dispatch or static operation lists, with explicit exclusions and duplicate/coverage diagnostics.
+- Added Dante `operation_search`, `operation_describe`, and `operation_invoke` tools plus durable session invocation, revision, confirmation, rejection, and outcome records.
+- Added generic schema-driven chat forms, editable proposals, structured task/artifact/error results, multipart upload handoff, authenticated streaming, and browser downloads.
+- Added operation metadata to module capability profiles and split vulnerability analysis into explicit analysis, summary, count, findings, and CVE-explanation actions.
+- Added masked secure inputs for generic HTTP JSON operations, with salted SHA-256 commitments in durable proposals, plaintext supplied only during confirmation, and no raw-secret persistence in operation records, messages, errors, or logs.
+- Added composite credential-import guidance so Dante prepares one-confirmation resource creation and carries any unavoidable returned opaque handles into later proposals without operator copying.
+
+### Changed
+- Replaced Dante's fixed proposal types and module-specific chat execution with the bounded generic operation tool loop. New modules inherit chat through their existing HTTP, capability, and tool contracts.
+- Bound every confirmation to exact server-stored arguments, schema/policy fingerprint, principal, role, and operation binding. Personal MCP confirmations additionally bind the exact grant and resolved ICUHUB deployment identity.
+- Bound inline runtime task execution to the caller's user and team identity and preserved truthful accepted, failed, denied, conflict, and unknown outcomes across HTTP, module, and MCP execution.
+- Centralized recursive rejection of undeclared secret arguments while making HTTP catalog exclusion leaf-aware for opaque references and declared `writeOnly` secrets; non-`writeOnly` sensitive leaves remain excluded.
+- Generic HTTP POST execution now always forwards the operation-bound idempotency key, independently of middleware idempotency-cache opt-outs, so campaign creation reaches its required route contract.
+
+### Fixed
+- Mitmproxy capture now uses the supported `upstream_cert=false` setting instead of the removed `--no-upstream-cert` flag.
+- Browser actions now recover extensionless download navigations through the existing scoped, no-redirect request fallback instead of reporting a partial failure after a successful response.
+- Live pentest image CI now builds and publishes the intended `linux/arm64` toolchain on an ARM64 runner; smoke probes use current Dalfox and Nuclei contracts, manifests use current scope and capability-budget contracts, and non-root browser artifacts are readable by the evidence collector. FFUF smoke uses only its six target-selected paths.
+- Secure-operation responses now redact confirmed values before truncation, identical secure retries retain stable idempotency, and opaque credential-bearing schemas fail closed.
+- Composite campaign imports now reject handle collisions and broader credential targets, and idempotent replay or conflict checks complete before any credential mutation.
+
+### Removed
+- Removed unused `tiktoken` and `openpyxl` runtime dependencies and the duplicate development-only `httpx` declaration.
+- Removed module-specific scan, steering, and vocabulary dispatch from the console chat path and retired the legacy five-proposal execution model. Historical proposals are preserved as inert expired records.
+
+### Upgrade notes
+- Apply Alembic migration `181_session_operations`, rebuild the frontend, and restart the backend and workers. Upload arguments persist only file metadata; selected file contents remain in browser memory until the operator confirms delivery.
+- Catalog tests and mocked gateway proofs do not constitute live vendor acceptance. Retain separate authorized evidence before certifying personal ICUHUB case creation or other external effects.
+
+## [0.6.152] - 2026-12-08 -- Personal ICUHUB connections and user-scoped execution
+
+### Added
+- Added ordinary-user ICUHUB account linking and personal connection management under Settings, with generic full manifests, explicit operation opt-in, direct browser-to-ICUHUB secret submission, and Jira and GitLab vendor OAuth enrollment.
+- Added grant-selected per-user MCP access for Dante and the VR, malware, forensics, pentest, and template agent paths, including typed pending approvals and bounded user-authorized source-archive retrieval.
+- Added persistent owner, execution-user, and grant identity for personal tasks, continuations, explicit resumes, and automation schedules.
+
+### Changed
+- AILA now stores only ICUHUB grant references, nonsecret connection metadata, and its own encrypted deployment client credential. Vendor secrets and refresh tokens are not stored by AILA, and integration calls have no service-account, shared-connection, or platform fallback.
+- Personal execution identity now participates in task deduplication. Schedules revalidate their selected grant and disable permanently invalid identities without substituting a newer account link.
+
+### Upgrade notes
+- Apply Alembic migrations through `180_icuhub_execution_identity`, configure the ICUHUB deployment client and exact callback URLs, then rebuild the frontend and restart the backend and workers. Historical task identity fields remain null; no owner is inferred automatically.
+- Offline tests, mocked vendor responses, and PostgreSQL proofs do not constitute live vendor acceptance. Retain separate authorized live-tenant evidence before certifying Jira or GitLab enrollment, operations, refresh, and revocation.
+
+## [0.6.151] - 2026-12-08 -- Remediated dependency security advisories
+
+### Changed
+- Upgraded filelock to 4.3.0 and aligned the pentest image with cryptography 50.0.0, mitmproxy 12.3.1, and SSLyze 7.0.1.
+- Raised npm security floors for DOMPurify, Hono's Node server, glob, minimatch, cross-spawn, and ws while preserving strict peer resolution.
+
+### Upgrade notes
+- No database migration is required. Rebuild the frontend, promptfoo runner, and pentest images to consume the patched dependency trees.
+
+## [0.6.150] - 2026-12-07 -- Focused operator workflows and actionable runtime diagnostics
+
+### Changed
+- Migrated the operator console to Carbon components and simplified agent endpoint testing into focused Target, Checks, and Results stages.
+- Reworked campaign findings, evidence, operations, adaptive rules, resources, and settings around readable human context instead of internal identifiers and raw serialized data.
+
+### Fixed
+- Excluded observation-only records from actionable campaign findings and restored sealed terminal output when live event previews are unavailable.
+- Prevented team-scoped administrators from requesting global queue metadata and corrected retry and readiness gates in live pentest settings.
+- Preserved the first actionable stderr or stdout diagnostic for nonzero action exits while retaining sealed output streams.
+- Routed reverse-sweep same-job resumes through the task-state reconciler so worker recovery has one liveness authority.
+
+### Upgrade notes
+- No database migration is required. Rebuild the frontend and pentest worker images.
+
+## [0.6.149] - 2026-12-03 -- Resolved pentest and VR compilation defects
+
+### Added
+- Added secure source-archive intake with shared staging, provenance, revision-aware follow-up scheduling, direct Git commit fetching, server-owned credentials, and enterprise CA provisioning.
+- Added redacted HTTP response-body previews, observation drill-down, explicit current-runner reruns, external URL ingestion, campaign trash and restore, server-side campaign filters, and accurate totals.
+- Added MCP response replay and economy telemetry, investigation lifetime recovery state, unified execution caps, non-LLM cost streams, and bounded variant fan-out.
+
+### Changed
+- Removed count-based planner and finding-admission fences while retaining explicit operator policy, scope validation, bounded process retries, and evidence verification.
+- Made browser crawling failure-aware and resource-bounded, with per-page recovery, heartbeat summaries, capped HAR handling, proxy pinning, and page-derived execution budgets.
+- Consolidated VR outcome deduplication, statement review, synthesis, verification, aggregation, cancellation, and terminal cleanup around durable state.
+
+### Fixed
+- Corrected Katana empty-output and traffic diagnostics, stale-action recovery, BBOT and pphack runtime paths, and legacy sealed-manifest compatibility.
+- Prevented paused or terminal investigations from being resurrected by recovery, preserved continuation counters and lifetime clocks, and reconciled branchless queued ghosts.
+- Preserved actionable shared-ledger evidence and action contracts during model-window-aware prompt fitting and context-overflow retries.
+
+### Upgrade notes
+- Apply Alembic migrations through `178_llm_context_calibration`. Rebuild and restart the backend, workers, frontend, pentest images, and audit-mcp. Configure shared source staging and enterprise trust anchors where direct source ingestion is used.
+- Live private-CA, pinned-image BBOT/Playwright, and recreated Linux OCI acceptance remain deployment verification steps.
+
+## [0.6.148] - 2026-11-30 -- Overhauled the cybersecurity operations frontend
+
+### Changed
+- Rebuilt the console around the Sentinel Operations design system with brand-aligned surfaces, locally hosted fonts, readable typography, semantic statuses, consistent controls, and responsive navigation.
+- Standardized native and AG Grid tables, filtering, sorting, stable selection, pagination, detail views, loading and recovery states, destructive confirmations, and keyboard interactions across operational modules.
+- Improved mobile containment, coarse-pointer targets, contrast, focus management, command navigation, dialog behavior, reduced motion, and forced-colors support.
+- Reduced initial loading and idle overhead through lazy operational surfaces, shared Monaco loading, bounded rendering, stable table behavior, and removal of decorative runtime work.
+
+### Upgrade notes
+- No database migration is required. Rebuild and restart the frontend so the redesigned shell and local font assets are served.
+
+## [0.6.147] - 2026-11-30 -- Hardened live pentest planning and execution
+
+### Fixed
+- Preserved validated URL queries through follow-up planning and supported execution builders while retaining path-only scope authority, strict DNS answers, bounded retries, and active-goal validation.
+- Normalized structured probe options and bounded growing planner context without removing semantic retrieval, token fitting, output limits, or evidence requirements.
+- Corrected HTTP probe, Dalfox, SQLMap, BBOT, ZAP, Schemathesis, SSLyze, Smugglex, GraphQL, CATS, and RESTler manifest behavior, with fail-closed parsing and strict finding severity rules.
+- Target-bound and audited runtime credentials now receive correct capability, approval, and auth-attempt accounting. Browser state and HAR output are isolated and redacted before evidence collection.
+- Corrected measured and unknown traffic settlement, bounded effectiveness windows, guard tool normalization, and byte-identical evidence reuse.
+
+### Upgrade notes
+- No database migration is required. Rebuild the backend and pentest images so the updated runners and manifest builders are present, then restart the backend and pentest workers.
+
+## [0.6.146] - 2026-11-26 -- Reviewed wordlist defaults for pentest actions
+
+### Added
+- Added an offline reviewed wordlist catalog with immutable upstream commits, source and derivative hashes, semantic-lane validation, license texts, attribution, and deterministic pack provenance.
+- ffuf content discovery now places fixed target paths before the pinned SecLists common-path pack, with exact deduplication and request-aware execution deadlines.
+- Clairvoyance now defaults to frequency-ranked Escape query-field and argument names after target-observed names. Offline JWT-HACK scans extend their native secret baseline with an explicitly reviewed Wallarm default-secret allowlist.
+
+### Changed
+- Arjun retains its curated native small list, WCVS retains its exact native defaults, and DNSRecon remains zone/NSEC-driven. Unranked first-N subsets, oversized unions, generic payload corpora, and runtime wordlist downloads are not autonomous defaults.
+
+### Fixed
+- Central JWT-HACK dispatch now uses the same secret-toolchain option and builder implementations, allowing validated dictionary profiles to reach the offline action.
+
+### Upgrade notes
+- No database migration is required. Rebuild the backend and pentest images so the packaged wordlist resources and action builders are present, then restart the backend and pentest workers.
+
+## [0.6.145] - 2026-11-26 -- Durable pentest semantic context and safe retrieval
+
+### Added
+- Added campaign-scoped semantic indexing for normalized observations, worker traces, and operator notes with bounded catch-up, stable deduplication, and metadata-only raw-lineage refreshes.
+- Added pivot-aware planner retrieval and exact side-question retrieval, with source identifiers that preserve direct access to complete durable traces.
+- Added token-aware tiered prompt fitting and explicit live output-token limits for planner, retest, and side-question calls.
+
+### Changed
+- Semantic catch-up uses independent platform transactions and sanitized knowledge content, keeping provider and indexing failures isolated from campaign evidence.
+- Newest-first web-search and ledger reads now retain recent evidence within explicit page and token bounds. Exact-manifest retest analysis remains isolated from semantic history.
+
+### Fixed
+- Retrieved knowledge no longer falls back to unsanitized content, oversized hits no longer starve later fitting hits, and missing embedding dependencies no longer abort agent turns.
+- Directly loaded skills are classified as recent context rather than semantic retrieval results.
+
+### Upgrade notes
+- No database migration is required. Restart the backend and pentest workers. Semantic reads honor `platform.context_retrieved_enabled`, whose default remains false.
+
 ## [0.6.144] - 2026-11-25 -- Adaptive dynamic pentest and evidence expansion
 
 ### Added

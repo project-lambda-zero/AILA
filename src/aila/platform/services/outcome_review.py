@@ -25,11 +25,11 @@ Lifecycle of one outcome:
        v             permanent record
   state='dispatched'
 
-Quorum threshold ``QUORUM_K`` = ``max(2, ceil(non_proposing_siblings/2))``.
-For a typical 6-branch investigation: 5 non-proposing siblings -> K=5.
-For a 3-branch investigation: 2 non-proposing -> K=2. For a single-
-branch investigation (no siblings): K=0 means the outcome auto-approves
-on creation (no one to review, gate is a no-op).
+Quorum threshold ``QUORUM_K`` = ``min(N, max(2, ceil(N/2)))`` for N
+non-proposing siblings. A two-branch panel therefore has K=1 and can actually
+settle. Statements with no active voter move to the durable ``held`` state;
+the review-worklist reconciler re-evaluates them when votes or active voters
+arrive. Pause holds new work but does not hide or terminalize a statement.
 
 Veto threshold ``VETO_K`` is caller-supplied (kwarg). VR historically used
 ``veto_k=1`` (a single reject vetoes the whole outcome). Malware raised
@@ -65,10 +65,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import delete as _delete
 from sqlmodel import select as _select
 
@@ -84,6 +85,7 @@ __all__ = [
     "OUTCOME_STATE_APPROVED",
     "OUTCOME_STATE_DISPATCHED",
     "OUTCOME_STATE_DRAFT",
+    "OUTCOME_STATE_HELD",
     "OUTCOME_STATE_REJECTED",
     "VOTE_ABSTAIN",
     "VOTE_APPROVE",
@@ -96,6 +98,7 @@ __all__ = [
     "edit_outcome",
     "evaluate_quorum",
     "post_draft_review_request",
+    "reconcile_outcome_review_worklist",
     "set_outcome_state",
     "summarize_outcome_for_review",
     "upsert_review",
@@ -105,9 +108,12 @@ _log = logging.getLogger(__name__)
 
 
 OUTCOME_STATE_DRAFT = "draft"
+OUTCOME_STATE_HELD = "held"
 OUTCOME_STATE_APPROVED = "approved"
 OUTCOME_STATE_REJECTED = "rejected"
 OUTCOME_STATE_DISPATCHED = "dispatched"
+
+_REVIEWABLE_STATES = frozenset({OUTCOME_STATE_DRAFT, OUTCOME_STATE_HELD})
 
 VOTE_APPROVE = "approve"
 VOTE_REJECT = "reject"
@@ -209,7 +215,7 @@ class QuorumOutcome:
     """Result of evaluating quorum on a draft outcome."""
 
     outcome_id: str
-    new_state: str  # 'draft' | 'approved' | 'rejected'
+    new_state: str  # 'draft' | 'held' | 'approved' | 'rejected'
     approve_count: int
     reject_count: int
     request_edit_count: int
@@ -238,39 +244,26 @@ class EditOutcomeResult:
 
 
 def compute_quorum(non_proposing_sibling_count: int) -> int:
-    """Approve threshold for a draft outcome: a majority of the non-
-    proposing branches, floor 2.
+    """Return an achievable majority without lowering the two-vote floor.
 
-    K is derived from the STATIC non-proposing branch count (a fixed
-    investigation-level number), NOT from the shrinking active-sibling
-    count. Stale-abandoned siblings must not reduce the denominator: a
-    single approve vote could otherwise ship an outcome when most
-    siblings had abandoned. Taking a majority of the static count keeps
-    the bar honest without demanding unanimity -- a lone abstain or
-    request_edit no longer makes approval unreachable and stall the
-    deliberation until the auto-continue cap. Floor of 2 prevents a
-    single rogue approver from auto-shipping; the no-active-voters
-    fallback (later in evaluate_quorum) still catches the case where K
-    is unreachable because every voter is dead.
+    The floor is capped by the number of eligible non-proposers. Thus a
+    two-branch investigation needs its one sibling to approve, while larger
+    panels retain ``max(2, ceil(N/2))``. Closed branches remain in the static
+    denominator so abandonment cannot manufacture approval.
 
-    Matches the documented formula ``max(2, ceil(N/2))`` for N >= 1.
-
-    >>> compute_quorum(0)  # single-branch investigation, no siblings
+    >>> compute_quorum(0)
     0
-    >>> compute_quorum(1)  # 2-branch: 1 non-proposing, floor 2
+    >>> compute_quorum(1)
+    1
+    >>> compute_quorum(2)
     2
-    >>> compute_quorum(2)  # 3-branch: majority of 2, floor 2
-    2
-    >>> compute_quorum(3)  # 4-branch: majority of 3 is 2
-    2
-    >>> compute_quorum(4)  # 5-branch: majority of 4 is 2
-    2
-    >>> compute_quorum(5)  # 6-branch: majority of 5 is 3
+    >>> compute_quorum(5)
     3
     """
     if non_proposing_sibling_count <= 0:
         return 0
-    return max(2, (non_proposing_sibling_count + 1) // 2)
+    floor = max(2, (non_proposing_sibling_count + 1) // 2)
+    return min(non_proposing_sibling_count, floor)
 
 
 def _veto_reason(reject_count: int, veto_k: int) -> str:
@@ -817,55 +810,35 @@ async def evaluate_quorum(
         # draft, auto-approve. The dispatcher would otherwise refuse a
         # legitimately complete single-branch investigation.
         if (
-            prior_state == OUTCOME_STATE_DRAFT
+            prior_state in _REVIEWABLE_STATES
             and quorum_k == 0
         ):
             new_state = OUTCOME_STATE_APPROVED
             transition_reason = "auto_approved_no_siblings"
 
-        # Fallback: siblings exist (quorum_k > 0) but every single one
-        # is already non-active (completed/abandoned) and the recorded
-        # votes are still below quorum. Nobody can ever vote on this
-        # outcome -- auto-approve so the investigation can settle.
-        # Stamps the transition with a distinct reason so the operator
-        # can audit which outcomes shipped without sibling corroboration.
-        # The pre-submit draft_pending gate (in the researcher agent) is
-        # the primary mitigation; this is the safety net for
-        # investigations that predate the gate or hit the gate's blind
-        # spots.
-        # fix §78 -- gate the fallback on PAUSED count too: if there are
-        # paused siblings, they may resume and vote, so do not collapse
-        # to auto-approve. Operator action (pause) blocks auto-settle.
+        # A reconciler reopens a held statement when a voter becomes active.
+        # A subsequent approval or veto below can settle it in the same pass.
+        if prior_state == OUTCOME_STATE_HELD and active_siblings:
+            new_state = OUTCOME_STATE_DRAFT
+            transition_reason = "review_reopened_active_voters"
+
+        # No active voter is a durable HOLD, not an invisible draft subtype.
+        # Paused panels also enter HELD: pause prevents new LLM work, but the
+        # worklist and any existing votes remain reviewable and reconcilable.
         if (
-            prior_state == OUTCOME_STATE_DRAFT
+            prior_state in _REVIEWABLE_STATES
             and quorum_k > 0
-            and len(active_siblings) == 0
-            and paused_siblings_count == 0
+            and not active_siblings
             and (approve_count + reject_count) < quorum_k
         ):
-            # Hold for operator review -- do NOT auto-approve. A multi-branch
-            # finding that never earned quorum (every sibling went idle
-            # before approving) shipping with no corroboration is a vacuous
-            # quorum (observed live: a 6-branch finding approved with 0
-            # votes). Leave the outcome in draft; the investigation still
-            # settles (emit flips to COMPLETED once no sibling is active) and
-            # the operator reviews the undispatched draft. The single-branch
-            # no-siblings case (quorum_k == 0) above still auto-approves,
-            # because there genuinely is no one to vote.
-            #
-            # RFC-04 (#6) exception: when every recorded sibling response
-            # is ``not_ready``, the panel is explicitly signaling "I have
-            # a blocker, revisit when evidence lands". That is a live
-            # deliberation state, not a dead-panel-needs-operator state,
-            # so keep the draft in DRAFT with a ``blocked_pending_evidence``
-            # reason instead of the operator-hold banner. The draft stays
-            # visible to the panel; siblings can upgrade their vote to
-            # approve or reject once they have the evidence named in the
-            # blocker.
-            if (
-                total_recorded >= 1
-                and not_ready_count == total_recorded
-            ):
+            new_state = OUTCOME_STATE_HELD
+            if paused_siblings_count:
+                transition_reason = (
+                    f"paused_review_pending_approve={approve_count}_"
+                    f"reject={reject_count}_paused={paused_siblings_count}_"
+                    f"k={quorum_k}"
+                )
+            elif total_recorded >= 1 and not_ready_count == total_recorded:
                 transition_reason = (
                     f"blocked_pending_evidence_"
                     f"not_ready={not_ready_count}_k={quorum_k}"
@@ -886,14 +859,14 @@ async def evaluate_quorum(
         # branch sees it in its prompt, but the dispatcher is not
         # blocked.
         if (
-            prior_state == OUTCOME_STATE_DRAFT
+            prior_state in _REVIEWABLE_STATES
             and reject_count >= veto_k
         ):
             new_state = OUTCOME_STATE_REJECTED
             transition_reason = _veto_reason(reject_count, veto_k)
 
         elif (
-            prior_state == OUTCOME_STATE_DRAFT
+            prior_state in _REVIEWABLE_STATES
             and approve_count >= quorum_k
         ):
             new_state = OUTCOME_STATE_APPROVED
@@ -992,7 +965,7 @@ async def post_draft_review_request(
         f"*** DRAFT OUTCOME UP FOR REVIEW ***\n"
         f"\n"
         f"{proposing_persona} (branch {proposing_branch_id[:8]}) submitted "
-        f"a terminal {outcome_kind} outcome with confidence={confidence}.\n"
+        f"a {outcome_kind} outcome for review with confidence={confidence}.\n"
         f"\n"
         f"Outcome id: {outcome_id}\n"
         f"\n"
@@ -1112,3 +1085,98 @@ async def post_draft_review_request(
                 return surviving.id
         await uow.session.refresh(msg)
         return msg.id
+
+
+async def reconcile_outcome_review_worklist(
+    investigation_id: str,
+    *,
+    outcome_model: Any,
+    branch_model: Any,
+    outcome_review_model: Any,
+    message_model: Any,
+    veto_k: int,
+    audit_stage: str,
+    dispatch_outcome: Callable[[str], Awaitable[Any]] | None = None,
+) -> dict[str, int]:
+    """Re-evaluate every visible draft/held statement on an investigation.
+
+    This is the consumer for projected discoveries as well as canonical
+    submissions. Review notices use their existing investigation-scoped
+    idempotency key, so repeated sweeps do not spam messages. Existing votes
+    can move HELD rows to APPROVED/REJECTED; newly active voters reopen HELD
+    rows to DRAFT. A module-supplied dispatcher ships newly approved rows.
+
+    No LLM is called here. Consequently the reconciler is safe while an
+    investigation is paused, and deterministic terminalization can proceed
+    without violating the operator's token-spend stop.
+    """
+    summary = {
+        "scanned": 0,
+        "evaluated": 0,
+        "approved": 0,
+        "rejected": 0,
+        "held": 0,
+        "dispatched": 0,
+        "failed": 0,
+    }
+    async with UnitOfWork() as uow:
+        rows = (await uow.session.exec(
+            _select(outcome_model)
+            .where(outcome_model.investigation_id == investigation_id)
+            .where(outcome_model.superseded_at.is_(None))
+            .where(outcome_model.state.in_(tuple(_REVIEWABLE_STATES)))
+            .order_by(outcome_model.created_at.asc())
+        )).all()
+        worklist = [(str(row.id), str(row.branch_id)) for row in rows]
+
+    for outcome_id, proposing_branch_id in worklist:
+        summary["scanned"] += 1
+        try:
+            async with UnitOfWork() as uow:
+                outcome = (await uow.session.exec(
+                    _select(outcome_model).where(outcome_model.id == outcome_id)
+                )).first()
+                proposer = (await uow.session.exec(
+                    _select(branch_model).where(branch_model.id == proposing_branch_id)
+                )).first()
+            if outcome is None or proposer is None:
+                summary["failed"] += 1
+                continue
+            await post_draft_review_request(
+                investigation_id=investigation_id,
+                outcome_id=outcome_id,
+                proposing_branch_id=proposing_branch_id,
+                proposing_persona=proposer.persona_voice or "unknown",
+                outcome_kind=outcome.outcome_kind,
+                confidence=outcome.confidence,
+                payload_summary=summarize_outcome_for_review(outcome.payload_json),
+                message_model=message_model,
+            )
+            verdict = await evaluate_quorum(
+                outcome_id,
+                outcome_model=outcome_model,
+                branch_model=branch_model,
+                outcome_review_model=outcome_review_model,
+                veto_k=veto_k,
+                audit_stage=audit_stage,
+            )
+            summary["evaluated"] += 1
+            if verdict.new_state == OUTCOME_STATE_APPROVED:
+                summary["approved"] += 1
+                if dispatch_outcome is not None:
+                    await dispatch_outcome(outcome_id)
+                    summary["dispatched"] += 1
+            elif verdict.new_state == OUTCOME_STATE_REJECTED:
+                summary["rejected"] += 1
+            elif verdict.new_state == OUTCOME_STATE_HELD:
+                summary["held"] += 1
+        except (
+            SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError,
+            TimeoutError,
+        ) as exc:
+            summary["failed"] += 1
+            _log.warning(
+                "outcome_review reconcile failed inv=%s outcome=%s err=%s",
+                investigation_id, outcome_id, exc, exc_info=True,
+            )
+    return summary

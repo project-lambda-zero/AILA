@@ -1,4 +1,5 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../../../api/types";
@@ -67,5 +68,39 @@ describe("TurnList", () => {
 
     rerender(<TurnList {...base} openTurn="tool" />);
     expect(lazyMounts.count).toBe(1);
+  });
+
+  it("supports keyboard disclosure without toggling nested header actions", async () => {
+    const user = userEvent.setup();
+    const setOpenTurn = vi.fn();
+    const onAck = vi.fn();
+    render(
+      <TurnList
+        groups={[[textMessage("a", 1)]]}
+        openTurn={null}
+        setOpenTurn={setOpenTurn}
+        resolvePersona={() => ({ name: "AGENT", role: "agent", tone: "#000" })}
+        showClock={false}
+        headerAction={() => <button type="button" onClick={onAck}>ack</button>}
+      />,
+    );
+    const disclosure = screen.getByRole("button", { name: /^Expand AGENT / });
+    disclosure.focus();
+    expect(document.activeElement).toBe(disclosure);
+    expect(disclosure.classList.contains("xray-icon-button")).toBe(true);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    expect(setOpenTurn).toHaveBeenCalledTimes(2);
+    const update = setOpenTurn.mock.calls[0][0] as (current: string | null) => string | null;
+    expect(update(null)).toBe("a");
+    expect(update("a")).toBeNull();
+
+    const ack = screen.getByRole("button", { name: "ack" });
+    ack.focus();
+    await user.keyboard("{Enter}");
+    expect(onAck).toHaveBeenCalledTimes(1);
+    expect(setOpenTurn).toHaveBeenCalledTimes(2);
   });
 });

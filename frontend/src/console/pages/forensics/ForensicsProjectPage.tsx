@@ -13,8 +13,8 @@
  * generic selected-entity id; NO change to contract.ts). When null, render
  * a placeholder that tells the analyst to open a project from the list.
  */
-import type { JSX } from "react";
-import { useMemo, useState } from "react";
+import type { JSX, RefObject } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
 
@@ -23,15 +23,15 @@ import { parseOne, parseProjectSummary } from "../../../api/forensics";
 import type { ProjectSummary } from "../../../api/forensics";
 import { fetchWorkerResult } from "../../../api/workerJobs";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../../contract";
-import { css } from "../../css";
+import { useDialogFocus } from "../../useDialogFocus";
 
 import {
   CtlBtn,
-  KV,
+  DataTable,
   StatusBadge,
-  emptyNote,
-  H,
+  renderValue,
 } from "./panels";
+import type { TableColumn } from "./panels";
 import { InvestigateForm } from "./forms";
 import { AnswersTab } from "./tabs/answers";
 import { ArtifactsTab } from "./tabs/artifacts";
@@ -87,6 +87,12 @@ interface TaskDispatch {
   status: string;
 }
 
+interface ProjectViewState {
+  error: unknown;
+  loading: boolean;
+  retry: () => void;
+}
+
 export default function ForensicsProjectPage(props: WindowChromeProps & SectionRouteProps & EntityBindingProps): JSX.Element {
   const { investigationId: projectId, section, onBack, onMinimize, onNavigate, isFullscreen, onToggleFullscreen, windowId, title: windowTitle, isFocused, onFocus } = props;
 
@@ -104,6 +110,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   const [readinessResult, setReadinessResult] = useState<ReadinessResult | null>(null);
   const [fullAnalysisResult, setFullAnalysisResult] = useState<TaskDispatch | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "err" | "info"; msg: string } | null>(null);
+  const readinessTriggerRef = useRef<HTMLButtonElement>(null);
 
   const readiness = useMutation({
     mutationFn: async () => {
@@ -141,7 +148,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   let body: JSX.Element;
   if (!projectId) {
     body = (
-      <div style={emptyNote}>
+      <div className="forensics-empty-note">
         {"no project selected. open one from the forensics \u00b7 projects list."}
       </div>
     );
@@ -154,7 +161,11 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       />
     );
   } else {
-    body = renderTab(tab, projectId, project.data ?? null, openInvestigation);
+    body = renderTab(tab, projectId, project.data ?? null, openInvestigation, {
+      error: project.isError ? project.error : null,
+      loading: project.isLoading,
+      retry: () => void project.refetch(),
+    });
   }
 
   const activeTab = invSubId ? "investigations" : tab;
@@ -166,32 +177,11 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"forensics \u00b7 project"}
-      </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
+      <span className="forensics-status-kind">{"forensics \u00b7 project"}</span>
+      <span className="forensics-status-location">
         {invSubId ? `investigation ${invSubId.slice(0, 12)}` : `tab \u00b7 ${activeTab}`}
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="forensics-panel-spacer" />
     </>
   );
 
@@ -208,36 +198,22 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
+      <div className="forensics-project">
       {/* HEADER BAND ------------------------------------------------- */}
-      <div
-        style={css(
-          "flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);",
-        )}
-      >
+      <div className="forensics-project-header">
         {invSubId ? (
-          <button
-            type="button"
-            onClick={backToTabs}
-            style={css(
-              "background:transparent;border:1px solid var(--border-soft);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:2px 8px;border-radius:2px;cursor:pointer;",
-            )}
-          >
+          <button type="button" className="forensics-back-button" onClick={backToTabs}>
             {"\u2039 project"}
           </button>
         ) : null}
-        <div style={css("display:flex;align-items:center;gap:9px;min-width:0;")}>
-          <span style={css("width:9px;height:9px;background:var(--accent);border-radius:1px;box-shadow:0 0 8px var(--accent);flex:0 0 auto;")} />
-          <span style={css("font-family:var(--font-mono);font-size:12.5px;letter-spacing:0.06em;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;")}>
-            {title}
-          </span>
+        <div className="forensics-project-identity">
+          <span className="forensics-project-mark" aria-hidden="true" />
+          <span className="forensics-project-title">{title}</span>
           {project.data ? <StatusBadge value={project.data.status} /> : null}
-          {kind ? (
-            <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.08em;text-transform:uppercase;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;")}>{kind}</span>
-          ) : null}
+          {kind ? <span className="forensics-project-kind">{kind}</span> : null}
         </div>
-        <span style={css("flex:1;")} />
         {project.data ? (
-          <div style={css("display:flex;gap:14px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.05em;")}>
+          <div className="forensics-project-counters">
             <Counter label="evidence" n={project.data.evidence_count} />
             <Counter label="artifacts" n={project.data.artifact_count} />
             <Counter label="leads" n={project.data.lead_count} />
@@ -247,13 +223,10 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       </div>
 
       {/* PROJECT ACTION TOOLBAR ------------------------------------ */}
-      <div
-        style={css(
-          "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 14px;background:color-mix(in srgb,var(--surface-card) 60%,transparent);border-bottom:1px solid var(--border);",
-        )}
-      >
+      <div className="forensics-project-toolbar">
         <CtlBtn
           label="readiness check"
+          buttonRef={readinessTriggerRef}
           tone="accent"
           onClick={() => readiness.mutate()}
           disabled={projectMissing || busy}
@@ -282,38 +255,39 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           label="download directives.md"
           disabled={projectMissing}
         />
-        <span style={css("flex:1;")} />
+        <span className="forensics-panel-spacer" />
         {fullAnalysisResult ? (
-          <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.05em;")}>
+          <span className="forensics-task-result">
             last full-analysis task: {fullAnalysisResult.task_id} ({fullAnalysisResult.status})
           </span>
         ) : null}
         {notice ? (
-          <div style={css(`width:100%;display:flex;align-items:center;gap:8px;padding:4px 10px;margin-top:4px;border-radius:2px;font-size:11px;background:color-mix(in srgb,${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"} 12%,transparent);border:1px solid ${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"}55;color:${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"};`)}>
-            <span>{notice.msg}</span>
-            <span style={css("flex:1;")} />
-            <button type="button" onClick={() => setNotice(null)} style={css("background:transparent;border:0;color:inherit;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:11px;")}>{"\u2715"}</button>
+          <div className={`forensics-notice forensics-tone-${notice.tone}`} role={notice.tone === "err" ? "alert" : "status"}>
+            <span className="forensics-notice-message">{notice.msg}</span>
+            <button
+              type="button"
+              className="forensics-notice-close"
+              aria-label="Dismiss notification"
+              onClick={() => setNotice(null)}
+            >
+              {"\u2715"}
+            </button>
           </div>
         ) : null}
       </div>
 
       {/* HORIZONTAL TAB STRIP -------------------------------------- */}
-      <div
-        style={css(
-          "flex:0 0 auto;display:flex;gap:4px;overflow-x:auto;padding:6px 14px;background:color-mix(in srgb,var(--surface-card) 40%,transparent);border-bottom:1px solid var(--border);",
-        )}
-      >
+      <div className="forensics-project-tabs" role="group" aria-label="Project sections">
         {TAB_DEFS.map((t) => {
           const on = activeTab === t.id;
           return (
             <button
               key={t.id}
               type="button"
+              aria-pressed={on}
+              className={`forensics-project-tab${on ? " is-active" : ""}`}
               onClick={() => onNavigate(t.id)}
               disabled={projectMissing}
-              style={css(
-                `background:${on ? "var(--accent)" : "transparent"};color:${on ? "var(--text-on-accent)" : projectMissing ? "var(--text-faint)" : "var(--text-muted)"};border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:3px 10px;cursor:${projectMissing ? "default" : "pointer"};white-space:nowrap;${projectMissing ? "opacity:0.5;" : ""}`,
-              )}
             >
               {t.label}
             </button>
@@ -322,7 +296,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       </div>
 
       {/* BODY ------------------------------------------------------- */}
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>{body}</main>
+      <main className="forensics-project-main">{body}</main>
 
       {/* Investigation form modal (opened from toolbar) ------------ */}
       {investigateOpen && projectId ? (
@@ -335,17 +309,18 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
 
       {/* Readiness-check result modal ------------------------------ */}
       {readinessOpen && readinessResult ? (
-        <ReadinessModal result={readinessResult} onClose={() => setReadinessOpen(false)} />
+        <ReadinessModal result={readinessResult} onClose={() => setReadinessOpen(false)} invokerRef={readinessTriggerRef} />
       ) : null}
+      </div>
     </ConsoleWindow>
   );
 }
 
 function Counter({ label, n }: { label: string; n: number }): JSX.Element {
   return (
-    <span style={css("display:inline-flex;gap:5px;")}>
-      <span style={css("color:var(--text-faint);text-transform:uppercase;")}>{label}</span>
-      <span style={css("color:var(--text-primary);font-weight:700;")}>{n}</span>
+    <span className="forensics-counter">
+      <span className="forensics-counter-label">{label}</span>
+      <span className="forensics-counter-value">{n}</span>
     </span>
   );
 }
@@ -362,11 +337,21 @@ function renderTab(
   projectId: string,
   project: ProjectSummary | null,
   onOpenInvestigation: (id: string) => void,
+  projectState: ProjectViewState,
 ): JSX.Element {
   const p = { projectId, onOpenInvestigation };
   switch (tab) {
     case "overview":
-      return <OverviewTab projectId={projectId} project={project} onOpenInvestigation={onOpenInvestigation} />;
+      return (
+        <OverviewTab
+          projectId={projectId}
+          project={project}
+          projectError={projectState.error}
+          projectLoading={projectState.loading}
+          onRetryProject={projectState.retry}
+          onOpenInvestigation={onOpenInvestigation}
+        />
+      );
     case "evidence":
       return <EvidenceTab {...p} project={project} />;
     case "artifacts":
@@ -396,53 +381,84 @@ function renderTab(
     case "registry-analysis":
       return <RegistryAnalysisTab {...p} />;
     default:
-      return <OverviewTab projectId={projectId} project={project} onOpenInvestigation={onOpenInvestigation} />;
+      return (
+        <OverviewTab
+          projectId={projectId}
+          project={project}
+          projectError={projectState.error}
+          projectLoading={projectState.loading}
+          onRetryProject={projectState.retry}
+          onOpenInvestigation={onOpenInvestigation}
+        />
+      );
   }
 }
 
 /* --- Readiness-check result modal --------------------------------- */
 
-function ReadinessModal({ result, onClose }: { result: ReadinessResult; onClose: () => void }): JSX.Element {
+function ReadinessModal({
+  result,
+  onClose,
+  invokerRef,
+}: {
+  result: ReadinessResult;
+  onClose: () => void;
+  invokerRef: RefObject<HTMLElement | null>;
+}): JSX.Element {
+  const titleId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    active: true,
+    onEscape: onClose,
+    initialFocusRef: closeRef,
+    invokerRef,
+  });
+  const details: [string, string][] = [
+    ["ready", result.ready ? "yes" : "no"],
+    ["system", `${result.system_name} (#${result.system_id})`],
+    ["os", result.analyzer_os],
+    ["message", result.message || "Not recorded"],
+    ["already queued", result.already_queued ? `yes (task ${result.existing_task_id ?? "Not recorded"})` : "no"],
+  ];
+
   return (
-    <div
-      style={css(
-        "position:absolute;inset:0;background:color-mix(in srgb,var(--surface-page) 78%,transparent);display:flex;align-items:center;justify-content:center;z-index:10;padding:32px;",
-      )}
-    >
+    <div className="forensics-modal-backdrop">
       <div
-        style={css(
-          "width:min(720px,100%);max-height:100%;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:var(--surface-card);box-shadow:0 12px 36px rgba(0,0,0,0.55);display:flex;flex-direction:column;",
-        )}
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="forensics-modal forensics-modal-wide"
       >
-        <div
-          style={css(
-            "display:flex;align-items:center;gap:10px;padding:9px 13px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);",
-          )}
-        >
-          <span style={css(`width:9px;height:9px;border-radius:1px;background:${result.ready ? H.mint : H.warn};box-shadow:0 0 8px ${result.ready ? H.mint : H.warn};`)} />
-          <span>machine readiness</span>
-          <span style={css("flex:1;")} />
+        <div className="forensics-modal-header">
+          <span
+            className={`forensics-modal-dot ${result.ready ? "forensics-tone-ok" : "forensics-tone-warn"}`}
+            aria-hidden="true"
+          />
+          <span id={titleId} className="forensics-modal-title">machine readiness</span>
           <button
+            ref={closeRef}
             type="button"
+            className="forensics-modal-close"
+            aria-label="close readiness results"
             onClick={onClose}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:14px;")}
           >
             {"\u2715"}
           </button>
         </div>
-        <div style={css("padding:12px 14px;")}>
-          <KV
-            entries={[
-              ["ready", result.ready ? "yes" : "no"],
-              ["system", `${result.system_name} (#${result.system_id})`],
-              ["os", result.analyzer_os],
-              ["message", result.message || "\u2014"],
-              ["already queued", result.already_queued ? `yes (task ${result.existing_task_id ?? "?"})` : "no"],
-            ]}
-          />
+        <div className="forensics-modal-body">
+          <dl className="forensics-readiness-details">
+            {details.map(([label, value]) => (
+              <div key={label} className="forensics-readiness-detail">
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
-        <div style={css("padding:0 14px 12px;")}>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>tool checks ({result.tools.length})</div>
+        <div className="forensics-readiness-tools">
+          <div className="forensics-readiness-tools-caption">tool checks ({result.tools.length})</div>
           <ToolsTable tools={result.tools} />
         </div>
       </div>
@@ -450,48 +466,31 @@ function ReadinessModal({ result, onClose }: { result: ReadinessResult; onClose:
   );
 }
 
-function ToolsTable({ tools }: { tools: ReadinessResult["tools"] }): JSX.Element {
-  if (tools.length === 0) return <div style={emptyNote}>no tool checks recorded.</div>;
+type ReadinessTool = ReadinessResult["tools"][number];
+
+const TOOL_COLUMNS: TableColumn<ReadinessTool>[] = [
+  { field: "tool_name", label: "Tool" },
+  { field: "required", label: "Required", render: (tool) => tool.required ? "yes" : "no" },
+  { field: "status", label: "Status", render: (tool) => <StatusBadge value={tool.status} /> },
+  { field: "version", label: "Version", render: (tool) => renderValue(tool.version) },
+  { field: "install_method", label: "Install method", render: (tool) => renderValue(tool.install_method) },
+  {
+    field: "message",
+    label: "Message",
+    render: (tool) => <span className="forensics-readiness-message">{renderValue(tool.message)}</span>,
+  },
+];
+
+export function ToolsTable({ tools }: { tools: ReadinessResult["tools"] }): JSX.Element {
   return (
-    <div style={css("border:1px solid var(--border-soft);border-radius:2px;overflow:hidden;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
-        <thead>
-          <tr>
-            {["tool", "required", "status", "version", "install method", "message"].map((c) => (
-              <th
-                key={c}
-                style={css(
-                  "text-align:left;padding:6px 9px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
-                )}
-              >
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {tools.map((t) => {
-            const tone =
-              t.status === "installed" || t.status === "installed_online" || t.status === "installed_offline"
-                ? H.mint
-                : t.status === "missing" || t.status === "install_failed"
-                ? H.danger
-                : t.status === "skipped"
-                ? "var(--text-faint)"
-                : H.warn;
-            return (
-              <tr key={t.tool_name} style={css("border-bottom:1px solid var(--border-faint);")}>
-                <td style={css("padding:5px 9px;color:var(--text-primary);")}>{t.tool_name}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.required ? "yes" : "no"}</td>
-                <td style={css(`padding:5px 9px;color:${tone};`)}>{t.status}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.version ?? "\u2014"}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.install_method ?? "\u2014"}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;")}>{t.message ?? "\u2014"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      rows={tools}
+      columns={TOOL_COLUMNS}
+      idOf={(tool) => tool.tool_name}
+      empty="no tool checks recorded."
+      caption="Readiness tool checks"
+      className="forensics-readiness-table"
+      sortable={false}
+    />
   );
 }

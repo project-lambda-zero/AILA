@@ -1,0 +1,719 @@
+import { useId, useState, type ChangeEvent, type JSX, type ReactNode } from "react";
+
+import type { JsonSchema } from "../../api/operations";
+import { isOperationBinarySchema } from "./operationBinary";
+
+export const OPERATION_SECURE_INPUT_HELP = "Secure values are sent only with confirmation and are never stored in chat or proposals.";
+
+interface NormalizedSchema {
+  schema: JsonSchema;
+  nullable: boolean;
+}
+
+function cloneJson<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => cloneJson(item)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, cloneJson(item)]),
+    ) as T;
+  }
+  return value;
+}
+
+function localReference(root: JsonSchema, reference: string): JsonSchema {
+  if (!reference.startsWith("#/")) throw new Error("Only local schema references are supported.");
+  let current: unknown = root;
+  for (const encoded of reference.slice(2).split("/")) {
+    const key = encoded.replaceAll("~1", "/").replaceAll("~0", "~");
+    if (!current || typeof current !== "object" || Array.isArray(current)) {
+      throw new Error(`Unknown schema reference: ${reference}`);
+    }
+    current = (current as Record<string, unknown>)[key];
+  }
+  if (!current || typeof current !== "object" || Array.isArray(current)) {
+    throw new Error(`Unknown schema reference: ${reference}`);
+  }
+  return current as JsonSchema;
+}
+
+function mergeAllOf(base: JsonSchema, variant: JsonSchema): JsonSchema {
+  return {
+    ...base,
+    ...variant,
+    properties: base.properties || variant.properties
+      ? { ...(base.properties ?? {}), ...(variant.properties ?? {}) }
+      : undefined,
+    required: base.required || variant.required
+      ? Array.from(new Set([...(base.required ?? []), ...(variant.required ?? [])]))
+      : undefined,
+  };
+}
+
+export function normalizeSchema(root: JsonSchema, input: JsonSchema, seen = new Set<string>()): NormalizedSchema {
+  let schema = input;
+  while (schema.$ref) {
+    const reference = schema.$ref;
+    if (seen.has(reference)) throw new Error(`Cyclic schema reference: ${reference}`);
+    seen.add(reference);
+    const { $ref: _reference, ...constraints } = schema;
+    schema = { ...localReference(root, reference), ...constraints };
+  }
+
+  let nullable = schema.nullable === true;
+  if (Array.isArray(schema.type)) {
+    const nonNull = schema.type.filter((variant) => variant !== "null");
+    nullable ||= schema.type.includes("null");
+    if (nonNull.length === 1) schema = { ...schema, type: nonNull[0] };
+  }
+
+  if (schema.allOf?.length) {
+    const { allOf, ...constraints } = schema;
+    let merged = constraints;
+    for (const variant of allOf) {
+      const normalized = normalizeSchema(root, variant, new Set(seen));
+      merged = mergeAllOf(merged, normalized.schema);
+      nullable ||= normalized.nullable;
+    }
+    schema = merged;
+  }
+
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (variants?.length) {
+    const nonNull = variants.filter((variant) => variant.type !== "null");
+    nullable ||= nonNull.length !== variants.length;
+    if (nonNull.length === 1) {
+      const constraints = { ...schema };
+      delete constraints.anyOf;
+      delete constraints.oneOf;
+      const normalized = normalizeSchema(root, nonNull[0], new Set(seen));
+      return {
+        schema: { ...normalized.schema, ...constraints },
+        nullable: nullable || normalized.nullable,
+      };
+    }
+  }
+  return { schema, nullable };
+}
+
+export function schemaType(schema: JsonSchema): string | undefined {
+  if (typeof schema.type === "string") return schema.type;
+  if (schema.properties || schema.additionalProperties !== undefined) return "object";
+  if (schema.items) return "array";
+  return undefined;
+}
+
+function isBinary(schema: JsonSchema): boolean {
+  return schemaType(schema) === "string" && isOperationBinarySchema(schema);
+}
+
+function hasDeclaredDefault(root: JsonSchema, input: JsonSchema): boolean {
+  const { schema } = normalizeSchema(root, input);
+  if (schema.default !== undefined || schema.const !== undefined || schema.enum?.length === 1) return true;
+  if (schemaType(schema) !== "object") return false;
+  return Object.values(schema.properties ?? {}).some((child) => hasDeclaredDefault(root, child));
+}
+
+function defaultValue(root: JsonSchema, input: JsonSchema, required: boolean): unknown {
+  const { schema, nullable } = normalizeSchema(root, input);
+  if (schema.default !== undefined) return cloneJson(schema.default);
+  if (schema.const !== undefined) return cloneJson(schema.const);
+  if (schema.enum?.length) return required || schema.enum.length === 1 ? cloneJson(schema.enum[0]) : undefined;
+  if ((schema.anyOf?.length ?? 0) > 1 || (schema.oneOf?.length ?? 0) > 1 || Array.isArray(schema.type)) {
+    return undefined;
+  }
+  const type = schemaType(schema);
+  if (type === "object") {
+    if (!required && !hasDeclaredDefault(root, schema)) return undefined;
+    const output: Record<string, unknown> = {};
+    for (const [name, child] of Object.entries(schema.properties ?? {})) {
+      const childRequired = schema.required?.includes(name) ?? false;
+      if (childRequired || hasDeclaredDefault(root, child)) {
+        output[name] = defaultValue(root, child, childRequired);
+      }
+    }
+    return required || Object.keys(output).length > 0 ? output : undefined;
+  }
+  if (type === "array") return required ? [] : undefined;
+  if (isBinary(schema)) return undefined;
+  if (nullable) return required ? null : undefined;
+  if (type === "boolean") return required ? false : undefined;
+  if (type === "number" || type === "integer") return required ? 0 : undefined;
+  if (type === "string") return required ? "" : undefined;
+  return undefined;
+}
+
+export function initialOperationArguments(root: JsonSchema): Record<string, unknown> {
+  const value = defaultValue(root, root, true);
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function pathLabel(path: Array<string | number>): string {
+  return path.length ? path.join(".") : "arguments";
+}
+
+function valueType(value: unknown): string {
+  if (Array.isArray(value)) return "array";
+  if (value === null) return "null";
+  return typeof value;
+}
+
+function isFile(value: unknown): value is File {
+  return typeof File !== "undefined" && value instanceof File;
+}
+
+/** Validate the JSON-Schema features emitted by FastAPI/OpenAPI and the
+ * platform's bounded tool fallback. Binary values stay as real File objects
+ * until the multipart delivery builder consumes them. */
+export function validateOperationArguments(root: JsonSchema, value: unknown): string[] {
+  const errors: string[] = [];
+
+  const visit = (
+    input: JsonSchema,
+    current: unknown,
+    path: Array<string | number>,
+    present: boolean,
+    required: boolean,
+  ): void => {
+    let normalized: NormalizedSchema;
+    try {
+      normalized = normalizeSchema(root, input);
+    } catch (error) {
+      errors.push(`${pathLabel(path)}: ${error instanceof Error ? error.message : "invalid schema"}`);
+      return;
+    }
+    const { schema, nullable } = normalized;
+    if (!present) {
+      if (required) errors.push(`${pathLabel(path)} is required.`);
+      return;
+    }
+    if (current === undefined) {
+      if (isBinary(schema)) errors.push(`${pathLabel(path)} requires a file.`);
+      else errors.push(`${pathLabel(path)} must have a value or be unset.`);
+      return;
+    }
+    if (current === null) {
+      if (!nullable) errors.push(`${pathLabel(path)} cannot be null.`);
+      return;
+    }
+
+    const variants = schema.anyOf ?? schema.oneOf;
+    if (variants && variants.filter((variant) => variant.type !== "null").length > 1) {
+      let matches = 0;
+      for (const variant of variants) {
+        if (variant.type === "null") continue;
+        const before = errors.length;
+        visit(variant, current, path, true, true);
+        const candidate = errors.splice(before);
+        if (candidate.length === 0) matches += 1;
+      }
+      if ((schema.oneOf && matches !== 1) || (schema.anyOf && matches === 0)) {
+        errors.push(`${pathLabel(path)} must match ${schema.oneOf ? "exactly one" : "at least one"} declared schema variant.`);
+      }
+      return;
+    }
+    if (Array.isArray(schema.type)) {
+      const allowed = schema.type.filter((variant) => variant !== "null");
+      if (!allowed.includes(valueType(current))) {
+        errors.push(`${pathLabel(path)} must use one of: ${allowed.join(", ")}.`);
+      }
+      return;
+    }
+
+    if (schema.const !== undefined && JSON.stringify(current) !== JSON.stringify(schema.const)) {
+      errors.push(`${pathLabel(path)} must equal its declared constant.`);
+    }
+    if (schema.enum && !schema.enum.some((option) => JSON.stringify(option) === JSON.stringify(current))) {
+      errors.push(`${pathLabel(path)} must be one of the declared values.`);
+    }
+
+    const type = schemaType(schema);
+    if (type === "object") {
+      if (!current || typeof current !== "object" || Array.isArray(current)) {
+        errors.push(`${pathLabel(path)} must be an object.`);
+        return;
+      }
+      const object = current as Record<string, unknown>;
+      const properties = schema.properties ?? {};
+      for (const [name, child] of Object.entries(properties)) {
+        visit(
+          child,
+          object[name],
+          [...path, name],
+          Object.prototype.hasOwnProperty.call(object, name),
+          schema.required?.includes(name) ?? false,
+        );
+      }
+      if (schema.additionalProperties) {
+        const dynamicSchema = typeof schema.additionalProperties === "object" ? schema.additionalProperties : {};
+        for (const [name, item] of Object.entries(object)) {
+          if (!(name in properties)) visit(dynamicSchema, item, [...path, name], true, true);
+        }
+      }
+      return;
+    }
+    if (type === "array") {
+      if (!Array.isArray(current)) {
+        errors.push(`${pathLabel(path)} must be an array.`);
+        return;
+      }
+      if (schema.minItems !== undefined && current.length < schema.minItems) {
+        errors.push(`${pathLabel(path)} requires at least ${schema.minItems} item(s).`);
+      }
+      if (schema.maxItems !== undefined && current.length > schema.maxItems) {
+        errors.push(`${pathLabel(path)} allows at most ${schema.maxItems} item(s).`);
+      }
+      if (schema.uniqueItems) {
+        const serialized = current.map((item) => isFile(item) ? `${item.name}:${item.size}:${item.lastModified}` : JSON.stringify(item));
+        if (new Set(serialized).size !== serialized.length) errors.push(`${pathLabel(path)} must contain unique items.`);
+      }
+      current.forEach((item, index) => visit(schema.items ?? {}, item, [...path, index], true, true));
+      return;
+    }
+    if (isBinary(schema)) {
+      if (!isFile(current)) errors.push(`${pathLabel(path)} requires a file.`);
+      return;
+    }
+    if (type === "number" || type === "integer") {
+      if (typeof current !== "number" || !Number.isFinite(current) || (type === "integer" && !Number.isInteger(current))) {
+        errors.push(`${pathLabel(path)} must be ${type === "integer" ? "an integer" : "a finite number"}.`);
+        return;
+      }
+      if (schema.minimum !== undefined && current < schema.minimum) errors.push(`${pathLabel(path)} must be at least ${schema.minimum}.`);
+      if (schema.maximum !== undefined && current > schema.maximum) errors.push(`${pathLabel(path)} must be at most ${schema.maximum}.`);
+      if (schema.exclusiveMinimum !== undefined && current <= schema.exclusiveMinimum) {
+        errors.push(`${pathLabel(path)} must be greater than ${schema.exclusiveMinimum}.`);
+      }
+      if (schema.exclusiveMaximum !== undefined && current >= schema.exclusiveMaximum) {
+        errors.push(`${pathLabel(path)} must be less than ${schema.exclusiveMaximum}.`);
+      }
+      return;
+    }
+    if (type === "boolean") {
+      if (typeof current !== "boolean") errors.push(`${pathLabel(path)} must be a boolean.`);
+      return;
+    }
+    if (type === "string") {
+      if (typeof current !== "string") {
+        errors.push(`${pathLabel(path)} must be a string.`);
+        return;
+      }
+      if (schema.minLength !== undefined && current.length < schema.minLength) {
+        errors.push(`${pathLabel(path)} requires at least ${schema.minLength} character(s).`);
+      }
+      if (schema.maxLength !== undefined && current.length > schema.maxLength) {
+        errors.push(`${pathLabel(path)} allows at most ${schema.maxLength} character(s).`);
+      }
+      if (schema.pattern && !(new RegExp(schema.pattern).test(current))) {
+        errors.push(`${pathLabel(path)} does not match the required pattern.`);
+      }
+    }
+  };
+
+  visit(root, value, [], true, true);
+  return errors;
+}
+
+function updateAt(root: unknown, path: Array<string | number>, value: unknown): unknown {
+  if (path.length === 0) return value;
+  const [head, ...rest] = path;
+  if (typeof head === "number") {
+    const array = Array.isArray(root) ? [...root] : [];
+    array[head] = updateAt(array[head], rest, value);
+    return array;
+  }
+  const object = root && typeof root === "object" && !Array.isArray(root)
+    ? { ...(root as Record<string, unknown>) }
+    : {};
+  object[head] = updateAt(object[head], rest, value);
+  return object;
+}
+
+function unsetAt(root: unknown, path: Array<string | number>): unknown {
+  if (path.length === 0) return undefined;
+  const [head, ...rest] = path;
+  if (typeof head === "number") {
+    if (!Array.isArray(root)) return root;
+    const array = [...root];
+    if (rest.length === 0) array.splice(head, 1);
+    else array[head] = unsetAt(array[head], rest);
+    return array;
+  }
+  if (!root || typeof root !== "object" || Array.isArray(root)) return root;
+  const object = { ...(root as Record<string, unknown>) };
+  if (rest.length === 0) delete object[head];
+  else object[head] = unsetAt(object[head], rest);
+  return object;
+}
+
+function fieldLabel(name: string, schema: JsonSchema): string {
+  return schema.title ?? (name ? name.replaceAll("_", " ") : "arguments");
+}
+
+interface FieldProps {
+  root: JsonSchema;
+  schema: JsonSchema;
+  path: Array<string | number>;
+  name: string;
+  value: unknown;
+  present: boolean;
+  required: boolean;
+  onChange: (value: unknown) => void;
+  onUnset?: () => void;
+}
+
+function JsonValueField({ label, value, onChange, description }: {
+  label: string;
+  value: unknown;
+  onChange: (value: unknown) => void;
+  description?: string;
+}): JSX.Element {
+  const id = useId();
+  const [draft, setDraft] = useState(() => value === undefined ? "" : JSON.stringify(value, null, 2) ?? "");
+  const [invalid, setInvalid] = useState(false);
+  return (
+    <div className="operation-field operation-field--wide">
+      <label htmlFor={id}>{label} <span className="operation-field__hint">JSON value</span></label>
+      <textarea
+        id={id}
+        aria-invalid={invalid}
+        aria-describedby={description ? `${id}-description` : undefined}
+        value={draft}
+        onChange={(event) => {
+          const text = event.target.value;
+          setDraft(text);
+          try {
+            const parsed: unknown = JSON.parse(text);
+            setInvalid(false);
+            onChange(parsed);
+          } catch {
+            setInvalid(true);
+            onChange(undefined);
+          }
+        }}
+      />
+      {invalid ? <small role="alert">Enter a complete JSON value before submitting.</small> : null}
+      {description ? <small id={`${id}-description`}>{description}</small> : null}
+    </div>
+  );
+}
+
+function FieldShell({ children, controls }: { children: ReactNode; controls: ReactNode }): JSX.Element {
+  return <>{children}<div className="operation-field__controls">{controls}</div></>;
+}
+
+function SchemaField(props: FieldProps): JSX.Element {
+  const { root, path, name, value, present, required, onChange, onUnset } = props;
+  const { schema, nullable } = normalizeSchema(root, props.schema);
+  const id = useId();
+  const label = fieldLabel(name, schema);
+  const descriptionId = schema.description ? `${id}-description` : undefined;
+  const nullToggle = nullable ? (
+    <label className="operation-field__inline">
+      <input
+        type="checkbox"
+        checked={value === null}
+        onChange={(event) => onChange(event.target.checked ? null : defaultValue(root, schema, true))}
+      />
+      null
+    </label>
+  ) : null;
+  const unsetToggle = !required && onUnset ? (
+    <button type="button" className="operation-link-button" onClick={onUnset}>unset</button>
+  ) : null;
+
+  if (!required && !present) {
+    return (
+      <div className="operation-field">
+        <span>{label}</span>
+        <FieldShell controls={<>
+          <button type="button" className="operation-link-button" onClick={() => onChange(defaultValue(root, props.schema, true))}>set value</button>
+          {nullToggle}
+        </>}>
+          {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        </FieldShell>
+      </div>
+    );
+  }
+  if (value === null) {
+    return <div className="operation-field"><span>{label}</span><FieldShell controls={<>{nullToggle}{unsetToggle}</>}>null</FieldShell></div>;
+  }
+
+  if (schema.const !== undefined) {
+    return <div className="operation-field"><span>{label}</span><code>{String(schema.const)}</code><FieldShell controls={<>{nullToggle}{unsetToggle}</>}>constant</FieldShell></div>;
+  }
+  if (schema.enum?.length) {
+    const selected = schema.enum.findIndex((option) => JSON.stringify(option) === JSON.stringify(value));
+    return (
+      <div className="operation-field">
+        <label htmlFor={id}>{label}</label>
+        <select
+          id={id}
+          required={required}
+          aria-describedby={descriptionId}
+          value={selected}
+          onChange={(event) => onChange(cloneJson(schema.enum?.[Number(event.target.value)]))}
+        >
+          {selected < 0 ? <option value={-1}>select a value</option> : null}
+          {schema.enum.map((option, index) => <option key={index} value={index}>{typeof option === "string" ? option : JSON.stringify(option)}</option>)}
+        </select>
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+      </div>
+    );
+  }
+
+  const type = schemaType(schema);
+  if (type === "boolean") {
+    return (
+      <div className="operation-field">
+        <label htmlFor={id} className="operation-field__inline">
+          <input id={id} type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} />
+          {label}
+        </label>
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+      </div>
+    );
+  }
+
+  if (type === "array") {
+    const items = Array.isArray(value) ? value : [];
+    const itemSchema = schema.items ?? {};
+    let normalizedItems: NormalizedSchema | null = null;
+    try {
+      normalizedItems = normalizeSchema(root, itemSchema);
+    } catch {
+      normalizedItems = null;
+    }
+    if (normalizedItems && isBinary(normalizedItems.schema)) {
+      const files = items.filter(isFile);
+      return (
+        <div className="operation-field operation-field--wide">
+          <label htmlFor={id}>{label}</label>
+          <input
+            id={id}
+            type="file"
+            multiple
+            required={required && (schema.minItems ?? 0) > 0}
+            aria-describedby={descriptionId}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(Array.from(event.target.files ?? []))}
+          />
+          <small>{files.length ? `${files.length} file(s) selected` : "No files selected."}</small>
+          {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+          <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+        </div>
+      );
+    }
+    return (
+      <fieldset className="operation-fieldset">
+        <legend>{label}</legend>
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        {items.map((item, index) => (
+          <div className="operation-array-row" key={index}>
+            <SchemaField
+              {...props}
+              schema={itemSchema}
+              path={[...path, index]}
+              name={`${label} ${index + 1}`}
+              value={item}
+              present
+              required
+              onChange={(next) => onChange(updateAt(items, [index], next))}
+              onUnset={undefined}
+            />
+            <button
+              type="button"
+              className="operation-link-button"
+              disabled={schema.minItems !== undefined && items.length <= schema.minItems}
+              onClick={() => onChange(items.filter((_, at) => at !== index))}
+            >remove item</button>
+          </div>
+        ))}
+        <FieldShell controls={<>
+          <button
+            type="button"
+            className="operation-link-button"
+            disabled={schema.maxItems !== undefined && items.length >= schema.maxItems}
+            onClick={() => onChange([...items, defaultValue(root, itemSchema, true)])}
+          >add item</button>
+          {nullToggle}{unsetToggle}
+        </>}>{items.length === 0 ? <small>No items.</small> : null}</FieldShell>
+      </fieldset>
+    );
+  }
+
+  if (type === "object") {
+    const object = value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, unknown>
+      : {};
+    const properties = schema.properties ?? {};
+    const dynamicSchema = schema.additionalProperties === true
+      ? {}
+      : (typeof schema.additionalProperties === "object" ? schema.additionalProperties : null);
+    const dynamicKeys = dynamicSchema ? Object.keys(object).filter((key) => !(key in properties)) : [];
+    return (
+      <fieldset className="operation-fieldset">
+        <legend>{label}</legend>
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        {Object.entries(properties).map(([childName, childSchema]) => (
+          <SchemaField
+            key={childName}
+            {...props}
+            schema={childSchema}
+            path={[...path, childName]}
+            name={childName}
+            value={object[childName]}
+            present={Object.prototype.hasOwnProperty.call(object, childName)}
+            required={schema.required?.includes(childName) ?? false}
+            onChange={(next) => onChange(updateAt(object, [childName], next))}
+            onUnset={() => onChange(unsetAt(object, [childName]))}
+          />
+        ))}
+        {dynamicKeys.map((key) => (
+          <div className="operation-map-row" key={key}>
+            <label>key<input defaultValue={key} onBlur={(event) => {
+              const nextKey = event.target.value.trim();
+              if (!nextKey || nextKey === key) {
+                event.target.value = key;
+                return;
+              }
+              if (nextKey in object) {
+                event.target.value = key;
+                return;
+              }
+              const renamed = { ...object, [nextKey]: object[key] };
+              delete renamed[key];
+              onChange(renamed);
+            }} /></label>
+            <SchemaField
+              {...props}
+              schema={dynamicSchema ?? {}}
+              path={[...path, key]}
+              name={key}
+              value={object[key]}
+              present
+              required
+              onChange={(next) => onChange(updateAt(object, [key], next))}
+            />
+            <button type="button" className="operation-link-button" onClick={() => {
+              const removed = { ...object };
+              delete removed[key];
+              onChange(removed);
+            }}>remove value</button>
+          </div>
+        ))}
+        <FieldShell controls={<>
+          {dynamicSchema ? <button type="button" className="operation-link-button" onClick={() => {
+            let index = dynamicKeys.length + 1;
+            while (`key_${index}` in object) index += 1;
+            onChange({ ...object, [`key_${index}`]: defaultValue(root, dynamicSchema, true) });
+          }}>add value</button> : null}
+          {nullToggle}{unsetToggle}
+        </>}>{Object.keys(properties).length === 0 && dynamicKeys.length === 0 ? <small>No declared fields.</small> : null}</FieldShell>
+      </fieldset>
+    );
+  }
+
+  if (isBinary(schema)) {
+    return (
+      <div className="operation-field">
+        <label htmlFor={id}>{label}</label>
+        <input
+          id={id}
+          type="file"
+          required={required}
+          aria-describedby={descriptionId}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.files?.[0])}
+        />
+        <small>{isFile(value) ? value.name : "No file selected."}</small>
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+      </div>
+    );
+  }
+
+  if (type === "number" || type === "integer" || type === "string") {
+    const numeric = type !== "string";
+    const secure = type === "string" && schema.writeOnly === true;
+    const longText = type === "string" && !secure && (schema.maxLength ?? 0) > 1000;
+    const common = {
+      id,
+      required,
+      minLength: schema.minLength,
+      maxLength: schema.maxLength,
+      pattern: schema.pattern,
+      "aria-describedby": descriptionId,
+    };
+    return (
+      <div className={`operation-field${longText ? " operation-field--wide" : ""}`}>
+        <label htmlFor={id}>{label}</label>
+        {numeric ? (
+          <input
+            {...common}
+            type="number"
+            step={type === "integer" ? 1 : "any"}
+            min={schema.minimum}
+            max={schema.maximum}
+            value={typeof value === "number" && Number.isFinite(value) ? value : ""}
+            onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.valueAsNumber)}
+          />
+        ) : longText ? (
+          <textarea {...common} value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} />
+        ) : (
+          <input
+            {...common}
+            type={secure ? "password" : "text"}
+            autoComplete={secure ? "off" : undefined}
+            value={typeof value === "string" ? value : ""}
+            onChange={(event) => onChange(event.target.value)}
+          />
+        )}
+        {secure ? <small>{OPERATION_SECURE_INPUT_HELP}</small> : null}
+        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+      </div>
+    );
+  }
+
+  return <>
+    <JsonValueField label={label} value={value} onChange={onChange} description={schema.description} />
+    <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+  </>;
+}
+
+export default function OperationSchemaForm({ root, value, onChange, disabled = false, showErrors = false }: {
+  root: JsonSchema;
+  value: Record<string, unknown>;
+  onChange: (value: Record<string, unknown>) => void;
+  disabled?: boolean;
+  showErrors?: boolean;
+}): JSX.Element {
+  let errors: string[];
+  try {
+    errors = validateOperationArguments(root, value);
+  } catch (error) {
+    errors = [error instanceof Error ? error.message : "The operation schema is invalid."];
+  }
+  return (
+    <fieldset className="operation-schema-form" disabled={disabled}>
+      <SchemaField
+        root={root}
+        schema={root}
+        path={[]}
+        name="arguments"
+        value={value}
+        present
+        required
+        onChange={(next) => onChange(next && typeof next === "object" && !Array.isArray(next) ? next as Record<string, unknown> : {})}
+      />
+      {showErrors && errors.length > 0 ? (
+        <div className="operation-form-errors" role="alert">
+          <strong>Correct the operation arguments:</strong>
+          <ul>{errors.map((error, index) => <li key={`${index}:${error}`}>{error}</li>)}</ul>
+        </div>
+      ) : null}
+    </fieldset>
+  );
+}

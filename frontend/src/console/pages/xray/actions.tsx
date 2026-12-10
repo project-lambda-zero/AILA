@@ -1,28 +1,13 @@
-import { useState, type CSSProperties, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 
 import type { Branch } from "../../../api/types";
 import { css } from "../../css";
-import { H } from "./theme";
+import "./xray.css";
 
-// Shared operator-action controls for the X-Ray panes: 28px buttons, a
-// two-step confirm for destructive ops, and matching input styling.
+// Shared operator-action controls for the X-Ray panes: 32px desktop controls,
+// coarse-pointer targets, a two-step confirm, and matching input styling.
 
-export type ActTone = "neutral" | "accent" | "ok" | "warn";
-
-const TONE_COLOR = {
-  neutral: "var(--text-muted)",
-  accent: H.acc,
-  ok: H.mint,
-  warn: H.amber,
-} as const satisfies Record<ActTone, string>;
-
-function buttonStyle(tone: ActTone, enabled: boolean): CSSProperties {
-  const col = TONE_COLOR[tone];
-
-  return css(
-    `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;padding:0 10px;height:28px;border:1px solid ${tone === "neutral" ? "var(--border-soft)" : `${col}88`};border-radius:2px;background:transparent;color:${col};cursor:${enabled ? "pointer" : "default"};${enabled ? "" : "opacity:0.45;"}`,
-  );
-}
+export type ActTone = "neutral" | "accent" | "ok" | "warn" | "err";
 
 // Clicks never bubble: action rows sit inside clickable list items.
 export function stopClick(e: ReactMouseEvent): void {
@@ -58,7 +43,7 @@ export function ActButton({
 
         if (enabled) onClick();
       }}
-      style={buttonStyle(tone, enabled)}
+      className={`xray-action xray-action--${tone}`}
     >
       {pending ? (pendingLabel ?? `${label}…`) : label}
     </button>
@@ -72,7 +57,7 @@ export function ConfirmButton({
   onConfirm,
   disabled = false,
   pending = false,
-  tone = "warn",
+  tone = "err",
 }: {
   label: string;
   confirmLabel: string;
@@ -104,12 +89,12 @@ export function ConfirmButton({
 }
 
 export const fieldStyle = css(
-  "height:28px;min-width:0;padding:0 8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
+  "box-sizing:border-box;min-height:var(--control-h);min-width:0;padding:0 8px;font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);",
 );
 
 export const actionRow = css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;");
 
-export const formLabel = css("font-size:11px;letter-spacing:0.06em;color:var(--text-faint);");
+export const formLabel = css("font-size:12px;line-height:1.35;letter-spacing:0.06em;color:var(--text-muted);");
 
 // Operator-selectable branch voices (the synthetic merge/fork voices are
 // written by the engine only).

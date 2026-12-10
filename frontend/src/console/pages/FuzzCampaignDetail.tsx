@@ -42,11 +42,11 @@ export interface FuzzCampaignDetailProps {
 type SectionKey = "telemetry" | "proposals" | "crashes";
 
 const HEADER_CSS: CSSProperties = css(
-  "display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;text-align:left;",
+  "display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;text-align:left;",
 );
 
 const CHEVRON_CSS: CSSProperties = css(
-  "flex:0 0 auto;display:inline-block;width:10px;color:var(--text-faint);font-size:11px;",
+  "flex:0 0 auto;display:inline-block;width:10px;color:var(--text-faint);font-size:12px;",
 );
 
 const SECTION_BODY_CSS: CSSProperties = css(
@@ -58,31 +58,31 @@ const ROW_CSS: CSSProperties = css(
 );
 
 const META_LINE_CSS: CSSProperties = css(
-  "display:flex;flex-wrap:wrap;gap:10px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);",
+  "display:flex;flex-wrap:wrap;gap:10px;font-family:var(--font-mono);font-size:12px;color:var(--text-muted);",
 );
 
 const KEY_CSS: CSSProperties = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-right:4px;",
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-right:4px;",
 );
 
 const CODE_LABEL_CSS: CSSProperties = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
 
 const CODE_BLOCK_CSS: CSSProperties = css(
-  "max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;white-space:pre;",
+  "max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;white-space:pre;",
 );
 
 const HEX_BLOCK_CSS: CSSProperties = css(
-  "max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;word-break:break-all;",
+  "max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;word-break:break-all;",
 );
 
 const STATUS_LINE_CSS: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-faint);padding:8px 10px;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);padding:8px 10px;",
 );
 
 const EMPTY_CSS: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-faint);padding:8px 10px;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);padding:8px 10px;",
 );
 
 function metaChip(label: string, value: string | number | null | undefined): JSX.Element | null {
@@ -96,23 +96,27 @@ function metaChip(label: string, value: string | number | null | undefined): JSX
 }
 
 const INPUT_CSS: CSSProperties = css(
-  "min-height:28px;padding:4px 8px;border:1px solid var(--border-faint);background:var(--surface-0);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;min-width:0;",
+  "min-height:var(--control-h);padding:4px 8px;border:1px solid var(--border-faint);background:var(--surface-0);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;min-width:0;",
 );
 
 const FIELD_LABEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:3px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);",
+  "display:flex;flex-direction:column;gap:3px;font-family:var(--font-mono);font-size:12px;color:var(--text-muted);",
+);
+
+const FORM_NOTE_CSS: CSSProperties = css(
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);",
 );
 
 const BTN_CSS: CSSProperties = css(
-  "min-height:28px;padding:0 12px;border:1px solid var(--border-soft);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--border-soft);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const BTN_PRIMARY_CSS: CSSProperties = css(
-  "min-height:28px;padding:0 12px;border:1px solid var(--accent);background:var(--surface-2);color:var(--accent);font-family:var(--font-mono);font-size:11px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--accent);background:var(--surface-2);color:var(--accent);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const BTN_WARN_CSS: CSSProperties = css(
-  "min-height:28px;padding:0 12px;border:1px solid var(--status-warn);background:var(--surface-2);color:var(--status-warn);font-family:var(--font-mono);font-size:11px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--status-warn);background:var(--surface-2);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const PANEL_CSS: CSSProperties = css(
@@ -207,7 +211,7 @@ function AcceptProposalForm({
 
   return (
     <div role="group" aria-label="accept proposal" style={PANEL_CSS}>
-      <div style={FIELD_LABEL_CSS}>accept &mdash; blank fields use the proposal / target / project defaults</div>
+      <div style={FORM_NOTE_CSS}>accept &mdash; blank fields use the proposal / target / project defaults</div>
       <div style={FORM_GRID_CSS}>
         <label style={FIELD_LABEL_CSS}>
           campaign name
@@ -276,7 +280,7 @@ function AcceptProposalForm({
           onChange={(e) => setReason(e.target.value)}
         />
       </label>
-      <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
+      <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
         <label style={css("display:flex;align-items:center;gap:6px;cursor:pointer;")}>
           <input type="checkbox" checked={autoLaunch} onChange={(e) => setAutoLaunch(e.target.checked)} />
           auto-launch after prepare
@@ -286,7 +290,7 @@ function AcceptProposalForm({
           skip prepare (harness already on the workstation)
         </label>
       </div>
-      {error ? <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-warn);")}>{error}</div> : null}
+      {error ? <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);")}>{error}</div> : null}
       <div style={css("display:flex;gap:8px;justify-content:flex-end;")}>
         <button type="button" style={BTN_CSS} onClick={onClose} disabled={accept.isPending}>
           cancel
@@ -374,7 +378,7 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
         </div>
       ) : null}
       {row.rationale ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>{row.rationale}</div>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>{row.rationale}</div>
       ) : null}
       {row.accepted_campaign_id ? (
         <div style={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div>
@@ -489,7 +493,7 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
         {metaChip("severity", row.severity)}
       </div>
       {row.triage_reason ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>{row.triage_reason}</div>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>{row.triage_reason}</div>
       ) : null}
       {row.stack_trace ? (
         <div>
@@ -506,7 +510,7 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
       {row.triage_chain.length > 0 ? (
         <div>
           <div style={CODE_LABEL_CSS}>triage chain</div>
-          <ol style={css("margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
+          <ol style={css("margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
             {row.triage_chain.map((ev, i) => (
               <li key={`${ev.at}-${i}`}>
                 {new Date(ev.at).toLocaleString()} · {ev.actor} · {VERDICT_LABEL[ev.verdict]}
@@ -559,7 +563,7 @@ function Section({ sectionKey, label, count, expanded, onToggle, children }: Sec
         <span style={CHEVRON_CSS}>{expanded ? "\u25be" : "\u25b8"}</span>
         <span style={css("flex:1;")}>{label}</span>
         {count !== null ? (
-          <span style={css("font-size:11px;color:var(--text-faint);")}>{count}</span>
+          <span style={css("font-size:12px;color:var(--text-faint);")}>{count}</span>
         ) : null}
       </button>
       {expanded ? (
@@ -587,7 +591,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
     if (proposalsQ.isError) {
       const msg = proposalsQ.error instanceof Error ? proposalsQ.error.message : "request failed";
       return (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-warn);padding:8px 10px;")}>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);padding:8px 10px;")}>
           could not load proposals &mdash; {msg}
         </div>
       );
@@ -610,7 +614,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
     if (crashesQ.isError) {
       const msg = crashesQ.error instanceof Error ? crashesQ.error.message : "request failed";
       return (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-warn);padding:8px 10px;")}>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);padding:8px 10px;")}>
           could not load crashes &mdash; {msg}
         </div>
       );

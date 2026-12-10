@@ -6,8 +6,9 @@
 #                tools for native wheel fallbacks).
 #   2. deps    -- installs the package into a venv so the final stage
 #                can copy a clean tree without keeping the build chain.
-#   3. runtime -- minimal image with the venv + source. ENTRYPOINT is
-#                aila's typer CLI; CMD is the API server. Override CMD
+#   3. runtime -- minimal image with the venv + source. ENTRYPOINT imports
+#                deployment CA/Git configuration and drops privileges before
+#                invoking aila's typer CLI; CMD is the API server. Override CMD
 #                to run a worker (e.g. ``CMD ["worker","-q","vr"]``).
 #
 # Build:
@@ -34,6 +35,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 #   libmagic1   -- python-magic file-type detection
 #   libpq5      -- psycopg connection layer
 #   curl, ca-certificates -- runtime HTTP + TLS
+#   git, openssh-client -- source/report Git transport
+#   gosu, openssl    -- entrypoint privilege drop + trust diagnostics
 #   build-essential, libpq-dev, libffi-dev -- for native wheel fallbacks
 #                                            (cryptography, argon2-cffi)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -41,6 +44,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libpq5 \
         curl \
         ca-certificates \
+        git \
+        gosu \
+        openssh-client \
+        openssl \
         build-essential \
         libpq-dev \
         libffi-dev \
@@ -85,13 +92,16 @@ COPY infra/ ./infra/
 RUN groupadd --gid 10001 aila \
     && useradd --uid 10001 --gid aila --create-home --home-dir /home/aila \
         --shell /usr/sbin/nologin aila \
-    && mkdir -p /app/data/secrets /app/reports /app/backups \
-    && chown -R aila:aila /app/data /app/reports /app/backups
+    && mkdir -p /app/data/secrets /app/reports /app/backups /etc/aila/ca \
+    && chown -R aila:aila /app/data /app/reports /app/backups \
+    && chmod 0755 /app/scripts/docker-entrypoint.sh
 
 # AILA reads PYTHONPATH-aware imports from /app/src.
 ENV PYTHONPATH=/app/src
 
-USER aila
+# The entrypoint imports enterprise trust anchors as root, writes persistent
+# system Git config, then drops to uid/gid 10001 before invoking the AILA CLI.
+USER root
 
 # Default port for the FastAPI app. Override via -p / -P at run time.
 EXPOSE 8000
@@ -103,8 +113,8 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/health || exit 1
 
-# ENTRYPOINT is the aila CLI so CMD can be a sub-command. Override
-# CMD to run a worker:
+# ENTRYPOINT imports deployment trust/credential configuration and then runs
+# the aila CLI as the unprivileged service user. Override CMD to run a worker:
 #   CMD ["worker", "-q", "vr"]
-ENTRYPOINT ["aila"]
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "8000"]

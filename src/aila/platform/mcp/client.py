@@ -39,12 +39,14 @@ audit rows to the catalog row on this key.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,6 +54,7 @@ import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
 from aila.platform.llm.sanitize import sanitize_input
+from aila.platform.mcp.icuhub_safety import redact_icuhub_sensitive
 from aila.platform.mcp.instance_catalog import (
     TRANSPORT_HTTP,
     TRANSPORT_MCP_HTTP,
@@ -61,8 +64,11 @@ from aila.platform.mcp.instance_catalog import (
     decode_capability_tags,
 )
 from aila.platform.mcp.mcp_session import (
+    McpAuthorizationProvider,
     McpHttpError,
     McpHttpSession,
+    McpProtocolError,
+    McpRequestContext,
     McpSession,
     McpStdioError,
     McpStdioSession,
@@ -78,6 +84,7 @@ from aila.storage.registry import ConfigRegistry
 __all__ = [
     "EmptyPoolError",
     "InstancePool",
+    "McpCatalogFetchError",
     "McpClient",
     "ResolvedInstance",
     "build_recorder_context",
@@ -93,6 +100,100 @@ _SOURCE_ENV = "env"
 _SOURCE_CONFIG = "config"
 _SOURCE_CATALOG = "catalog"
 _SOURCE_DEFAULT = "default"
+
+_ARGS_LOG_MAX_CHARS = 16 * 1024
+_ERROR_EXCERPT_MAX = 400
+
+
+def _redact_logged_args(value: Any) -> Any:
+    return redact_icuhub_sensitive(value)
+
+
+def _canonical_args_json(
+    payload: dict[str, Any], *, max_chars: int | None = _ARGS_LOG_MAX_CHARS,
+    redact: bool = True,
+) -> str:
+    """Return stable JSON for cache keys and bounded audit-log arguments.
+
+    Cache keys use ``max_chars=None`` and ``redact=False``. Persisted arguments
+    redact credentials, and retain a digest plus prefix when unusually large so
+    the text column cannot grow with an unbounded source archive or prompt.
+    """
+    safe_payload = _redact_logged_args(payload) if redact else payload
+    try:
+        canonical = json.dumps(
+            safe_payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        canonical = json.dumps({
+            "unserializable_args": type(exc).__name__,
+        }, sort_keys=True, separators=(",", ":"))
+    if max_chars is not None and len(canonical) > max_chars:
+        canonical = json.dumps({
+            "truncated": True,
+            "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+            "prefix": canonical[:max_chars - 256],
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return canonical
+
+
+def _payload_bytes(payload: Any) -> int:
+    """Measure the normalized JSON response without persisting its body."""
+    try:
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, default=str,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        encoded = str(payload).encode("utf-8", errors="replace")
+    return len(encoded)
+
+
+def _payload_error_excerpt(payload: Any) -> str | None:
+    """Extract useful diagnostics from string, mapping, or list error bodies."""
+    if not isinstance(payload, dict):
+        if payload is None:
+            return None
+        return str(payload)[:_ERROR_EXCERPT_MAX]
+    for key in ("error", "detail", "message", "reason", "errors"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:_ERROR_EXCERPT_MAX]
+        if isinstance(value, dict):
+            nested = _payload_error_excerpt(value)
+            if nested:
+                return nested
+        if isinstance(value, list) and value:
+            try:
+                return json.dumps(value, ensure_ascii=False, default=str)[:_ERROR_EXCERPT_MAX]
+            except (TypeError, ValueError):
+                return str(value)[:_ERROR_EXCERPT_MAX]
+    try:
+        return json.dumps(payload, ensure_ascii=False, default=str)[:_ERROR_EXCERPT_MAX]
+    except (TypeError, ValueError):
+        return str(payload)[:_ERROR_EXCERPT_MAX]
+
+
+def _classify_error_kind(excerpt: str | None, default: str = "upstream_error") -> str:
+    """Classify failures into a small deterministic audit vocabulary."""
+    text = (excerpt or "").lower()
+    if "poll loop" in text or "poll_loop" in text:
+        return "poll_loop_blocked"
+    if "file not found" in text or "unknown index" in text:
+        return "not_found"
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "cannot reach" in text or "connect" in text:
+        return "connect_error"
+    if "non-json" in text or "invalid json" in text:
+        return "invalid_response"
+    if any(marker in text for marker in (
+        "missing required", "unknown kwarg", "unknown parameter",
+        "invalid range", "must be integers", "rejected:",
+    )):
+        return "validation_error"
+    return default
 
 
 @dataclass(frozen=True)
@@ -114,6 +215,10 @@ class ResolvedInstance:
     name: str | None = None
     module_scope: str | None = None
     transport: str | None = None
+
+
+class McpCatalogFetchError(RuntimeError):
+    """A catalog could not be fetched or violated the transport contract."""
 
 
 class EmptyPoolError(RuntimeError):
@@ -208,12 +313,18 @@ def compact_tool_spec(raw: dict[str, Any]) -> dict[str, Any]:
             # stay verbatim -- they drive dispatch and the approval hash.
             entry["description"] = sanitize_input(str(pdesc))[:240]
         params.append(entry)
-    return {
+    projected: dict[str, Any] = {
         "name": name,
         "description": sanitize_input(description)[:400],
         "params": params,
         "required": required,
+        "inputSchema": schema,
     }
+    for key in ("outputSchema", "annotations", "_meta"):
+        value = raw.get(key)
+        if isinstance(value, dict):
+            projected[key] = value
+    return projected
 
 
 async def resolve_instance(
@@ -405,6 +516,8 @@ class McpClient:
         persistent_pool: bool = False,
         transport: str | None = None,
         command: tuple[str, ...] | None = None,
+        authorization_provider: McpAuthorizationProvider | None = None,
+        session_namespace: str | None = None,
     ) -> None:
         self.server_id = server_id
         self._fixed_base_url: str | None = (
@@ -413,6 +526,9 @@ class McpClient:
         self._resolver = resolver
         self._timeout = timeout
         self._recorder = recorder
+        self._recorder_scope: ContextVar[
+            tuple[str, dict[str, Any]] | None
+        ] = ContextVar(f"mcp_recorder_scope_{id(self)}", default=None)
         self._resolved: ResolvedInstance | None = None
         self._spec_cache: list[dict[str, Any]] | None = None
         # ``persistent_pool`` reuses one httpx client across calls
@@ -429,6 +545,8 @@ class McpClient:
         # spawn argv for the stdio transport.
         self._transport = transport
         self._command = command
+        self._authorization_provider = authorization_provider
+        self._session_namespace = session_namespace or f"mcp:{server_id}"
         self._mcp: McpSession | None = None
 
     async def _effective_transport(self) -> str:
@@ -469,9 +587,15 @@ class McpClient:
         transport = await self._effective_transport()
         if transport == TRANSPORT_MCP_HTTP:
             url = (await self.resolve()).url
-            self._mcp = shared_session(
-                (TRANSPORT_MCP_HTTP, url),
-                lambda: McpHttpSession(url, client_name="aila", client_version="1.0"),
+            self._mcp = await shared_session(
+                namespace=self._session_namespace,
+                key=(TRANSPORT_MCP_HTTP, url),
+                factory=lambda: McpHttpSession(
+                    url,
+                    client_name="aila",
+                    client_version="1.0",
+                    authorization_provider=self._authorization_provider,
+                ),
             )
         elif transport == TRANSPORT_STDIO:
             command = self._command or ()
@@ -479,9 +603,10 @@ class McpClient:
                 raise McpStdioError(
                     f"McpClient({self.server_id}): stdio transport has no command",
                 )
-            self._mcp = shared_session(
-                (TRANSPORT_STDIO, *command),
-                lambda: McpStdioSession(command),
+            self._mcp = await shared_session(
+                namespace=self._session_namespace,
+                key=(TRANSPORT_STDIO, *command),
+                factory=lambda: McpStdioSession(command),
             )
         else:
             raise RuntimeError(
@@ -557,81 +682,106 @@ class McpClient:
         """Return the catalog row id, or ``None`` for env/config/default tiers."""
         return (await self.resolve()).instance_id
 
-    async def list_tool_specs(self) -> list[dict[str, Any]]:
-        """Fetch the tool catalogue once per client and cache it.
+    async def list_tool_specs(
+        self, *, context: McpRequestContext | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch and cache only a successfully decoded tool catalogue.
 
-        Legacy ``http`` transport: ``GET /tools``. Native MCP
-        transports (``mcp-http`` / ``stdio``): one ``tools/list``
-        JSON-RPC call. Both paths return :func:`compact_tool_spec`
-        outputs -- the projection already speaks MCP's ``tools/list``
-        entry shape.
-
-        A fetch failure (connect / timeout / non-JSON / non-list payload)
-        returns an empty list for this call without caching it, so the
-        next call fetches again once the server recovers; only a
-        successful fetch is cached, including a successful empty
-        catalog. The bridge subclass MAY override this method to add
-        per-server schema-fetch hops (android-mcp fans schema URLs per
-        tool because ``/tools`` returns only names).
+        A valid empty ``tools`` array is cached.  Transport, HTTP, JSON, and
+        protocol failures raise :class:`McpCatalogFetchError` instead, so no
+        caller can mistake an outage for an empty catalog or pin its hash.
         """
-        if self._spec_cache is not None:
+        if self._spec_cache is not None and self._authorization_provider is None:
             return self._spec_cache
         if await self._effective_transport() != TRANSPORT_HTTP:
+            request_context = context or McpRequestContext(method="tools/list")
             try:
                 session = await self.mcp_session()
-                raw_tools = await session.list_tools(timeout=self._timeout)
-            except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
-                _log.warning(
-                    "mcp_client %s: MCP catalog fetch failed (%s) -- retrying on next call",
-                    self.server_id, exc,
+                raw_tools = await session.list_tools(
+                    timeout=self._timeout, context=request_context,
                 )
-                return []
-            self._spec_cache = [
-                compact_tool_spec(t) for t in raw_tools if isinstance(t, dict)
-            ]
-            return self._spec_cache
+                specs = [
+                    compact_tool_spec(t)
+                    for t in redact_icuhub_sensitive(raw_tools)
+                ]
+            except (
+                McpHttpError,
+                McpStdioError,
+                McpProtocolError,
+                httpx.HTTPError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                safe_error = str(redact_icuhub_sensitive(str(exc)))[:400]
+                _log.warning(
+                    "mcp_client %s: MCP catalog fetch failed (%s)",
+                    self.server_id, safe_error,
+                )
+                raise McpCatalogFetchError(
+                    f"MCP catalog fetch failed for {self.server_id}",
+                ) from exc
+            if self._authorization_provider is None:
+                self._spec_cache = specs
+            return specs
         resolved = await self.resolve()
         url = f"{resolved.url}/tools"
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(url)
+            if resp.status_code >= 400:
+                raise McpCatalogFetchError(
+                    f"Catalog HTTP {resp.status_code} for {self.server_id}",
+                )
             raw = resp.json()
+        except McpCatalogFetchError:
+            raise
         except (httpx.HTTPError, ValueError) as exc:
+            safe_error = str(redact_icuhub_sensitive(str(exc)))[:400]
             _log.warning(
-                "mcp_client %s: catalog fetch failed (%s) -- retrying on next call",
-                self.server_id, exc,
+                "mcp_client %s: catalog fetch failed (%s)",
+                self.server_id, safe_error,
             )
-            return []
-        # Accept two on-wire shapes: bare list at top level (audit-mcp)
-        # or ``{"tools": [...]}`` envelope (android-mcp). Any other
-        # payload (an error body, a dict without a ``tools`` list) is a
-        # failed fetch: return an empty catalog for this call so
-        # downstream validators never compare against ``None``, but do
-        # not cache it.
+            raise McpCatalogFetchError(
+                f"Catalog fetch failed for {self.server_id}",
+            ) from exc
+        # Accept a bare list or a {"tools": [...]} envelope.  Every other
+        # shape is a protocol failure, including an error object.
         if isinstance(raw, dict):
             raw = raw.get("tools")
-        if not isinstance(raw, list):
-            _log.warning(
-                "mcp_client %s: catalog fetch returned no tool list -- retrying on next call",
-                self.server_id,
+        if not isinstance(raw, list) or any(not isinstance(tool, dict) for tool in raw):
+            raise McpCatalogFetchError(
+                f"Catalog for {self.server_id} did not contain a valid tools array",
             )
-            return []
-        self._spec_cache = [compact_tool_spec(t) for t in raw if isinstance(t, dict)]
-        return self._spec_cache
+        specs = [
+            compact_tool_spec(tool)
+            for tool in redact_icuhub_sensitive(raw)
+        ]
+        if self._authorization_provider is None:
+            self._spec_cache = specs
+            return self._spec_cache
+        return specs
 
     @asynccontextmanager
-    async def recorder_context(self, action: str):
+    async def recorder_context(self, action: str, *, reentrant: bool = False):
         """Open the single audit-log envelope for one ``forward`` call.
 
         Resolves the instance (for ``base_url`` + ``instance_id``) then
         delegates to :func:`build_recorder_context`. A middleware wraps
         its whole ``forward`` in one ``recorder_context`` and threads the
         yielded ``ctx`` into the primary :meth:`post` so exactly one row
-        is written per call with the final outcome -- pending-poll
-        retries and fan-out calls run through :meth:`post` WITHOUT a
-        ``ctx`` and add no rows, byte-identical to the pre-Tier-C
-        bridges.
+        is written per call with the final outcome. Secondary poll, prewarm,
+        and fallback calls use :meth:`post` without a ``ctx``. ``reentrant=True``
+        lets audit middleware share this envelope between its outer local/cache
+        path and nested transport section; the default preserves independent
+        rows for concurrent fan-out in other middleware.
         """
+        active = self._recorder_scope.get()
+        if reentrant and active is not None and active[0] == action:
+            # Middleware may wrap local validation/cache handling around the
+            # transport's recorded section. Reuse the task-local envelope so
+            # one logical tool call still produces exactly one audit row.
+            yield active[1]
+            return
         resolved = await self.resolve()
         async with build_recorder_context(
             self._recorder,
@@ -640,7 +790,17 @@ class McpClient:
             action=action,
             instance_id=resolved.instance_id,
         ) as ctx:
-            yield ctx
+            ctx.setdefault("http_status", None)
+            ctx.setdefault("error_excerpt", None)
+            ctx.setdefault("args", None)
+            ctx.setdefault("result_bytes", None)
+            ctx.setdefault("error_kind", None)
+            ctx.setdefault("cached", False)
+            token = self._recorder_scope.set((action, ctx))
+            try:
+                yield ctx
+            finally:
+                self._recorder_scope.reset(token)
 
     async def _pooled_client(self) -> httpx.AsyncClient:
         """Return the reused pool client, creating it on first use.
@@ -703,6 +863,7 @@ class McpClient:
         *,
         timeout: float | None = None,
         ctx: dict[str, Any] | None = None,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """POST ``/tools/<action>`` and return the normalised JSON body.
 
@@ -712,8 +873,9 @@ class McpClient:
         retries, prewarm, fallbacks). Network failures and non-JSON
         responses collapse into the uniform ``{"status": "error",
         "error": "..."}`` envelope so the caller never branches on the
-        transport layer. Status classification is byte-identical to the
-        pre-Tier-C bridge dispatch.
+        transport layer. Every recorded call is annotated with bounded
+        canonical arguments, normalized result size, and a deterministic
+        error kind; structured in-payload errors always feed the excerpt.
 
         Wrapped in a GenAI ``execute_tool`` span (RFC #160) so the
         outbound httpx call carries this span's W3C ``traceparent`` --
@@ -725,15 +887,64 @@ class McpClient:
             "gen_ai.tool.name": action,
             "aila.mcp.server_id": self.server_id,
         }
+        if ctx is not None:
+            ctx["args"] = _canonical_args_json(payload)
+            ctx["cached"] = bool(ctx.get("cached", False))
         with gen_ai_span(
             GEN_AI_OPERATION_EXECUTE_TOOL,
             attributes=span_attrs,
         ) as _span:
             started = time.perf_counter()
             try:
-                return await self._post_impl(
-                    action, payload, timeout=timeout, ctx=ctx, span=_span,
-                )
+                body = redact_icuhub_sensitive(await self._post_impl(
+                    action,
+                    payload,
+                    timeout=timeout,
+                    ctx=ctx,
+                    span=_span,
+                    context=context,
+                ))
+                if ctx is not None and ctx.get("error_excerpt"):
+                    ctx["error_excerpt"] = str(redact_icuhub_sensitive(
+                        ctx["error_excerpt"],
+                    ))[:_ERROR_EXCERPT_MAX]
+                if ctx is not None:
+                    ctx["result_bytes"] = _payload_bytes(body)
+                    status = body.get("status") if isinstance(body, dict) else None
+                    http_status = ctx.get("http_status")
+                    failed = (
+                        ctx.get("status") == "error"
+                        or status in ("error", "unsupported")
+                        or (
+                            status is not None
+                            and status not in (
+                                "ready", "completed", "ok",
+                                "pending", "queued", "running", "pending_approval",
+                            )
+                        )
+                        or (isinstance(http_status, int) and http_status >= 400)
+                    )
+                    if failed:
+                        excerpt = _payload_error_excerpt(body)
+                        if excerpt and not ctx.get("error_excerpt"):
+                            ctx["error_excerpt"] = excerpt
+                        ctx["status"] = "error"
+                        supplied_kind = body.get("error_kind") if isinstance(body, dict) else None
+                        ctx["error_kind"] = (
+                            supplied_kind
+                            if isinstance(supplied_kind, str) and supplied_kind
+                            else ctx.get("error_kind")
+                            or _classify_error_kind(ctx.get("error_excerpt"))
+                        )
+                        if isinstance(body, dict) and isinstance(http_status, int) and http_status >= 400:
+                            body["status"] = "error"
+                    else:
+                        ctx["error_kind"] = None
+                        if status in ("ready", "completed", "ok"):
+                            ctx["status"] = "ready"
+                        elif status in ("pending", "queued", "running", "pending_approval"):
+                            ctx["status"] = "pending"
+                return body
             finally:
                 _span.set_attribute(
                     "aila.mcp.latency_ms",
@@ -748,6 +959,7 @@ class McpClient:
         timeout: float | None,
         ctx: dict[str, Any] | None,
         span: Any,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Inner body of :meth:`post` -- kept separate so the outer span
         wrapper reads cleanly. Semantics are byte-identical to the
@@ -756,7 +968,12 @@ class McpClient:
         """
         if await self._effective_transport() != TRANSPORT_HTTP:
             return await self._post_mcp_impl(
-                action, payload, timeout=timeout, ctx=ctx, span=span,
+                action,
+                payload,
+                timeout=timeout,
+                ctx=ctx,
+                span=span,
+                context=context,
             )
         resolved = await self.resolve()
         base = resolved.url
@@ -826,7 +1043,9 @@ class McpClient:
                     ctx["error_excerpt"] = reason[:400]
             _log.info(
                 "mcp_client %s: tool %s unsupported on backend -- %s",
-                self.server_id, action, reason if isinstance(reason, str) else "",
+                self.server_id, action,
+                str(redact_icuhub_sensitive(reason))[:400]
+                if isinstance(reason, str) else "",
             )
         elif status is None:
             # HTTP 2xx + no status field is the documented MCP
@@ -846,7 +1065,7 @@ class McpClient:
             _log.warning(
                 "mcp_client %s: unknown payload status %r "
                 "(HTTP %d) on action %s -- coercing to error",
-                self.server_id, status, resp.status_code, action,
+                self.server_id, redact_icuhub_sensitive(status), resp.status_code, action,
             )
             if ctx is not None:
                 ctx["status"] = "error"
@@ -860,6 +1079,7 @@ class McpClient:
         timeout: float | None,
         ctx: dict[str, Any] | None,
         span: Any,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Dispatch one ``tools/call`` over a native MCP transport.
 
@@ -888,7 +1108,10 @@ class McpClient:
         session = await self.mcp_session()
         try:
             result = await session.call_tool(
-                action, payload, timeout=effective_timeout,
+                action,
+                payload,
+                timeout=effective_timeout,
+                context=context or McpRequestContext(method="tools/call"),
             )
         except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
             message = str(exc)
@@ -968,6 +1191,7 @@ class McpClient:
         payload: dict[str, Any],
         *,
         timeout: float | None = None,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """POST ``/tools/<action>`` and record one audit row.
 
@@ -977,9 +1201,13 @@ class McpClient:
         call is recorded. Byte-identical to the pre-Tier-C dispatch.
         """
         async with self.recorder_context(action) as ctx:
-            return await self.post(action, payload, timeout=timeout, ctx=ctx)
+            return await self.post(
+                action, payload, timeout=timeout, ctx=ctx, context=context,
+            )
 
-    async def health(self) -> dict[str, Any]:
+    async def health(
+        self, *, context: McpRequestContext | None = None,
+    ) -> dict[str, Any]:
         """Best-effort readiness probe for the operator's readiness UI.
 
         Legacy ``http`` transport: ``GET /health``. Native MCP
@@ -993,7 +1221,7 @@ class McpClient:
         if await self._effective_transport() != TRANSPORT_HTTP:
             try:
                 session = await self.mcp_session()
-                tools = await session.list_tools(timeout=10.0)
+                tools = await session.list_tools(timeout=10.0, context=context)
             except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
                 return {
                     "status": "error",

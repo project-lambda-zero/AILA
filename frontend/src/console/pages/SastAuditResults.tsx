@@ -1,18 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useState, type JSX } from "react";
+import { lazy, Suspense, useMemo, useState, type ComponentProps, type ComponentType, type HTMLAttributes, type JSX } from "react";
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 
 import { apiFetch } from "../../api/client";
 import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
 import type { Investigation } from "../../api/types";
-import { css } from "../css";
 import { StatusBadge } from "./badges";
+import "./SastCodeWorkbench.css";
 
 const SastCodeWorkbench = lazy(() => import("./SastCodeWorkbench"));
-
-const tableCss = css("width:100%;border-collapse:collapse;font-size:11px;");
-const cellCss = css("padding:7px;border-bottom:1px solid var(--border-soft);text-align:left;vertical-align:top;");
-const mutedCss = css("color:var(--text-muted);font-size:11px;");
-const linkCss = css("border:0;background:transparent;color:var(--accent);padding:0;cursor:pointer;text-align:left;font:inherit;");
+const CarbonTable = Table as ComponentType<ComponentProps<typeof Table> & HTMLAttributes<HTMLTableElement>>;
 
 export interface SastDiagnosticLocation {
   path: string | null;
@@ -50,6 +58,52 @@ interface SastAggregate {
   results: SastResult[];
   statusCounts: Record<string, number>;
   diagnostics: SastDiagnostic[];
+}
+
+type SastSortField = "phase" | "skill" | "status" | "outcome" | "summary";
+type SastSortDirection = "ascending" | "descending";
+type SastSort = { field: SastSortField; direction: SastSortDirection } | null;
+
+const SAST_SORT_COLUMNS: Array<{
+  field: SastSortField;
+  label: string;
+  value: (result: SastResult) => string | null;
+}> = [
+  { field: "phase", label: "Phase", value: (result) => result.phase },
+  { field: "skill", label: "Skill", value: (result) => result.title },
+  { field: "status", label: "State", value: (result) => result.status },
+  { field: "outcome", label: "Outcome", value: (result) => result.outcomeKind },
+  { field: "summary", label: "Evidence summary", value: (result) => result.summary },
+];
+
+function compareText(left: string, right: string): number {
+  const compared = left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" });
+  if (compared !== 0) return compared;
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function sortLoadedResults(results: SastResult[], sort: SastSort): Array<{ result: SastResult; sourceIndex: number }> {
+  const identified = results.map((result, sourceIndex) => ({ result, sourceIndex }));
+  if (!sort) return identified;
+  const column = SAST_SORT_COLUMNS.find((candidate) => candidate.field === sort.field);
+  if (!column) return identified;
+  const factor = sort.direction === "ascending" ? 1 : -1;
+  return identified.sort((left, right) => {
+    const leftValue = column.value(left.result);
+    const rightValue = column.value(right.result);
+    const leftMissing = leftValue === null || leftValue.trim() === "";
+    const rightMissing = rightValue === null || rightValue.trim() === "";
+    if (leftMissing || rightMissing) {
+      if (leftMissing !== rightMissing) return leftMissing ? 1 : -1;
+    } else {
+      const compared = compareText(leftValue, rightValue) * factor;
+      if (compared !== 0) return compared;
+    }
+    const skillOrder = compareText(left.result.skillId, right.result.skillId);
+    if (skillOrder !== 0) return skillOrder;
+    const investigationOrder = compareText(left.result.investigationId, right.result.investigationId);
+    return investigationOrder || left.sourceIndex - right.sourceIndex;
+  });
 }
 
 function parseLocation(value: unknown): SastDiagnosticLocation | null {
@@ -123,11 +177,36 @@ function parseAggregate(value: unknown): SastAggregate {
   };
 }
 
+function SastQueryError({ message, detail, onRetry, retrying }: {
+  message: string;
+  detail?: string;
+  onRetry: () => void;
+  retrying: boolean;
+}): JSX.Element {
+  return (
+    <div className="sast-audit-results__message sast-audit-results__query-error tone-err">
+      <InlineNotification
+        className="sast-audit-results__notification"
+        kind="error"
+        role="alert"
+        lowContrast
+        hideCloseButton
+        title={message}
+        subtitle={detail}
+      />
+      <Button kind="ghost" size="sm" className="button-ghost" onClick={onRetry} disabled={retrying}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 export default function SastAuditResults({ targetId, onOpenXray }: {
   targetId: string;
   onOpenXray: (investigation: Investigation) => void;
 }): JSX.Element {
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [sort, setSort] = useState<SastSort>(null);
   const auditsQ = useQuery({
     queryKey: ["sast-audit", "parents", targetId],
     queryFn: async () => {
@@ -145,35 +224,124 @@ export default function SastAuditResults({ targetId, onOpenXray }: {
     enabled: auditId !== null,
     refetchInterval: 5000,
   });
-  if (auditsQ.isPending) return <p style={mutedCss}>Loading prepared SAST audits...</p>;
-  if (auditId === null) return <p style={mutedCss}>No SAST prepared audit has been dispatched for this source target.</p>;
-  if (aggregateQ.isError) return <p style={mutedCss}>The SAST audit aggregate could not be loaded.</p>;
+  const orderedResults = useMemo(
+    () => sortLoadedResults(aggregateQ.data?.results ?? [], sort),
+    [aggregateQ.data?.results, sort],
+  );
+  const cycleSort = (field: SastSortField): void => {
+    setSort((current) => {
+      if (!current || current.field !== field) return { field, direction: "ascending" };
+      return current.direction === "ascending" ? { field, direction: "descending" } : null;
+    });
+  };
+  if (auditsQ.isPending) return (
+    <InlineLoading className="sast-audit-results__message" status="active" description="Loading prepared SAST audits..." />
+  );
+  if (auditsQ.isError) return (
+    <SastQueryError
+      message={`Could not load prepared SAST audits: ${auditsQ.error instanceof Error ? auditsQ.error.message : "Request failed."}`}
+      onRetry={() => void auditsQ.refetch()}
+      retrying={auditsQ.isFetching}
+    />
+  );
+  if (auditId === null) return (
+    <InlineNotification
+      className="sast-audit-results__message"
+      kind="info"
+      lowContrast
+      hideCloseButton
+      title="No SAST prepared audit has been dispatched for this source target."
+    />
+  );
+  if (aggregateQ.isError) return (
+    <SastQueryError
+      message="The SAST audit aggregate could not be loaded."
+      detail={aggregateQ.error instanceof Error ? aggregateQ.error.message : "Request failed."}
+      onRetry={() => void aggregateQ.refetch()}
+      retrying={aggregateQ.isFetching}
+    />
+  );
   const aggregate = aggregateQ.data;
-  if (!aggregate) return <p style={mutedCss}>Loading all 16 skill investigations...</p>;
+  if (!aggregate) return (
+    <InlineLoading className="sast-audit-results__message" status="active" description="Loading all 16 skill investigations..." />
+  );
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <div style={{ ...mutedCss, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+    <div className="sast-audit-results">
+      <div className="sast-audit-results__status">
         <StatusBadge value={aggregate.parentStatus} />
         <span>{aggregate.results.length} skills · {aggregate.results.filter((result) => result.phase === "detection").length} detectors</span>
         {Object.entries(aggregate.statusCounts).map(([status, count]) => <span key={status}>{status}: {count}</span>)}
-        <button type="button" style={linkCss} onClick={() => setWorkbenchOpen(true)}>Open code workbench ({aggregate.diagnostics.length} problems)</button>
+        <Button kind="ghost" size="sm" className="button-ghost" onClick={() => setWorkbenchOpen(true)}>
+          Open code workbench ({aggregate.diagnostics.length} problems)
+        </Button>
       </div>
-      <div style={css("overflow-x:auto;")}>
-        <table style={tableCss} aria-label="SAST prepared skill results">
-          <thead><tr>{["Phase", "Skill", "State", "Outcome", "Evidence summary"].map((heading) => <th key={heading} style={cellCss}>{heading}</th>)}</tr></thead>
-          <tbody>{aggregate.results.map((result) => <tr key={result.skillId}>
-            <td style={cellCss}>{result.phase}</td>
-            <td style={cellCss}>
-              <button type="button" style={linkCss} onClick={() => onOpenXray({ id: result.investigationId, title: result.title, target_id: targetId, status: result.status, kind: "audit" })}>{result.title}</button>
-              <code style={{ display: "block", color: "var(--text-faint)", marginTop: 3 }}>{result.skillId}</code>
-            </td>
-            <td style={cellCss}><StatusBadge value={result.status} /></td>
-            <td style={cellCss}>{result.outcomeKind ?? "pending"}{result.confidence ? ` · ${result.confidence}` : ""}</td>
-            <td style={{ ...cellCss, maxWidth: 420 }}>{result.summary ?? "No primary outcome yet."}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>
-      {workbenchOpen ? <Suspense fallback={<p style={mutedCss}>Loading code workbench...</p>}>
+      {aggregate.results.length === 0 ? (
+        <InlineNotification
+          className="sast-audit-results__empty"
+          kind="info"
+          lowContrast
+          hideCloseButton
+          title="No SAST skill results"
+          subtitle="The prepared audit returned no skill investigation results."
+        />
+      ) : (
+        <TableContainer
+          className="data-table-scroll sast-audit-results__table-scroll"
+          role="region"
+          aria-label="SAST prepared skill results"
+          tabIndex={0}
+        >
+          <CarbonTable className="sast-audit-results__table" aria-label="SAST prepared skill results" isSortable size="md">
+            <TableHead>
+              <TableRow>
+                {SAST_SORT_COLUMNS.map((column) => {
+                  const direction = sort?.field === column.field ? sort.direction : null;
+                  return (
+                    <TableHeader
+                      key={column.field}
+                      scope="col"
+                      isSortable
+                      isSortHeader={direction !== null}
+                      sortDirection={direction === "ascending" ? "ASC" : direction === "descending" ? "DESC" : "NONE"}
+                      aria-label={`Sort by ${column.label}`}
+                      title={direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
+                      onClick={() => cycleSort(column.field)}
+                    >
+                      {column.label}
+                    </TableHeader>
+                  );
+                })}
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {orderedResults.map(({ result, sourceIndex }) => (
+                <TableRow
+                  key={`${result.skillId}:${result.investigationId}:${sourceIndex}`}
+                  data-skill-id={result.skillId}
+                  data-investigation-id={result.investigationId}
+                >
+                  <TableCell>{result.phase}</TableCell>
+                  <TableCell>
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      className="sast-audit-results__link"
+                      onClick={() => onOpenXray({ id: result.investigationId, title: result.title, target_id: targetId, status: result.status, kind: "audit" })}
+                    >
+                      {result.title}
+                    </Button>
+                    <code className="sast-audit-results__skill-id">{result.skillId}</code>
+                  </TableCell>
+                  <TableCell><StatusBadge value={result.status} /></TableCell>
+                  <TableCell>{result.outcomeKind ?? "pending"}{result.confidence ? ` · ${result.confidence}` : ""}</TableCell>
+                  <TableCell className="sast-audit-results__summary">{result.summary ?? "No primary outcome yet."}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </CarbonTable>
+        </TableContainer>
+      )}
+      {workbenchOpen ? <Suspense fallback={<InlineLoading className="sast-audit-results__message" status="active" description="Loading code workbench..." />}>
         <SastCodeWorkbench targetId={targetId} auditId={auditId} diagnostics={aggregate.diagnostics} onClose={() => setWorkbenchOpen(false)} />
       </Suspense> : null}
     </div>

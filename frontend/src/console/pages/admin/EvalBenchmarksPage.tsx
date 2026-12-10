@@ -221,7 +221,7 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
           <SubmitButton label="list runs" disabled={listDraft.trim() === ""} pending={runsQ.isFetching} />
         </form>
         {listKey === "" ? (
-          <div style={css(FAINT + "font-size:11px;")}>Runs are listed per prompt key.</div>
+          <div style={css(FAINT + "font-size:13px;")}>Runs are listed per prompt key.</div>
         ) : (
           <>
             <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={(runsQ.data ?? []).length === 0} emptyText="no eval runs for this key" />

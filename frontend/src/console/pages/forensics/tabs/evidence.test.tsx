@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "../../../../api/forensics";
@@ -67,6 +67,7 @@ interface Call {
 
 /** Disk images the disk-image picker query returns for the current test. */
 let diskImages: unknown[] = [];
+let evidenceOverride: ((url: string) => Response | null) | null = null;
 /** Response for the retrieve-file route; set per test. */
 let retrieveResponse: () => Response = () => new Response(new Blob(["x"]), { status: 200 });
 
@@ -80,7 +81,7 @@ function route(url: string, init?: RequestInit): Response {
   }
   if (url.includes("evidence_type=disk_image")) return pageEnvelope(diskImages, diskImages.length, 1, 500);
   if (init?.method === "POST") return jsonResponse({ detail: "unexpected request" }, 500);
-  return evidenceResponse(url);
+  return evidenceOverride?.(url) ?? evidenceResponse(url);
 }
 
 function renderEvidence(p: ProjectSummary | null) {
@@ -106,6 +107,7 @@ describe("EvidenceTab", () => {
     calls.length = 0;
     downloads.length = 0;
     diskImages = [];
+    evidenceOverride = null;
     retrieveResponse = () => new Response(new Blob(["x"]), { status: 200 });
     URL.createObjectURL = vi.fn(() => "blob:test");
     URL.revokeObjectURL = vi.fn();
@@ -137,15 +139,46 @@ describe("EvidenceTab", () => {
     expect(await screen.findByText("page 1 \u00b7 100 rows \u00b7 total 150")).toBeTruthy();
     expect(screen.getByText(filePath(0))).toBeTruthy();
     expect(screen.queryByText(filePath(120))).toBeNull();
+    expect(screen.getByRole("button", { name: "Previous page" }).hasAttribute("disabled")).toBe(true);
 
-    fireEvent.click(screen.getByTitle("next page"));
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
 
     expect(await screen.findByText(filePath(120))).toBeTruthy();
     expect(screen.getByText("page 2 \u00b7 50 rows \u00b7 total 150")).toBeTruthy();
     expect(screen.getByText(filePath(149))).toBeTruthy();
     expect(screen.queryByText(filePath(0))).toBeNull();
-    expect(screen.getByTitle("next page").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Next page" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: "Previous page" }).hasAttribute("disabled")).toBe(false);
     expect(calls.some((c) => c.url.includes("page=2&page_size=100"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous page" }));
+    expect(await screen.findByText(filePath(0))).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Previous page" }).hasAttribute("disabled")).toBe(true);
+    client.clear();
+  });
+
+  it("resolves refreshed evidence detail and highlighting by the same ID", async () => {
+    const row = (id: string, path: string, size: number | null = 1024) => ({
+      id,
+      file_path: path,
+      evidence_type: "disk_image",
+      file_hash_sha256: null,
+      size_bytes: size,
+    });
+    evidenceOverride = () => pageEnvelope([row("e-selected", "/evidence/before.raw"), row("e-other", "/evidence/other.raw")], 2, 1, 100);
+    const client = renderEvidence(null);
+
+    fireEvent.click(await screen.findByRole("row", { name: /before\.raw/ }));
+    expect(screen.getByText("ID e-selected")).toBeTruthy();
+
+    evidenceOverride = () => pageEnvelope([row("e-other", "/evidence/other.raw"), row("e-selected", "/evidence/after.raw", null)], 2, 1, 100);
+    await client.invalidateQueries({ queryKey: ["forensics", "p1", "evidence"] });
+
+    expect((await screen.findByRole("row", { name: /after\.raw/ })).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("row", { name: /other\.raw/ }).getAttribute("aria-selected")).toBe("false");
+    expect(screen.queryByText("/evidence/before.raw")).toBeNull();
+    expect(screen.getByText("ID e-selected")).toBeTruthy();
+    expect(screen.getAllByText("Not recorded").length).toBeGreaterThanOrEqual(2);
     client.clear();
   });
 
@@ -173,7 +206,10 @@ describe("EvidenceTab", () => {
     fireEvent.change(pathInput, { target: { value: "C:\\Windows\\System32\\drivers\\etc\\hosts" } });
     expect(extract.hasAttribute("disabled")).toBe(false);
 
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "img-b" } });
+    const picker = screen.getByRole("combobox", { name: "Evidence image for extraction" }) as HTMLSelectElement;
+    expect(picker.value).toBe("img-a");
+    fireEvent.change(picker, { target: { value: "img-b" } });
+    expect(picker.value).toBe("img-b");
     fireEvent.click(extract);
 
     await waitFor(() => expect(calls.some((c) => c.url.includes("/retrieve-file"))).toBe(true));

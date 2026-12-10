@@ -2,8 +2,8 @@
 
 This document defines the required structure and contract for every feature module under `src/aila/modules`.
 
-**Version:** 2.1 (updated 2026-04-07)
-**Previous:** v1 (2026-04-03)
+**Version:** 2.2 (updated 2026-12-08)
+**Previous:** v2.1 (2026-04-07), v1 (2026-04-03)
 
 If a module does not match this standard, runtime discovery fails fast at platform boot.
 
@@ -93,11 +93,130 @@ At registration time, the platform enforces:
 - Every `action_id` starts with `<module_id>.`.
 - No duplicate action IDs.
 - Every capability profile has a non-empty description.
+- `payload_model` and `options_model`, when present, are Pydantic `BaseModel`
+  subclasses. They must be the same models the runtime uses to validate
+  `ModuleRequest.payload` and `ModuleRequest.options`.
+- `risk` is one of `read`, `write`, `destructive`, `external`, or `sensitive`.
+- `delivery` is one of `json`, `task`, `upload`, `stream`, `download`, or `ui`.
+- `required_role` is `reader`, `operator`, `admin`, or `None` for any
+  authenticated caller. Set the minimum role explicitly; never rely on chat to
+  invent authorization.
+- Chat inclusion defaults to true. An excluded action sets
+  `include_in_chat=False` and a non-empty `chat_exclusion_reason`; an included
+  action must not carry an exclusion reason.
 - `required_tools()` is non-empty.
 - No empty tool keys and no duplicate tool keys.
 - Every tool key is prefixed `<module_id>.<tool_name>` (e.g.
   `vulnerability.osv_advisory`, `hello_world.greet`). The prefix
   prevents collisions across modules in the shared `ToolRegistry`.
+
+## Automatic Chat Operation Inheritance
+
+A conforming module participates in generic chat discovery by declaring its
+normal `ModuleProtocol` surface. There is no module-specific Dante tool, chat
+API branch, session schema, or React component to add. The platform derives
+operations from three existing sources:
+
+1. every `ModuleCapabilityProfile` whose `include_in_chat` is true;
+2. every mounted HTTP route returned by `route_specs()`; and
+3. every tool registered in the shared `ToolRegistry`, including a tool omitted
+   from a capability profile's `tools` list.
+
+The operation catalog is generated at runtime. Do not create a second catalog,
+per-module chat dispatcher, or duplicated schema for chat.
+
+### Action Schema, Risk, and Delivery Requirements
+
+- Give each independently selectable runtime behavior its own stable
+  `<module_id>.<action>` profile. Do not multiplex unrelated behaviors behind
+  one action plus an `execution_mode` option. A dispatcher may map those action
+  IDs onto shared workflow definitions, but the workflow states remain the only
+  implementation of the behavior.
+- `payload_model` and `options_model` are optional only when the corresponding
+  input object is empty or has no declared fields. When present, use the actual
+  runtime Pydantic model so JSON Schema generation and runtime validation cannot
+  drift. Every field the runtime reads must be declared and typed; unknown
+  fields should be rejected at the module boundary.
+- The conservative defaults are `risk="write"`, `delivery="json"`, and
+  `include_in_chat=True`. Use `read` only for side-effect-free reads. Use
+  `external` for live third-party or remote-system effects, `sensitive` for
+  credential/secret-bearing or highly sensitive inputs, and `destructive` for
+  deletion or irreversible effects. Mutations remain side-effect-free until the
+  platform's durable confirmation gate accepts the exact proposal.
+- Use non-JSON `delivery` only for the real transport behavior (`task`,
+  `upload`, `stream`, `download`, or `ui`). `task` must return durable
+  task/workflow identity, never fabricated progress. Never report a downloaded,
+  streamed, or browser-delivered result as a backend JSON success before the
+  real operation completes.
+- `required_role` is the minimum caller role, not a display hint. Route/module
+  dependencies and team scoping still apply at invocation time.
+- Exclude only an action that must not be invoked as a module runtime operation,
+  such as validation-only guidance whose real execution is owned by canonical
+  HTTP routes. Its `chat_exclusion_reason` must state both why it is excluded
+  and which canonical operation replaces it. Do not exclude a difficult or
+  incompletely typed action merely to make coverage pass.
+
+The `_template` profile supplies complete payload, options, risk, delivery,
+role, and inclusion metadata. After copying it, adjust the models and policy to
+the new module's actual behavior; no chat or frontend edit is required.
+
+### Secure HTTP JSON Inputs
+
+- Declare each intentionally accepted raw secret as a string leaf with OpenAPI
+  `writeOnly: true`, using the canonical route model's Pydantic `SecretStr`
+  field. Do not add an ordinary string alias or a second plaintext field. This
+  declaration opts only generic HTTP JSON operations into secure-input
+  collection; module-runtime actions, direct tools, MCP tools, and non-JSON
+  deliveries continue to reject secret arguments.
+- The generic console supplies masked inputs. Initial invocation transports the
+  values over the existing authenticated HTTPS request, but durable proposals
+  contain only per-value commitments with a random 32-byte salt and the SHA-256
+  digest of the salt bytes plus the UTF-8 secret. Plaintext is accepted again
+  only in the confirmation's pointer-keyed `secrets` object, verified in memory,
+  and never persisted in operation records, messages, errors, or logs.
+- When an operation needs credentials to construct a larger resource, accept
+  the imports on that same composite operation. Its route must atomically import
+  the credentials and construct the internal references it needs. Do not make
+  an operator create, read, or copy a secret handle as a separate setup step.
+  If a separate import is unavoidable, return only an opaque handle and let
+  Dante place it directly into the next relevant proposal.
+- Keep non-`writeOnly` passwords, tokens, cookies, private keys, and other
+  sensitive leaves excluded. Opaque handle/reference objects and declared
+  `writeOnly` leaves are discoverable; this exception does not weaken the
+  recursive undeclared-secret policy or authorize a new secret store.
+
+Secure inputs use the generic schema-driven frontend. They do not justify a
+module-specific chat branch, operation list, secret form, or handle-copying UI.
+
+### Coverage Audit Rules
+
+The contract suite and generated catalog must account for every runtime action,
+HTTP method/path, registered direct tool, and caller-authorized live MCP tool.
+For each source, the audit requires either a discoverable descriptor or a
+machine-readable exclusion with a non-empty reason. It fails on unclassified
+operations and duplicate IDs.
+
+- Capability-profile exclusions use `chat_exclusion_reason` and are exported in
+  the coverage report even though they do not produce invocable operations.
+- HTTP exclusions are limited to protocol boundaries that cannot be invoked as
+  ordinary JSON operations, such as authentication handshakes, protocol
+  upgrades, raw streams, or internal callbacks. Use the generic delivery
+  binding when the operation is user-reachable through upload/download/UI
+  transport rather than silently dropping it.
+- Direct tools come from the live `ToolRegistry`; a missing entry in
+  `capability_profiles().tools` is not a discovery exclusion. Tool registration
+  code must not maintain a second hand-written list that can omit a registered
+  implementation. Incomplete tool declarations fail registration rather than
+  being skipped silently.
+- Live MCP coverage is caller-dependent: every currently advertised authorized
+  tool must be discoverable with its current schema, and removed or unauthorized
+  tools must disappear on rediscovery.
+- Representative contract tests prove each module action is executable with
+  its declared payload/options or is explicitly excluded. A validation-only
+  response, fake progress value, or directions to call another endpoint do not
+  count as execution.
+
+---
 
 ## Ownership Rules
 
@@ -932,6 +1051,7 @@ from aila.platform.modules import (
 from aila.platform.runtime import ToolRegistry
 
 from .capabilities import MODULE_DESCRIPTION, MODULE_EXAMPLES, MODULE_TOOLS
+from .contracts import NetworkScanOptions, NetworkScanPayload
 from .runtime import NetworkScanRuntime
 from .tool_keys import NETWORK_SCAN_DISCOVER_TOOL, NETWORK_SCAN_PROBE_TOOL
 from .tools import DiscoverTool, ProbeTool
@@ -958,6 +1078,12 @@ class NetworkScanModule(ModuleProtocol):
                 description=MODULE_DESCRIPTION,
                 tools=list(MODULE_TOOLS),
                 examples=list(MODULE_EXAMPLES),
+                payload_model=NetworkScanPayload,
+                options_model=NetworkScanOptions,
+                risk="external",
+                delivery="json",
+                required_role="operator",
+                include_in_chat=True,
             )
         ]
 

@@ -126,12 +126,19 @@ class TestFinding1CeilingReturnsNumberAndEnforces:
         with pytest.raises(BudgetExceededError, match="budget exceeded"):
             tracker.check_budget("r1", "scoring")
 
-    def test_no_ceiling_configured_stays_unlimited(self) -> None:
+    def test_no_ceiling_configured_uses_finite_safe_default(self) -> None:
         registry = _RegistryStub()
         tracker = CostTracker(RunMemory(), registry)
         tracker.record("r1", {"prompt_tokens": 10_000, "completion_tokens": 10_000})
-        # No raise -- 0 means unlimited.
         tracker.check_budget("r1", "scoring")
+        tracker.record("r1", {"prompt_tokens": 1_000_000, "completion_tokens": 0})
+        with pytest.raises(BudgetExceededError, match="1000000"):
+            tracker.check_budget("r1", "scoring")
+
+    def test_platform_schema_defaults_are_cost_enforcing(self) -> None:
+        schema = PlatformConfigSchema()
+        assert schema.llm_budget_max_total_tokens_default > 0
+        assert schema.llm_require_configured_pricing is True
 
 
 # ---------------------------------------------------------------------------

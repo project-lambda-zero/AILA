@@ -1,0 +1,450 @@
+.xray-panel-header {
+  min-height: 40px;
+  height: 40px;
+  font-size: 12px;
+}
+
+.xray-panel-tag,
+.xray-panel-status {
+  font-size: 12px;
+}
+
+.xray-record-row,
+.xray-record-button {
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--border-faint);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.xray-record-button {
+  width: 100%;
+  border-top: 0;
+  border-right: 0;
+  border-left: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.xray-record-row:hover,
+.xray-record-button:hover {
+  background: var(--surface-hover);
+}
+
+.xray-record-row[data-selected="true"],
+.xray-record-button[aria-pressed="true"],
+.xray-record-button[aria-selected="true"],
+.xray-record-button[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent-interactive) 12%, var(--surface-card));
+  box-shadow: inset 2px 0 0 var(--accent-interactive);
+}
+
+.xray-record-row:focus-visible,
+.xray-record-button:focus-visible,
+.xray-control-button:focus-visible,
+.xray-action:focus-visible,
+.xray-icon-button:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: -2px;
+}
+
+.xray-record-row::selection,
+.xray-record-row *::selection,
+.xray-record-button::selection,
+.xray-record-button *::selection {
+  background: var(--accent-interactive);
+  color: var(--text-on-accent);
+}
+
+.xray-cell-value {
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.xray-cell-meta {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.xray-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-run-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.xray-run-status-icon {
+  width: 12px;
+  flex: 0 0 12px;
+  text-align: center;
+}
+
+.xray-run-status[data-status-state="active"],
+.xray-run-status[data-status-state="success"] {
+  background: var(--status-ok);
+  color: var(--text-on-accent);
+}
+
+.xray-run-status[data-status-state="info"] {
+  background: color-mix(in srgb, var(--status-info) 16%, var(--surface-chrome));
+  color: var(--status-info);
+}
+
+.xray-run-status[data-status-state="warn"] {
+  background: color-mix(in srgb, var(--status-warn) 16%, var(--surface-chrome));
+  color: var(--status-warn);
+}
+
+.xray-run-status[data-status-state="muted"] {
+  background: var(--surface-chrome);
+  color: var(--text-muted);
+}
+
+.xray-run-status[data-status-state="err"] {
+  background: color-mix(in srgb, var(--status-err) 16%, var(--surface-chrome));
+  color: var(--status-err);
+}
+
+.xray-action,
+.xray-control-button {
+  --xray-action-tone: var(--text-muted);
+  --xray-action-border: var(--border-soft);
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--xray-action-border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--xray-action-tone);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.xray-action--accent {
+  --xray-action-tone: var(--accent-interactive);
+  --xray-action-border: color-mix(in srgb, var(--accent-interactive) 55%, var(--border));
+}
+
+.xray-action--ok {
+  --xray-action-tone: var(--status-ok);
+  --xray-action-border: color-mix(in srgb, var(--status-ok) 55%, var(--border));
+}
+
+.xray-action--warn {
+  --xray-action-tone: var(--status-warn);
+  --xray-action-border: color-mix(in srgb, var(--status-warn) 55%, var(--border));
+}
+
+.xray-action--err {
+  --xray-action-tone: var(--status-err);
+  --xray-action-border: color-mix(in srgb, var(--status-err) 55%, var(--border));
+}
+
+.xray-action:hover:not(:disabled),
+.xray-control-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.xray-action:disabled,
+.xray-control-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.xray-primary-control {
+  border-color: var(--accent-interactive);
+  background: var(--accent-interactive);
+  color: var(--text-on-accent);
+}
+
+.xray-primary-control:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--text-on-accent);
+}
+
+.xray-field {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.xray-field:focus-visible,
+.xray-palette-input:focus-visible,
+.xray-steering-input:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: 2px;
+  border-color: var(--accent-interactive);
+}
+
+.xray-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--surface-page) 76%, transparent);
+}
+
+.xray-overlay--palette {
+  z-index: 70;
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+
+.xray-overlay--keymap {
+  z-index: 60;
+}
+
+.xray-dialog {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--accent-interactive);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: 0 24px 80px color-mix(in srgb, var(--surface-page) 82%, transparent);
+  color: var(--text-primary);
+}
+
+.xray-dialog:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: 2px;
+}
+
+.xray-palette-dialog {
+  width: min(560px, 88%);
+  max-height: 64vh;
+}
+
+.xray-keymap-dialog {
+  width: min(520px, 86%);
+}
+
+.xray-palette-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-chrome);
+}
+
+.xray-palette-prompt {
+  color: var(--accent-interactive);
+  font-size: 13px;
+}
+
+.xray-palette-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.xray-palette-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.xray-palette-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-faint);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.xray-palette-option:hover {
+  background: var(--surface-hover);
+}
+
+.xray-palette-option[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent-interactive) 14%, var(--surface-card));
+  box-shadow: inset 2px 0 0 var(--accent-interactive);
+}
+
+.xray-palette-option:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: -2px;
+}
+
+.xray-palette-group {
+  flex: 0 0 64px;
+  color: var(--text-faint);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.xray-palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xray-palette-option[aria-selected="true"] .xray-palette-label {
+  color: var(--accent-interactive);
+}
+
+.xray-palette-hint {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-keymap-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-chrome);
+  color: var(--text-primary);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.xray-keymap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+}
+
+.xray-keymap-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.xray-keymap-key {
+  flex: 0 0 76px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  color: var(--accent-interactive);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+}
+
+.xray-close-button,
+.xray-icon-button {
+  min-width: 32px;
+  min-height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.xray-close-button:hover,
+.xray-icon-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.xray-steering-input {
+  font-size: 13px;
+}
+
+@media (pointer: coarse) {
+  .xray-action,
+  .xray-control-button,
+  .xray-field,
+  .xray-palette-input,
+  .xray-steering-input,
+  .xray-close-button,
+  .xray-icon-button,
+  .xray-status-tab,
+  .xray-primary-control {
+    min-height: 44px;
+    height: 44px;
+  }
+
+  .xray-record-row,
+  .xray-record-button,
+  .xray-palette-option {
+    min-height: 44px;
+  }
+
+  .xray-close-button,
+  .xray-icon-button {
+    min-width: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xray-dialog,
+  .xray-record-row,
+  .xray-record-button {
+    transition: none;
+  }
+}

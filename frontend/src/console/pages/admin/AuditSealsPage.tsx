@@ -74,14 +74,14 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
           }}
         >
           <input value={runDraft} onChange={(e) => setRunDraft(e.target.value)} placeholder="run id" style={{ ...fieldStyle, width: 340 }} />
-          <label style={css("display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);")}>
+          <label style={css("display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);")}>
             <input type="checkbox" checked={includeContent} onChange={(e) => setIncludeContent(e.target.checked)} />
             include content
           </label>
           <SubmitButton label="list" disabled={runDraft.trim() === ""} pending={sealsQ.isFetching} />
         </form>
         {runId === "" ? (
-          <div style={css(FAINT + "font-size:11px;")}>Enter a run id to list its seals.</div>
+          <div style={css(FAINT + "font-size:13px;")}>Enter a run id to list its seals.</div>
         ) : (
           <>
             <QueryState loading={sealsQ.isLoading} error={sealsQ.error} empty={(sealsQ.data?.items.length ?? 0) === 0} emptyText="no seals recorded for this run" />
@@ -90,7 +90,7 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
                 <Table rows={sealsQ.data?.items ?? []} columns={sealColumns} rowKey={(s) => `${s.id ?? s.seal_hash}`} />
                 <div style={actionRow}>
                   <ActButton label="prev" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} />
-                  <span style={css(FAINT + MONO + "font-size:11px;")}>
+                  <span style={css(FAINT + MONO + "font-size:12px;")}>
                     page {page} of {pages} · {sealsQ.data?.total ?? 0} seals
                   </span>
                   <ActButton label="next" disabled={page >= pages} onClick={() => setPage((p) => p + 1)} />
@@ -104,16 +104,16 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
       <Section title="export by window">
         <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:560px;")}>
           <label style={css("display:flex;flex-direction:column;gap:3px;")}>
-            <span style={css(FAINT + "font-size:11px;")}>since (ISO datetime)</span>
+            <span style={css(FAINT + "font-size:12px;")}>since (ISO datetime)</span>
             <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} style={fieldStyle} />
           </label>
           <label style={css("display:flex;flex-direction:column;gap:3px;")}>
-            <span style={css(FAINT + "font-size:11px;")}>until (ISO datetime)</span>
+            <span style={css(FAINT + "font-size:12px;")}>until (ISO datetime)</span>
             <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} style={fieldStyle} />
           </label>
         </div>
         <div style={actionRow}>
-          <span style={css(FAINT + "font-size:11px;")}>Exports every page of GET /audit/seals/export with the session Bearer token and downloads a JSON file.</span>
+          <span style={css(FAINT + "font-size:13px;")}>Exports every page of GET /audit/seals/export with the session Bearer token and downloads a JSON file.</span>
           <span style={css("flex:1;")} />
           <ActButton label="export" tone="accent" pending={exporting} disabled={since === "" || until === ""} onClick={runExport} />
         </div>

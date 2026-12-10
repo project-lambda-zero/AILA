@@ -106,7 +106,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:11px;")}>Load a prompt key to inspect its lifecycle.</div>
+        <div style={css(FAINT + "font-size:13px;")}>Load a prompt key to inspect its lifecycle.</div>
       ) : (
         <>
           <Section title={`versions · ${key}`}>

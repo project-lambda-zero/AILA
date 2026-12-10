@@ -7,15 +7,21 @@ toy 3-state definition used by ``tests/platform/workflows/test_engine.py``.
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
+from aila.api.auth import TeamContext
+from aila.platform.services.icuhub import ICUHUB_EXECUTION_PRINCIPAL
+from aila.platform.services.team_scope import current_team_context
 from aila.platform.tasks.context import TaskContext
 from aila.platform.tasks.hooks import _OUTCOME_STASH, _pop_outcome
 from aila.platform.tasks.template import (
     _REGISTRY,
+    _DirectDispatchIdentity,
+    _direct_dispatch_scope,
     PlatformTask,
     platform_task,
 )
@@ -60,11 +66,13 @@ def _isolate_registry() -> Any:
 
 
 def test_decorator_registers_non_definition_task() -> None:
-    @platform_task(track="vulnerability", module_id="vulnerability")
-    async def simple_task(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
+    async def simple_task_body(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
         return {"ok": True}
 
-    entry = _REGISTRY.get_task(f"{simple_task.__module__}.{simple_task.__qualname__}")
+    registry_name = f"{simple_task_body.__module__}.{simple_task_body.__qualname__}"
+    platform_task(track="vulnerability", module_id="vulnerability")(simple_task_body)
+
+    entry = _REGISTRY.get_task(registry_name)
     assert entry is not None
     assert isinstance(entry, PlatformTask)
     assert entry.definition is None
@@ -93,27 +101,32 @@ def test_decorator_registers_definition_task() -> None:
         services_factory=services_factory,
     )
 
-    @platform_task(
-        track="vulnerability",
-        module_id="vulnerability",
-        definition=definition,
-    )
-    async def engine_task(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
+    async def engine_task_body(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
         # Wrapper never calls this body when definition is set; still must
         # be defined for the decorator to accept the signature.
         return {}
 
-    entry = _REGISTRY.get_task(f"{engine_task.__module__}.{engine_task.__qualname__}")
+    registry_name = f"{engine_task_body.__module__}.{engine_task_body.__qualname__}"
+    platform_task(
+        track="vulnerability",
+        module_id="vulnerability",
+        definition=definition,
+    )(engine_task_body)
+
+    entry = _REGISTRY.get_task(registry_name)
     assert entry is not None
     assert entry.definition is definition
 
 
 def test_double_registration_raises_value_error() -> None:
-    @platform_task(track="vulnerability", module_id="vulnerability")
     async def first(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
         return {}
 
-    # Re-decorate the same function -- re-execution of the decorator must
+    registry_name = f"{first.__module__}.{first.__qualname__}"
+    platform_task(track="vulnerability", module_id="vulnerability")(first)
+    assert _REGISTRY.get_task(registry_name) is not None
+
+    # Re-decorate the original function -- re-execution of the decorator must
     # refuse to silently shadow the existing entry.
     with pytest.raises(ValueError, match="already registered"):
         platform_task(track="vulnerability", module_id="vulnerability")(first)
@@ -127,9 +140,13 @@ def test_sync_function_rejected() -> None:
 
 
 def test_all_functions_returns_arq_functions_keyed_on_qualified_name() -> None:
-    @platform_task(track="vulnerability", module_id="vulnerability")
-    async def wrapped_task(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
+    async def wrapped_task_body(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
         return {}
+
+    expected_name = f"{wrapped_task_body.__module__}.{wrapped_task_body.__qualname__}"
+    wrapped_task = platform_task(track="vulnerability", module_id="vulnerability")(
+        wrapped_task_body
+    )
 
     # #40-5: ``all_functions()`` returns ``arq.worker.Function`` wrappers whose
     # ``name`` is the fully-qualified registry key
@@ -142,12 +159,104 @@ def test_all_functions_returns_arq_functions_keyed_on_qualified_name() -> None:
     fns = _REGISTRY.all_functions()
     assert len(fns) == 1
     fn = fns[0]
-    expected_name = f"{wrapped_task.__module__}.{wrapped_task.__qualname__}"
     assert fn.name == expected_name
     assert fn.coroutine is wrapped_task
 
 
 # --- Wrapper execution -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_direct_dispatch_identity_ignores_task_kwargs_and_task_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_identity_lookup(_task_id: str) -> None:
+        raise AssertionError("Direct dispatch must not resolve a WorkflowRunRecord as a task")
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.template._load_task_identity",
+        fail_identity_lookup,
+    )
+    observed: list[tuple[TaskContext, TeamContext | None, dict[str, Any]]] = []
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def direct_task(ctx: TaskContext, **kwargs: Any) -> dict[str, Any]:
+        observed.append((ctx, current_team_context(), kwargs))
+        return {"ok": True}
+
+    identity = _DirectDispatchIdentity(
+        user_id="user-a",
+        team_id="team-a",
+        auth_type="user",
+    )
+    with _direct_dispatch_scope(identity):
+        result = await direct_task(  # type: ignore[arg-type]
+            {"job_id": "workflow-run-not-a-task", "job_try": 1},
+            user_id="user-b",
+            team_id="team-b",
+            owner_user_id="user-b",
+            execution_user_id="user-b",
+            icuhub_grant_id="attacker-selected-grant",
+        )
+
+    assert result == {"ok": True}
+    assert len(observed) == 1
+    task_context, team_context, kwargs = observed[0]
+    assert task_context.user_id == "user-a"
+    assert task_context.team_id == "team-a"
+    assert task_context.owner_user_id == "user-a"
+    assert task_context.execution_user_id == "user-a"
+    assert task_context.icuhub_grant_id is None
+    assert team_context is not None
+    assert team_context.team_id == "team-a"
+    assert team_context.is_admin is False
+    assert kwargs["team_id"] == "team-b"
+
+
+@pytest.mark.asyncio
+async def test_direct_dispatch_resolves_only_the_request_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = SimpleNamespace(
+        user_id="user-a",
+        team_id="team-a",
+        grant_id="grant-a",
+    )
+    resolutions: list[tuple[str, str | None, str | None]] = []
+
+    async def fake_resolve(
+        user_id: str,
+        *,
+        team_id: str | None,
+        grant_id: str | None,
+    ) -> SimpleNamespace:
+        resolutions.append((user_id, team_id, grant_id))
+        return principal
+
+    monkeypatch.setattr(
+        "aila.platform.services.icuhub.resolve_icuhub_principal",
+        fake_resolve,
+    )
+    observed: list[tuple[TaskContext, object]] = []
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def grant_task(ctx: TaskContext, **_kwargs: Any) -> dict[str, Any]:
+        observed.append((ctx, ICUHUB_EXECUTION_PRINCIPAL.get()))
+        return {"ok": True}
+
+    identity = _DirectDispatchIdentity(
+        user_id="user-a",
+        team_id="team-a",
+        auth_type="user",
+        icuhub_grant_id="grant-a",
+    )
+    with _direct_dispatch_scope(identity):
+        await grant_task({"job_id": "workflow-run", "job_try": 1})  # type: ignore[arg-type]
+
+    assert resolutions == [("user-a", "team-a", "grant-a")]
+    assert len(observed) == 1
+    assert observed[0][1] is principal
+    assert observed[0][0].icuhub_grant_id == "grant-a"
 
 
 @pytest_asyncio.fixture

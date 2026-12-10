@@ -238,8 +238,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 2. Redis connectivity (non-fatal if pool not configured)
     from aila.platform.services.redis_pool import pool_available
 
+    app.state.icuhub_invalidation_task = None
     if pool_available():
         _log.info("Startup check: Redis OK (pool initialized)")
+        from aila.platform.mcp.icuhub_gateway import start_icuhub_invalidation_listener
+
+        app.state.icuhub_invalidation_task = start_icuhub_invalidation_listener()
     else:
         _log.warning("Startup check: Redis unavailable (non-fatal)")
 
@@ -416,6 +420,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _log.warning(
             "DomainEvent Redis bridge stop failed", exc_info=True,
         )
+
+    # Stop peer-process principal invalidation before closing its Redis pool.
+    invalidation_task = getattr(app.state, "icuhub_invalidation_task", None)
+    if invalidation_task is not None:
+        invalidation_task.cancel()
+        try:
+            await invalidation_task
+        except asyncio.CancelledError:
+            pass
 
     # --- Shutdown (OPS-03) ---
     _log.info("Shutting down AILA platform...")
@@ -708,6 +721,10 @@ def create_app() -> FastAPI:
     from aila.api.routers.users import router as users_router
     application.include_router(users_router)
 
+    # Personal ICUHUB account links and deployment-client administration.
+    from aila.api.routers.icuhub import router as icuhub_router
+    application.include_router(icuhub_router)
+
     # OIDC router: /auth/oidc/authorize, /auth/oidc/callback (public) + /auth/oidc/providers (admin)
     from aila.api.routers.oidc import router as oidc_router
     application.include_router(oidc_router)
@@ -795,6 +812,11 @@ def create_app() -> FastAPI:
 
     from aila.api.routers.tools import router as tools_router
     application.include_router(tools_router)
+
+    # Universal caller-scoped operation discovery. Invocation remains in the
+    # durable session-action flow; these routes expose search and describe only.
+    from aila.api.routers.operations import router as operations_router
+    application.include_router(operations_router)
 
     # Issue #147: platform sandbox exec (god-tier admin, rate-limited).
     # Drives SandboxService directly for operator ops -- module callers

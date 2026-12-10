@@ -29,6 +29,7 @@ from sqlalchemy import DateTime, Text
 from sqlmodel import Field, SQLModel, select
 
 from aila.platform.contracts import utc_now
+from aila.platform.services.team_scope import current_team_context, team_context_scope
 from aila.platform.uow import UnitOfWork
 
 __all__ = [
@@ -230,6 +231,25 @@ class CrossTeamSpecialistError(Exception):
     """
 
 
+def _team_view(
+    team_id: str | None,
+    is_admin: bool | None,
+) -> tuple[str | None, bool]:
+    """Resolve the caller view without inheriting an ambient SQL filter.
+
+    Explicit arguments win (the API and global seed path use these). A
+    direct caller that omits them retains the ambient caller's identity,
+    while the registry operation itself clears that ambient context so
+    its own ``own team OR NULL global`` predicate is not filtered twice.
+    """
+    if is_admin is not None:
+        return team_id, is_admin
+    ctx = current_team_context()
+    if ctx is None:
+        return team_id, team_id is None
+    return (ctx.team_id if team_id is None else team_id), ctx.is_admin
+
+
 class SpecialistAgentRegistry:
     """CRUD + lookup over the specialist_agent table."""
 
@@ -238,22 +258,26 @@ class SpecialistAgentRegistry:
         *,
         enabled_only: bool = False,
         team_id: str | None = None,
-        is_admin: bool = True,
+        is_admin: bool | None = None,
         agent_type: str | None = None,
     ) -> list[SpecialistAgentSummary]:
         """Return all agents across all modules visible to the caller."""
-        async with UnitOfWork() as uow:
-            stmt = select(SpecialistAgentRecord)
-            if enabled_only:
-                stmt = stmt.where(SpecialistAgentRecord.enabled.is_(True))
-            if agent_type:
-                stmt = stmt.where(SpecialistAgentRecord.agent_type == agent_type)
-            if not is_admin:
-                stmt = stmt.where(
-                    (SpecialistAgentRecord.team_id == team_id)
-                    | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
-                )
-            rows = list((await uow.session.exec(stmt)).all())
+        team_id, is_admin = _team_view(team_id, is_admin)
+        # This service owns its NULL-global visibility rules. Clear only the
+        # ambient listener context; do not weaken team filtering globally.
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                stmt = select(SpecialistAgentRecord)
+                if enabled_only:
+                    stmt = stmt.where(SpecialistAgentRecord.enabled.is_(True))
+                if agent_type:
+                    stmt = stmt.where(SpecialistAgentRecord.agent_type == agent_type)
+                if not is_admin:
+                    stmt = stmt.where(
+                        (SpecialistAgentRecord.team_id == team_id)
+                        | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
+                    )
+                rows = list((await uow.session.exec(stmt)).all())
         return [_to_summary(r) for r in sorted(rows, key=lambda r: (r.module_id, r.name))]
 
     async def list_by_module(
@@ -262,7 +286,7 @@ class SpecialistAgentRegistry:
         *,
         enabled_only: bool = False,
         team_id: str | None = None,
-        is_admin: bool = True,
+        is_admin: bool | None = None,
     ) -> list[SpecialistAgentSummary]:
         """Return specialists visible to the caller.
 
@@ -274,40 +298,58 @@ class SpecialistAgentRegistry:
           visible to every team.
         * When ``module_id`` is None or "all", returns agents across all modules.
         """
+        team_id, is_admin = _team_view(team_id, is_admin)
         if not module_id or module_id == "all":
             return await self.list_all(
                 enabled_only=enabled_only,
                 team_id=team_id,
                 is_admin=is_admin,
             )
-        async with UnitOfWork() as uow:
-            stmt = select(SpecialistAgentRecord).where(
-                SpecialistAgentRecord.module_id == module_id,
-            )
-            if enabled_only:
-                stmt = stmt.where(SpecialistAgentRecord.enabled.is_(True))
-            if not is_admin:
-                stmt = stmt.where(
-                    (SpecialistAgentRecord.team_id == team_id)
-                    | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                stmt = select(SpecialistAgentRecord).where(
+                    SpecialistAgentRecord.module_id == module_id,
                 )
-            rows = list((await uow.session.exec(stmt)).all())
+                if enabled_only:
+                    stmt = stmt.where(SpecialistAgentRecord.enabled.is_(True))
+                if not is_admin:
+                    stmt = stmt.where(
+                        (SpecialistAgentRecord.team_id == team_id)
+                        | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
+                    )
+                rows = list((await uow.session.exec(stmt)).all())
         return [_to_summary(r) for r in sorted(rows, key=lambda r: r.name)]
 
     async def get_by_name(
-        self, module_id: str, name: str,
+        self,
+        module_id: str,
+        name: str,
+        *,
+        team_id: str | None = None,
+        is_admin: bool | None = None,
     ) -> SpecialistAgentSummary | None:
-        async with UnitOfWork() as uow:
-            row = (await uow.session.exec(
-                select(SpecialistAgentRecord).where(
+        team_id, is_admin = _team_view(team_id, is_admin)
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                stmt = select(SpecialistAgentRecord).where(
                     SpecialistAgentRecord.module_id == module_id,
                     SpecialistAgentRecord.name == name,
-                ),
-            )).first()
+                )
+                if not is_admin:
+                    stmt = stmt.where(
+                        (SpecialistAgentRecord.team_id == team_id)
+                        | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
+                    )
+                row = (await uow.session.exec(stmt)).first()
         return _to_summary(row) if row is not None else None
 
     async def resolve_capability(
-        self, module_id: str, name: str,
+        self,
+        module_id: str,
+        name: str,
+        *,
+        team_id: str | None = None,
+        is_admin: bool | None = None,
     ) -> str | None:
         """Capability for a spawned specialist's persona_voice, or None.
 
@@ -315,7 +357,14 @@ class SpecialistAgentRegistry:
         so this returns None for them. Only on-demand specialist agents
         resolve to a scoping capability.
         """
-        summary = await self.get_by_name(module_id, name)
+        team_id, is_admin = _team_view(team_id, is_admin)
+        with team_context_scope(None):
+            summary = await self.get_by_name(
+                module_id,
+                name,
+                team_id=team_id,
+                is_admin=is_admin,
+            )
         if summary is None or not summary.enabled:
             return None
         if summary.agent_type != "specialist":
@@ -323,17 +372,39 @@ class SpecialistAgentRegistry:
         return summary.capability
 
     async def find_by_capability(
-        self, module_id: str, capability: str,
+        self,
+        module_id: str,
+        capability: str,
+        *,
+        team_id: str | None = None,
+        is_admin: bool | None = None,
     ) -> SpecialistAgentSummary | None:
-        """The enabled specialist that owns *capability*, or None."""
-        async with UnitOfWork() as uow:
-            row = (await uow.session.exec(
-                select(SpecialistAgentRecord).where(
+        """The enabled specialist that owns *capability*, or None.
+
+        A team-owned row takes precedence over a global row with the same
+        capability; creation time and id make the choice deterministic.
+        """
+        team_id, is_admin = _team_view(team_id, is_admin)
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                stmt = select(SpecialistAgentRecord).where(
                     SpecialistAgentRecord.module_id == module_id,
                     SpecialistAgentRecord.capability == capability,
                     SpecialistAgentRecord.enabled.is_(True),
-                ),
-            )).first()
+                )
+                if not is_admin:
+                    stmt = stmt.where(
+                        (SpecialistAgentRecord.team_id == team_id)
+                        | (SpecialistAgentRecord.team_id.is_(None)),  # type: ignore[union-attr]
+                    )
+                    # False (a concrete own-team row) sorts before True
+                    # (NULL/global) on both PostgreSQL and SQLite.
+                    stmt = stmt.order_by(SpecialistAgentRecord.team_id.is_(None))
+                stmt = stmt.order_by(
+                    SpecialistAgentRecord.created_at,
+                    SpecialistAgentRecord.id,
+                )
+                row = (await uow.session.exec(stmt)).first()
         return _to_summary(row) if row is not None else None
 
     async def upsert(
@@ -341,7 +412,7 @@ class SpecialistAgentRegistry:
         spec: SpecialistAgentCreate,
         *,
         team_id: str | None = None,
-        is_admin: bool = True,
+        is_admin: bool | None = None,
     ) -> SpecialistAgentSummary:
         """Create or update a specialist, stamping the caller's team.
 
@@ -353,45 +424,51 @@ class SpecialistAgentRegistry:
           :class:`CrossTeamSpecialistError`; the router converts that
           into a 404 so no existence oracle leaks.
         """
-        async with UnitOfWork() as uow:
-            existing = (await uow.session.exec(
-                select(SpecialistAgentRecord).where(
-                    SpecialistAgentRecord.module_id == spec.module_id,
-                    SpecialistAgentRecord.name == spec.name,
-                ),
-            )).first()
-            if existing is None:
-                rec = SpecialistAgentRecord(
-                    module_id=spec.module_id, name=spec.name,
-                    agent_type=spec.agent_type,
-                    capability=spec.capability,
-                    model_role=spec.model_role,
-                    prompt_key=spec.prompt_key,
-                    rag_scope=spec.rag_scope,
-                    strategy_family=spec.strategy_family,
-                    description=spec.description, enabled=spec.enabled,
-                    team_id=team_id,
-                )
-                uow.session.add(rec)
-            else:
-                if not is_admin and existing.team_id != team_id:
-                    raise CrossTeamSpecialistError(
-                        f"specialist {spec.module_id}/{spec.name} not owned by caller",
+        team_id, is_admin = _team_view(team_id, is_admin)
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                # Look up every owner deliberately. Filtering this read by
+                # caller visibility would turn a cross-team update into an
+                # INSERT and hide the required authorization error behind a
+                # uniqueness conflict.
+                existing = (await uow.session.exec(
+                    select(SpecialistAgentRecord).where(
+                        SpecialistAgentRecord.module_id == spec.module_id,
+                        SpecialistAgentRecord.name == spec.name,
+                    ),
+                )).first()
+                if existing is None:
+                    rec = SpecialistAgentRecord(
+                        module_id=spec.module_id, name=spec.name,
+                        agent_type=spec.agent_type,
+                        capability=spec.capability,
+                        model_role=spec.model_role,
+                        prompt_key=spec.prompt_key,
+                        rag_scope=spec.rag_scope,
+                        strategy_family=spec.strategy_family,
+                        description=spec.description, enabled=spec.enabled,
+                        team_id=team_id,
                     )
-                existing.agent_type = spec.agent_type
-                existing.capability = spec.capability
-                existing.model_role = spec.model_role
-                existing.prompt_key = spec.prompt_key
-                existing.rag_scope = spec.rag_scope
-                existing.strategy_family = spec.strategy_family
-                existing.description = spec.description
-                existing.enabled = spec.enabled
-                existing.updated_at = utc_now()
-                uow.session.add(existing)
-                rec = existing
-            await uow.session.commit()
-            await uow.session.refresh(rec)
-            return _to_summary(rec)
+                    uow.session.add(rec)
+                else:
+                    if not is_admin and existing.team_id != team_id:
+                        raise CrossTeamSpecialistError(
+                            f"specialist {spec.module_id}/{spec.name} not owned by caller",
+                        )
+                    existing.agent_type = spec.agent_type
+                    existing.capability = spec.capability
+                    existing.model_role = spec.model_role
+                    existing.prompt_key = spec.prompt_key
+                    existing.rag_scope = spec.rag_scope
+                    existing.strategy_family = spec.strategy_family
+                    existing.description = spec.description
+                    existing.enabled = spec.enabled
+                    existing.updated_at = utc_now()
+                    uow.session.add(existing)
+                    rec = existing
+                await uow.session.commit()
+                await uow.session.refresh(rec)
+                return _to_summary(rec)
 
     async def delete(
         self,
@@ -399,7 +476,7 @@ class SpecialistAgentRegistry:
         name: str,
         *,
         team_id: str | None = None,
-        is_admin: bool = True,
+        is_admin: bool | None = None,
     ) -> bool:
         """Delete a specialist owned by the caller.
 
@@ -409,20 +486,22 @@ class SpecialistAgentRegistry:
         return ``False`` so the caller cannot distinguish "does not
         exist" from "not yours".
         """
-        async with UnitOfWork() as uow:
-            row = (await uow.session.exec(
-                select(SpecialistAgentRecord).where(
-                    SpecialistAgentRecord.module_id == module_id,
-                    SpecialistAgentRecord.name == name,
-                ),
-            )).first()
-            if row is None:
-                return False
-            if not is_admin and row.team_id != team_id:
-                return False
-            await uow.session.delete(row)
-            await uow.session.commit()
-            return True
+        team_id, is_admin = _team_view(team_id, is_admin)
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                row = (await uow.session.exec(
+                    select(SpecialistAgentRecord).where(
+                        SpecialistAgentRecord.module_id == module_id,
+                        SpecialistAgentRecord.name == name,
+                    ),
+                )).first()
+                if row is None:
+                    return False
+                if not is_admin and row.team_id != team_id:
+                    return False
+                await uow.session.delete(row)
+                await uow.session.commit()
+                return True
 
     async def seed_defaults(self, module_id: str = "all") -> int:
         """Insert built-in specialists and core personas that are not present.
@@ -442,26 +521,35 @@ class SpecialistAgentRegistry:
             if not module_id or module_id == "all"
             else [module_id]
         )
-        for mod in modules_to_seed:
-            for tmpl in _BUILTINS.get(mod, ()):
-                if await self.get_by_name(mod, tmpl["name"]) is not None:
-                    continue
-                # Always write globals; upsert is called in admin mode with
-                # team_id=None so the row gets team_id=NULL.
-                await self.upsert(
-                    SpecialistAgentCreate(
-                        module_id=mod,
-                        name=tmpl["name"],
-                        agent_type=tmpl.get("agent_type", "specialist"),
-                        capability=tmpl["capability"],
-                        model_role=tmpl.get("model_role"),
-                        prompt_key=tmpl.get("prompt_key"),
-                        rag_scope=tmpl.get("rag_scope", "cve_intel,patterns,knowledge,corpus"),
-                        strategy_family=tmpl.get("strategy_family"),
-                        description=tmpl.get("description", ""),
-                    ),
-                    team_id=None,
-                    is_admin=True,
-                )
-                inserted += 1
+        # Seeding is a deliberate global administration operation, even
+        # when invoked by a team-scoped operator. Each nested lookup/write
+        # receives that explicit view and clears the ambient listener too.
+        with team_context_scope(None):
+            for mod in modules_to_seed:
+                for tmpl in _BUILTINS.get(mod, ()):
+                    if await self.get_by_name(
+                        mod,
+                        tmpl["name"],
+                        team_id=None,
+                        is_admin=True,
+                    ) is not None:
+                        continue
+                    # Always write globals; upsert is called in admin mode with
+                    # team_id=None so the row gets team_id=NULL.
+                    await self.upsert(
+                        SpecialistAgentCreate(
+                            module_id=mod,
+                            name=tmpl["name"],
+                            agent_type=tmpl.get("agent_type", "specialist"),
+                            capability=tmpl["capability"],
+                            model_role=tmpl.get("model_role"),
+                            prompt_key=tmpl.get("prompt_key"),
+                            rag_scope=tmpl.get("rag_scope", "cve_intel,patterns,knowledge,corpus"),
+                            strategy_family=tmpl.get("strategy_family"),
+                            description=tmpl.get("description", ""),
+                        ),
+                        team_id=None,
+                        is_admin=True,
+                    )
+                    inserted += 1
         return inserted

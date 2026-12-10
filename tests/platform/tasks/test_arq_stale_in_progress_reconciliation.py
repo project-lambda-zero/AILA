@@ -146,7 +146,6 @@ async def test_cron_reverse_sweep_trusts_present_lock(
             await _sweep_orphan_running_tasks(
                 grace_seconds=600,
                 reap_null_heartbeat=False,
-                trust_present_lock=True,
             )
 
             # Lock left intact and the row is still RUNNING -- not reaped.

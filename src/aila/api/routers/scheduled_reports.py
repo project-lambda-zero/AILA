@@ -283,6 +283,7 @@ async def delete_scheduled_report(
     "/{report_id}/trigger",
     response_model=DataEnvelope[ScheduledReportTriggerResponse],
     summary="Manually trigger a scheduled report",
+    openapi_extra={"x-aila-delivery": "task"},
 )
 @limiter.limit("10/minute")
 async def trigger_scheduled_report(

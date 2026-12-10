@@ -5,7 +5,7 @@ import { useLedgerDecision, type LedgerDecisionRequest, type LedgerDecisionResul
 import type { Branch, LedgerRow } from "../../../../api/types";
 import { css } from "../../../css";
 import { toast } from "../../../toast";
-import { ActButton, actionRow, branchLabel, fieldStyle, formLabel, stopClick } from "../actions";
+import { ActButton, actionRow, branchLabel, formLabel, stopClick } from "../actions";
 import type { PaneProps } from "../layout";
 import { Panel } from "../Panel";
 import { ledgerText } from "../parsers";
@@ -71,13 +71,13 @@ function DecisionForm({ request, branches, decide }: { request: LedgerRow; branc
   return (
     <div onClick={stopClick} style={{ ...actionRow, marginTop: 6 }}>
       <span style={formLabel}>vote as</span>
-      <select value={approver} onChange={(e) => setApprover(e.target.value)} aria-label="approver branch" style={fieldStyle}>
+      <select value={approver} onChange={(e) => setApprover(e.target.value)} aria-label="approver branch" className="xray-field">
         <option value="">choose branch</option>
         {voters.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
       </select>
-      <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason" aria-label="decision reason" style={{ ...fieldStyle, flex: "1 1 120px" }} />
+      <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason" aria-label="decision reason" className="xray-field" style={{ flex: "1 1 120px" }} />
       <ActButton label="ratify" tone="ok" disabled={!approver || decide.isPending} pending={pendingApprove === true} onClick={() => vote(true)} />
-      <ActButton label="reject" tone="warn" disabled={!approver || decide.isPending} pending={pendingApprove === false} onClick={() => vote(false)} />
+      <ActButton label="reject" tone="err" disabled={!approver || decide.isPending} pending={pendingApprove === false} onClick={() => vote(false)} />
     </div>
   );
 }
@@ -105,7 +105,7 @@ export function OraclePanel({
   const voterName = (id: string): string => (branchMap.get(id)?.persona_voice ?? id.slice(0, 8)).toUpperCase();
 
   return (
-    <Panel {...pane} title="oracle" tag="R" signature="ledger coordinator" right={<span style={css("font-size:11px;color:var(--text-faint);")}>{requestRows.length}</span>}>
+    <Panel {...pane} title="oracle" tag="R" signature="ledger coordinator" right={<span style={css("font-size:12px;color:var(--text-faint);")}>{requestRows.length}</span>}>
       {requestRows.length === 0 ? (
         <div style={emptyNote}>no governance requests filed.</div>
       ) : (
@@ -117,21 +117,28 @@ export function OraclePanel({
           const stateLabel = ratified ? "ratified" : v.rejecters.length > 0 ? "rejected" : (r.status ?? "open");
 
           return (
-            <div key={r.id} onClick={() => onDetail({ title: `req #${r.id} · ${intent}`, body: ledgerText(r.text) })} style={css("padding:8px 11px;border-bottom:1px solid var(--border-faint);cursor:pointer;")}>
-              <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-                <span style={css("font-size:11px;color:var(--text-faint);")}>req #{r.id}</span>
-                <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};border:1px solid ${H.lav}66;padding:1px 6px;border-radius:2px;`)}>{intent}</span>
-                <span style={css("flex:1;")} />
-                <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${ratified ? H.mint : H.amber};`)}>{stateLabel}</span>
-              </div>
-              <div style={css("margin-top:4px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:11px;")}>
-                {author ? (<><span style={css("color:var(--text-faint);")}>author</span><span style={css(`color:${personaTone(author)};`)}>{author}</span></>) : null}
-                {r.target_capability ? (<><span style={css("color:var(--text-faint);")}>capability</span><span style={css("color:var(--text-primary);")}>{r.target_capability}</span></>) : null}
-                {r.objective_key ? (<><span style={css("color:var(--text-faint);")}>objective</span><span style={css("color:var(--text-primary);")}>{r.objective_key}</span></>) : null}
-                {v.approvers.length > 0 ? (<><span style={css("color:var(--text-faint);")}>approved by</span><span style={css(`color:${H.mint};`)}>{v.approvers.map(voterName).join(", ")}</span></>) : null}
-                {v.rejecters.length > 0 ? (<><span style={css("color:var(--text-faint);")}>rejected by</span><span style={css(`color:${H.amber};`)}>{v.rejecters.map(voterName).join(", ")}</span></>) : null}
-              </div>
-              <div style={css("margin-top:4px;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(r.text)}</div>
+            <div key={r.id} style={css("padding:8px 11px;border-bottom:1px solid var(--border-faint);")}>
+              <button
+                type="button"
+                onClick={() => onDetail({ title: `req #${r.id} · ${intent}`, body: ledgerText(r.text) })}
+                className="xray-record-button"
+                style={css("display:block;padding:0;color:inherit;")}
+              >
+                <span style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
+                  <span style={css("font-size:12px;color:var(--text-faint);")}>req #{r.id}</span>
+                  <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};border:1px solid color-mix(in srgb,${H.lav} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{intent}</span>
+                  <span style={css("flex:1;")} />
+                  <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${ratified ? H.mint : stateLabel === "rejected" ? H.err : H.amber};`)}>{stateLabel}</span>
+                </span>
+                <span style={css("margin-top:4px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px;")}>
+                  {author ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>author</span><span style={css(`color:${personaTone(author)};`)}>{author}</span></>) : null}
+                  {r.target_capability ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>capability</span><span style={css("color:var(--text-primary);")}>{r.target_capability}</span></>) : null}
+                  {r.objective_key ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>objective</span><span style={css("color:var(--text-primary);")}>{r.objective_key}</span></>) : null}
+                  {v.approvers.length > 0 ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>approved by</span><span style={css(`color:${H.mint};`)}>{v.approvers.map(voterName).join(", ")}</span></>) : null}
+                  {v.rejecters.length > 0 ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>rejected by</span><span style={css(`color:${H.err};`)}>{v.rejecters.map(voterName).join(", ")}</span></>) : null}
+                </span>
+                <span style={css("display:block;margin-top:4px;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(r.text)}</span>
+              </button>
               {ratified ? null : <DecisionForm request={r} branches={branches} decide={decide} />}
             </div>
           );

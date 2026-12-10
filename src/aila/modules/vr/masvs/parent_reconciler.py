@@ -379,7 +379,6 @@ async def _refill_apk_batches(uow: UnitOfWork) -> int:
                     track="vr",
                     fn=run_vr_investigate,
                     kwargs={"investigation_id": child_id},
-                    user_id="system",
                     group_id="system",
                     team_id=None,
                 )
@@ -407,12 +406,11 @@ async def _refill_apk_batches(uow: UnitOfWork) -> int:
 
 async def _enforce_total_turn_cap(uow: UnitOfWork) -> int:
     """Force-close children whose total turn count across all branches
-    exceeds ``VR_INVESTIGATION_TOTAL_TURN_CAP`` (default 200).
+    exceeds ``vr.investigation_turn_cap`` (default 300).
 
     Why: ``vuln_researcher``'s per-task ``max_turns`` (70) auto-re-enqueues
     on overflow (``investigation_emit.py:181``), keeping branches alive
-    forever when no terminal_submit lands. Cost cap is broken
-    (``cost_actual_usd`` stays 0). Without a cumulative ceiling the audit
+    forever when no terminal_submit lands. Without a cumulative ceiling the audit
     pipeline burns LLM tokens indefinitely on children that won't
     naturally converge -- operator's 4-of-5 stuck investigations on
     MASVS audit 5d627a39 had 6 branches each pushing toward 70 turns
@@ -433,10 +431,8 @@ async def _enforce_total_turn_cap(uow: UnitOfWork) -> int:
 
     Returns the count of investigations force-closed this tick.
     """
-    # ConfigRegistry (namespace=vr, key=investigation_total_turn_cap).
-    # Schema field enforces ge=50 so a typo cannot fall below the floor.
-    cap = await _cfg.get_int("investigation_total_turn_cap")
-    cap = max(50, cap)
+    # ConfigRegistry (namespace=vr, key=investigation_turn_cap).
+    cap = await _cfg.get_int("investigation_turn_cap")
 
     inv = VRInvestigationRecord
 
@@ -809,7 +805,6 @@ async def _wake_stale_branches(uow: UnitOfWork) -> int:
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": inv_id_local, "branch_id": bid},
-                user_id="system",
                 group_id="vr_escalator_wake",
             )
             enqueued += 1

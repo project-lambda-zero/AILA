@@ -435,6 +435,20 @@ state.json that the HTTP server's already-completed sweep missed).
 - **Hypothesis aggregate** -- per-investigation projection of live /
   rejected / resolved hypotheses across every branch.
 
+## Personal ICUHUB integrations
+
+AILA delegates integration identities, vendor credentials, and connection authorization to ICUHUB. Each signed-in user manages a personal ICUHUB account link and grant-selected connections under **Settings > Connectors**. This is integration BYOK only: it does not provide per-user LLM keys, shared or team connections, or a platform-owned credential fallback.
+
+The browser downloads the connector summary catalog and the full `GET /v1/connectors/{kind}/manifest` document directly from ICUHUB. Manifest-driven forms render configuration schemas and operation classifications. Read operations are selected by default; writes and destructive actions require explicit opt-in. Users can create and delete personal connections, rotate a secret field, pause or resume a connection, check health, resynchronize metadata, revoke the ICUHUB grant, and launch vendor OAuth enrollment where the manifest supports it.
+
+Vendor secrets go directly from the browser to ICUHUB. They do not transit the AILA API. AILA stores only the opaque grant reference, ICUHUB subject, scopes, link state, and nonsecret connection projections such as kind, status, allowed operations, manifest version, health, enrollment state, and configured secret field names. The connection list exposed to a user is limited to the connections selected by that user's grant.
+
+Account linking uses the AILA deployment's confidential ICUHUB consumer client with state, nonce, PKCE S256, an exact callback URL, and a ten-minute link transaction. ICUHUB retains the server-side offline grant. No vendor refresh token is returned to AILA or the browser. Browser management calls use a fresh single-use `icuhub-api` token with a maximum five-minute lifetime; tokens are not stored in React state, query caches, cookies, or browser storage.
+
+Jira 3LO and GitLab vendor OAuth enrollment are implemented through ICUHUB, including refresh coordination and revocation. Private on-premises DNS names require an explicit ICUHUB `private_hosts` policy. Offline tests, mocks, and PostgreSQL migration proofs are not live-vendor acceptance. Do not mark a vendor live-accepted without retained evidence from an authorized live tenant covering the relevant enrollment, operation, refresh, and revocation paths.
+
+Deployment-client configuration is described in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), token and ownership controls in [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md), agent access in [docs/MCP_ARSENAL.md](docs/MCP_ARSENAL.md), and background identity behavior in [docs/TASK_QUEUE_OPS.md](docs/TASK_QUEUE_OPS.md).
+
 ## Quick Start
 
 **Prerequisites**

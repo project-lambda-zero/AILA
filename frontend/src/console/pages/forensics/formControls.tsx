@@ -6,26 +6,19 @@
  * ad-hoc styling.
  */
 import type { ChangeEvent, JSX, KeyboardEvent, ReactNode } from "react";
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 
-import { css } from "../../css";
-import { CtlBtn, H, dotStyle } from "./panels";
+import { useDialogFocus } from "../../useDialogFocus";
+import { CtlBtn } from "./panels";
 
 /* --- typed form primitives -------------------------------------------- */
 
-const inputBase =
-  "width:100%;box-sizing:border-box;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);";
-
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);")}>
-      <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>
-        {label}
-      </span>
+    <label className="forensics-field">
+      <span className="forensics-field-label">{label}</span>
       {children}
-      {hint ? (
-        <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.03em;")}>{hint}</span>
-      ) : null}
+      {hint ? <span className="forensics-field-hint">{hint}</span> : null}
     </label>
   );
 }
@@ -57,7 +50,7 @@ export function TextInput({
             }
           : undefined
       }
-      style={css(inputBase)}
+      className="forensics-input"
     />
   );
 }
@@ -83,7 +76,7 @@ export function NumberInput({
         const n = Number(e.target.value);
         if (Number.isFinite(n)) onChange(n);
       }}
-      style={css(inputBase)}
+      className="forensics-input"
     />
   );
 }
@@ -105,25 +98,28 @@ export function TextArea({
       rows={rows ?? 4}
       placeholder={placeholder}
       onChange={(e: ChangeEvent<HTMLTextAreaElement>) => onChange(e.target.value)}
-      style={css(inputBase + "resize:vertical;font-family:var(--font-mono);line-height:1.5;")}
+      className="forensics-input forensics-textarea"
     />
   );
 }
 
 export function Select<T extends string>({
+  ariaLabel,
   value,
   onChange,
   options,
 }: {
+  ariaLabel: string;
   value: T | "";
   onChange: (v: T | "") => void;
   options: { value: T | ""; label: string }[];
 }): JSX.Element {
   return (
     <select
+      aria-label={ariaLabel}
       value={value}
       onChange={(e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value as T | "")}
-      style={css(inputBase + "cursor:pointer;")}
+      className="forensics-input forensics-select"
     >
       {options.map((o) => (
         <option key={String(o.value)} value={o.value}>
@@ -144,11 +140,7 @@ export function Checkbox({
   label: string;
 }): JSX.Element {
   return (
-    <label
-      style={css(
-        "display:inline-flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);cursor:pointer;",
-      )}
-    >
+    <label className="forensics-checkbox">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       {label}
     </label>
@@ -174,23 +166,15 @@ export function ChipInput({
     setText("");
   };
   return (
-    <div
-      style={css(
-        inputBase + "display:flex;flex-wrap:wrap;gap:5px;padding:5px 6px;min-height:32px;align-items:center;",
-      )}
-    >
+    <div className="forensics-input forensics-chip-input">
       {values.map((v, i) => (
-        <span
-          key={v + i}
-          style={css(
-            "display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;color:var(--text-primary);background:var(--surface-chrome);",
-          )}
-        >
+        <span key={v + i} className="forensics-chip">
           {v}
           <button
             type="button"
+            className="forensics-chip-remove"
+            aria-label={`Remove ${v}`}
             onClick={() => onChange(values.filter((_, j) => j !== i))}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:11px;line-height:1;")}
           >
             {"\u2715"}
           </button>
@@ -198,8 +182,10 @@ export function ChipInput({
       ))}
       <input
         type="text"
+        className="forensics-chip-text"
         value={text}
         placeholder={placeholder}
+        aria-label={placeholder ?? "Add chip"}
         onChange={(e: ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
         onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
           if (e.key === "Enter" || e.key === ",") {
@@ -209,9 +195,6 @@ export function ChipInput({
             onChange(values.slice(0, -1));
           }
         }}
-        style={css(
-          "flex:1;min-width:60px;border:0;background:transparent;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;outline:none;",
-        )}
       />
     </div>
   );
@@ -228,9 +211,9 @@ export function Radio<T extends string>({
   options: { value: T; label: string }[];
 }): JSX.Element {
   return (
-    <div style={css("display:flex;gap:14px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>
+    <div className="forensics-radio-group">
       {options.map((o) => (
-        <label key={o.value} style={css("display:inline-flex;align-items:center;gap:6px;cursor:pointer;")}>
+        <label key={o.value}>
           <input type="radio" checked={value === o.value} onChange={() => onChange(o.value)} />
           {o.label}
         </label>
@@ -256,49 +239,42 @@ export function FormBox({
   error?: string | null;
   children: ReactNode;
 }): JSX.Element {
+  const titleId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useDialogFocus<HTMLDivElement>({
+    active: true,
+    onEscape: onCancel,
+    initialFocusRef: closeRef,
+    escapeDisabled: submitting,
+  });
   return (
-    <div
-      style={css(
-        "position:absolute;inset:0;background:color-mix(in srgb,var(--surface-page) 78%,transparent);display:flex;align-items:center;justify-content:center;z-index:10;padding:32px;",
-      )}
-    >
+    <div className="forensics-modal-backdrop">
       <div
-        style={css(
-          "width:min(540px,100%);max-height:100%;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:var(--surface-card);box-shadow:0 12px 36px rgba(0,0,0,0.55);display:flex;flex-direction:column;",
-        )}
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="forensics-modal"
       >
-        <div
-          style={css(
-            "display:flex;align-items:center;gap:10px;padding:9px 13px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);",
-          )}
-        >
-          <span style={dotStyle} />
-          <span>{title}</span>
-          <span style={css("flex:1;")} />
+        <div className="forensics-modal-header">
+          <span className="forensics-modal-dot" aria-hidden="true" />
+          <span id={titleId} className="forensics-modal-title">{title}</span>
           <button
+            ref={closeRef}
             type="button"
+            className="forensics-modal-close"
+            aria-label={`Close ${title}`}
             onClick={onCancel}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:14px;")}
+            disabled={submitting}
           >
             {"\u2715"}
           </button>
         </div>
-        <div style={css("padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>{children}</div>
-        {error ? (
-          <div
-            style={css(
-              `margin:0 18px 10px;padding:8px 10px;border:1px solid ${H.danger}66;border-radius:2px;background:${H.danger}11;color:${H.danger};font-family:var(--font-mono);font-size:11px;`,
-            )}
-          >
-            {error}
-          </div>
-        ) : null}
-        <div
-          style={css(
-            "display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--surface-chrome);",
-          )}
-        >
-          <CtlBtn label="cancel" tone="muted" onClick={onCancel} />
+        <div className="forensics-modal-body">{children}</div>
+        {error ? <div className="forensics-modal-error" role="alert">{error}</div> : null}
+        <div className="forensics-modal-actions">
+          <CtlBtn label="cancel" tone="muted" onClick={onCancel} disabled={submitting} />
           <CtlBtn label={submitting ? "submitting\u2026" : submitLabel} tone="accent" onClick={onSubmit} disabled={submitting} />
         </div>
       </div>

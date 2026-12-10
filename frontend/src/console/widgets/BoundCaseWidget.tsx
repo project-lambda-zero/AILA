@@ -20,18 +20,18 @@ const ROOT = css(
 );
 
 const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
   "color:var(--text-faint);",
 );
 
 const ROW = css(
   "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:11px;line-height:1.4;",
+  "font-size:13px;line-height:1.4;",
 );
 
 const KEY = css("color:var(--text-muted);");
 const VAL = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
-const EMPTY = css("font-size:11px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
 
 function formatTime(iso: string | undefined | null): string {
   if (!iso) return "";
@@ -103,10 +103,11 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
               borderRadius: "2px",
               color: "var(--text-faint)",
               fontFamily: "var(--font-mono)",
-              fontSize: 11,
+              fontSize: 13,
               letterSpacing: "0.08em",
               textTransform: "uppercase",
               padding: "1px 5px",
+              minHeight: "var(--control-h)",
               cursor: "pointer",
             }}
           >

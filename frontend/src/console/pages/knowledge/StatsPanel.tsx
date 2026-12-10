@@ -71,11 +71,11 @@ function BucketPanel({ label, buckets }: { label: string; buckets: KnowledgeBuck
   const max = useMemo(() => buckets.reduce((m, b) => (b.count > m ? b.count : m), 0), [buckets]);
   return (
     <div style={css("display:flex;flex-direction:column;gap:5px;min-width:0;")}>
-      <div style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
+      <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
         {label}
       </div>
       {buckets.length === 0 ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
+        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;")}>
           &mdash; empty &mdash;
         </div>
       ) : (

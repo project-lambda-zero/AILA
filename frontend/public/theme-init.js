@@ -1,23 +1,48 @@
 /*
- * Flash-free theme init (#47).
- *
- * Runs synchronously before React mounts so the correct theme class is on
- * <html> before first paint. Extracted from an inline <script> so the SPA
- * can be served under a strict CSP (`script-src 'self'`).
- *
- * AILA ships a single canonical design -- "midnight-cloud-8" (dark). The
- * former multi-theme switcher was removed; this script pins the one theme
- * and keeps the localStorage keys coherent for any legacy reader.
+ * Flash-free AILA theme bootstrap. Original display names remain the persisted
+ * contract; data-theme selects the palette and Carbon supplies mode fallback.
  */
 (function () {
   var el = document.documentElement;
-  el.setAttribute("data-theme", "midnight-cloud-8");
-  el.setAttribute("data-mode", "dark");
-  el.classList.add("dark");
+  var themes = [
+    ["Midnight Cloud 8", "midnight-cloud-8", "dark"],
+    ["Frutiger Aero", "frutiger-aero", "light"],
+    ["Synthwave", "synthwave", "dark"],
+    ["Vaporwave", "vaporwave", "dark"],
+    ["PlayStation 1", "playstation-1", "light"],
+    ["PlayStation 2", "playstation-2", "dark"],
+    ["Cyberpunk 2077", "cyberpunk-2077", "dark"],
+    ["The Matrix", "the-matrix", "dark"],
+    ["Truman Show", "truman-show", "light"],
+    ["Half-Life 1", "half-life-1", "dark"],
+    ["Y2K Fever", "y2k-fever", "light"],
+    ["Vendetta", "vendetta", "dark"],
+  ];
+  var carbonClasses = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
+  var stored = null;
+
   try {
-    localStorage.setItem("aila-theme", "midnight-cloud-8");
-    localStorage.setItem("aila-mode", "dark");
+    stored = localStorage.getItem("aila-theme");
   } catch (e) {
-    /* private-mode / disabled storage -- attributes above still applied */
+    /* disabled storage -- the default still applies */
+  }
+
+  var theme = themes[0];
+  for (var i = 0; i < themes.length; i += 1) {
+    if (themes[i][0] === stored) theme = themes[i];
+  }
+  for (var j = 0; j < carbonClasses.length; j += 1) {
+    el.classList.remove(carbonClasses[j]);
+  }
+  el.classList.add(theme[2] === "light" ? "cds--white" : "cds--g100");
+  el.classList.toggle("dark", theme[2] === "dark");
+  el.setAttribute("data-theme", theme[1]);
+  el.setAttribute("data-mode", theme[2]);
+
+  try {
+    localStorage.setItem("aila-theme", theme[0]);
+    localStorage.setItem("aila-mode", theme[2]);
+  } catch (e) {
+    /* disabled storage -- attributes above still applied */
   }
 })();

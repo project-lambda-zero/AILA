@@ -229,7 +229,6 @@ async def _reopen_reviewers_for_draft(
                 track="forensics",
                 fn=run_forensics_panel_investigate,
                 kwargs={"investigation_id": investigation_id, "branch_id": reviewer_id},
-                user_id="system",
                 group_id="forensics_panel_deliberation",
                 team_id=team_id,
                 bypass_dedup=True,

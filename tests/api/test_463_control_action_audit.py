@@ -35,7 +35,7 @@ from aila.modules.malware.db_models.workspace import MalwareWorkspaceRecord
 # prompts through the sync engine at import time. Importing here, at collection,
 # keeps that load off a pooled sync connection the per-test database reset closes.
 from aila.modules.malware.workflow import task as _malware_task  # noqa: F401
-from aila.modules.vr.api_router import _BranchOpBody, create_vr_router
+from aila.modules.vr.api_router import _BranchOpBody, _ReenqueueBody, create_vr_router
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
     VRInvestigationRecord,
@@ -199,6 +199,45 @@ async def test_vr_investigation_resume_conflict_writes_nothing(queue: _Recording
         await _call(resume, _auth(team), investigation_id=seed.inv_id)
     assert exc.value.status_code == 409
     assert await _rows(seed.inv_id) == []
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_vr_reenqueue_uses_explicit_operator_grant(
+    queue: _RecordingQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = _team()
+    seed = await _seed_vr(team)
+    auth = _auth(team)
+    resolved: list[tuple[str, str | None, str | None]] = []
+
+    async def _resolve(
+        user_id: str,
+        *,
+        team_id: str | None = None,
+        grant_id: str | None = None,
+    ):
+        resolved.append((user_id, team_id, grant_id))
+        return types.SimpleNamespace(grant_id=grant_id)
+
+    monkeypatch.setattr("aila.platform.services.icuhub.resolve_icuhub_principal", _resolve)
+    reenqueue = _endpoint(
+        create_vr_router(),
+        "/investigations/{investigation_id}/re-enqueue",
+        "POST",
+    )
+    await _call(
+        reenqueue,
+        auth,
+        investigation_id=seed.inv_id,
+        body=_ReenqueueBody(icuhub_grant_id="grant-operator"),
+    )
+
+    assert resolved == [(auth.user_id, team, "grant-operator")]
+    assert len(queue.submitted) == 1
+    assert queue.submitted[0]["user_id"] == auth.user_id
+    assert queue.submitted[0]["team_id"] == team
+    assert queue.submitted[0]["icuhub_grant_id"] == "grant-operator"
 
 
 @pytest.mark.usefixtures("test_db")

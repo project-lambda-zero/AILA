@@ -2,7 +2,7 @@ import { useState, type JSX } from "react";
 
 import type { Branch } from "../../../api/types";
 import { css } from "../../css";
-import { ActButton, PERSONA_VOICES, actionRow, branchLabel, fieldStyle } from "./actions";
+import { ActButton, PERSONA_VOICES, actionRow, branchLabel } from "./actions";
 
 // POST body shared by the VR /strategy-branches and malware /branches/spawn
 // routes (both StrategyBranchSpawn contracts).
@@ -46,23 +46,23 @@ export function SpawnBranchForm({
 
   return (
     <div style={css("display:flex;flex-direction:column;gap:6px;padding:9px 11px;border:1px dashed var(--border-soft);border-radius:3px;")}>
-      <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>spawn strategy branch</div>
+      <div style={css("font-size:12px;line-height:1.35;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>spawn strategy branch</div>
       <div style={actionRow}>
-        <input value={family} onChange={(e) => setFamily(e.target.value)} list={listId} maxLength={128} placeholder="strategy family" aria-label="strategy family" style={{ ...fieldStyle, flex: "1 1 200px" }} />
+        <input value={family} onChange={(e) => setFamily(e.target.value)} list={listId} maxLength={128} placeholder="strategy family" aria-label="strategy family" className="xray-field" style={{ flex: "1 1 200px" }} />
         <datalist id={listId}>
           {families.map((f) => <option key={f} value={f} />)}
         </datalist>
-        <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="spawn persona" style={fieldStyle}>
+        <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="spawn persona" className="xray-field">
           <option value="">no persona</option>
           {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
         </select>
-        <select value={parent} onChange={(e) => setParent(e.target.value)} aria-label="parent branch" style={fieldStyle}>
+        <select value={parent} onChange={(e) => setParent(e.target.value)} aria-label="parent branch" className="xray-field">
           <option value="">fresh start</option>
           {parents.map((b) => <option key={b.id} value={b.id}>inherit {branchLabel(b)}</option>)}
         </select>
       </div>
       <div style={actionRow}>
-        <input value={rationale} onChange={(e) => setRationale(e.target.value)} maxLength={2048} placeholder="rationale (optional)" aria-label="spawn rationale" style={{ ...fieldStyle, flex: "1 1 240px" }} />
+        <input value={rationale} onChange={(e) => setRationale(e.target.value)} maxLength={2048} placeholder="rationale (optional)" aria-label="spawn rationale" className="xray-field" style={{ flex: "1 1 240px" }} />
         <ActButton label="spawn" pendingLabel="spawning…" tone="accent" disabled={disabled || !family.trim()} pending={pending} onClick={submit} />
       </div>
     </div>

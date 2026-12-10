@@ -123,7 +123,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
       {/* Top Controls: Fleet Host Selector, Backend, Live Status */}
       <div style={topBar}>
         <div style={controlGroup}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
+          <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
             fleet host:
           </span>
           <select
@@ -144,13 +144,13 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
             ))}
           </select>
 
-          <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
+          <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
             backend:
           </span>
           <select
             value={status?.backend || "nsjail"}
             onChange={(e) => void handleBackendChange(e.target.value)}
-            style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:4px 8px;outline:none;")}
+            style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:4px 8px;min-height:var(--control-h);outline:none;")}
           >
             <option value="nsjail">nsjail</option>
             <option value="firecracker">firecracker</option>
@@ -158,7 +158,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
 
           {/* Live Status Indicators */}
           {setTarget.isPending || probe.isPending ? (
-            <span style={chipFaint}>probing&#8230;</span>
+            <span style={{ ...chipFaint, fontSize: 13 }}>probing&#8230;</span>
           ) : probeData ? (
             probeData.ok ? (
               <span style={chipOk}>
@@ -231,7 +231,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
       {targetError ? (
         <div
           style={css(
-            `flex:0 0 auto;padding:8px 14px;background:color-mix(in srgb,${H_WARN} 10%,transparent);border-bottom:1px solid ${H_WARN};color:${H_WARN};font-family:var(--font-mono);font-size:11px;display:flex;align-items:center;justify-content:space-between;`,
+            `flex:0 0 auto;padding:8px 14px;background:color-mix(in srgb,${H_WARN} 10%,transparent);border-bottom:1px solid ${H_WARN};color:${H_WARN};font-family:var(--font-mono);font-size:13px;display:flex;align-items:center;justify-content:space-between;`,
           )}
         >
           <span>{"\u26a0"} {targetError}</span>
@@ -249,7 +249,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
           )}
         >
           <div style={css("display:flex;align-items:center;justify-content:space-between;")}>
-            <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--accent);")}>
+            <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--accent);")}>
               Installer Output:
             </span>
             <button type="button" onClick={() => setBootstrapOutput(null)} style={btnGhost}>
@@ -264,7 +264,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
               border: "1px solid #1a1a1a",
               borderRadius: 2,
               fontFamily: "var(--font-mono, monospace)",
-              fontSize: 11,
+              fontSize: 13,
               color: "#e0e0e0",
               maxHeight: 140,
               overflow: "auto",

@@ -10,11 +10,10 @@ import {
   useForensicsQuery,
 } from "../../../../api/forensics";
 import type { Artifact } from "../../../../api/forensics";
-import { css } from "../../../css";
 import { Select, TextInput } from "../formControls";
-import { CtlBtn, DataTable, DictPanel, KV } from "../panels";
+import { CtlBtn, DataTable, DictPanel, KV, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
-import { DownloadBtn, FilterField, TableWithDetail, queryState } from "./shared";
+import { DownloadBtn, FilterField, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const ARTIFACT_FAMILIES = [
@@ -32,10 +31,6 @@ const ARTIFACT_FAMILIES = [
   "mobile",
   "firmware",
 ];
-
-const chipStyle = css(
-  "font-family:var(--font-mono);font-size:11px;padding:1px 7px;border:1px solid var(--border);border-radius:999px;color:var(--text-muted);white-space:nowrap;",
-);
 
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
@@ -55,8 +50,8 @@ function CarvedFileTypesStrip({ projectId }: { projectId: string }): JSX.Element
   if (agg.captures === 0) return null;
   const truncated = total != null && total > items.length;
   return (
-    <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:6px 9px;padding:7px 12px;font-size:11px;color:var(--text-muted);border-bottom:1px solid var(--border);")}>
-      <span style={css("letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>carved file types</span>
+    <div className="forensics-carved-summary">
+      <span className="forensics-detail-caption">carved file types</span>
       {agg.total_carved === 0 ? (
         <span>
           no files carved from {plural(agg.captures, "capture")}
@@ -69,7 +64,7 @@ function CarvedFileTypesStrip({ projectId }: { projectId: string }): JSX.Element
             {truncated ? ` (first ${items.length} captures)` : ""}
           </span>
           {agg.mimes.map((m) => (
-            <span key={m.mime_type} style={chipStyle}>
+            <span key={m.mime_type} className="forensics-chip">
               {m.mime_type} {m.count}
             </span>
           ))}
@@ -87,10 +82,13 @@ const ARTIFACT_COLS: TableColumn<Artifact>[] = [
     field: "lead_score",
     label: "score",
     width: 80,
-    render: (r) => (r.lead_score == null ? "\u2014" : r.lead_score.toFixed(2)),
+    numeric: true,
+    render: (r) => (r.lead_score == null ? renderValue(null) : r.lead_score.toFixed(2)),
   },
   { field: "source_investigation_id", label: "from inv", width: 120 },
 ];
+
+const artifactId = (row: Artifact): string => row.id;
 
 export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
   const [family, setFamily] = useState<string>("");
@@ -109,7 +107,7 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
   const q = useForensicsQuery(projectId, ["artifacts", qs.toString()], `/forensics/projects/${projectId}/artifacts?${qs.toString()}`, parseArtifactPage);
   const rows = q.data?.items ?? [];
   const total = q.data?.total ?? null;
-  const [sel, setSel] = useState<Artifact | null>(null);
+  const { selectedId, selected: sel, toggleRow, close } = useStableRowSelection(rows, artifactId, !q.isLoading && !q.isError);
   const state = queryState(q, "no artifacts match.", "/artifacts", rows.length === 0);
   const carvedOnly = type === CARVED_FILE_TYPE;
   return (
@@ -118,16 +116,36 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
       tag={`page ${page} \u00b7 ${rows.length} rows${total != null ? ` \u00b7 total ${total}` : ""}`}
       right={
         <>
-          <CtlBtn label={"\u25c0"} title="prev page" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} />
-          <CtlBtn label={"\u25b6"} title="next page" onClick={() => setPage((p) => p + 1)} disabled={total != null ? page * pageSize >= total : rows.length < pageSize} />
+          <CtlBtn
+            label={"\u25c0"}
+            title="prev page"
+            ariaLabel="Previous page"
+            onClick={() => {
+              close();
+              setPage((p) => Math.max(1, p - 1));
+            }}
+            disabled={page === 1}
+          />
+          <CtlBtn
+            label={"\u25b6"}
+            title="next page"
+            ariaLabel="Next page"
+            onClick={() => {
+              close();
+              setPage((p) => p + 1);
+            }}
+            disabled={total != null ? page * pageSize >= total : rows.length < pageSize}
+          />
         </>
       }
       filters={
         <>
           <FilterField label="family">
             <Select
+              ariaLabel="Artifact family"
               value={family}
               onChange={(v) => {
+                close();
                 setFamily(v);
                 setPage(1);
               }}
@@ -135,12 +153,25 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
             />
           </FilterField>
           <FilterField label="type">
-            <TextInput value={type} onChange={setType} placeholder="e.g. autorun_entry" />
+            <TextInput
+              value={type}
+              onChange={(v) => {
+                close();
+                setType(v);
+                setPage(1);
+              }}
+              placeholder="e.g. autorun_entry"
+            />
           </FilterField>
           <FilterField label="source">
             <Select
+              ariaLabel="Artifact source"
               value={source}
-              onChange={(v) => setSource(v)}
+              onChange={(v) => {
+                close();
+                setSource(v);
+                setPage(1);
+              }}
               options={[
                 { value: "", label: "any" },
                 { value: "collectors", label: "collectors" },
@@ -149,13 +180,22 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
             />
           </FilterField>
           <FilterField label="investigation id">
-            <TextInput value={invId} onChange={setInvId} placeholder={"\u2014"} />
+            <TextInput
+              value={invId}
+              onChange={(v) => {
+                close();
+                setInvId(v);
+                setPage(1);
+              }}
+              placeholder="any investigation"
+            />
           </FilterField>
           <CtlBtn
             label={carvedOnly ? "all types" : "carved files"}
             title="pcap files carved by Zeek; each row downloads the extracted bytes"
             tone={carvedOnly ? "muted" : "accent"}
             onClick={() => {
+              close();
               setType(carvedOnly ? "" : CARVED_FILE_TYPE);
               setPage(1);
             }}
@@ -169,8 +209,9 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
             <DataTable
               rows={rows}
               columns={ARTIFACT_COLS}
-              selected={sel}
-              onSelect={(r) => setSel((c) => (c === r ? null : r))}
+              selectedId={selectedId}
+              onSelect={toggleRow}
+              idOf={artifactId}
               rowActions={(r) =>
                 r.carved ? (
                   <DownloadBtn path={carvedFilePath(projectId, r.carved.sha256)} filename={r.carved.filename} label="download" />
@@ -181,9 +222,10 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
         </>
       }
       detail={sel}
-      onClose={() => setSel(null)}
+      detailId={selectedId}
+      onClose={close}
       detailRenderer={(row) => (
-        <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
+        <div className="forensics-detail-body">
           <KV
             entries={[
               ["id", row.id],
@@ -196,14 +238,14 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
             ]}
           />
           {row.carved ? (
-            <div style={css("display:flex;align-items:center;gap:9px;padding:0 3px;font-size:11px;color:var(--text-muted);")}>
-              <span style={css("font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;")}>{row.carved.filename}</span>
-              <span style={css("flex:1;")} />
+            <div className="forensics-carved-file">
+              <span className="forensics-carved-file-name">{row.carved.filename}</span>
+              <span className="forensics-panel-spacer" />
               <DownloadBtn path={carvedFilePath(projectId, row.carved.sha256)} filename={row.carved.filename} label="download carved file" tone="accent" />
             </div>
           ) : null}
-          <div style={css("padding:0 3px;")}>
-            <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>data</div>
+          <div className="forensics-detail-section">
+            <div className={detailCaption}>data</div>
             <DictPanel data={row.data} initialOpen />
           </div>
         </div>

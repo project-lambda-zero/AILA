@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from pydantic import BaseModel
+
 from ..config import ApplicationSettings
 from ..contracts._common import ActionId, JsonObject
 from ..contracts.platform import ProgressUpdate
@@ -189,14 +191,20 @@ class SearchEntity:
     snippet: str = ""
 
 
+ModuleCapabilityRisk = Literal["read", "write", "destructive", "external", "sensitive"]
+ModuleCapabilityDelivery = Literal["json", "task", "upload", "stream", "download", "ui"]
+
+
 @dataclass(frozen=True, slots=True)
 class ModuleCapabilityProfile:
-    """Describes one action that a module can handle.
+    """Describe one independently executable module action.
 
-    Published by each module via capability_profiles() and used by the routing
-    agent to reason about which module.action best answers the user's query.
-    The description and examples fields are embedded directly in the routing
-    prompt, so they must be written for LLM consumption, not just developer docs.
+    Besides guiding the routing model, this is the module-owned contract used
+    to build generic chat operations. ``payload_model`` and ``options_model``
+    expose the same Pydantic models validated by the runtime, so discovery does
+    not invent a second input schema. Chat inclusion defaults on for conforming
+    modules; a validation-only or otherwise non-executable action must opt out
+    and supply an auditable reason.
     """
 
     module_id: str
@@ -204,6 +212,13 @@ class ModuleCapabilityProfile:
     description: str
     tools: list[str]
     examples: list[str]
+    payload_model: type[BaseModel] | None = None
+    options_model: type[BaseModel] | None = None
+    risk: ModuleCapabilityRisk = "write"
+    delivery: ModuleCapabilityDelivery = "json"
+    required_role: str | None = None
+    include_in_chat: bool = True
+    chat_exclusion_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

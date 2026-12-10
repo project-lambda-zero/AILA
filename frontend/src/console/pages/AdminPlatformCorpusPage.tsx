@@ -15,6 +15,18 @@
  * gets a 403, surfaced verbatim rather than pretending the trigger worked.
  */
 
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, JSX } from "react";
 import { useEffect, useMemo, useState } from "react";
@@ -67,10 +79,10 @@ const POLL_INTERVAL_MS = 2000;
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
 const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:14px 16px;");
 const sectionTitle: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
 );
 const prose: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:11px;line-height:1.6;color:var(--text-muted);max-width:78ch;",
+  "font-family:var(--font-sans);font-size:13px;line-height:1.6;color:var(--text-muted);max-width:78ch;",
 );
 const cardGrid: CSSProperties = css(
   "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;",
@@ -79,13 +91,13 @@ const card: CSSProperties = css(
   "display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
 );
 const cardLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
 );
 const bigNumber: CSSProperties = css(
   "font-family:var(--font-display);font-size:30px;line-height:1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
 );
 const caption: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-faint);",
 );
 const panel: CSSProperties = css(
   "display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
@@ -94,64 +106,48 @@ const wizardPanel: CSSProperties = css(
   "display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 92%,transparent);",
 );
 const kvGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:5px 14px;font-family:var(--font-mono);font-size:11px;align-content:start;",
+  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:5px 14px;font-family:var(--font-mono);font-size:13px;align-content:start;",
 );
 const kvLabel: CSSProperties = css("color:var(--text-faint);letter-spacing:0.04em;");
 const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;font-variant-numeric:tabular-nums;");
-const tableWrap: CSSProperties = css(
-  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);overflow:auto;max-width:520px;",
-);
-const tableEl: CSSProperties = css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px;");
-const thStyle: CSSProperties = css(
-  "text-align:left;padding:4px 9px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
-);
-const tdStyle: CSSProperties = css(
-  "padding:4px 9px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;",
-);
-const tdNum: CSSProperties = css(
-  "padding:4px 9px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);text-align:right;font-variant-numeric:tabular-nums;",
-);
 const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:6px;");
 const chip: CSSProperties = css(
-  "display:inline-block;padding:2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
+  "display:inline-block;padding:2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
 );
 const chipBtn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
+  "padding:3px 10px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
 );
 const chipBtnOn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
+  "padding:3px 10px;border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
 );
 const textInput: CSSProperties = css(
-  "padding:5px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;min-width:180px;",
+  "padding:5px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;min-width:180px;",
 );
 const btnPrimary: CSSProperties = css(
-  "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const btnGhost: CSSProperties = css(
-  "padding:5px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:5px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const refreshBtn: CSSProperties = css(
-  "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const stateNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:24px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const detailNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-muted);",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-muted);",
 );
 const errorNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;",
 );
 const runningNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-primary);letter-spacing:0.04em;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);letter-spacing:0.04em;",
 );
 const stepLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
 const rowBetween: CSSProperties = css("display:flex;align-items:center;justify-content:space-between;gap:10px;");
 const rowGap: CSSProperties = css("display:flex;align-items:center;gap:10px;flex-wrap:wrap;");
 const footerLine: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:10px;",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:10px;",
 );
 
 /* ------------------------------ helpers ---------------------------------- */
@@ -217,26 +213,39 @@ function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): 
     <div style={panel}>
       <span style={sectionTitle}>module breakdown</span>
       {rows.length === 0 ? (
-        <span style={detailNote}>no per-module rows recorded in this manifest.</span>
+        <InlineNotification
+          kind="info"
+          lowContrast
+          hideCloseButton
+          title="No per-module rows recorded in this manifest."
+        />
       ) : (
-        <div style={tableWrap}>
-          <table style={tableEl}>
-            <thead>
-              <tr>
-                <th style={thStyle}>module</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>rows</th>
-              </tr>
-            </thead>
-            <tbody>
+        <TableContainer
+          title="Corpus module breakdown"
+          role="region"
+          aria-label="Corpus module breakdown"
+          tabIndex={0}
+          style={{ maxWidth: 520, minWidth: 0, overflowX: "auto" }}
+        >
+          <Table size="sm">
+            <TableHead>
+              <TableRow>
+                <TableHeader scope="col">Module</TableHeader>
+                <TableHeader scope="col" style={{ textAlign: "right" }}>Rows</TableHeader>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {rows.map(([mod, count]) => (
-                <tr key={mod}>
-                  <td style={tdStyle}>{mod}</td>
-                  <td style={tdNum}>{fmtInt(count)}</td>
-                </tr>
+                <TableRow key={mod}>
+                  <TableCell>{mod}</TableCell>
+                  <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                    {fmtInt(count)}
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableBody>
+          </Table>
+        </TableContainer>
       )}
     </div>
   );
@@ -497,16 +506,23 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
   ) : null;
 
   let content: JSX.Element;
-  if (q.isLoading && q.data === undefined) {
-    content = <div style={stateNote}>loading corpus stats&#8230;</div>;
+  if (q.isPending) {
+    content = <InlineLoading status="active" description="Loading corpus stats…" />;
   } else if (q.isError) {
     content = (
-      <div style={{ ...stateNote, color: "var(--status-warn)" }}>
-        could not load corpus stats &mdash; {apiErrMessage(q.error)}
+      <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+        <InlineNotification
+          kind="error"
+          lowContrast
+          hideCloseButton
+          title="Could not load corpus stats"
+          subtitle={apiErrMessage(q.error)}
+        />
+        <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
       </div>
     );
   } else if (!q.data) {
-    content = <div style={stateNote}>no corpus stats returned.</div>;
+    content = <InlineNotification kind="info" lowContrast hideCloseButton title="No corpus stats returned." />;
   } else {
     const stats = q.data;
     content = (
@@ -585,7 +601,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           padding: "8px 14px",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
-          fontSize: 11,
+          fontSize: 13,
           letterSpacing: "0.12em",
           textTransform: "uppercase",
           color: "var(--text-muted)",

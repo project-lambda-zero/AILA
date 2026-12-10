@@ -30,6 +30,7 @@ from aila.platform.mcp.capability_registry import (
 from aila.platform.mcp.client import (
     EmptyPoolError,
     InstancePool,
+    McpCatalogFetchError,
     McpClient,
     ResolvedInstance,
     compact_tool_spec,
@@ -58,6 +59,7 @@ __all__: list[str] = [
     "EmptyPoolError",
     "InstancePool",
     "McpCapabilityRegistry",
+    "McpCatalogFetchError",
     "McpClient",
     "McpInstanceCatalog",
     "McpServerDescriptor",

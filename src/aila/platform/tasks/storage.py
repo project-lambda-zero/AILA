@@ -34,15 +34,21 @@ from __future__ import annotations
 import json
 import logging
 
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import select
 
 from aila.api.auth import AuthContext
 from aila.api.constants import ROLE_ADMIN
+from aila.platform.services.icuhub.context import resolve_icuhub_principal
+from aila.platform.services.icuhub.errors import IcuHubGrantRequiredError
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.platform.tasks.queue import (
+    _compensate_arq_enqueue,
+    _compute_task_input_hash,
     _drop_arq_in_progress_key,
     _enqueue_arq_job,
     _env_redis_url,
+    _identity_payload,
 )
 
 __all__ = ["TaskRepository"]
@@ -133,7 +139,13 @@ class TaskRepository:
         return True
 
     @staticmethod
-    async def set_queued_from_paused(session, task_id: str, auth: AuthContext) -> bool:
+    async def set_queued_from_paused(
+        session,
+        task_id: str,
+        auth: AuthContext,
+        *,
+        icuhub_grant_id: str | None = None,
+    ) -> bool:
         """Transition a PAUSED task back to QUEUED and re-enqueue the ARQ job.
 
         Re-enqueue happens BEFORE the DB flip so a broker outage does not
@@ -152,6 +164,22 @@ class TaskRepository:
         record = await TaskRepository.get_for_user(session, task_id, auth)
         if record is None or record.status != TaskStatus.PAUSED:
             return False
+
+        resume_principal = None
+        if record.owner_user_id is not None:
+            if auth.auth_type != "user" or not icuhub_grant_id:
+                raise IcuHubGrantRequiredError(
+                    "Explicit resume of personal work requires the resumer's own ICUHUB grant"
+                )
+            # The original owner is immutable. Only the execution identity and
+            # explicitly selected, currently-active resumer grant change.
+            resume_principal = await resolve_icuhub_principal(
+                auth.user_id,
+                team_id=getattr(record, "team_id", None),
+                grant_id=icuhub_grant_id,
+                session=session,
+            )
+
         redis_url = _env_redis_url()
         if not redis_url:
             _log.warning(
@@ -179,6 +207,42 @@ class TaskRepository:
                 "leaving PAUSED", task_id,
             )
             return False
+        if resume_principal is not None:
+            record.user_id = resume_principal.user_id
+            record.execution_user_id = resume_principal.user_id
+            record.icuhub_grant_id = resume_principal.grant_id
+            record.group_id = auth.role
+        else:
+            # Historical, API-key, and true system work never acquire a
+            # personal principal merely because a human clicked resume.
+            record.execution_user_id = None
+            record.icuhub_grant_id = None
+        identity = _identity_payload(
+            user_id=record.user_id,
+            owner_user_id=record.owner_user_id,
+            execution_user_id=record.execution_user_id,
+            team_id=getattr(record, "team_id", None),
+            icuhub_grant_id=record.icuhub_grant_id,
+        )
+        record.input_hash = _compute_task_input_hash(
+            record.fn_path,
+            task_kwargs,
+            identity,
+        )
+        record.status = TaskStatus.QUEUED
+        session.add(record)
+        try:
+            # The uncommitted QUEUED row claims the partial-unique hash. A
+            # concurrent winner rejects this flush before any ARQ job exists.
+            await session.flush()
+        except IntegrityError:
+            await session.rollback()
+            _log.info(
+                "set_queued_from_paused: dedup claim lost for %s; leaving PAUSED",
+                task_id,
+            )
+            return False
+
         enqueued = await _enqueue_arq_job(
             track=record.track,
             task_id=task_id,
@@ -187,14 +251,27 @@ class TaskRepository:
             redis_url=redis_url,
         )
         if not enqueued:
+            await session.rollback()
             _log.warning(
                 "set_queued_from_paused: enqueue failed for %s -- leaving PAUSED",
                 task_id,
             )
             return False
-        record.status = TaskStatus.QUEUED
-        session.add(record)
-        await session.commit()
+        try:
+            await session.commit()
+        except SQLAlchemyError as exc:
+            await session.rollback()
+            compensated = await _compensate_arq_enqueue(
+                track=record.track,
+                task_id=task_id,
+                redis_url=redis_url,
+            )
+            _log.warning(
+                "set_queued_from_paused: DB commit failed for %s (%s); "
+                "ARQ compensation=%s",
+                task_id, type(exc).__name__, compensated,
+            )
+            return False
         return True
 
     @staticmethod

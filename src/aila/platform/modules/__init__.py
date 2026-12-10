@@ -4,7 +4,9 @@ from .builtin import builtin_module_factories, load_builtin_modules, register_bu
 from .platform import PlatformModule
 from .protocol import (
     UNROUTABLE_ACTION_ID,
+    ModuleCapabilityDelivery,
     ModuleCapabilityProfile,
+    ModuleCapabilityRisk,
     ModuleContext,
     ModuleExecutionContext,
     ModuleKind,
@@ -22,7 +24,9 @@ from .registry import ModuleRegistry
 from .standard import validate_module_layout
 
 __all__ = [
+    "ModuleCapabilityDelivery",
     "ModuleCapabilityProfile",
+    "ModuleCapabilityRisk",
     "ModuleContext",
     "ModuleExecutionContext",
     "ModuleKind",

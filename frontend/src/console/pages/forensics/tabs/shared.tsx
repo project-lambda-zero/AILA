@@ -5,17 +5,16 @@
  * download button.
  */
 import type { JSX, ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useMutation } from "@tanstack/react-query";
 
 import { downloadForensicsFile, pathBaseName, retrieveImageFile } from "../../../../api/forensics";
 import type { EvidenceItem } from "../../../../api/forensics";
 import { apiErrDetail, asRecord } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { Select } from "../formControls";
-import { CtlBtn, KV, Panel, emptyNote } from "../panels";
+import { CtlBtn, KV, Panel, rowRecordId } from "../panels";
 
 export interface TabProps {
   projectId: string;
@@ -28,21 +27,22 @@ export interface TabProps {
  * table should render. A plain function (not a component) so callers can
  * write `queryState(...) ?? <DataTable ... />`. */
 export function queryState(
-  q: { isLoading: boolean; isError: boolean; error: unknown },
+  q: { isLoading: boolean; isError: boolean; error: unknown; refetch: () => unknown },
   emptyLabel: string,
   endpoint: string,
   empty: boolean,
 ): JSX.Element | null {
-  if (q.isLoading) return <div style={emptyNote}>{"loading\u2026"}</div>;
+  if (q.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
   if (q.isError) {
     const msg = q.error instanceof Error ? q.error.message : "request failed";
     return (
-      <div style={emptyNote}>
-        could not load {endpoint} &mdash; {msg}
+      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
+        <span className="forensics-query-error-message">could not load {endpoint}: {msg}</span>
+        <CtlBtn label="Retry" ariaLabel={`Retry ${endpoint}`} tone="accent" onClick={() => void q.refetch()} />
       </div>
     );
   }
-  if (empty) return <div style={emptyNote}>{emptyLabel}</div>;
+  if (empty) return <div className="forensics-empty-note">{emptyLabel}</div>;
   return null;
 }
 
@@ -52,10 +52,40 @@ export const CONF_OPTIONS = [
   { value: "high", label: "high (confirmed only)" },
 ];
 
+/** Select by stable record id and always resolve the newest object from the
+ * latest rows. Reconciliation runs only after a settled successful load so a
+ * transient loading/error state cannot discard the operator's selection. */
+export function useStableRowSelection<R extends object>(
+  rows: R[],
+  idOf: (row: R) => string,
+  reconcile: boolean,
+): {
+  selectedId: string | null;
+  selected: R | null;
+  toggleRow: (row: R) => void;
+  close: () => void;
+} {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = selectedId === null ? null : rows.find((row) => rowRecordId(row, idOf) === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!reconcile || selectedId === null) return;
+    if (!rows.some((row) => rowRecordId(row, idOf) === selectedId)) setSelectedId(null);
+  }, [idOf, reconcile, rows, selectedId]);
+
+  return {
+    selectedId,
+    selected,
+    toggleRow: (row) => {
+      const id = rowRecordId(row, idOf);
+      setSelectedId((current) => (current === id ? null : id));
+    },
+    close: () => setSelectedId(null),
+  };
+}
+
 /** Uppercase section caption used above detail sub-blocks. */
-export const detailCaption = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin:6px 0 4px;",
-);
+export const detailCaption = "forensics-detail-caption";
 
 /** Download control: fetches `path` with the Bearer token, shows a pending
  * label while the request runs, and toasts the backend detail on failure. */
@@ -121,6 +151,7 @@ export function ExtractBtn({
     <>
       {multi ? (
         <Select
+          ariaLabel="Evidence image for extraction"
           value={selected.id}
           onChange={setChosen}
           options={diskImages.map((i) => ({ value: i.id, label: pathBaseName(i.file_path) ?? i.file_path }))}
@@ -136,6 +167,32 @@ export function ExtractBtn({
   );
 }
 
+const RECORD_NAME_FIELDS = [
+  "display_name",
+  "name",
+  "title",
+  "file_path",
+  "question_text",
+  "question",
+  "description",
+  "path",
+  "executable",
+  "artifact_type",
+  "event_type",
+  "reason",
+] as const;
+
+function existingRecordName(row: unknown): string | null {
+  const record = asRecord(row);
+  if (!record) return null;
+  for (const field of RECORD_NAME_FIELDS) {
+    const value = record[field];
+    if (typeof value === "string" && value.trim() !== "") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return null;
+}
+
 export function TableWithDetail<R>({
   title,
   tag,
@@ -143,6 +200,7 @@ export function TableWithDetail<R>({
   filters,
   table,
   detail,
+  detailId,
   onClose,
   detailRenderer,
 }: {
@@ -152,50 +210,74 @@ export function TableWithDetail<R>({
   filters?: ReactNode;
   table: ReactNode;
   detail: R | null;
+  detailId: string | null;
   onClose: () => void;
   detailRenderer?: (row: R) => ReactNode;
 }): JSX.Element {
   const showDetail = detail !== null && detail !== undefined;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const returnFocusId = useRef<string | null>(null);
+  useEffect(() => {
+    if (showDetail) {
+      returnFocusId.current = detailId;
+      if (window.matchMedia?.("(max-width: 900px)").matches) backRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const focusId = returnFocusId.current;
+    returnFocusId.current = null;
+    if (!focusId) return;
+    const row = Array.from(rootRef.current?.querySelectorAll<HTMLTableRowElement>("tr[data-row-id]") ?? [])
+      .find((candidate) => candidate.dataset.rowId === focusId);
+    row?.focus({ preventScroll: true });
+  }, [detailId, showDetail]);
+  const recordName = showDetail ? existingRecordName(detail) : null;
+  const identity = (
+    <span className="forensics-detail-identity">
+      <span className="forensics-detail-name">{recordName ?? "Record details"}</span>
+      <span className="forensics-detail-id">ID {detailId?.trim() || "Not recorded"}</span>
+    </span>
+  );
   return (
-    <div style={css("flex:1;min-height:0;display:flex;gap:10px;flex-direction:column;")}>
-      {filters ? (
-        <div
-          style={css(
-            "display:flex;flex-wrap:wrap;gap:9px;align-items:end;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
-          )}
-        >
-          {filters}
-        </div>
-      ) : null}
-      <div style={css("flex:1;min-height:0;display:flex;gap:10px;")}>
-        <div style={{ flex: showDetail ? "1 1 62%" : "1 1 100%", minWidth: 0, display: "flex" }}>
+    <div className="forensics-table-detail" ref={rootRef}>
+      {filters ? <div className="forensics-filters">{filters}</div> : null}
+      <div className={`forensics-table-detail-body${showDetail ? " has-detail" : ""}`}>
+        <div className="forensics-table-list">
           <Panel title={title} tag={tag} right={right}>
             {table}
           </Panel>
         </div>
         {showDetail ? (
-          <div style={{ flex: "1 1 38%", minWidth: 0, display: "flex" }}>
+          <div className="forensics-table-detail-pane">
             <Panel
-              title="detail"
+              title={identity}
               right={
-                <button
-                  type="button"
-                  onClick={onClose}
-                  style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:12px;")}
-                >
-                  {"\u2715"}
-                </button>
+                <span className="forensics-detail-actions">
+                  <button
+                    ref={backRef}
+                    type="button"
+                    className="forensics-detail-back"
+                    onClick={onClose}
+                  >
+                    Back to list
+                  </button>
+                  <button
+                    type="button"
+                    className="forensics-icon-button forensics-detail-close"
+                    aria-label="Close detail"
+                    title="Close detail"
+                    onClick={onClose}
+                  >
+                    {"\u2715"}
+                  </button>
+                </span>
               }
             >
-              {detailRenderer && detail
-                ? detailRenderer(detail)
-                : detail
-                ? (
-                  <div style={css("padding:11px 13px;")}>
-                    <KV entries={Object.entries(asRecord(detail) ?? {})} />
-                  </div>
-                )
-                : null}
+              {detailRenderer ? (
+                detailRenderer(detail)
+              ) : (
+                <KV entries={Object.entries(asRecord(detail) ?? {})} />
+              )}
             </Panel>
           </div>
         ) : null}
@@ -206,8 +288,8 @@ export function TableWithDetail<R>({
 
 export function FilterField({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex-direction:column;gap:3px;min-width:130px;")}>
-      <span style={css("font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{label}</span>
+    <label className="forensics-filter-field">
+      <span className="forensics-filter-label">{label}</span>
       {children}
     </label>
   );

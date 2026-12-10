@@ -50,7 +50,7 @@ class ToolExecutor(ToolExecutorHelpersBase):
     # Empty server allowlist -- the platform base rejects EVERY server
     # BEFORE adapter lookup and writes a clear "not exposed to this
     # agent" error message the researcher sees on the next turn.
-    _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset()
+    _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset({"icuhub"})
 
     _TOOLRUN_EXAMPLE_JSON = (
         '{"tool": "<server>.<tool>", "args": {}}'

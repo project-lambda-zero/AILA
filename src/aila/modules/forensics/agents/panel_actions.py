@@ -34,10 +34,11 @@ from aila.modules.forensics.db_models import (
 from aila.modules.forensics.services import analyzer_actions
 from aila.modules.forensics.services.agent_steps import bound_text, build_step_record
 from aila.modules.forensics.services.integration import build_integration_payload
-from aila.platform.agents.tool_execution import ToolExecutionResult
+from aila.platform.agents.tool_execution import ToolExecutionResult, parse_command
 from aila.platform.contracts.enums import SenderKind
 from aila.platform.contracts.mcp_payload import PayloadKind
 from aila.platform.contracts.reasoning import ReasoningTurnDecision
+from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
 from aila.platform.uow import UnitOfWork
 from aila.storage.db_models import ManagedSystemRecord
 
@@ -105,13 +106,15 @@ async def _run_action(
     ctx: _AnalyzerContext,
     *,
     investigation_id: str,
-) -> tuple[str, dict[str, Any]]:
-    """Run one analyzer action; return ``(tool_name, step fields)``."""
+    branch_id: str,
+    at_turn: int,
+) -> tuple[str, str, dict[str, Any]]:
+    """Run one analyzer or personal ICUHUB action."""
     settings = get_settings()
     if decision.action == "script_execute":
         script = decision.script_content or ""
         if not script.strip():
-            return "run_script", {
+            return PANEL_ANALYZER_SERVER_ID, "run_script", {
                 "stderr": "script_execute requires a non-empty script_content", "exit_code": 1,
             }
         result = await analyzer_actions.execute_script(
@@ -121,19 +124,43 @@ async def _run_action(
             investigation_id=investigation_id,
             script_content=script,
         )
-        return "run_script", {"script_content": script, **result}
+        return PANEL_ANALYZER_SERVER_ID, "run_script", {"script_content": script, **result}
     if decision.action == "tool_run":
+        parsed = parse_command(decision.command or "")
+        if parsed is not None and parsed[0].partition(".")[0] == "icuhub":
+            tool_id, args = parsed
+            _, _, tool_name = tool_id.partition(".")
+            raw = await IcuHubMcpGateway().call(
+                tool_name,
+                args,
+                idempotency_namespace=(
+                    f"forensics:{investigation_id}:{branch_id}:{at_turn}"
+                ),
+            )
+            status = raw.get("state")
+            outcome = {
+                "mcp_server_id": "icuhub",
+                "tool_name": tool_name,
+                "status": status,
+                "result": raw.get("result"),
+                "action_id": raw.get("action_id"),
+                "correlation_id": raw.get("correlation_id"),
+                "exit_code": 0 if status == "ready" else (None if status == "pending_approval" else 1),
+                "stdout": "",
+                "stderr": str(raw.get("error") or "") if status == "error" else "",
+            }
+            return "icuhub", tool_name, outcome
         try:
             shell_command = analyzer_actions.parse_tool_run_command(decision.command or "")
         except analyzer_actions.ToolRunContractError as exc:
-            return "run_command", {"stderr": str(exc), "exit_code": 1}
+            return PANEL_ANALYZER_SERVER_ID, "run_command", {"stderr": str(exc), "exit_code": 1}
         result = await analyzer_actions.execute_command(
             settings=settings,
             integration=ctx.integration,
             investigation_id=investigation_id,
             command=shell_command,
         )
-        return "run_command", {"command": shell_command, **result}
+        return PANEL_ANALYZER_SERVER_ID, "run_command", {"command": shell_command, **result}
     observables = decision.observables or {}
     result = await analyzer_actions.execute_artifact_query(
         settings=settings,
@@ -142,7 +169,7 @@ async def _run_action(
         artifact_family=str(observables.get("_artifact_family") or ""),
         artifact_type=str(observables.get("_artifact_type") or ""),
     )
-    return "artifact_query", result
+    return PANEL_ANALYZER_SERVER_ID, "artifact_query", result
 
 
 class PanelActionDispatcher:
@@ -161,10 +188,19 @@ class PanelActionDispatcher:
         if decision.action not in _EXECUTED_ACTIONS:
             return None
         ctx = await _load_analyzer_context(investigation_id)
-        tool_name, outcome = await _run_action(decision, ctx, investigation_id=investigation_id)
+        server_id, tool_name, outcome = await _run_action(
+            decision,
+            ctx,
+            investigation_id=investigation_id,
+            branch_id=branch_id,
+            at_turn=at_turn,
+        )
         exit_code = outcome.get("exit_code")
+        pending_approval = outcome.get("status") == "pending_approval"
         success = exit_code == 0
-        error = "" if success else str(outcome.get("stderr") or f"exit code {exit_code}")
+        error = "" if success or pending_approval else str(
+            outcome.get("stderr") or f"exit code {exit_code}"
+        )
         message_id = await self._record(
             investigation_id=investigation_id,
             branch_id=branch_id,
@@ -174,15 +210,26 @@ class PanelActionDispatcher:
             outcome=outcome,
         )
         _log.info(
-            "panel action inv=%s branch=%s turn=%d action=%s exit=%s",
-            investigation_id, branch_id, at_turn, decision.action, exit_code,
+            "panel action inv=%s branch=%s turn=%d action=%s exit=%s status=%s",
+            investigation_id,
+            branch_id,
+            at_turn,
+            decision.action,
+            exit_code,
+            outcome.get("status") or "-",
         )
         return ToolExecutionResult(
-            server_id=PANEL_ANALYZER_SERVER_ID,
+            server_id=server_id,
             tool_name=tool_name,
             message_id=message_id,
             success=success,
             error=error[:2000],
+            pending_approval=pending_approval,
+            approval_id=(
+                outcome.get("action_id")
+                if isinstance(outcome.get("action_id"), str)
+                else None
+            ),
         )
 
     async def _record(
@@ -240,8 +287,19 @@ class PanelActionDispatcher:
                 inv.attempts_used = step_number
                 uow.session.add(inv)
             exit_code = outcome.get("exit_code")
+            is_icuhub = outcome.get("mcp_server_id") == "icuhub"
+            result_status = outcome.get("status")
             payload = {
-                "text": f"{decision.action} exit={exit_code}",
+                "text": (
+                    f"icuhub {result_status}: "
+                    + (
+                        "operator approval is required; the action has not completed"
+                        if result_status == "pending_approval"
+                        else str(outcome.get("stderr") or "operation ready")
+                    )
+                    if is_icuhub
+                    else f"{decision.action} exit={exit_code}"
+                ),
                 "action": decision.action,
                 "reasoning": bound_text(decision.reasoning, 2000),
                 "step_number": step_number,
@@ -252,8 +310,17 @@ class PanelActionDispatcher:
                 "stdout": analyzer_actions.sanitize_for_postgres_text(outcome.get("stdout")),
                 "stderr": analyzer_actions.sanitize_for_postgres_text(outcome.get("stderr")),
                 "exit_code": exit_code,
-                "is_error": exit_code != 0,
+                "is_error": result_status == "error" if is_icuhub else exit_code != 0,
+                "pending_approval": result_status == "pending_approval",
             }
+            if is_icuhub:
+                payload.update({
+                    "tool": f"icuhub.{outcome.get('tool_name') or ''}",
+                    "status": result_status,
+                    "data": outcome.get("result"),
+                    "action_id": outcome.get("action_id"),
+                    "correlation_id": outcome.get("correlation_id"),
+                })
             message = ForensicsInvestigationMessageRecord(
                 investigation_id=investigation_id,
                 branch_id=branch_id,

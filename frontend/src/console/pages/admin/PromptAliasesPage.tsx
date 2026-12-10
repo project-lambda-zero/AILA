@@ -65,10 +65,10 @@ function DiffView({ a, b }: { a: string; b: string }): JSX.Element {
   const changed = rows.filter((r) => r.kind !== "same").length;
   return (
     <div style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
-      <span style={css(FAINT + MONO + "font-size:11px;")}>
+      <span style={css(FAINT + MONO + "font-size:12px;")}>
         {rows.length} lines · {changed} changed
       </span>
-      <pre style={css(MONO + "font-size:11px;margin:0;padding:8px;background:var(--surface-sunk);border:1px solid var(--border-soft);overflow:auto;max-height:420px;")}>
+      <pre style={css(MONO + "font-size:13px;margin:0;padding:8px;background:var(--surface-sunk);border:1px solid var(--border-soft);overflow:auto;max-height:420px;")}>
         {rows.map((r, idx) => (
           <div key={idx} style={css(`${DIFF_COLORS[r.kind]}white-space:pre-wrap;word-break:break-word;`)}>
             {r.kind === "add" ? "+ " : r.kind === "del" ? "- " : "  "}
@@ -136,7 +136,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:11px;")}>Load a prompt key to inspect its aliases and versions.</div>
+        <div style={css(FAINT + "font-size:13px;")}>Load a prompt key to inspect its aliases and versions.</div>
       ) : (
         <>
           <Section title={`aliases · ${key}`}>
@@ -205,7 +205,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
                 {bodyA.data && bodyB.data ? <DiffView a={bodyA.data.body} b={bodyB.data.body} /> : null}
               </>
             ) : (
-              <div style={css(FAINT + "font-size:11px;")}>Pick two registered versions to diff their bodies.</div>
+              <div style={css(FAINT + "font-size:13px;")}>Pick two registered versions to diff their bodies.</div>
             )}
           </Section>
         </>

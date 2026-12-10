@@ -198,8 +198,8 @@ def render_available_tools_section(
             f"parameter names shown in each signature; the bridge "
             f"rejects unknown kwargs.\n",
         )
-    for server in sorted(KNOWN_TOOLS):
-        if server not in applicable:
+    for server in sorted(set(KNOWN_TOOLS) | set(specs_by_server)):
+        if server not in applicable and server not in specs_by_server:
             continue
 
         live_specs = specs_by_server.get(server) or []
@@ -214,6 +214,14 @@ def render_available_tools_section(
                 params = spec.get("params") or []
                 signature = ", ".join(format_param(p) for p in params)
                 parts.append(f"- `{full}({signature})`{marker}\n")
+            if server == "icuhub":
+                parts.append(
+                    "\nThese are the current user's personal ICUHUB operations. "
+                    "A `pending_approval` result is NOT success: report that "
+                    "approval is still required and do not retry the action. "
+                    "Errors are not successful results. Never invent or request "
+                    "an access token; the platform authorizes each call.\n"
+                )
             parts.append("\n")
         else:
             tool_names = sorted(tools_for_language(server, primary_language))

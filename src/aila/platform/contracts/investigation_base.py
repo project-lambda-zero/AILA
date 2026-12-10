@@ -117,6 +117,13 @@ class InvestigationRecordBase(TableDerivedConstraintsMixin, TeamScopedMixin, SQL
     )
 
     started_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    # Unlike started_at (which may describe the current dispatch), this is
+    # written once and never reset by recovery. Absolute execution caps use
+    # it so stall gaps and busy activity cannot restart or defer the limit.
+    first_started_at: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=True),
+    )
+    recovery_attempt_count: int = Field(default=0, nullable=False)
     stopped_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))

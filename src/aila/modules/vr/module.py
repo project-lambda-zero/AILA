@@ -170,6 +170,12 @@ class VRModule(ModuleProtocol):
                 description=CAPABILITY_DESCRIPTION,
                 tools=list(ALL_TOOL_KEYS),
                 examples=list(CAPABILITY_EXAMPLES),
+                include_in_chat=False,
+                chat_exclusion_reason=(
+                    "Validation-only guidance: this runtime neither creates a project nor starts "
+                    "an investigation. Canonical execution is available through the discovered "
+                    "POST /vr/projects and POST /vr/investigations HTTP operations."
+                ),
             ),
         ]
 

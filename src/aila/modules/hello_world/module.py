@@ -22,6 +22,7 @@ from aila.platform.modules import (
 from aila.platform.runtime import ToolRegistry
 
 from .capabilities import MODULE_DESCRIPTION, MODULE_EXAMPLES, MODULE_TOOLS
+from .contracts import HelloOptions, HelloPayload
 from .runtime import HelloWorldRuntime
 from .tool_keys import HELLO_WORLD_GREET_TOOL
 from .tools import HelloGreetTool
@@ -55,6 +56,10 @@ class HelloWorldModule(ModuleProtocol):
                 description=MODULE_DESCRIPTION,
                 tools=list(MODULE_TOOLS),
                 examples=list(MODULE_EXAMPLES),
+                payload_model=HelloPayload,
+                options_model=HelloOptions,
+                risk="read",
+                required_role="reader",
             )
         ]
 

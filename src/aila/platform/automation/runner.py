@@ -37,6 +37,10 @@ from sqlmodel import select
 from sqlmodel.sql.expression import SelectOfScalar
 
 from aila.platform.automation.dispatch import AUTOMATION_TRACK, run_automation_action
+from aila.platform.automation.grants import (
+    permanent_grant_disable_reason,
+    require_schedule_principal,
+)
 from aila.platform.automation.lock import (
     AutomationOccurrenceLock,
     LockBackendUnavailableError,
@@ -44,11 +48,13 @@ from aila.platform.automation.lock import (
     release_occurrence_lock,
 )
 from aila.platform.automation.models import (
+    ICUHUB_GRANT_REQUIRED_DISABLE_REASON,
     AutomationRunRecord,
     AutomationScheduleRecord,
 )
 from aila.platform.automation.registry import AutomationRegistry
 from aila.platform.events._dispatch import ISOLATION_ERRORS
+from aila.platform.services.icuhub import IcuHubError, IcuHubPrincipalError
 from aila.platform.tasks.queue import TaskQueue
 from aila.storage.database import async_session_scope
 
@@ -189,10 +195,64 @@ class AutomationRunner:
                     )
                 continue
 
+            action = self._registry.get_action(schedule.action_id)
+            if action is not None and action.requires_icuhub_grant:
+                if schedule.icuhub_grant_id is None:
+                    try:
+                        await self._disable_schedule(
+                            schedule.id,
+                            ICUHUB_GRANT_REQUIRED_DISABLE_REASON,
+                            now,
+                        )
+                    except sqlalchemy.exc.SQLAlchemyError:
+                        _log.exception(
+                            "Failed to disable grantless schedule %s",
+                            schedule.id,
+                        )
+                    continue
+                try:
+                    # Explicit id + creator + team: never substitute the
+                    # creator's newer current grant after re-linking.
+                    await require_schedule_principal(
+                        schedule.created_by,
+                        team_id=schedule.team_id,
+                        grant_id=schedule.icuhub_grant_id,
+                    )
+                except IcuHubPrincipalError as exc:
+                    reason = permanent_grant_disable_reason(exc)
+                    _log.warning(
+                        "Disabling automation schedule %s: %s",
+                        schedule.id,
+                        reason,
+                    )
+                    try:
+                        await self._disable_schedule(schedule.id, reason, now)
+                    except sqlalchemy.exc.SQLAlchemyError:
+                        _log.exception(
+                            "Failed to persist grant disable for schedule %s",
+                            schedule.id,
+                        )
+                    continue
+                except (
+                    IcuHubError,
+                    sqlalchemy.exc.SQLAlchemyError,
+                    OSError,
+                    TimeoutError,
+                ) as exc:
+                    # Outages and database faults are transient: leave the
+                    # schedule enabled and untouched so a later tick retries.
+                    _log.warning(
+                        "Deferring automation schedule %s after transient "
+                        "grant validation failure (%s)",
+                        schedule.id,
+                        type(exc).__name__,
+                    )
+                    continue
+
             if not self._is_due(schedule, now):
                 continue
 
-            if self._registry.get_action(schedule.action_id) is None:
+            if action is None:
                 _log.warning(
                     "Schedule %s references unknown action %r -- skipping",
                     schedule.id, schedule.action_id,
@@ -283,12 +343,20 @@ class AutomationRunner:
                     updated_at=now,
                 )
 
+                personal_identity: dict[str, str | None] = {}
+                if action.requires_icuhub_grant:
+                    personal_identity = {
+                        "owner_user_id": schedule.created_by,
+                        "execution_user_id": schedule.created_by,
+                        "icuhub_grant_id": schedule.icuhub_grant_id,
+                    }
                 handle = await self._queue.submit(
                     track=AUTOMATION_TRACK,
                     fn=run_automation_action,
                     kwargs={"action_id": schedule.action_id, "action_kwargs": kwargs},
                     user_id=schedule.created_by,
                     team_id=schedule.team_id,
+                    **personal_identity,
                 )
 
                 # Rewrite last_run_result now that the submit succeeded.
@@ -349,6 +417,20 @@ class AutomationRunner:
                         "Failed to finalize error run-history row for schedule %s",
                         schedule.id,
                     )
+                if isinstance(exc, IcuHubPrincipalError):
+                    # The grant can be revoked between validation and submit;
+                    # that permanent race still disables rather than retrying.
+                    try:
+                        await self._disable_schedule(
+                            schedule.id,
+                            permanent_grant_disable_reason(exc),
+                            now,
+                        )
+                    except sqlalchemy.exc.SQLAlchemyError:
+                        _log.exception(
+                            "Failed to disable revoked-grant schedule %s",
+                            schedule.id,
+                        )
             finally:
                 if lock_handle is not None:
                     await release_occurrence_lock(lock_handle)

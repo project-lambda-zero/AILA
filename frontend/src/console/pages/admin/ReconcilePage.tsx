@@ -22,7 +22,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   if (!godTier) {
     return (
       <AdminWindow page={props}>
-        <div style={css(FAINT + "font-size:11px;")}>Reconcile is restricted to god-tier admins (admin with no team).</div>
+        <div style={css(FAINT + "font-size:13px;")}>Reconcile is restricted to god-tier admins (admin with no team).</div>
       </AdminWindow>
     );
   }
@@ -31,7 +31,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
 
   return (
     <AdminWindow page={props}>
-      <Section title="reconcile task" aside={<span style={css(FAINT + "font-size:11px;")}>POST /admin/reconcile · 30/min</span>}>
+      <Section title="reconcile task" aside={<span style={css(FAINT + "font-size:12px;")}>POST /admin/reconcile · 30/min</span>}>
         <div style={actionRow}>
           <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} placeholder="task id" maxLength={64} style={{ ...fieldStyle, width: 340 }} />
           <ActButton
@@ -79,7 +79,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
         <Section title={`actions (${report.actions.length})`}>
           <div style={css("display:flex;flex-direction:column;gap:4px;")}>
             {report.actions.map((a, idx) => (
-              <div key={idx} style={css("display:flex;gap:10px;align-items:baseline;font-size:11.5px;border-bottom:1px solid var(--border-soft);padding:5px 0;")}>
+              <div key={idx} style={css("display:flex;gap:10px;align-items:baseline;font-size:13px;border-bottom:1px solid var(--border-soft);padding:5px 0;")}>
                 <span style={css("font-family:var(--font-mono);color:var(--accent);flex:0 0 160px;")}>{a.kind}</span>
                 <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-word;")}>{a.reason}</span>
               </div>

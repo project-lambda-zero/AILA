@@ -106,26 +106,26 @@ function buildSpec(
 const panelBox =
   "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
 const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
 );
 const sectionLabel = css(
-  "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
+  "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
 );
 const labelStyle = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
+  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
 const fieldCol = css("display:flex;flex-direction:column;gap:4px;");
 const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:11.5px;border-radius:2px;",
+  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
 );
 const selectStyle = inputStyle;
 const chipRow = css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;");
 
 function modeButton(active: boolean): string {
-  return `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:${
+  return `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
     active ? "var(--accent)" : "var(--text-primary)"
   };background:${
     active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -341,11 +341,11 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
     allowNone: boolean,
   ): ReactNode => {
     if (systems.isLoading) {
-      return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
+      return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
     }
     if (noSystems) {
       return (
-        <span style={css("font-size:11px;color:var(--status-warn);")}>
+        <span style={css("font-size:13px;color:var(--status-warn);")}>
           {"no systems registered -- add one from platform \u00b7 systems first"}
         </span>
       );
@@ -431,10 +431,10 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
                 )}
               >
-                <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
+                <div style={css("font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
                   {"n-day project created \u00b7 VR_INVESTIGATE_HUB started"}
                 </div>
-                <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:11.5px;")}>
+                <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
                   <span style={css("color:var(--text-faint);")}>id</span>
                   <span style={css("color:var(--text-primary);word-break:break-all;")}>{created.id}</span>
                   <span style={css("color:var(--text-faint);")}>name</span>
@@ -449,7 +449,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   ) : null}
                 </div>
                 {noPocExecutor ? (
-                  <div style={css("font-size:11px;color:var(--status-warn);word-break:break-word;")}>
+                  <div style={css("font-size:13px;color:var(--status-warn);word-break:break-word;")}>
                     {"no poc executor host was bound: poc runs fall back to the analysis workstation."}
                   </div>
                 ) : null}
@@ -471,9 +471,9 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   <label style={fieldCol}>
                     <span style={labelStyle}>workspace</span>
                     {workspaces.isLoading ? (
-                      <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
+                      <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
                     ) : wsRows.length === 0 ? (
-                      <span style={css("font-size:11px;color:var(--text-faint);")}>
+                      <span style={css("font-size:13px;color:var(--text-faint);")}>
                         {"no workspaces -- create one from vr \u00b7 workspaces first"}
                       </span>
                     ) : (
@@ -514,9 +514,9 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   </div>
                   {cveMode === "registry" ? (
                     cves.isLoading ? (
-                      <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading cves\u2026"}</span>
+                      <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading cves\u2026"}</span>
                     ) : cveOptions.length === 0 ? (
-                      <span style={css("font-size:11px;color:var(--text-faint);")}>
+                      <span style={css("font-size:13px;color:var(--text-faint);")}>
                         {"registry empty -- switch to manual entry or ingest a cve from vr \u00b7 cves"}
                       </span>
                     ) : (
@@ -562,7 +562,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                         ))}
                       </select>
                     </label>
-                    <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;padding-bottom:8px;")}>
+                    <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;padding-bottom:8px;")}>
                       <input
                         type="checkbox"
                         checked={sourceAvailable}
@@ -575,7 +575,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
 
                 {/* patched */}
                 <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
+                  <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
                     <input
                       type="checkbox"
                       checked={patchedEnabled}
@@ -598,7 +598,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                     {systemSelect(pocSystemId, setPocSystemId, true)}
                   </label>
                   {noPocExecutor && !noSystems ? (
-                    <div style={css("font-size:11px;color:var(--status-warn);word-break:break-word;")}>
+                    <div style={css("font-size:13px;color:var(--status-warn);word-break:break-word;")}>
                       {"no poc executor host selected: poc runs fall back to the analysis workstation."}
                     </div>
                   ) : null}
@@ -620,7 +620,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
             {error ? (
               <div
                 style={css(
-                  "padding:8px 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:11px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;",
+                  "padding:8px 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;",
                 )}
               >
                 {error}
@@ -636,14 +636,14 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                 type="button"
                 onClick={onBack}
                 style={css(
-                  "padding:0 12px;height:32px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
+                  "padding:0 12px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
                 )}
               >
                 {created ? "close" : "cancel"}
               </button>
               <span style={css("flex:1;")} />
               {busy ? (
-                <span style={css("font-size:11px;color:var(--accent);letter-spacing:0.06em;")}>{"submitting\u2026"}</span>
+                <span style={css("font-size:13px;color:var(--accent);letter-spacing:0.06em;")}>{"submitting\u2026"}</span>
               ) : null}
               {!created ? (
                 <button
@@ -651,7 +651,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   onClick={(): void => void onSubmit()}
                   disabled={!canSubmit}
                   style={css(
-                    `padding:0 16px;height:32px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:${
+                    `padding:0 16px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:${
                       canSubmit ? "pointer" : "not-allowed"
                     };opacity:${canSubmit ? 1 : 0.5};`,
                   )}
@@ -704,12 +704,12 @@ export function CveReproduceDetail({
         type="button"
         onClick={onReproduce}
         style={css(
-          "align-self:flex-start;padding:0 14px;height:32px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:pointer;",
+          "align-self:flex-start;padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:pointer;",
         )}
       >
         {"reproduce \u25b8 start n-day project"}
       </button>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;")}>
         {fields
           .filter(([, v]) => v !== "")
           .map(([k, v]) => (
@@ -721,10 +721,10 @@ export function CveReproduceDetail({
       </div>
       {val("description") ? (
         <div style={css("display:flex;flex-direction:column;gap:4px;")}>
-          <span style={css("color:var(--text-faint);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;")}>
+          <span style={css("color:var(--text-faint);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;")}>
             description
           </span>
-          <p style={css("margin:0;font-size:11.5px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
+          <p style={css("margin:0;font-size:13px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
             {val("description")}
           </p>
         </div>

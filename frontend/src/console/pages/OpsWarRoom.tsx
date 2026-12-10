@@ -19,7 +19,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties, JSX } from "react";
 import { useMemo, useState } from "react";
 
-import { useAuth } from "../../api/auth";
+import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
 import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
@@ -104,27 +104,28 @@ const sectionCss: CSSProperties = {
 
 const headingCss: CSSProperties = {
   fontFamily: "var(--font-display)",
-  fontSize: 11,
+  fontSize: 12,
   letterSpacing: "0.14em",
   textTransform: "uppercase",
   color: "var(--text-muted)",
   margin: 0,
 };
 
-const mutedCss: CSSProperties = { fontSize: 11, color: "var(--text-faint)" };
+const mutedCss: CSSProperties = { fontSize: 12, color: "var(--text-faint)" };
+const bodyMutedCss: CSSProperties = { fontSize: 13, color: "var(--text-faint)" };
 
 const rowButtonCss: CSSProperties = {
   display: "grid",
   gridTemplateColumns: "70px 1fr auto",
   gap: 8,
   alignItems: "center",
-  minHeight: 28,
+  minHeight: "var(--control-h)",
   width: "100%",
   padding: "4px 8px",
   border: "1px solid var(--border-soft)",
   background: "transparent",
   color: "var(--text-primary)",
-  fontSize: 12,
+  fontSize: 13,
   textAlign: "left",
   cursor: "pointer",
 };
@@ -138,9 +139,9 @@ const STATE_COLOR = {
 
 function chipCss(active: boolean): CSSProperties {
   return {
-    minHeight: 28,
+    minHeight: "var(--control-h)",
     padding: "4px 10px",
-    fontSize: 11,
+    fontSize: 13,
     border: `1px solid ${active ? "var(--accent)" : "var(--border-soft)"}`,
     background: active ? "var(--surface-hover)" : "transparent",
     color: active ? "var(--accent)" : "var(--text-muted)",
@@ -166,7 +167,7 @@ function errorLine(err: unknown): string {
 
 export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): JSX.Element {
   const { windowId, title, isFullscreen, isFocused, onFocus, onBack, onMinimize, onToggleFullscreen } = props;
-  const isAdmin = useAuth((s) => s.user?.role === "admin");
+  const isGodTierAdmin = useIsGodTierAdmin();
   return (
     <ConsoleWindow
       id={windowId}
@@ -179,10 +180,10 @@ export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): 
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      {isAdmin ? (
+      {isGodTierAdmin ? (
         <WarRoomBody onOpenPage={props.onOpenPage} />
       ) : (
-        <div style={{ ...mutedCss, padding: 16 }}>The ops war room is available to admins only.</div>
+        <div style={{ ...bodyMutedCss, padding: 16 }}>The ops war room is available to platform admins only.</div>
       )}
     </ConsoleWindow>
   );
@@ -221,7 +222,7 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
           <Vital label="event stream">
             <span style={{ color: STATE_COLOR[live.state] }}>{live.state}</span>
             {live.reconnects > 0 ? <span style={mutedCss}>{` \u00b7 ${live.reconnects} reconnects`}</span> : null}
-            {live.error ? <span style={{ ...mutedCss, color: "var(--status-signal)" }}>{` \u00b7 ${live.error}`}</span> : null}
+            {live.error ? <span style={{ ...bodyMutedCss, color: "var(--status-signal)" }}>{` \u00b7 ${live.error}`}</span> : null}
           </Vital>
           <Vital label="dead letter">
             {deadLetter.isPending ? "\u2026" : deadLetter.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(deadLetter.error)}</span> : (
@@ -304,9 +305,9 @@ function RunColumn({ label, pending, error, rows }: { label: string; pending: bo
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
       <span style={mutedCss}>{`${label} (${rows.length})`}</span>
-      {error ? <span style={{ fontSize: 11, color: "var(--status-signal)" }}>{error}</span> : null}
-      {pending ? <span style={mutedCss}>loading&#8230;</span> : null}
-      {!pending && !error && rows.length === 0 ? <span style={mutedCss}>{`no running ${label}.`}</span> : null}
+      {error ? <span style={{ fontSize: 13, color: "var(--status-signal)" }}>{error}</span> : null}
+      {pending ? <span style={bodyMutedCss}>loading&#8230;</span> : null}
+      {!pending && !error && rows.length === 0 ? <span style={bodyMutedCss}>{`no running ${label}.`}</span> : null}
       {rows.map((r) => (
         <button key={r.key} type="button" onClick={r.onOpen} style={rowButtonCss} title={r.label}>
           <span style={{ ...mutedCss, overflow: "hidden", textOverflow: "ellipsis" }}>{r.tag}</span>
@@ -351,10 +352,10 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 2, overflow: "auto" }}>
         {shown.length === 0 ? (
-          <span style={mutedCss}>no events received on this session yet.</span>
+          <span style={bodyMutedCss}>no events received on this session yet.</span>
         ) : (
           shown.map((e) => (
-            <div key={e.seq} style={{ display: "grid", gridTemplateColumns: "80px 220px 1fr", gap: 8, fontSize: 12, padding: "3px 0", borderBottom: "1px solid var(--border-soft)" }}>
+            <div key={e.seq} style={{ display: "grid", gridTemplateColumns: "80px 220px 1fr", gap: 8, fontSize: 13, padding: "3px 0", borderBottom: "1px solid var(--border-soft)" }}>
               <span style={mutedCss}>{new Date(e.timestamp).toLocaleTimeString()}</span>
               <span style={{ color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis" }}>{e.type}</span>
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={e.summary}>{e.summary}</span>

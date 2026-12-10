@@ -36,11 +36,12 @@ const METRIC_KEYS: MetricKey[] = ["execs_per_sec", "coverage_pct", "corpus_size"
 const VIEW_W = 600;
 const VIEW_H = 160;
 
-const LABEL_CSS: CSSProperties = css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);");
+const SUMMARY_CSS: CSSProperties = css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);");
+const STATE_CSS: CSSProperties = css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);");
 
 const SEG_BTN_CSS = (active: boolean): CSSProperties =>
   css(
-    `min-height:28px;padding:0 10px;border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};background:${active ? "var(--surface-2)" : "var(--surface-0)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;cursor:pointer;border-radius:2px;`,
+    `min-height:var(--control-h);padding:0 10px;border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};background:${active ? "var(--surface-2)" : "var(--surface-0)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;`,
   );
 
 /** Resolve a theme custom property to a concrete color string for SVG. */
@@ -71,17 +72,17 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
   const [metric, setMetric] = useState<MetricKey>("execs_per_sec");
   const q = useFuzzTelemetry(campaignId, live);
 
-  if (q.isLoading) return <div style={LABEL_CSS}>loading telemetry&#8230;</div>;
+  if (q.isLoading) return <div style={STATE_CSS}>loading telemetry&#8230;</div>;
   if (q.isError) {
     return (
-      <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-warn);")}>
+      <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);")}>
         could not load telemetry &mdash; {q.error.message}
       </div>
     );
   }
   const points = q.data ?? [];
   if (points.length === 0) {
-    return <div style={LABEL_CSS}>no telemetry samples recorded for this campaign yet.</div>;
+    return <div style={STATE_CSS}>no telemetry samples recorded for this campaign yet.</div>;
   }
 
   const spec: MetricSpec = METRICS[metric];
@@ -90,7 +91,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
 
   let plot: JSX.Element;
   if (data.length === 0) {
-    plot = <div style={LABEL_CSS}>no {spec.label} values in the recorded samples.</div>;
+    plot = <div style={STATE_CSS}>no {spec.label} values in the recorded samples.</div>;
   } else {
     const t0 = data[0].t;
     const t1 = data[data.length - 1].t;
@@ -107,7 +108,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
     const grid = themeColor("--border-faint");
     plot = (
       <div style={css("display:grid;grid-template-columns:auto 1fr;gap:4px 8px;min-width:0;")}>
-        <div style={css("display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>
+        <div style={css("display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-family:var(--font-mono);font-size:12px;color:var(--text-faint);")}>
           <span>{spec.format(vMax)}</span>
           <span>{spec.format(vMin)}</span>
         </div>
@@ -144,7 +145,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           )}
         </svg>
         <span />
-        <div style={css("display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>
+        <div style={css("display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:12px;color:var(--text-faint);")}>
           <span>{TIME_FMT.format(t0)}</span>
           <span>{TIME_FMT.format(t1)}</span>
         </div>
@@ -167,7 +168,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           </button>
         ))}
         <span style={css("flex:1;")} />
-        <span style={LABEL_CSS}>
+        <span style={SUMMARY_CSS}>
           {points.length} samples
           {latest ? ` · latest ${spec.format(latest.v)}` : ""}
           {live ? ` · live` : ""}

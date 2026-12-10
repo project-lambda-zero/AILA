@@ -35,6 +35,7 @@ import hashlib
 import json
 import logging
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +43,7 @@ __all__ = [
     "HashVerdict",
     "ToolDescriptionMismatchError",
     "compute_tool_specs_hash",
+    "invalidate_tool_hash_namespace",
     "reset_tool_hash_registry",
     "snapshot_tool_hashes",
     "verify_or_record_tool_specs",
@@ -83,6 +85,10 @@ _HASHED_TOP_LEVEL_FIELDS: tuple[str, ...] = (
     "description",
     "params",
     "required",
+    "inputSchema",
+    "outputSchema",
+    "annotations",
+    "_meta",
 )
 _HASHED_PARAM_FIELDS: tuple[str, ...] = (
     "name",
@@ -134,7 +140,8 @@ def compute_tool_specs_hash(specs: list[dict[str, Any]]) -> str:
 
 
 _registry_lock = threading.Lock()
-_pinned: dict[tuple[str, str], str] = {}
+_pinned: OrderedDict[tuple[str, str, str], str] = OrderedDict()
+_MAX_PINNED_HASHES = 256
 
 
 def verify_or_record_tool_specs(
@@ -143,6 +150,7 @@ def verify_or_record_tool_specs(
     specs: list[dict[str, Any]],
     *,
     strict: bool = False,
+    namespace: str = "",
 ) -> HashVerdict:
     """Pin the tool list on first sight; verify on later loads.
 
@@ -168,11 +176,13 @@ def verify_or_record_tool_specs(
             "must both be non-empty",
         )
     current = compute_tool_specs_hash(specs)
-    key = (scope, server)
+    key = (scope, server, namespace)
     with _registry_lock:
         pinned = _pinned.get(key)
         if pinned is None:
             _pinned[key] = current
+            while len(_pinned) > _MAX_PINNED_HASHES:
+                _pinned.popitem(last=False)
             _log.info(
                 "mcp tool_hash: pinned %s/%s at %s (%d tools)",
                 scope, server, current[:12], len(specs),
@@ -181,6 +191,7 @@ def verify_or_record_tool_specs(
                 action="record", current_hash=current, pinned_hash=None,
             )
         if pinned == current:
+            _pinned.move_to_end(key)
             return HashVerdict(
                 action="match", current_hash=current, pinned_hash=pinned,
             )
@@ -201,12 +212,13 @@ def verify_or_record_tool_specs(
                 f"pinned={pinned}, current={current}",
             )
         _pinned[key] = current
+        _pinned.move_to_end(key)
         return HashVerdict(
             action="mismatch", current_hash=current, pinned_hash=pinned,
         )
 
 
-def snapshot_tool_hashes() -> dict[tuple[str, str], str]:
+def snapshot_tool_hashes() -> dict[tuple[str, str, str], str]:
     """Return a copy of the current pin table.
 
     Used by operator diagnostics and by the test suite; production
@@ -214,6 +226,21 @@ def snapshot_tool_hashes() -> dict[tuple[str, str], str]:
     """
     with _registry_lock:
         return dict(_pinned)
+
+
+def invalidate_tool_hash_namespace(
+    module_scope: str,
+    server_id: str,
+    namespace: str,
+) -> bool:
+    """Remove one exact principal/catalog pin; return whether it existed.
+
+    Grant relink/revocation must not reset unrelated tenants' pins.  A missing
+    entry is already invalidated, making retries naturally idempotent.
+    """
+    key = (module_scope, server_id, namespace)
+    with _registry_lock:
+        return _pinned.pop(key, None) is not None
 
 
 def reset_tool_hash_registry() -> None:

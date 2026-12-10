@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { withOptionalIcuHubGrant } from "./icuhubGrant";
 import { fetchAllOffsetPages, warnIfTruncated } from "./offsetPages";
 import type {
   Branch,
@@ -143,12 +144,19 @@ export function usePostMessage(id: string | null) {
 }
 
 // Operator controls with real backends: pause | resume | verify | reset.
-// Each is a bodiless POST returning the updated investigation summary.
+// Resume and re-enqueue carry the current grant when one is linked; system
+// investigations remain bodiless and the backend enforces personal ownership.
 export function useInvestigationControl(id: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (action: string) =>
-      apiFetch<Investigation>(`/vr/investigations/${id}/${action}`, { method: "POST" }),
+    mutationFn: async (action: string) => {
+      const needsGrant = action === "resume" || action === "re-enqueue";
+      const body = needsGrant ? await withOptionalIcuHubGrant({}) : undefined;
+      return apiFetch<Investigation>(`/vr/investigations/${id}/${action}`, {
+        method: "POST",
+        body: body && Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
+      });
+    },
     onSuccess: () => {
       for (const key of ["investigation", "messages", "branches", "dispatch", "ledger"]) {
         void queryClient.invalidateQueries({ queryKey: ["vr", key, id] });
@@ -263,15 +271,16 @@ export interface OutcomeReviewRequest {
   reviewer_branch_id: string;
   vote: string;
   comment: string;
+  icuhub_grant_id?: string;
 }
 
 export function useCreateVrOutcomeReview(id: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ outcomeId, ...body }: OutcomeReviewRequest) =>
+    mutationFn: async ({ outcomeId, ...body }: OutcomeReviewRequest) =>
       apiFetch<OutcomeReview>(`/vr/investigations/${id}/outcomes/${outcomeId}/reviews`, {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify(await withOptionalIcuHubGrant(body)),
       }),
     onSuccess: (_review, { outcomeId }) => {
       void queryClient.invalidateQueries({ queryKey: ["vr", "outcomes", id] });

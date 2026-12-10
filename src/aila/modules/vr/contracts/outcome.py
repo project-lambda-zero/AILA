@@ -174,6 +174,7 @@ class VROutcomeReviewCreate(BaseModel):
     )
     comment: str = Field(default="", max_length=4096)
     suggested_edits: dict[str, Any] = Field(default_factory=dict)
+    icuhub_grant_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class VROutcomeReviewSummary(BaseModel):

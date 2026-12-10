@@ -32,6 +32,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
@@ -96,16 +97,22 @@ from aila.platform.agents.prompt_sections import (
 from aila.platform.agents.turn_helpers import (
     decode_case_state,
 )
-from aila.platform.agents.turn_runner import AgentTurnRunnerBase, UnresolvedHypGateProse
+from aila.platform.agents.turn_runner import (
+    AgentTurnRunnerBase,
+    UnresolvedHypGateProse,
+    guard_personal_tool_decision,
+)
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
-from aila.platform.contracts.enums import PersonaVoice
+from aila.platform.contracts.enums import InvestigationStatus, PersonaVoice
+from aila.platform.contracts.outcome_base import outcome_content_signature
 from aila.platform.contracts.reasoning import (
     Hypothesis,
     ReasoningCaseState,
     ReasoningContract,
     ReasoningPromptContext,
     ReasoningTurnDecision,
+    RejectedHypothesis,
 )
 from aila.platform.llm.prompt_layout import (
     is_prompt_layout_enabled as _is_prompt_layout_enabled,
@@ -131,6 +138,7 @@ from aila.platform.services.context_assembler import (
     ContextSection,
     ContextTier,
 )
+from aila.platform.services.git_source import redact_git_source_text
 from aila.platform.services.ledger import LedgerService
 from aila.platform.services.reasoning import CyberReasoningEngine
 from aila.platform.uow import UnitOfWork
@@ -231,6 +239,35 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         )
         await project_discovery_outcomes(self.investigation_id, session=session)
 
+    def _resolve_live_hypotheses_on_terminal(
+        self,
+        *,
+        case_state: ReasoningCaseState,
+        turn_number: int,
+        outcome_kind: str,
+    ) -> None:
+        if outcome_polarity(outcome_kind) != "negative":
+            super()._resolve_live_hypotheses_on_terminal(
+                case_state=case_state,
+                turn_number=turn_number,
+                outcome_kind=outcome_kind,
+            )
+            return
+        seen = {hypothesis.id for hypothesis in case_state.rejected}
+        for hypothesis in case_state.hypotheses:
+            if hypothesis.id in seen:
+                continue
+            case_state.rejected.append(RejectedHypothesis(
+                id=hypothesis.id,
+                claim=hypothesis.claim,
+                reason=(
+                    f"disproven at turn {turn_number} by terminal "
+                    f"{outcome_kind} negative settlement"
+                ),
+            ))
+            seen.add(hypothesis.id)
+        case_state.hypotheses = []
+
     # ---- AgentTurnRunnerBase config + hooks (RFC-03 Phase 7) -----------
     _LOG_LABEL = "vuln_researcher"
     _unresolved_hyp_gate_prose = UnresolvedHypGateProse(
@@ -303,6 +340,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
     async def _load_turn_config(self) -> None:
         self._unresolved_hyp_reject_cap = await _cfg.get_int("unresolved_hyp_reject_cap")
         self._draft_pending_reject_cap = await _cfg.get_int("draft_pending_reject_cap")
+        self._already_voted_reject_cap = self._draft_pending_reject_cap
         self._sibling_open_hyp_reject_cap = await _cfg.get_int(
             "sibling_open_hyp_reject_cap",
         )
@@ -491,7 +529,6 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             track="vr",
             fn=run_vr_outcome_dispatch,
             kwargs={"outcome_id": outcome_id},
-            user_id="system",
             group_id="vr_dispatcher",
         )
 
@@ -573,8 +610,16 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 payload = {}
             out.append({
                 "outcome_id": row.id,
+                "branch_id": row.branch_id,
                 "outcome_kind": row.outcome_kind,
                 "confidence": row.confidence,
+                "state": row.state,
+                "dispatch_status": row.dispatch_status,
+                "content_signature": row.content_signature,
+                "is_projection": row.id.startswith("ledger-discovery-"),
+                "ledger_discovery_id": payload.get("ledger_discovery_id"),
+                "ledger_discovery_ids": payload.get("ledger_discovery_ids") or [],
+                "review_state": payload.get("review_state") or "canonical",
                 "created_at": row.created_at.isoformat() if row.created_at else None,
                 "answer": payload.get("answer") or "",
                 "variant_hunt_orders": payload.get("variant_hunt_orders") or [],
@@ -668,8 +713,16 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                     except (ValueError, TypeError):
                         tp = {}
                     t_payload = {
+                        "outcome_id": terminal.id,
+                        "branch_id": terminal.branch_id,
                         "outcome_kind": terminal.outcome_kind,
                         "confidence": terminal.confidence,
+                        "state": terminal.state,
+                        "dispatch_status": terminal.dispatch_status,
+                        "content_signature": terminal.content_signature,
+                        "is_projection": terminal.id.startswith("ledger-discovery-"),
+                        "ledger_discovery_id": tp.get("ledger_discovery_id"),
+                        "review_state": tp.get("review_state") or "canonical",
                         "answer": (tp.get("answer") or "")[:1500],
                         "variant_hunt_orders_count": len(tp.get("variant_hunt_orders") or []),
                     }
@@ -722,6 +775,10 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             descriptor = json.loads(target.descriptor_json or "{}")
         except (ValueError, TypeError):
             descriptor = {}
+        for url_key in ("repo_url", "download_url"):
+            value = descriptor.get(url_key)
+            if isinstance(value, str) and value:
+                descriptor[url_key] = redact_git_source_text(value)
         try:
             capability = json.loads(target.capability_profile_json or "{}")
         except (ValueError, TypeError):
@@ -2022,18 +2079,44 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             )).first()
 
         if existing is None:
-            # First vote -- let it through.
+            # First vote -- let it through and reset any prior gate budget.
+            self._clear_already_voted_gate_state(case_state)
             return decision
 
+        prior_rejects = int(
+            case_state.observables.get("_already_voted_reject_count", 0) or 0,
+        )
+        new_reject_count = prior_rejects + 1
+        cap = int(getattr(
+            self,
+            "_already_voted_reject_cap",
+            getattr(self, "_draft_pending_reject_cap", 3),
+        ))
+        if new_reject_count > cap:
+            # A duplicate vote is database-idempotent. Let it through after
+            # the bounded rejection budget so quorum can be re-evaluated and
+            # this gate cannot become a permanent terminal sink.
+            self._clear_already_voted_gate_state(case_state)
+            _log.warning(
+                "draft_revote FORCED THROUGH after %d rejections "
+                "inv=%s branch=%s turn=%d outcome=%s",
+                prior_rejects, self.investigation_id, self.branch_id,
+                turn_number, outcome_id,
+            )
+            return decision
+
+        case_state.observables["_already_voted_reject_count"] = new_reject_count
+        case_state.observables["_already_voted_outcome_id"] = outcome_id
         _log.info(
             "draft_revote REJECTED inv=%s branch=%s turn=%d outcome=%s "
-            "(prior vote=%s)",
+            "rejects=%d/%d (prior vote=%s)",
             self.investigation_id, self.branch_id, turn_number,
-            outcome_id, existing.vote,
+            outcome_id, new_reject_count, cap, existing.vote,
         )
 
         directive = (
             "*** ALREADY VOTED -- STOP RE-EMITTING THE SAME REVIEW ***\n\n"
+            f"Rejection {new_reject_count}/{cap} on this branch.\n"
             f"You already voted '{existing.vote}' on outcome {outcome_id} "
             "on a prior turn. Re-emitting submit_outcome_review is a no-op "
             "(unique constraint on outcome_id, branch_id -- your vote is "
@@ -2046,7 +2129,9 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             "your own outcome.\n\n"
             "Do NOT re-emit submit_outcome_review for outcomes you have "
             "already voted on. The quorum waits on UNVOTED siblings, "
-            "not on louder voices."
+            "not on louder voices.\n\n"
+            f"After {cap} rejections the review is forced through once so "
+            "quorum is re-evaluated instead of this gate looping forever."
         )
         case_state.observables["_directive.already_voted_stop_reviewing"] = (
             directive
@@ -2064,9 +2149,19 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             "payload": {
                 **(decision.payload or {}),
                 "_already_voted_gate_rejected": True,
+                "_already_voted_gate_reject_count": new_reject_count,
                 "_already_voted_outcome_id": outcome_id,
             },
         })
+
+    @staticmethod
+    def _clear_already_voted_gate_state(case_state: Any) -> None:
+        for key in (
+            "_already_voted_reject_count",
+            "_already_voted_outcome_id",
+            "_directive.already_voted_stop_reviewing",
+        ):
+            case_state.observables.pop(key, None)
 
     # ------------------------------------------------------------------
     # Wave-2 deferred / partial VR-truth gates (issues #247, #249,
@@ -3256,10 +3351,13 @@ def _render_target_snapshot_section(snapshot: dict[str, Any]) -> str:
 
     descriptor_keys = ("repo_url", "vulnerable_ref", "patched_ref",
                        "upload_filename", "binary_id", "download_url")
-    descriptor_pairs = [
-        f"{k}={descriptor[k]}" for k in descriptor_keys
-        if descriptor.get(k)
-    ]
+    descriptor_pairs: list[str] = []
+    for key in descriptor_keys:
+        value = descriptor.get(key)
+        if value:
+            descriptor_pairs.append(
+                f"{key}={redact_git_source_text(str(value))}",
+            )
     if descriptor_pairs:
         lines.append("descriptor: " + " · ".join(descriptor_pairs))
 
@@ -3319,7 +3417,7 @@ def _render_target_snapshot_section(snapshot: dict[str, Any]) -> str:
             )
 
     lines.append("")
-    return "\n".join(lines) + "\n"
+    return redact_git_source_text("\n".join(lines) + "\n")
 
 
 def _mcp_family_rule_for_kind(
@@ -3450,6 +3548,28 @@ def _render_prior_submissions_section(
         orders = o.get("variant_hunt_orders") or []
         comp = o.get("affected_components") or []
         lines.append(f"## Prior submission {i}/{len(outcomes)} - {ts} ({kind}, conf={conf})")
+        lines.append(
+            f"outcome_id={o.get('outcome_id') or '?'} "
+            f"branch_id={o.get('branch_id') or '?'} "
+            f"state={o.get('state') or '?'} "
+            f"dispatch_status={o.get('dispatch_status') or '?'}"
+        )
+        if o.get("content_signature"):
+            lines.append(f"content_signature={o['content_signature']}")
+        if o.get("is_projection"):
+            discovery_ids = o.get("ledger_discovery_ids") or [
+                o.get("ledger_discovery_id"),
+            ]
+            lines.append(
+                "ledger projection: "
+                f"discovery_ids={discovery_ids} "
+                f"review_state={o.get('review_state') or 'unverified'}"
+            )
+            if o.get("state") == "draft":
+                lines.append(
+                    "Review this statement with action=submit_outcome_review "
+                    f"and review_outcome_id={o.get('outcome_id')}."
+                )
         lines.append(f"variant_hunt_orders emitted: {len(orders)}")
         lines.append(f"affected_components emitted: {len(comp)}")
         lines.append("")
@@ -3597,6 +3717,23 @@ def _render_sibling_context_section(
                 f"(confidence {term.get('confidence','?')}, "
                 f"variant_hunt_orders={term.get('variant_hunt_orders_count',0)})",
             )
+            lines.append(
+                f"outcome_id={term.get('outcome_id') or '?'} "
+                f"branch_id={term.get('branch_id') or '?'} "
+                f"state={term.get('state') or '?'} "
+                f"dispatch_status={term.get('dispatch_status') or '?'}"
+            )
+            if term.get("is_projection"):
+                lines.append(
+                    "Ledger projection "
+                    f"discovery_id={term.get('ledger_discovery_id')} "
+                    f"review_state={term.get('review_state') or 'unverified'}"
+                )
+            if term.get("state") == "draft":
+                lines.append(
+                    "To review it, emit submit_outcome_review with "
+                    f"review_outcome_id={term.get('outcome_id')}."
+                )
             ans = term.get("answer") or ""
             if ans:
                 lines.append(f"Their answer (excerpt): {ans[:600]}")
@@ -4027,6 +4164,7 @@ def _decision_to_message_payload(
     Richer payload kinds (graph_view, taint_flow, etc.) land in M3.R-3
     when MCP adapters produce them.
     """
+    decision = guard_personal_tool_decision(decision)
     if decision.action == "tool_run":
         return PayloadKind.TOOL_CALL, {
             "command": decision.command or "",
@@ -4109,6 +4247,9 @@ def _terminal_outcome_kind(decision: ReasoningTurnDecision) -> OutcomeKind:
 
 
 
+_REPEATED_NEGATIVE_SETTLEMENT_THRESHOLD = 3
+
+
 _OUTCOME_KIND_RANK = {
     "direct_finding": 0,
     "patch_assessment_report": 1,
@@ -4161,6 +4302,67 @@ def _canonical_evidence_refs_json(payload: dict[str, Any]) -> str:
             _add(ref)
 
     return EvidenceRefList.model_validate(refs).model_dump_json()
+
+
+async def _settle_repeated_negative(
+    *,
+    uow: Any,
+    investigation: VRInvestigationRecord,
+    row: VRInvestigationOutcomeRecord,
+    payload: dict[str, Any],
+    content_signature: str,
+    now: datetime,
+) -> None:
+    """Close an investigation after three identical negative contributions."""
+    await uow.session.flush()
+    rows = (await uow.session.exec(
+        _select(VRInvestigationOutcomeRecord)
+        .where(VRInvestigationOutcomeRecord.investigation_id == investigation.id)
+        .where(VRInvestigationOutcomeRecord.id.not_like("ledger-discovery-%"))
+        .where(VRInvestigationOutcomeRecord.superseded_at.is_(None))
+    )).all()
+    seen_contributions: set[tuple[str, int]] = set()
+    for candidate in rows:
+        try:
+            candidate_payload = json.loads(candidate.payload_json or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(candidate_payload, dict):
+            continue
+        contributions = candidate_payload.get("panel_contributions") or []
+        if not isinstance(contributions, list):
+            continue
+        for contribution in contributions:
+            if not isinstance(contribution, dict):
+                continue
+            if contribution.get("content_signature") != content_signature:
+                continue
+            contribution_kind = str(contribution.get("outcome_kind") or "")
+            if outcome_polarity(contribution_kind) != "negative":
+                continue
+            branch_id = str(contribution.get("branch_id") or "")
+            at_turn = int(contribution.get("at_turn") or 0)
+            if not branch_id or at_turn <= 0:
+                continue
+            seen_contributions.add((branch_id, at_turn))
+    repeat_count = len(seen_contributions)
+    if repeat_count < _REPEATED_NEGATIVE_SETTLEMENT_THRESHOLD:
+        return
+
+    payload["verdict"] = "no_finding"
+    payload["negative_settlement"] = {
+        "state": "disproven",
+        "reason": "repeated_negative_signature",
+        "content_signature": content_signature,
+        "repeat_count": repeat_count,
+    }
+    row.payload_json = json.dumps(payload)
+    investigation.primary_outcome_id = row.id
+    investigation.status = InvestigationStatus.COMPLETED.value
+    investigation.stopped_at = now
+    investigation.updated_at = now
+    uow.session.add(row)
+    uow.session.add(investigation)
 
 
 async def _upsert_canonical_outcome(
@@ -4234,6 +4436,7 @@ async def _upsert_canonical_outcome(
             f"path (decision.action == 'submit') -- see fix §173 in "
             f"agents/vuln_researcher._upsert_canonical_outcome docstring.",
         )
+    content_signature = outcome_content_signature(new_payload)
     # fix §168 -- race-fix: serialize canonical-outcome writes per
     # investigation by taking a row lock on the parent investigation
     # row BEFORE the existence check. Concurrent terminal_submits
@@ -4249,18 +4452,24 @@ async def _upsert_canonical_outcome(
         .where(VRInvestigationRecord.id == investigation_id)
         .with_for_update(),
     )
-    existing = (await uow.session.exec(
+    canonical_rows = list((await uow.session.exec(
         _select(VRInvestigationOutcomeRecord)
         .where(VRInvestigationOutcomeRecord.investigation_id == investigation_id)
         .where(VRInvestigationOutcomeRecord.id.not_like("ledger-discovery-%"))
-        # fix §169 -- read NEWEST canonical (was OLDEST). After §168 the
-        # race that could create two canonicals is gone, but if any
-        # legacy duplicate pair exists in older data, merging into the
-        # newer row keeps fresh contributions visible to downstream
-        # readers instead of stranding them on a row nothing else reads.
+        .where(VRInvestigationOutcomeRecord.superseded_at.is_(None))
         .order_by(VRInvestigationOutcomeRecord.created_at.desc())
-        .limit(1),
-    )).first()
+    )).all())
+    # Exact semantic matches merge into their scoped row. Otherwise retain
+    # the established newest-canonical merge behavior for panel additions.
+    existing = next(
+        (
+            row for row in canonical_rows
+            if row.branch_id == branch_id
+            and row.outcome_kind == new_outcome_kind
+            and row.content_signature == content_signature
+        ),
+        canonical_rows[0] if canonical_rows else None,
+    )
 
     persona = (persona_voice or "primary").lower()
     now = utc_now()
@@ -4271,6 +4480,7 @@ async def _upsert_canonical_outcome(
         "submitted_at": now.isoformat(),
         "outcome_kind": new_outcome_kind,
         "confidence": new_confidence,
+        "content_signature": content_signature,
         # fix §171 -- keep the full answer text (was [:4000]). The
         # per-contribution snapshot is the load-bearing audit record
         # covering per-persona analyses; truncating dropped the tail of
@@ -4302,6 +4512,7 @@ async def _upsert_canonical_outcome(
             branch_id=branch_id,
             outcome_kind=new_outcome_kind,
             confidence=new_confidence,
+            content_signature=content_signature,
             payload_json=json.dumps(seed_payload),
             evidence_refs_json=_canonical_evidence_refs_json(seed_payload),
         )
@@ -4314,6 +4525,15 @@ async def _upsert_canonical_outcome(
         )).first()
         if inv is not None:
             inv.primary_outcome_id = row.id
+            if outcome_polarity(new_outcome_kind) == "negative":
+                await _settle_repeated_negative(
+                    uow=uow,
+                    investigation=inv,
+                    row=row,
+                    payload=seed_payload,
+                    content_signature=content_signature,
+                    now=now,
+                )
             inv.primary_outcome_polarity = derive_outcome_polarity(
                 new_outcome_kind, seed_payload,
             )
@@ -4328,6 +4548,8 @@ async def _upsert_canonical_outcome(
         old_payload = {}
 
     changed = False
+    if existing.content_signature is None:
+        existing.content_signature = content_signature
 
     old_components = old_payload.get("affected_components") or []
     seen_components: set[tuple[str, str]] = {
@@ -4459,6 +4681,15 @@ async def _upsert_canonical_outcome(
         if inv.primary_outcome_id != existing.id:
             inv.primary_outcome_id = existing.id
             inv.updated_at = now
+        if outcome_polarity(new_outcome_kind) == "negative":
+            await _settle_repeated_negative(
+                uow=uow,
+                investigation=inv,
+                row=existing,
+                payload=old_payload,
+                content_signature=content_signature,
+                now=now,
+            )
         # Re-derive both axes unconditionally: the canonical outcome
         # payload may have changed (verifier verdict landing, kind
         # rank promoted, no-finding marker added) without the

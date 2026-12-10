@@ -804,6 +804,16 @@ HONESTY_WHITELIST = [
      "noqa_inline",
      "documented justification"),
 
+    # Deferred imports in these platform modules break storage/config/cost
+    # initialization cycles. Each call site catches concrete infrastructure
+    # errors; top-level imports would reintroduce partially initialized modules.
+    ("platform/config.py", "noqa_inline", "documented justification"),
+    ("platform/agents/outcome_dispatcher.py", "noqa_inline", "documented justification"),
+    ("platform/services/investigation_caps.py", "noqa_inline", "documented justification"),
+    # Audit middleware owns the bounded virtual-tool protocol dispatch. Heavy
+    # operations already live in focused helpers; this is not module-domain logic.
+    ("platform/mcp/middleware/audit.py", "_forward_impl", "action-dispatch branches"),
+
     # Native pentest children intentionally bootstrap before ConfigRegistry and
     # AILA platform imports. They receive a scrubbed environment and must read
     # only interpreter paths and isolated runtime locations. PyRIT's blocking
@@ -927,6 +937,28 @@ HONESTY_WHITELIST = [
     ("pentest/live/services/oob_toolchain.py", "_send", "manifest"),
     ("pentest/live/services/api_protocol_parsers.py", "_sslyze_attempt", "action-dispatch branches"),
     ("pentest/live/services/todos.py", "nested_if_collapsible", "nested if"),
+
+    # Generic operation boundaries with intentional non-success sentinels. An
+    # unauthenticated idempotency probe lets the endpoint own the 401 shape;
+    # best-effort MCP search omits an inactive grant while strict invocation
+    # rechecks it; unresolved local schema references become closed schemas;
+    # malformed pubsub notifications are ignored without dispatch.
+    ("api/middleware/idempotency.py", "except_return_default", "returns empty default"),
+    ("platform/operations/mcp.py", "except_return_default", "returns empty default"),
+    ("platform/operations/policy.py", "except_return_default", "returns empty default"),
+    ("platform/services/icuhub/tokens.py", "except_return_default", "returns empty default"),
+
+    # These named adapters own report/normalization semantics rather than
+    # forwarding unchanged arguments: coverage snapshots freeze builder state,
+    # and deployment identity normalization validates every resolved field.
+    ("platform/operations/catalog.py", "report", "consider inlining"),
+    ("platform/mcp/icuhub_gateway.py", "deployment_identity", "consider inlining"),
+    ("platform/services/icuhub/models.py", "normalize_deployment_identity", "consider inlining"),
+
+    # Deferred imports here close real transport/catalog dependency cycles.
+    ("platform/operations/service.py", "noqa_inline", "noqa"),
+    ("platform/services/icuhub/tokens.py", "noqa_inline", "noqa"),
+    ("forensics/tool_keys.py", "noqa_inline", "noqa"),
 
     # SSH reader threads capture every BaseException, close the channel, and
     # re-raise it on the caller thread; this is not a silent broad catch.

@@ -69,6 +69,13 @@ Or the Make wrappers:
 - `make db-init` -- fresh database only. Creates every SQLModel-registered table via `metadata.create_all()`, then stamps `alembic_version` at the current head. Run once on a brand-new database.
 - `make migrate` -- every subsequent run. Plain `alembic upgrade head`.
 
+The current head is `180_icuhub_execution_identity`. Apply it on every existing deployment before starting the backend or workers that use personal ICUHUB integrations:
+
+- `179_icuhub_personal_links` creates `icuhub_account_links` and `icuhub_connection_metadata`, including owner constraints and forced row-level security. Application checks bind each link to the user's current team. These tables hold grant references and nonsecret projections only.
+- `180_icuhub_execution_identity` adds nullable `owner_user_id`, `execution_user_id`, and `icuhub_grant_id` columns to `taskrecord`, plus `icuhub_grant_id` on `automation_schedule_records`, with indexes. Existing rows intentionally remain null. The migration does not guess owners or grants from historical attribution.
+
+The AILA chain is separate from ICUHUB's staged `0006` through `0010` migrations. ICUHUB owns its quarantine, backfill, credential rewrap, and contract checks; AILA migration 180 does not perform those operations and creates no connection ownership by inference.
+
 The split exists because the early module tables (vulnerability, forensics) predate the Alembic baseline (`001_baseline_stamp` is intentionally empty) and are still created via `metadata.create_all()` on first boot. `make db-init` covers the bootstrap; `make migrate` covers every column/index/table added after the baseline.
 
 ---

@@ -64,9 +64,9 @@ async def prepare_recovery_submit(inv_id: str, branch_id: str | None) -> Prepare
                 track="forensics",
                 fn=run_forensics_panel_investigate,
                 kwargs=panel_kwargs,
-                user_id="system",
                 group_id=_RECOVERY_GROUP_ID,
                 team_id=panel_team_id,
+                recover_identity=True,
                 bypass_dedup=True,
             )
 
@@ -79,9 +79,9 @@ async def prepare_recovery_submit(inv_id: str, branch_id: str | None) -> Prepare
             track="forensics",
             fn=run_forensics_investigation,
             kwargs=freeflow_kwargs,
-            user_id="system",
             group_id=_RECOVERY_GROUP_ID,
             team_id=team_id,
+            recover_identity=True,
             bypass_dedup=True,
         )
         await _link_task(inv_id, handle.task_id)

@@ -1,7 +1,6 @@
 import { useState, type ChangeEvent, type JSX, type KeyboardEvent } from "react";
 
 import { css } from "../../../css";
-import { H } from "../theme";
 
 const STEER_INTENTS = ["steering", "correction", "dismissal", "question", "outcome_selection", "branch_command"] as const;
 
@@ -28,14 +27,14 @@ export function SteeringBar({ invId, post }: { invId: string | null; post: Steer
   };
   return (
     <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:9px;padding:8px 14px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);")}>
-      <span style={css(`font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:${H.acc};font-weight:700;`)}>steering</span>
-      <input value={steer} onChange={(e: ChangeEvent<HTMLInputElement>) => setSteer(e.target.value)} onKeyDown={onSteerKey} placeholder="context the engine sees verbatim next turn" disabled={!invId} style={css("flex:1;min-width:0;background:transparent;border:0;outline:none;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;")} />
-      <select value={steerIntent} onChange={(e: ChangeEvent<HTMLSelectElement>) => setSteerIntent(e.target.value)} disabled={!invId} title="operator intent" style={css("flex:0 0 auto;height:28px;background:var(--surface-chrome);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;padding:0 6px;cursor:pointer;")}>
+      <span style={css("font-size:12px;line-height:1.35;letter-spacing:0.12em;text-transform:uppercase;color:var(--accent-interactive);font-weight:700;")}>steering</span>
+      <input aria-label="operator steering context" value={steer} onChange={(e: ChangeEvent<HTMLInputElement>) => setSteer(e.target.value)} onKeyDown={onSteerKey} placeholder="context the engine sees verbatim next turn" disabled={!invId} className="xray-steering-input" style={css("flex:1;min-width:0;background:transparent;border:1px solid transparent;border-radius:var(--radius-sm);color:var(--text-primary);font-family:var(--font-mono);")} />
+      <select aria-label="operator intent" value={steerIntent} onChange={(e: ChangeEvent<HTMLSelectElement>) => setSteerIntent(e.target.value)} disabled={!invId} title="operator intent" className="xray-field" style={css("flex:0 0 auto;cursor:pointer;")}>
         {STEER_INTENTS.map((o) => (
           <option key={o} value={o}>{o}</option>
         ))}
       </select>
-      <button type="button" onClick={doSteer} disabled={!invId || steer.trim().length === 0 || post.isPending} style={css(`flex:0 0 auto;padding:0 14px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:2px;cursor:pointer;${!invId || steer.trim().length === 0 || post.isPending ? "opacity:0.45;cursor:not-allowed;" : ""}`)}>send</button>
+      <button type="button" onClick={doSteer} disabled={!invId || steer.trim().length === 0 || post.isPending} className="xray-action xray-action--accent xray-primary-control">send</button>
     </div>
   );
 }

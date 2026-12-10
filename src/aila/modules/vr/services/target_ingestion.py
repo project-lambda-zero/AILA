@@ -8,9 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import shlex
 from pathlib import Path
 from typing import Any
 
+from aila.platform.exceptions import AILAError
+from aila.platform.services.git_source import (
+    git_repository_name,
+    normalize_git_clone_url,
+    normalize_git_ref,
+    redact_git_source_text,
+)
 from aila.platform.services.ssh import SSHService
 
 __all__ = ["TargetIngestionService"]
@@ -58,34 +66,44 @@ class TargetIngestionService:
         *,
         clone_dir: str | None = None,
     ) -> str:
-        """Clone a git repo on the workstation. Returns the clone directory path.
+        """Fetch a branch/tag/commit using workstation-owned Git credentials.
 
-        Uses ``--depth=50`` for fast clones while preserving enough history
-        for ref checkout. If the repo already exists at the target location,
-        runs ``git fetch --all`` instead of re-cloning.
+        The URL and ref are validated before shell rendering; every path and
+        argument is shell-quoted. HTTPS credentials and CA trust come from the
+        workstation's persistent Git configuration, never this tool's kwargs.
+        Fresh and cached checkouts use the same fetch + detached FETCH_HEAD
+        path, including full 40-hex commits.
         """
-        repo_name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git")
+        normalized_url = normalize_git_clone_url(repo_url)
+        requested_ref = normalize_git_ref(vulnerable_ref) or "HEAD"
+        repo_name = git_repository_name(normalized_url)
         base_dir = clone_dir or f"{_WORKSTATION_UPLOAD_DIR}/repos"
         target_dir = f"{base_dir}/{repo_name}"
-
-        clone_cmd = (
-            f"mkdir -p {base_dir} && "
-            f"(test -d {target_dir}/.git && cd {target_dir} && git fetch --all || "
-            f"git clone --depth=50 {repo_url} {target_dir})"
+        git = "git -c credential.useHttpPath=false"
+        q_url = shlex.quote(normalized_url)
+        q_target = shlex.quote(target_dir)
+        q_ref = shlex.quote(requested_ref)
+        command = (
+            "export GIT_TERMINAL_PROMPT=0; "
+            f"mkdir -p {shlex.quote(base_dir)} && "
+            f"if test -d {shlex.quote(target_dir + '/.git')}; then "
+            f"{git} -C {q_target} remote set-url origin {q_url}; "
+            f"else git init --quiet {q_target} && "
+            f"{git} -C {q_target} remote add origin {q_url}; fi && "
+            f"{git} -C {q_target} fetch --depth=50 --no-tags origin {q_ref} && "
+            f"{git} -C {q_target} checkout --detach --force FETCH_HEAD"
         )
-        await self._ssh.run_command(integration, clone_cmd, timeout_seconds=120.0)
-
-        if vulnerable_ref:
-            await self._ssh.run_command(
-                integration,
-                f"cd {target_dir} && git checkout {vulnerable_ref}",
-                timeout_seconds=30.0,
-            )
+        try:
+            await self._ssh.run_command(integration, command, timeout_seconds=120.0)
+        except AILAError as exc:
+            raise type(exc)(redact_git_source_text(str(exc))) from None
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(redact_git_source_text(str(exc))) from None
 
         _log.info(
-            "ingest_git_repo: cloned %s (ref=%s) -> %s",
-            repo_url,
-            vulnerable_ref,
+            "ingest_git_repo: checked out %s (ref=%s) -> %s",
+            normalized_url,
+            requested_ref,
             target_dir,
         )
         return target_dir

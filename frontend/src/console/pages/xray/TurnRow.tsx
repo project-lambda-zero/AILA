@@ -6,6 +6,7 @@ import type { Message } from "../../../api/types";
 import { css } from "../../css";
 import { StructuredData } from "../../StructuredData";
 import { LazyCodeBlock } from "./LazyCode";
+import { stopClick } from "./actions";
 import { Section } from "./Section";
 import { clockTime, toolCallView, turnProse, turnType } from "./parsers";
 import type { Persona } from "./persona";
@@ -74,21 +75,32 @@ export const TurnRow = memo(function TurnRow({
       )}
     >
       <div style={css("display:flex;align-items:center;gap:8px;")}>
-        <span style={css(`width:16px;height:16px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:2px;font-size:11px;font-weight:700;color:#0d0d0d;background:${cardTone};`)}>
+        <span style={css(`width:16px;height:16px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:2px;font-size:12px;font-weight:700;color:var(--surface-page);background:${cardTone};`)}>
           {name.charAt(0)}
         </span>
-        <span style={css(`font-size:11px;font-weight:700;letter-spacing:0.1em;color:${cardTone};`)}>{name}</span>
+        <span style={css(`font-size:12px;font-weight:700;letter-spacing:0.1em;color:${cardTone};`)}>{name}</span>
         {role && role !== name ? (
-          <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>{role}</span>
+          <span style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>{role}</span>
         ) : null}
         <span style={css("flex:1;")} />
         {showClock && clockTime(primary.created_at) ? (
-          <span style={css("font-size:11px;color:var(--text-faint);font-variant-numeric:tabular-nums;letter-spacing:0.04em;")}>{clockTime(primary.created_at)}</span>
+          <span style={css("font-size:12px;color:var(--text-faint);font-variant-numeric:tabular-nums;letter-spacing:0.04em;")}>{clockTime(primary.created_at)}</span>
         ) : null}
-        {headerAction ? headerAction(group) : null}
-        <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>{turnNo}</span>
-        <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border:1px solid ${badge}66;color:${badge};background:${badge}14;border-radius:2px;`)}>{type}</span>
-        <span style={css("font-size:11px;color:var(--text-faint);width:10px;text-align:center;flex:0 0 auto;")}>{open ? "\u25be" : "\u25b8"}</span>
+        {headerAction ? <div style={css("display:flex;align-items:center;")} onClick={stopClick}>{headerAction(group)}</div> : null}
+        <span style={css("font-size:12px;color:var(--text-faint);letter-spacing:0.06em;")}>{turnNo}</span>
+        <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border:1px solid color-mix(in srgb,${badge} 40%,transparent);color:${badge};background:color-mix(in srgb,${badge} 8%,transparent);border-radius:2px;`)}>{type}</span>
+        <button
+          type="button"
+          className="xray-icon-button"
+          aria-label={`${open ? "Collapse" : "Expand"} ${name} ${type}${turnNo ? ` ${turnNo}` : ""}`}
+          aria-expanded={open}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle(turnKey);
+          }}
+        >
+          {open ? "\u25be" : "\u25b8"}
+        </button>
       </div>
       {open ? (
         <div style={css("display:flex;flex-direction:column;")}>
@@ -98,8 +110,8 @@ export const TurnRow = memo(function TurnRow({
                 <Section label="reasoning" color={H.lav}>
                   <div style={sectionProse}>{view.reasoning}</div>
                   {view.expects.trim() ? (
-                    <div style={css("margin-top:6px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
-                      <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-right:6px;")}>expecting</span>
+                    <div style={css("margin-top:6px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
+                      <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-right:6px;")}>expecting</span>
                       {view.expects}
                     </div>
                   ) : null}
@@ -109,7 +121,7 @@ export const TurnRow = memo(function TurnRow({
                 {view.tool ? (
                   <div style={css("display:inline-flex;align-items:center;gap:7px;padding:3px 9px;background:color-mix(in srgb,var(--status-ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 32%,transparent);border-radius:2px;")}>
                     <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;border-radius:1px;")} />
-                    <span style={css("font-size:11px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{view.tool}</span>
+                    <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{view.tool}</span>
                   </div>
                 ) : null}
                 {view.args.length ? (
@@ -137,7 +149,7 @@ export const TurnRow = memo(function TurnRow({
                     return (
                       <div key={m.id} style={css("margin-bottom:7px;")}>
                         {outText.trim() ? (
-                          <pre style={css("margin:0 0 6px 0;font-family:var(--font-mono);font-size:11px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-width:80ch;")}>{outText}</pre>
+                          <pre style={css("margin:0 0 6px 0;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-width:80ch;")}>{outText}</pre>
                         ) : null}
                         {turnDetail(m)}
                       </div>
@@ -162,7 +174,7 @@ export const TurnRow = memo(function TurnRow({
       ) : (
         <div
           style={css(
-            "font-family:var(--font-sans,system-ui);font-size:12.5px;line-height:1.6;color:var(--text-primary);text-wrap:pretty;max-width:80ch;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;",
+            "font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.6;color:var(--text-primary);text-wrap:pretty;max-width:80ch;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;",
           )}
         >
           {headline}

@@ -75,9 +75,9 @@ async def _default_submit_fn(
         track="template",
         fn=fn,
         kwargs=kwargs,
-        user_id="system",
         group_id="template_stall_recovery",
         team_id=team_id,
+        recover_identity=True,
         # bypass_dedup mixes a uuid into the hash input so the sweep
         # neither collides with (a) the killed task's stale
         # running-status row whose reaper has not yet fired nor

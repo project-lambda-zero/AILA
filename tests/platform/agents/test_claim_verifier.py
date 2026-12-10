@@ -754,6 +754,13 @@ class _CanonicalRow:
         self.branch_id = branch_id
         self.confidence = confidence
         self.evidence_refs_json = evidence_refs_json
+        self.state = "rejected"
+        self.dispatch_status = "pending"
+        self.dispatch_target = None
+
+
+async def _empty_evidence_packet(**_kwargs: Any) -> dict[str, Any]:
+    return {"case_state": {}, "citations": [], "tool_calls": []}
 
 
 def _install_run_seams(
@@ -780,6 +787,7 @@ def _install_run_seams(
         }
 
     monkeypatch.setattr(agent, "_load_context", load_context)
+    monkeypatch.setattr(agent, "_load_evidence_packet", _empty_evidence_packet)
 
     fake_bridge = _FakeBridge(probe_responses=probe_responses)
     monkeypatch.setattr(
@@ -804,10 +812,11 @@ def _install_run_seams(
 
     # Queue the persist UoW load: same row comes back.
     _FakeUoW.queue(canonical)
-    monkeypatch.setattr(
+    for target in (
         "aila.platform.agents.claim_verifier.UnitOfWork",
-        _FakeUoW,
-    )
+        "aila.modules.vr.agents.claim_verifier.UnitOfWork",
+    ):
+        monkeypatch.setattr(target, _FakeUoW)
 
     # Bypass ServiceFactory.llm_client property lookup so the fake LLM
     # seam isn't reached via the DB-backed provider chain.
@@ -1069,6 +1078,9 @@ class TestRunHappyPath:
             }
         monkeypatch.setattr(agent, "_load_context", load_context)
         monkeypatch.setattr(
+            agent, "_load_evidence_packet", _empty_evidence_packet,
+        )
+        monkeypatch.setattr(
             "aila.platform.agents.claim_verifier.make_bridge",
             lambda *args, **kwargs: fake_bridge,
         )
@@ -1092,6 +1104,10 @@ class TestRunHappyPath:
         _FakeUoW.queue(canonical)
         monkeypatch.setattr(
             "aila.platform.agents.claim_verifier.UnitOfWork",
+            _FakeUoW,
+        )
+        monkeypatch.setattr(
+            "aila.modules.vr.agents.claim_verifier.UnitOfWork",
             _FakeUoW,
         )
         monkeypatch.setattr(
@@ -1301,8 +1317,49 @@ class TestRunErrorPaths:
             }
 
         monkeypatch.setattr(agent, "_load_context", load_context)
+        _FakeUoW.queue(canonical)
+        monkeypatch.setattr(
+            "aila.platform.agents.claim_verifier.UnitOfWork", _FakeUoW,
+        )
+        monkeypatch.setattr(
+            "aila.modules.vr.agents.claim_verifier.UnitOfWork", _FakeUoW,
+        )
         result = await agent.run()
-        assert result == {"status": "skipped", "reason": "no_finding_text"}
+        assert result["status"] == "skipped"
+        assert result["reason"] == "verifier_skipped:no_finding_text"
+        assert result["canonical_outcome_id"] == "oc-empty"
+
+
+class TestNegativeSettlement:
+    @pytest.mark.asyncio
+    async def test_evidence_backed_negative_settles_without_llm_or_promotion(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """D297(d2): verifier_skipped is durable and negative becomes no-finding."""
+        canonical = _CanonicalRow(
+            outcome_id="oc-negative",
+            payload={"answer": "NOT VULNERABLE, no XSS sink is reachable."},
+            evidence_refs_json='["ledger:42"]',
+        )
+        agent = VRClaimVerifierAgent(investigation_id="inv-1")
+        canned = _install_run_seams(
+            agent,
+            monkeypatch,
+            canonical=canonical,
+            canonical_kind="assessment_report",
+            extractor_response=_FakeLLMResponse("{}"),
+            verdict_response=_FakeLLMResponse("{}"),
+        )
+        result = await agent.run()
+        assert result["reason"] == "verifier_skipped:negative_no_finding"
+        assert result["no_finding_settled"] is True
+        assert canned.calls == []
+        assert canonical.state == "approved"
+        assert canonical.dispatch_status == "skipped"
+        payload = json.loads(canonical.payload_json)
+        assert payload["verifier_skipped"]["reason"] == "verifier_skipped:negative_no_finding"
+        assert payload["no_finding_settlement"]["state"] == "settled"
+        assert payload["verdict"] == "no_finding"
 
 
 class TestMalwareOnlyRunPaths:
@@ -1331,9 +1388,15 @@ class TestMalwareOnlyRunPaths:
             }
 
         monkeypatch.setattr(agent, "_load_context", load_context)
+        _FakeUoW.queue(canonical)
+        monkeypatch.setattr(
+            "aila.platform.agents.claim_verifier.UnitOfWork", _FakeUoW,
+        )
         result = await agent.run()
         assert result["status"] == "skipped"
-        assert result["reason"] == f"outcome_kind_not_verifiable:{non_verifiable}"
+        assert result["reason"] == (
+            f"verifier_skipped:outcome_kind_not_verifiable:{non_verifiable}"
+        )
 
     def test_vr_agent_does_not_short_circuit_on_any_kind(self) -> None:
         # VR's hook returns None for every kind; call the hook directly.

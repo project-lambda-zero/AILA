@@ -29,13 +29,19 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from sqlmodel import select as _select
 
-from aila.modules.vr.contracts.target import TargetKind
+from aila.modules.vr.contracts.target import (
+    TargetKind,
+    normalize_source_descriptor,
+    source_descriptor_generation,
+)
 from aila.modules.vr.db_models import VRTargetRecord
 from aila.modules.vr.services.mcp_call_logger import record_call
 from aila.modules.vr.services.stage_tracker import (
@@ -43,6 +49,7 @@ from aila.modules.vr.services.stage_tracker import (
     StageInFlightError,
     StageTracker,
     load_target_stages,
+    parse_stages,
     save_target_stages,
 )
 from aila.platform.config_base import ModuleConfigReader
@@ -53,11 +60,26 @@ from aila.platform.contracts.target_stages import (
     StageStatus,
 )
 from aila.platform.mcp.factory import make_bridge
+from aila.platform.mcp.icuhub_gateway import current_icuhub_call_principal
+from aila.platform.services.git_source import redact_git_source_text
+from aila.platform.services.icuhub import (
+    IcuHubClient,
+    IcuHubPrincipalError,
+    IcuHubRequestError,
+    IcuHubUnavailableError,
+)
+from aila.platform.services.runtime import run_blocking_io
+from aila.platform.services.source_archive import (
+    SourceArchiveError,
+    extract_source_archive,
+)
+from aila.platform.services.stage_tracker import _apply_stages_to_row
 from aila.platform.uow import UnitOfWork
 
 __all__ = [
     "TargetAnalysisError",
     "TargetAnalysisService",
+    "source_transition_handles",
     # fix §268, §269 -- consumers in api_router / reporting / agents
     # call these to resolve the artifact-file pointer back to its
     # full JSON payload.
@@ -96,6 +118,191 @@ async def _resolve_artifact_root() -> Path:
     if raw:
         return Path(raw).expanduser()
     return Path.home() / ".aila" / "vr_target_artifacts"
+
+
+async def _resolve_source_staging_root() -> Path:
+    raw = (await _cfg.get_str("source_staging_dir")).strip()
+    if not raw:
+        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
+    return Path(raw).expanduser()
+
+
+async def _resolve_contained_staged_source(
+    target_id: str,
+    descriptor: Mapping[str, Any],
+    source_path: str,
+) -> str:
+    """Resolve an archive/ICUHUB path inside its exact source generation.
+
+    Both the generation directory and the candidate are resolved strictly so
+    traversal, missing paths, and symlinks cannot redirect indexing elsewhere.
+    """
+    staging_root = await _resolve_source_staging_root()
+    if not staging_root.is_absolute():
+        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
+    generation = source_descriptor_generation(descriptor)
+    if not target_id or Path(target_id).parts != (target_id,) or target_id in {".", ".."}:
+        raise TargetAnalysisError("Staged source target id must be one path segment")
+    try:
+        resolved_root = staging_root.resolve(strict=True)
+        target_root = (resolved_root / target_id).resolve(strict=True)
+        if target_root != resolved_root / target_id:
+            raise TargetAnalysisError("Staged source target directory escapes the staging root")
+        generation_root = (target_root / str(generation)).resolve(strict=True)
+        if generation_root.parent != target_root or generation_root.name != str(generation):
+            raise TargetAnalysisError("Staged source generation directory escapes its target")
+        resolved_source = Path(source_path).resolve(strict=True)
+        resolved_source.relative_to(generation_root)
+    except TargetAnalysisError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise TargetAnalysisError(
+            "Staged source path must exist inside the authorized target/source_generation directory",
+        ) from exc
+    return str(resolved_source)
+
+
+async def _stage_icuhub_source(
+    target_id: str,
+    descriptor: Mapping[str, Any],
+) -> tuple[str, str | None, str, int]:
+    """Download binary content through typed REST and extract it locally.
+
+    ICUHUB source bytes never become an MCP JSON argument or result. The typed
+    client uses the current execution principal and its explicit grant; AILA
+    stores only the resulting staging path and nonsecret source provenance.
+    """
+    principal = await current_icuhub_call_principal()
+    if principal is None:
+        raise TargetAnalysisError(
+            "ICUHUB source ingestion requires the execution user's active personal grant",
+        )
+    try:
+        archive = await IcuHubClient().source_archive(
+            principal,
+            descriptor["icuhub_connection_id"],
+            repository=descriptor.get("icuhub_repository"),
+            ref=descriptor.get("ref"),
+        )
+    except (IcuHubPrincipalError, IcuHubRequestError, IcuHubUnavailableError) as exc:
+        raise TargetAnalysisError(
+            f"ICUHUB source archive request failed ({type(exc).__name__})",
+        ) from exc
+    content = archive.content
+    max_bytes = await _cfg.get_int("upload_max_bytes")
+    if len(content) > max_bytes:
+        raise TargetAnalysisError("ICUHUB source archive exceeds the configured byte limit")
+    actual_sha256 = hashlib.sha256(content).hexdigest()
+    if archive.sha256 and archive.sha256.lower() != actual_sha256:
+        raise TargetAnalysisError("ICUHUB source archive digest does not match its response metadata")
+
+    staging_root = await _resolve_source_staging_root()
+    if not staging_root.is_absolute():
+        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
+    staging_root = staging_root.resolve()
+    generation = source_descriptor_generation(descriptor)
+    candidate_dir = staging_root / target_id / f".icuhub-{uuid4().hex}"
+    archive_path = candidate_dir / f"icuhub-{actual_sha256[:16]}.zip"
+    extraction_dir = candidate_dir / "src"
+    final_generation_dir = staging_root / target_id / str(generation)
+    final_extraction = final_generation_dir / "src"
+    backup_dir: Path | None = None
+    previous_moved = False
+    final_created = False
+    try:
+        await run_blocking_io(archive_path.parent.mkdir, parents=True, exist_ok=True)
+        await run_blocking_io(archive_path.write_bytes, content)
+        extracted_root = await run_blocking_io(
+            extract_source_archive,
+            archive_path,
+            extraction_dir,
+            max_uncompressed_bytes=await _cfg.get_int(
+                "source_archive_max_uncompressed_bytes",
+            ),
+            max_members=await _cfg.get_int("source_archive_max_members"),
+        )
+        source_relative_root = extracted_root.relative_to(extraction_dir)
+        await run_blocking_io(
+            final_generation_dir.parent.mkdir,
+            parents=True,
+            exist_ok=True,
+        )
+        target_root = final_generation_dir.parent.resolve(strict=True)
+        if target_root != staging_root / target_id:
+            raise ValueError("ICUHUB staging target directory escapes the staging root")
+        if final_generation_dir.exists() or final_generation_dir.is_symlink():
+            resolved_final = final_generation_dir.resolve(strict=True)
+            if (
+                final_generation_dir.is_symlink()
+                or resolved_final.parent != target_root
+                or resolved_final.name != str(generation)
+                or not resolved_final.is_dir()
+            ):
+                raise ValueError("ICUHUB staging generation escapes its target directory")
+            backup_dir = target_root / f".icuhub-previous-{uuid4().hex}"
+            await run_blocking_io(final_generation_dir.rename, backup_dir)
+            previous_moved = True
+        await run_blocking_io(final_generation_dir.mkdir, exist_ok=False)
+        final_created = True
+        await run_blocking_io(extraction_dir.rename, final_extraction)
+    except (SourceArchiveError, OSError, ValueError) as exc:
+        await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
+        if final_created:
+            await run_blocking_io(
+                shutil.rmtree,
+                final_generation_dir,
+                ignore_errors=True,
+            )
+        if previous_moved and backup_dir is not None:
+            await run_blocking_io(backup_dir.rename, final_generation_dir)
+        raise TargetAnalysisError(
+            f"ICUHUB source archive staging failed: {exc}",
+        ) from exc
+    await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
+    if backup_dir is not None:
+        await run_blocking_io(shutil.rmtree, backup_dir, ignore_errors=True)
+    return (
+        str((final_extraction / source_relative_root).resolve()),
+        archive.resolved_ref,
+        actual_sha256,
+        len(content),
+    )
+
+
+def source_transition_handles(descriptor: Mapping[str, Any]) -> dict[str, Any]:
+    """Build secret-free provenance for a new source generation.
+
+    This deliberately excludes every ingestion result from the prior source.
+    The worker adds index ids, resolved refs, and MCP paths only after it has
+    verified that the descriptor generation is still current.
+    """
+    source_type = descriptor.get("source_type")
+    handles: dict[str, Any] = {
+        "source_type": source_type,
+        "source_origin": source_type,
+        "source_generation": source_descriptor_generation(descriptor),
+        "source_fingerprint": descriptor.get("source_fingerprint"),
+    }
+    if source_type == "archive":
+        handles.update({
+            "source_staging_path": descriptor.get("source_path"),
+            "source_archive_filename": descriptor.get("source_archive_name"),
+            "source_archive_sha256": descriptor.get("source_archive_sha256"),
+            "source_archive_size_bytes": descriptor.get("source_archive_size_bytes"),
+            "uploaded_filename": descriptor.get("source_archive_name"),
+            "uploaded_sha256": descriptor.get("source_archive_sha256"),
+        })
+    elif source_type == "git":
+        handles["repo_url"] = descriptor.get("repo_url")
+        if descriptor.get("ref") is not None:
+            handles["requested_ref"] = descriptor["ref"]
+    elif source_type == "icuhub":
+        handles["icuhub_connection_id"] = descriptor.get("icuhub_connection_id")
+        if descriptor.get("icuhub_repository") is not None:
+            handles["icuhub_repository"] = descriptor["icuhub_repository"]
+        if descriptor.get("ref") is not None:
+            handles["icuhub_requested_ref"] = descriptor["ref"]
+    return handles
 
 
 async def _resolve_android_mcp_workdir() -> Path:
@@ -388,6 +595,10 @@ class TargetAnalysisError(Exception):
     """Raised when ingestion cannot proceed (bad descriptor, MCP unreachable)."""
 
 
+class _SourceRevisionSupersededError(Exception):
+    """The descriptor advanced while an older source was being ingested."""
+
+
 # ─── React Native unification helpers ─────────────────────────────────
 # ``_build_unified_staging`` accepts the android-mcp workdir as an
 # argument; the async caller resolves it via
@@ -591,8 +802,12 @@ class TargetAnalysisService:
         self._audit_mcp = audit_mcp or make_bridge("audit_mcp", module_id="vr", recorder=record_call)
         self._android_mcp = android_mcp or make_bridge("android_mcp", module_id="vr", recorder=record_call)
 
-    async def analyze(self, target_id: str) -> None:
-        """Run the ingestion stage(s) for one target.
+    async def analyze(self, target_id: str) -> bool:
+        """Run ingestion and report whether a newer source needs a follow-up.
+
+        Source generations are re-read after taking the ingestion stage lock
+        and again after stage commit. An upload racing either window therefore
+        cannot leave old handles marked DONE without a latest-source follow-up.
 
         Dispatches by target kind:
 
@@ -649,34 +864,43 @@ class TargetAnalysisService:
                     "vr.target_analysis: target %s android stage in flight -- skip",
                     target_id,
                 )
-            return
+            return False
 
         # Legacy INGESTION flow -- source_repo / binary kinds / CVE etc.
         poll_timeout_s = await _cfg.get_float("ingestion_poll_timeout_s")
+        source_generation: int | None = None
         try:
             async with StageTracker(
                 target_id,
                 StageName.INGESTION,
                 stage_timeout_s=poll_timeout_s,
             ) as tracker:
-                # Re-read inside the tracker -- the row may have changed
-                # between the dispatch-time load above and the tracker
-                # taking ownership.
+                # D303.3: queued kwargs deliberately carry only target_id.
+                # Re-read after taking ownership so descriptor edits and source
+                # re-uploads made while queued are the ones actually ingested.
                 target = await self._load(target_id)
                 descriptor = json.loads(target.descriptor_json or "{}")
                 current_handles = json.loads(target.mcp_handles_json or "{}")
 
                 if kind in _NO_INGEST_KINDS:
-                    # Nothing to ingest -- stage just records "done"
-                    # leaving handles empty; downstream stages can run.
                     tracker.record_output(mcp_handles_json=json.dumps({}))
-                    return
+                    return False
 
                 handles: dict[str, Any]
                 language: str | None
                 secondaries: list[str]
                 if kind == TargetKind.SOURCE_REPO:
-                    handles, language, secondaries = await self._ingest_source_repo(descriptor)
+                    try:
+                        descriptor = normalize_source_descriptor(descriptor, server_transition=True)
+                        source_generation = source_descriptor_generation(descriptor)
+                    except ValueError as exc:
+                        raise TargetAnalysisError(
+                            f"Invalid source_repo descriptor: {exc}",
+                        ) from exc
+                    handles, language, secondaries = await self._ingest_source_repo(
+                        target_id,
+                        descriptor,
+                    )
                 elif kind in {
                     TargetKind.NATIVE_BINARY,
                     TargetKind.KERNEL_IMAGE,
@@ -695,25 +919,111 @@ class TargetAnalysisService:
                         f"target kind {kind.value!r} has no ingestion path",
                     )
 
-                # Persist the work-product in the SAME commit that flips
-                # the stage to DONE -- no crash window between writing
-                # handles and recording success.
-                extras: dict[str, Any] = {"mcp_handles_json": json.dumps(handles)}
                 record = await self._load(target_id)
+                if kind == TargetKind.SOURCE_REPO:
+                    latest_descriptor = normalize_source_descriptor(
+                        json.loads(record.descriptor_json or "{}"),
+                        server_transition=True,
+                    )
+                    if source_descriptor_generation(latest_descriptor) != source_generation:
+                        raise _SourceRevisionSupersededError
+
+                # Persist work-product only if this is still the latest source.
+                extras: dict[str, Any] = {"mcp_handles_json": json.dumps(handles)}
                 if language and not record.primary_language:
                     extras["primary_language"] = language
                 if secondaries:
-                    # Always overwrite secondaries when we have fresh data --
-                    # the byte-counter is authoritative and may have shifted
-                    # since last analysis (repo grew, new languages added).
                     extras["secondary_languages_json"] = json.dumps(secondaries)
                 tracker.record_output(**extras)
+        except _SourceRevisionSupersededError:
+            _log.info(
+                "vr.target_analysis: target %s source advanced during ingestion",
+                target_id,
+            )
         except StageAlreadyDoneError:
             _log.info("vr.target_analysis: target %s already ingested -- skip", target_id)
-            return
         except StageInFlightError:
             _log.info("vr.target_analysis: target %s ingestion in flight -- skip", target_id)
-            return
+            return False
+
+        if kind == TargetKind.SOURCE_REPO:
+            return await self._reconcile_source_generation(
+                target_id,
+                ingested_generation=source_generation,
+            )
+        return False
+
+    async def _reconcile_source_generation(
+        self,
+        target_id: str,
+        *,
+        ingested_generation: int | None,
+    ) -> bool:
+        """Reset stale source results and request one latest-generation run."""
+        async with UnitOfWork() as uow:
+            row = (await uow.session.exec(
+                _select(VRTargetRecord)
+                .where(VRTargetRecord.id == target_id)
+                .with_for_update(),
+            )).first()
+            if row is None:
+                raise TargetAnalysisError(f"target {target_id} not found")
+            descriptor = normalize_source_descriptor(
+                json.loads(row.descriptor_json or "{}"),
+                server_transition=True,
+            )
+            latest_generation = source_descriptor_generation(descriptor)
+            handles = json.loads(row.mcp_handles_json or "{}")
+            handles_generation = handles.get("source_generation")
+            if ingested_generation is None:
+                ingested_generation = (
+                    handles_generation if isinstance(handles_generation, int) else None
+                )
+            if (
+                ingested_generation == latest_generation
+                and handles_generation == latest_generation
+            ):
+                return False
+
+            stages = parse_stages(row.analysis_stages_json)
+            for _stage_name, status_obj in stages.all_stages():
+                if status_obj.state == StageState.RUNNING:
+                    continue
+                status_obj.state = StageState.PENDING
+                status_obj.error = None
+                status_obj.started_at = None
+                status_obj.completed_at = None
+                stages.set(_stage_name, status_obj)
+            if not any(
+                status_obj.state == StageState.RUNNING
+                for _stage_name, status_obj in stages.all_stages()
+            ):
+                row.analysis_started_at = None
+            row.analysis_completed_at = None
+            _apply_stages_to_row(
+                row,
+                stages,
+                {"mcp_handles_json": json.dumps(source_transition_handles(descriptor))},
+            )
+            uow.session.add(row)
+            await uow.commit()
+            team_id = row.team_id
+
+        # The old task is still RUNNING at this point. VR explicitly bypasses
+        # self-dedup for this continuation; kwargs still contain only the
+        # target id so the next worker resolves the newest descriptor itself.
+        from aila.modules.vr._task_queue import default_task_queue
+        from aila.modules.vr.workflow.task import run_target_analysis
+
+        await default_task_queue().submit(
+            track="vr",
+            fn=run_target_analysis,
+            kwargs={"target_id": target_id},
+            group_id="system",
+            team_id=team_id,
+            bypass_dedup=True,
+        )
+        return True
 
     # ─── stage gating ───────────────────────────────────────────────────
 
@@ -1308,53 +1618,81 @@ class TargetAnalysisService:
     # ─── per-kind ingestion ─────────────────────────────────────────────
 
     async def _ingest_source_repo(
-        self, descriptor: dict[str, Any],
+        self,
+        target_id: str,
+        descriptor: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None, list[str]]:
-        repo_url = descriptor.get("repo_url")
-        if not repo_url:
+        try:
+            descriptor = normalize_source_descriptor(descriptor, server_transition=True)
+        except ValueError as exc:
+            raise TargetAnalysisError(f"Invalid source_repo descriptor: {exc}") from exc
+        source_type = descriptor["source_type"]
+        if source_type == "pending":
             raise TargetAnalysisError(
-                "source_repo target requires repo_url in descriptor",
+                "source_repo target requires a Git or uploaded archive source",
             )
-        ref_explicit = descriptor.get("ref") or descriptor.get("branch")
-        ref = ref_explicit or "main"
-        # Architecture: AILA does NOT shell out -- it orchestrates remote
-        # MCP servers (D-33). For URLs, ask audit-mcp to clone on its own
-        # workstation; for local paths, pass straight through (operator on
-        # the same box is allowed for dev).
-        looks_like_url = "://" in repo_url or repo_url.startswith("git@")
-        if looks_like_url:
-            clone_resp = await self._audit_mcp.forward(
-                action="clone_repo",
-                repo_url=repo_url,
-                ref=ref_explicit or "",
+        mcp_path: str
+        ref = descriptor.get("ref") or "main"
+        icuhub_archive_sha256: str | None = None
+        icuhub_archive_size = 0
+        if source_type == "icuhub":
+            staged_path, resolved_ref, icuhub_archive_sha256, icuhub_archive_size = (
+                await _stage_icuhub_source(target_id, descriptor)
             )
-            if clone_resp.get("status") != "ready":
+            mcp_path = await _resolve_contained_staged_source(
+                target_id,
+                descriptor,
+                staged_path,
+            )
+            ref = resolved_ref or descriptor.get("ref") or "HEAD"
+
+        elif source_type == "archive":
+            # API and audit-mcp mount this same absolute staging root.
+            mcp_path = await _resolve_contained_staged_source(
+                target_id,
+                descriptor,
+                descriptor["source_path"],
+            )
+        elif source_type == "git":
+            repo_url = descriptor["repo_url"]
+            clone_resp = await self._clone_repo(repo_url, descriptor.get("ref") or "")
+            clone_path = clone_resp.get("path")
+            if not isinstance(clone_path, str) or not clone_path:
                 raise TargetAnalysisError(
-                    f"audit_mcp.clone_repo failed: {clone_resp.get('error') or clone_resp!r}",
+                    "audit_mcp.clone_repo returned no source path",
                 )
-            mcp_path = clone_resp.get("path")
-            if not mcp_path:
-                raise TargetAnalysisError(
-                    f"audit_mcp.clone_repo returned no path: {clone_resp!r}",
-                )
-            _log.info("vr.mcp_clone repo_url=%s ref=%s mcp_path=%s", repo_url, ref, mcp_path)
+            mcp_path = clone_path
+            ref = (
+                clone_resp.get("resolved_ref")
+                or clone_resp.get("ref")
+                or descriptor.get("ref")
+                or "HEAD"
+            )
+            _log.info(
+                "vr.mcp_clone target=%s resolved_ref=%s",
+                target_id,
+                ref,
+            )
         else:
-            mcp_path = repo_url
+            raise TargetAnalysisError(f"unsupported source type: {source_type}")
 
         kickoff = await self._audit_mcp.forward(
             action="index_codebase", path=mcp_path,
         )
         if kickoff.get("status") == "error":
+            detail = redact_git_source_text(str(kickoff.get("error") or "unknown error"))
             raise TargetAnalysisError(
-                f"audit_mcp.index_codebase failed: {kickoff.get('error')}",
+                f"audit_mcp.index_codebase failed: {detail}",
             )
         index_id = (
             kickoff.get("index_id")
+            or kickoff.get("codebase_id")
+            or kickoff.get("id")
             or (kickoff.get("data") or {}).get("index_id")
         )
         if not index_id:
             raise TargetAnalysisError(
-                f"audit_mcp.index_codebase returned no index_id: {kickoff!r}",
+                "audit_mcp.index_codebase returned no index_id",
             )
 
         await self._poll_audit_mcp(index_id)
@@ -1406,14 +1744,22 @@ class TargetAnalysisService:
                     index_id, exc,
                 )
 
-        # mcp_path is the path on the MCP workstation, not on AILA.
-        # Never assume AILA can read it.
-        handles: dict[str, Any] = {
+        # Provenance comes from the canonical descriptor, so a completed
+        # ingestion cannot erase upload metadata or revive a prior source's
+        # repo_url / ICUHUB selection / resolved ref.
+        handles = source_transition_handles(descriptor)
+        handles.update({
             "audit_mcp_index_id": index_id,
-            "repo_url": repo_url,
-            "ref": ref,
             "mcp_path": mcp_path,
-        }
+        })
+        if source_type == "git":
+            handles["ref"] = ref
+            handles["resolved_ref"] = ref
+        elif source_type == "icuhub":
+            handles["icuhub_resolved_ref"] = ref
+            handles["source_archive_sha256"] = icuhub_archive_sha256
+            handles["source_archive_size_bytes"] = icuhub_archive_size
+            handles["source_staging_path"] = mcp_path
         return handles, language, secondaries
 
     async def _ingest_binary(
@@ -1488,6 +1834,50 @@ class TargetAnalysisService:
         return handles, language
 
     # ─── polling ────────────────────────────────────────────────────────
+
+    async def _clone_repo(self, repo_url: str, ref: str) -> dict[str, Any]:
+        """Clone through audit-mcp, polling its asynchronous task envelope."""
+        response = await self._audit_mcp.forward(
+            action="clone_repo",
+            repo_url=repo_url,
+            ref=ref,
+        )
+        poll_timeout_s = await _cfg.get_float("ingestion_poll_timeout_s")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + poll_timeout_s
+        task_id: str | None = None
+        while True:
+            status_value = response.get("status")
+            if status_value == "completed" and isinstance(response.get("result"), dict):
+                response = response["result"]
+                status_value = response.get("status")
+            if status_value not in {"pending", "running"}:
+                break
+            task_id = response.get("task_id") or response.get("id") or task_id
+            if not isinstance(task_id, str) or not task_id:
+                raise TargetAnalysisError(
+                    "audit_mcp.clone_repo returned pending without a task_id",
+                )
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TargetAnalysisError(
+                    f"audit_mcp.clone_repo timed out after {poll_timeout_s:.0f}s",
+                )
+            await asyncio.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
+            response = await self._audit_mcp.forward(
+                action="poll_task",
+                task_id=task_id,
+            )
+
+        if response.get("status") != "ready":
+            error_kind = response.get("error_kind") or "clone_failed"
+            detail = redact_git_source_text(
+                str(response.get("error") or "unknown clone error"),
+            )[:500]
+            raise TargetAnalysisError(
+                f"audit_mcp.clone_repo failed ({error_kind}): {detail}",
+            )
+        return response
 
     async def _poll_audit_mcp(
         self, index_id: str, interval_s: float | None = None,

@@ -18,6 +18,18 @@ run as `python -m reverser_belt_mcp.server`, overridable with
 and owns every analytic REA lacks. Every entry below is an external
 candidate, evaluated as a possible complement or replacement.
 
+## Personal ICUHUB MCP gateway
+
+`icuhub` is a separate user-authenticated MCP surface, not a shared catalog server. `IcuHubMcpGateway` exposes only operations in the current user's live ICUHUB grant catalog. Catalog entries are keyed by deployment, client, user, team, ICUHUB subject, and grant, contain schemas only, expire after 30 seconds, and are invalidated when a grant is revoked or superseded.
+
+Every `tools/list` and `tools/call` receives a fresh single-use `icuhub-mcp` token with at most a five-minute lifetime. The gateway revalidates the exact persisted user, team, and grant at call time. It then enforces the live manifest catalog, input and output schemas, allowed operations, connection selection, and ICUHUB policy. Calls outside the grant catalog return a typed authorization error. An unlinked user sees an empty tool list; a missing grant on an explicit call returns `grant_required`. Neither case falls back to a service account, another user, a team connection, or a platform credential.
+
+Read-only calls are replay-safe. Writes and destructive actions require a stable execution idempotency namespace and receive a deterministic principal-bound idempotency key. ICUHUB `pending_approval` responses remain typed pending results and are never reported as completed mutations. Results are redacted and bounded before entering agent context.
+
+Dante and the VR, malware, forensics, pentest, and template reasoning paths use this same gateway. Interactive calls use the authenticated user; background calls restore the exact execution user and grant persisted on the task or schedule. Re-linking an account does not silently substitute the new grant for old work. Binary source archives continue through bounded, user-authorized ICUHUB REST rather than a global source credential.
+
+ICUHUB connection management is intentionally outside this MCP surface: the browser manages manifests, personal connections, and secrets directly against ICUHUB. This integration surface does not provide LLM BYOK.
+
 ## Registering an external server in AILA
 
 AILA speaks the real Model Context Protocol through two transports,

@@ -5,7 +5,7 @@ import { readStr } from "../../../../api/parse";
 import type { Investigation, Message } from "../../../../api/types";
 import { css } from "../../../css";
 import { toast } from "../../../toast";
-import { ActButton, actionRow, fieldStyle, formLabel } from "../actions";
+import { ActButton, actionRow, formLabel } from "../actions";
 import { LazyCodeBlock } from "../LazyCode";
 import { H, emptyNote } from "../theme";
 
@@ -69,7 +69,7 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
         {findingIds.length > 1 ? (
           <>
             <span style={formLabel}>finding</span>
-            <select value={findingId ?? ""} onChange={(e) => setPicked(e.target.value)} aria-label="finding" style={fieldStyle}>
+            <select value={findingId ?? ""} onChange={(e) => setPicked(e.target.value)} aria-label="finding" className="xray-field">
               {findingIds.map((id) => <option key={id} value={id}>{id.slice(0, 8)}</option>)}
             </select>
           </>
@@ -80,7 +80,7 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
         )}
         <span style={css("flex:1;")} />
         {poc ? (
-          <span style={css(`font-size:11px;color:${poc.crashes_patched === 0 && poc.crashes_vulnerable > 0 ? H.mint : "var(--text-muted)"};`)}>
+          <span style={css(`font-size:12px;color:${poc.crashes_patched === 0 && poc.crashes_vulnerable > 0 ? H.mint : "var(--text-muted)"};`)}>
             {`vuln ${poc.crashes_vulnerable}/5 · patched ${poc.crashes_patched}/1`}
           </span>
         ) : null}
@@ -93,7 +93,7 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
           onClick={startDraft}
         />
       </div>
-      {polling ? <div style={css(`font-size:11px;color:${H.amber};`)}>drafting on the VR worker; polling the finding…</div> : null}
+      {polling ? <div style={css("font-size:13px;line-height:1.45;color:var(--status-warn);")}>drafting on the VR worker; polling the finding…</div> : null}
       {code ? (
         <Suspense fallback={<div style={emptyNote}>loading editor…</div>}>
           <LazyCodeBlock code={code} language={language} />

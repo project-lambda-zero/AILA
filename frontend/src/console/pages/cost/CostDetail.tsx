@@ -7,6 +7,19 @@
  * bounded discovery fetch (200 recent rows) and, on pick, expands to the
  * exact task_type list that module owns, so filtering stays server-side.
  */
+import {
+  Button,
+  InlineLoading,
+  InlineNotification,
+  Pagination,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@carbon/react";
 import { useEffect, useMemo, useState } from "react";
 import type { ChangeEvent, JSX, KeyboardEvent } from "react";
 
@@ -19,7 +32,6 @@ import {
   btnPrimary,
   chipFaint,
   EMPTY_DETAIL_FILTERS,
-  emptyNote,
   fmtInt,
   fmtUsd,
   inputStyle,
@@ -31,9 +43,6 @@ import {
   dot,
   scroll,
   stack,
-  td,
-  th,
-  warnText,
 } from "./kit";
 import type { CostDetailProps, DetailFilters } from "./kit";
 
@@ -50,23 +59,10 @@ const filterFoot = css(
   "display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding-top:10px;",
 );
 const filterNote = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.03em;",
-);
-const table = css(
-  "width:100%;border-collapse:separate;border-spacing:0;",
-);
-const rowBase = css("cursor:pointer;");
-const rowActive = css(
-  "background:color-mix(in srgb,var(--accent) 12%,transparent);",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
 );
 const runCell = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-muted);max-width:180px;overflow:hidden;text-overflow:ellipsis;",
-);
-const pagerBar = css(
-  "display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-top:1px solid var(--border);background:var(--surface-chrome);",
-);
-const pagerText = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.04em;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);max-width:180px;overflow:hidden;text-overflow:ellipsis;",
 );
 const sidePanel = css(
   `flex:0 0 ${SIDE_PANEL_WIDTH}px;max-width:${SIDE_PANEL_WIDTH}px;`,
@@ -75,25 +71,25 @@ const sideHead = css(
   "display:flex;align-items:center;justify-content:space-between;gap:8px;",
 );
 const sideKV = css(
-  "display:flex;justify-content:space-between;gap:12px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);padding:4px 0;border-bottom:1px solid var(--border-faint);",
+  "display:flex;justify-content:space-between;gap:12px;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:4px 0;border-bottom:1px solid var(--border-faint);",
 );
 const sideKVKey = css(
-  "color:var(--text-faint);text-transform:uppercase;letter-spacing:0.08em;font-size:11px;",
+  "color:var(--text-faint);text-transform:uppercase;letter-spacing:0.08em;font-size:12px;",
 );
 const modelList = css(
   "display:flex;flex-direction:column;gap:6px;margin-top:10px;",
 );
 const modelRow = css(
-  "display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);padding:5px 7px;border:1px solid var(--border-faint);border-radius:2px;",
+  "display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:5px 7px;border:1px solid var(--border-faint);border-radius:2px;",
 );
 const modelName = css(
   "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
 );
 const modelMeta = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-muted);white-space:nowrap;",
+  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);white-space:nowrap;",
 );
 const closeBtn = css(
-  "padding:3px 8px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:3px 8px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 
 interface ModuleDiscovery {
@@ -167,9 +163,6 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
   const total = log.data?.total ?? 0;
   const items: LlmLogEntry[] = log.data?.items ?? [];
   const totalCost = log.data?.total_cost_usd ?? 0;
-
-  const canPrev = offset > 0;
-  const canNext = offset + items.length < total;
 
   return (
     <div style={{ ...stack, flex: 1, minHeight: 0 }}>
@@ -332,93 +325,91 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
             <span style={dot} />
             <span>interaction log</span>
           </div>
-          {log.isLoading ? (
-            <div style={emptyNote}>loading interaction log{"\u2026"}</div>
+          {log.isPending ? (
+            <InlineLoading status="active" description="Loading interaction log…" />
           ) : log.isError ? (
-            <div style={{ ...emptyNote, ...warnText }}>
-              {apiErrMessage(log.error)}
+            <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+              <InlineNotification
+                kind="error"
+                lowContrast
+                hideCloseButton
+                title="Could not load the interaction log"
+                subtitle={apiErrMessage(log.error)}
+              />
+              <Button kind="ghost" size="sm" onClick={() => void log.refetch()}>Retry</Button>
             </div>
           ) : items.length === 0 ? (
-            <div style={emptyNote}>no LLM calls match these filters</div>
+            <InlineNotification
+              kind="info"
+              lowContrast
+              hideCloseButton
+              title="No LLM calls match these filters"
+            />
           ) : (
             <>
-              <div style={scroll}>
-                <table style={table}>
-                  <thead>
-                    <tr>
-                      <th style={th}>when</th>
-                      <th style={th}>model</th>
-                      <th style={th}>task_type</th>
-                      <th style={th}>cost</th>
-                      <th style={th}>status</th>
-                      <th style={th}>user</th>
-                      <th style={th}>run</th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <TableContainer
+                title="LLM interaction log"
+                role="region"
+                aria-label="LLM interaction log"
+                tabIndex={0}
+                style={{ ...scroll, maxWidth: "100%", minWidth: 0 }}
+              >
+                <Table size="sm">
+                  <TableHead>
+                    <TableRow>
+                      <TableHeader scope="col">When</TableHeader>
+                      <TableHeader scope="col">Model</TableHeader>
+                      <TableHeader scope="col">Task type</TableHeader>
+                      <TableHeader scope="col" style={{ textAlign: "right" }}>Cost</TableHeader>
+                      <TableHeader scope="col">Status</TableHeader>
+                      <TableHeader scope="col">User</TableHeader>
+                      <TableHeader scope="col">Run</TableHeader>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
                     {items.map((row) => {
                       const active = selectedRun === row.run_id;
-                      const trStyle = active
-                        ? { ...rowBase, ...rowActive }
-                        : rowBase;
+                      const activate = () => setSelectedRun(row.run_id);
                       return (
-                        <tr
+                        <TableRow
                           key={row.id}
-                          role="button"
+                          isSelected={active}
+                          aria-selected={active}
                           tabIndex={0}
-                          aria-pressed={active}
-                          style={trStyle}
-                          onClick={() => setSelectedRun(row.run_id)}
-                          onKeyDown={(e: KeyboardEvent<HTMLTableRowElement>) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setSelectedRun(row.run_id);
+                          style={{ cursor: "pointer" }}
+                          onClick={activate}
+                          onKeyDown={(event: KeyboardEvent<HTMLTableRowElement>) => {
+                            if (event.target !== event.currentTarget) return;
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              activate();
                             }
                           }}
                         >
-                          <td style={td}>
-                            {new Date(row.timestamp).toLocaleString()}
-                          </td>
-                          <td style={td}>{row.model}</td>
-                          <td style={td}>{row.task_type}</td>
-                          <td style={td}>{fmtUsd(row.cost_usd)}</td>
-                          <td style={td}>{row.status}</td>
-                          <td style={td}>{row.user_id ?? "\u2014"}</td>
-                          <td style={{ ...td, ...runCell }}>
-                            {truncRun(row.run_id)}
-                          </td>
-                        </tr>
+                          <TableCell>{new Date(row.timestamp).toLocaleString()}</TableCell>
+                          <TableCell>{row.model}</TableCell>
+                          <TableCell>{row.task_type}</TableCell>
+                          <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                            {fmtUsd(row.cost_usd)}
+                          </TableCell>
+                          <TableCell>{row.status}</TableCell>
+                          <TableCell>{row.user_id ?? "\u2014"}</TableCell>
+                          <TableCell style={runCell}>{truncRun(row.run_id)}</TableCell>
+                        </TableRow>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
-              <div style={pagerBar}>
-                <span style={pagerText}>
-                  showing {offset + 1}
-                  {"\u2013"}
-                  {offset + items.length} of {fmtInt(total)} {"\u00b7"}{" "}
-                  {fmtUsd(totalCost)}
-                </span>
-                <span style={{ display: "flex", gap: 8 }}>
-                  <button
-                    type="button"
-                    style={btnGhost}
-                    disabled={!canPrev}
-                    onClick={() => setOffset(Math.max(0, offset - PAGE_LIMIT))}
-                  >
-                    prev
-                  </button>
-                  <button
-                    type="button"
-                    style={btnGhost}
-                    disabled={!canNext}
-                    onClick={() => setOffset(offset + PAGE_LIMIT)}
-                  >
-                    next
-                  </button>
-                </span>
-              </div>
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              <Pagination
+                page={Math.floor(offset / PAGE_LIMIT) + 1}
+                pageSize={PAGE_LIMIT}
+                pageSizes={[PAGE_LIMIT]}
+                totalItems={total}
+                itemsPerPageText="Calls per page"
+                itemRangeText={(min, max, count) => `${min}–${max} of ${fmtInt(count)} · ${fmtUsd(totalCost)}`}
+                onChange={({ page }) => setOffset((page - 1) * PAGE_LIMIT)}
+              />
             </>
           )}
         </div>
@@ -441,14 +432,21 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                 </button>
               </span>
             </div>
-            {breakdown.isLoading ? (
-              <div style={emptyNote}>loading run breakdown{"\u2026"}</div>
+            {breakdown.isPending && selectedRun ? (
+              <InlineLoading status="active" description="Loading run breakdown…" />
             ) : breakdown.isError ? (
-              <div style={{ ...emptyNote, ...warnText }}>
-                {apiErrMessage(breakdown.error)}
+              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+                <InlineNotification
+                  kind="error"
+                  lowContrast
+                  hideCloseButton
+                  title="Could not load the run breakdown"
+                  subtitle={apiErrMessage(breakdown.error)}
+                />
+                <Button kind="ghost" size="sm" onClick={() => void breakdown.refetch()}>Retry</Button>
               </div>
             ) : !breakdown.data ? (
-              <div style={emptyNote}>no breakdown for this run</div>
+              <InlineNotification kind="info" lowContrast hideCloseButton title="No breakdown for this run" />
             ) : (
               <div style={{ ...scroll, ...pad }}>
                 <div style={sideKV}>
@@ -474,9 +472,12 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                   <span>{fmtInt(breakdown.data.cache_write_tokens)}</span>
                 </div>
                 {breakdown.data.models.length === 0 ? (
-                  <div style={{ ...emptyNote, padding: "16px 4px" }}>
-                    no per-model rows for this run
-                  </div>
+                  <InlineNotification
+                    kind="info"
+                    lowContrast
+                    hideCloseButton
+                    title="No per-model rows for this run"
+                  />
                 ) : (
                   <div style={modelList}>
                     {breakdown.data.models.map((m) => (

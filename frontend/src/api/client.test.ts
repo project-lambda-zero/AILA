@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiFetch } from "./client";
+import { ApiError, ApiSessionChangedError, apiFetch, configureApi, currentApiSession } from "./client";
 
 function stubFetch(response: Response) {
   const fetchMock = vi.fn(async () => response);
@@ -48,5 +48,30 @@ describe("apiFetch response handling", () => {
     const err = await apiFetch("/api/x").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 404, message: '{"detail":"gone"}' });
+  });
+
+  it("does not retry a guarded request with Bob's token after Alice receives a 401", async () => {
+    let token: string | null = "alice-token";
+    const renew = vi.fn(async () => "bob-token");
+    configureApi({ getToken: () => token, renewSession: renew });
+    const session = currentApiSession();
+    let resolveResponse!: (value: Response) => void;
+    const response = new Promise<Response>((resolve) => {
+      resolveResponse = resolve;
+    });
+    const fetchMock = vi.fn(() => response);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = apiFetch("/me/integrations/icuhub/browser-token", {
+      method: "POST",
+      authSession: session,
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    token = "bob-token";
+    resolveResponse(new Response(null, { status: 401 }));
+
+    await expect(pending).rejects.toBeInstanceOf(ApiSessionChangedError);
+    expect(renew).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });

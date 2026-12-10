@@ -62,6 +62,12 @@ const vendorChunkGroups = [
     includeDependenciesRecursively: false,
   },
   {
+    name: "vendor-carbon",
+    test: /[\\/]node_modules[\\/](@carbon|@ibm|flatpickr|react-fast-compare)[\\/]/,
+    priority: 1,
+    includeDependenciesRecursively: false,
+  },
+  {
     name: "vendor-tanstack",
     test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
     priority: 1,

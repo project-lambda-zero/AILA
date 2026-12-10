@@ -499,3 +499,33 @@ class TestTeamIdThreading:
                         )
 
         assert persist_mock.call_args.kwargs["team_id"] == "team-structured"
+
+
+@pytest.mark.asyncio
+async def test_successful_prompt_versioned_call_persists_only_calibration_measurements() -> None:
+    from aila.platform.llm.correlation import correlation_scope
+
+    client = _make_client()
+    _patch_config(client)
+    completion = _make_canned_completion(prompt_tokens=100, completion_tokens=50)
+    calibration = AsyncMock()
+    with patch("aila.platform.llm.client.AsyncOpenAI") as MockOAI:
+        mock_instance = AsyncMock()
+        mock_instance.chat.completions.create = AsyncMock(return_value=completion)
+        MockOAI.return_value = mock_instance
+        with (
+            patch("aila.platform.llm.cost.persist_cost_record", AsyncMock()),
+            patch("aila.platform.llm.cost.calculate_cost_usd", AsyncMock(return_value=(0.0, True))),
+            patch("aila.platform.llm.cost_record.record_context_calibration", calibration),
+            correlation_scope(prompt_version="planner.v1", prompt_content_hash="ab" * 32),
+        ):
+            await client.chat("scoring", [{"role": "user", "content": "secret prompt text"}])
+
+    calibration.assert_awaited_once()
+    kwargs = calibration.call_args.kwargs
+    assert kwargs["model_id"] == "gpt-4o"
+    assert kwargs["prompt_version"] == "planner.v1"
+    assert kwargs["prompt_content_hash"] == "ab" * 32
+    assert kwargs["actual_prompt_tokens"] == 100
+    assert kwargs["prompt_chars"] > 0
+    assert "secret prompt text" not in str(kwargs)

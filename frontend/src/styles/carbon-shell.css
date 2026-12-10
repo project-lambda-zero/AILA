@@ -1,0 +1,339 @@
+/* Carbon UI Shell integration. Selectors are scoped to the console so the
+   product window manager and module surfaces keep their existing geometry. */
+.shell-root .shell-topbar.cds--header {
+  position: relative;
+  inset: auto;
+  z-index: 20;
+  display: flex;
+  flex: 0 0 var(--menubar-h);
+  align-items: stretch;
+  width: 100%;
+  height: var(--menubar-h);
+  min-height: var(--menubar-h);
+  padding: 0;
+  overflow: visible;
+  background: var(--surface-chrome);
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.shell-root .shell-brand.cds--header__name {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  height: auto;
+  padding: 0 var(--space-3);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.shell-root .shell-brand > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.shell-root .shell-brand img {
+  width: auto;
+  height: 20px;
+}
+
+.shell-root .shell-menu-button.cds--header__menu-trigger {
+  display: none;
+  flex: 0 0 48px;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: auto;
+  min-height: 48px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+}
+
+.shell-root .shell-nav.cds--header__nav {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+.shell-root .shell-nav > ul {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shell-root .shell-nav-item {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shell-root .shell-nav-item > .cds--header__menu-item {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 var(--space-3);
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--border-soft);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.shell-root .shell-nav-item > .cds--header__menu-item[aria-current="page"] {
+  color: var(--text-on-accent);
+  background: var(--accent);
+}
+
+.shell-root .shell-global-bar.cds--header__global,
+.shell-root .shell-back-bar.cds--header__global {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  height: auto;
+  margin: 0;
+  padding: 0;
+}
+
+.shell-root .shell-back-bar .cds--header__action {
+  width: 48px;
+  height: 48px;
+}
+
+.shell-root .shell-topbar-spacer {
+  flex: 1 1 var(--space-4);
+}
+
+.shell-root .shell-dock__restore.cds--btn {
+  display: inline-flex;
+  max-width: 280px;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.shell-root .shell-dock__close.cds--btn--icon-only {
+  min-width: 32px;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.shell-rail .rail-side-nav.cds--side-nav {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-chrome);
+  border: 0;
+  transition: none;
+}
+
+.shell-rail .rail-side-nav .cds--side-nav__items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shell-rail .rail-modules.cds--side-nav__items {
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-rail .rail-modules > li {
+  min-width: 0;
+}
+
+.shell-rail .rail-module.cds--side-nav__link,
+.shell-rail .rail-page.cds--side-nav__link,
+.shell-rail .rail-user-settings.cds--side-nav__link {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+}
+
+.shell-rail .rail-module.cds--side-nav__link[aria-current="page"],
+.shell-rail .rail-page.cds--side-nav__link[aria-current="page"] {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+  box-shadow: inset 3px 0 var(--accent-interactive);
+}
+
+.shell-rail .rail-pages .cds--side-nav__items,
+.shell-rail .rail-footer .cds--side-nav__items {
+  min-height: 0;
+}
+
+.shell-rail .rail-pages .cds--side-nav__menu,
+.shell-rail .rail-footer .cds--side-nav__menu {
+  max-height: 190px;
+  padding: 0 var(--space-2) var(--space-2);
+  overflow: auto;
+}
+
+.shell-rail .rail-footer .cds--side-nav__menu .cds--side-nav__menu {
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+}
+
+.shell-rail .rail-side-nav .cds--side-nav__submenu[aria-expanded="false"] + .cds--side-nav__menu {
+  display: none;
+}
+
+.shell-rail .rail-side-nav .cds--side-nav__submenu {
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-transform: uppercase;
+}
+
+.shell-rail .rail-page-group {
+  margin: 0;
+  list-style: none;
+}
+
+.shell-rail .rail-user-settings.cds--side-nav__link {
+  gap: var(--space-2);
+  min-height: 40px;
+  padding-inline: var(--space-3);
+}
+
+.shell-rail .rail-row-pin.cds--btn--icon-only {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--text-faint);
+}
+
+.shell-rail .rail-row-pin.cds--btn--icon-only[aria-pressed="true"] {
+  color: var(--accent-interactive);
+}
+
+.login-screen .login-card.cds--form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: min(400px, 100%);
+  max-height: calc(100dvh - var(--space-8));
+  padding: var(--space-6);
+  overflow: auto;
+}
+
+.login-screen .login-card .cds--form-item {
+  margin: 0;
+}
+
+.login-screen .login-card .cds--text-input__field-wrapper,
+.login-screen .login-card .cds--text-input {
+  width: 100%;
+}
+
+.login-screen .login-card .login-submit.cds--btn,
+.login-screen .login-card .login-provider.cds--btn {
+  width: 100%;
+  max-width: none;
+  justify-content: center;
+}
+
+.login-screen .login-card .login-error.cds--inline-notification {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
+.console-window .window-control.cds--btn--icon-only {
+  display: inline-flex;
+  flex: 0 0 40px;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  min-width: 40px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+
+.console-window .window-control.cds--btn--icon-only[aria-pressed="true"] {
+  color: var(--accent-interactive);
+}
+
+@media (max-width: 900px) {
+  .shell-root .shell-menu-button.cds--header__menu-trigger {
+    display: inline-flex;
+  }
+
+  .shell-root .shell-nav.cds--header__nav {
+    min-width: 0;
+    overflow-x: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .shell-root .shell-brand.cds--header__name {
+    padding-inline: var(--space-2);
+  }
+
+  .shell-root .shell-brand > span > span {
+    display: none;
+  }
+
+  .shell-root .shell-nav-item > .cds--header__menu-item {
+    padding-inline: var(--space-2);
+  }
+
+  .shell-root .shell-statusbar__mode,
+  .shell-root .shell-statusbar__roi,
+  .shell-root .shell-statusbar__host {
+    padding-inline: var(--space-2);
+    white-space: nowrap;
+  }
+
+  .shell-root .shell-statusbar__mode {
+    letter-spacing: 0.08em;
+  }
+
+  .shell-root .shell-statusbar__roi-label,
+  .shell-root .shell-statusbar__roi-meta {
+    display: none;
+  }
+}

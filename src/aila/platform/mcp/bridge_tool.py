@@ -17,6 +17,7 @@ router's chosen endpoint.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -113,6 +114,14 @@ class McpBridgeTool(Tool):
     async def forward(self, action: str | None = None, **kwargs: Any) -> dict[str, Any]:
         """Dispatch one agent tool call through the server's middleware."""
         return await self._mw.forward(self._client, action, kwargs)
+
+    async def invoke_tool(
+        self,
+        action: str,
+        arguments: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Invoke with an argument object, including schemas that define ``action``."""
+        return await self._mw.forward(self._client, action, dict(arguments))
 
     async def list_tool_specs(self) -> list[dict[str, Any]]:
         """Return the server's compacted tool catalogue via the middleware.

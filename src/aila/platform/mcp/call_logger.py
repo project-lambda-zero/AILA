@@ -1,10 +1,10 @@
-"""Helpers for writing one MCP call-log row per delegated MCP call.
+"""Helpers for writing one MCP call-log row per logical MCP tool call.
 
-``AuditMcpBridgeTool.forward`` and ``IDABridgeTool.forward`` wrap their HTTP
-call in :func:`record_call` so the operator-visible call log captures every
-delegated action regardless of outcome. Writes happen synchronously inline so
-the operator sees the call in ``/<module>/mcp/calls`` within the same second it
-ran.
+Bridge middleware wraps upstream dispatch and bridge-local outcomes in
+:func:`record_call`, so the operator-visible log captures virtual tools,
+pre-validation refusals, cached replays, and delegated actions. Writes happen
+synchronously inline so the operator sees the call in ``/<module>/mcp/calls``
+within the same second it ran.
 
 Generic over the module: the caller's module binds ``record_model`` (its MCP
 call-log record) and ``log_prefix`` via a module-level ``functools.partial``;
@@ -26,7 +26,10 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 
 from aila.platform.llm.correlation import current_join_keys
+from aila.platform.mcp.icuhub_safety import redact_icuhub_sensitive
+from aila.platform.services.investigation_cost import accrue_mcp_call_cost
 from aila.platform.uow import UnitOfWork
+from aila.storage.registry import ConfigRegistry
 
 __all__ = ["record_call"]
 
@@ -65,6 +68,10 @@ async def record_call(
         "http_status": None,
         "status": "error",
         "error_excerpt": None,
+        "args": None,
+        "result_bytes": None,
+        "error_kind": None,
+        "cached": False,
         "target_id": None,
         "team_id": None,
         # RFC-11 provenance: which catalog row served this call, or
@@ -74,7 +81,10 @@ async def record_call(
     try:
         yield ctx
     except BaseException as exc:
-        ctx["error_excerpt"] = repr(exc)[:_ERROR_EXCERPT_MAX]
+        ctx["error_excerpt"] = str(redact_icuhub_sensitive(
+            repr(exc),
+        ))[:_ERROR_EXCERPT_MAX]
+        ctx["error_kind"] = ctx.get("error_kind") or "local_exception"
         raise
     finally:
         latency_ms = int((time.perf_counter() - start) * 1000)
@@ -99,6 +109,10 @@ async def _write_record(
     http_status: int | None,
     status: str,
     error_excerpt: str | None,
+    args: str | None,
+    result_bytes: int | None,
+    error_kind: str | None,
+    cached: bool,
     target_id: str | None,
     team_id: str | None,
     record_model: type,
@@ -120,7 +134,14 @@ async def _write_record(
         "latency_ms": latency_ms,
         "http_status": http_status,
         "status": status,
-        "error_excerpt": error_excerpt,
+        "error_excerpt": (
+            str(redact_icuhub_sensitive(error_excerpt))[:_ERROR_EXCERPT_MAX]
+            if error_excerpt is not None else None
+        ),
+        "args": args,
+        "result_bytes": result_bytes,
+        "error_kind": error_kind,
+        "cached": cached,
         "target_id": target_id,
         "team_id": team_id,
         "instance_id": instance_id,
@@ -139,10 +160,12 @@ async def _write_record(
         async with UnitOfWork() as uow:
             row = record_model(**kwargs)
             uow.session.add(row)
+            await accrue_mcp_call_cost(uow.session, _inv, ConfigRegistry())
             await uow.session.commit()
             return
     except (SQLAlchemyError, OSError, RuntimeError, TimeoutError) as exc:
         _log.warning(
             "%s write failed: server=%s action=%s latency_ms=%d status=%s err=%s",
-            log_prefix, server_id, action, latency_ms, status, exc,
+            log_prefix, server_id, action, latency_ms, status,
+            redact_icuhub_sensitive(str(exc)),
         )

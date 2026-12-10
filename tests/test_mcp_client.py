@@ -11,6 +11,7 @@ without pulling in the VR or malware module tables.
 """
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
 from functools import partial
@@ -35,6 +36,7 @@ from aila.platform.mcp.call_logger import record_call as _platform_record_call
 from aila.platform.mcp.client import (
     EmptyPoolError,
     InstancePool,
+    McpCatalogFetchError,
     McpClient,
     ResolvedInstance,
     compact_tool_spec,
@@ -65,6 +67,20 @@ record_call = partial(
 
 def _fresh_scope() -> str:
     return f"rfc11cli-{uuid4().hex[:8]}"
+
+
+async def _add_approved_instance(
+    catalog: McpInstanceCatalog, **kwargs: Any,
+) -> Any:
+    """Insert and approve through the production zero-trust state transition."""
+    row = await catalog.add_instance(**kwargs)
+    approved = await catalog.approve_instance(
+        row.id,
+        schema_hash="rfc11-test-schema",
+        approver="rfc11-test",
+    )
+    assert approved is not None
+    return approved
 
 
 # ── mock transport helpers ────────────────────────────────────────────
@@ -122,7 +138,9 @@ class _MockAsyncClient:
             raise self._raise_on
         return self._get_response
 
-    async def post(self, url: str, json: dict[str, Any]) -> _MockResponse:
+    async def post(
+        self, url: str, json: dict[str, Any], **_kwargs: Any,
+    ) -> _MockResponse:
         self.posts.append({"url": url, "json": json})
         if self._raise_on is not None:
             raise self._raise_on
@@ -196,9 +214,9 @@ async def test_mcp_client_refetches_catalog_after_failed_fetch(
     )
     with patch("httpx.AsyncClient", side_effect=[failing, recovered]):
         client = McpClient(server_id="test_mcp", base_url="http://mock:1234")
-        first = await client.list_tool_specs()
+        with pytest.raises(McpCatalogFetchError):
+            await client.list_tool_specs()
         second = await client.list_tool_specs()
-    assert first == []
     assert [s["name"] for s in second] == ["search_functions"]
     assert len(recovered.gets) == 1
 
@@ -237,6 +255,106 @@ async def test_mcp_client_injects_status_ready_when_missing() -> None:
         payload = await client.call_tool("action", {})
     assert payload["status"] == "ready"
     assert payload["hits"] == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_client_records_structured_payload_error_excerpt() -> None:
+    captured: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def _recorder(**_kwargs: Any):
+        ctx: dict[str, Any] = {}
+        yield ctx
+        captured.update(ctx)
+
+    mock_client = _MockAsyncClient(post_response=_MockResponse(json_body={
+        "status": "error",
+        "error": {"message": "index database locked", "code": "E_BUSY"},
+    }))
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        client = McpClient(
+            server_id="test_mcp", base_url="http://mock:1234",
+            recorder=_recorder,
+        )
+        payload = await client.call_tool("poll_index", {"task_id": "t-1"})
+
+    assert payload["status"] == "error"
+    assert captured["error_excerpt"] == "index database locked"
+    assert captured["error_kind"] == "upstream_error"
+    assert captured["result_bytes"] > 0
+    assert captured["args"] == '{"task_id":"t-1"}'
+
+
+@pytest.mark.asyncio
+async def test_mcp_client_redacts_logged_args_without_changing_dispatch() -> None:
+    captured: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def _recorder(**_kwargs: Any):
+        ctx: dict[str, Any] = {}
+        yield ctx
+        captured.update(ctx)
+
+    mock_client = _MockAsyncClient(
+        post_response=_MockResponse(json_body={"status": "ready"}),
+    )
+    args = {
+        "repo_url": "https://user:dummytoken@git.example/repo.git",
+        "auth_token": "dummysecret",
+        "nested": {"password": "dummy-password"},
+        "ref": "main",
+    }
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        client = McpClient(
+            server_id="audit_mcp", base_url="http://mock:1234",
+            recorder=_recorder,
+        )
+        await client.call_tool("clone_repo", args)
+
+    logged = json.loads(captured["args"])
+    assert logged == {
+        "auth_token": "[REDACTED]",
+        "nested": {"password": "[REDACTED]"},
+        "ref": "main",
+        "repo_url": "https://[REDACTED]@git.example/repo.git",
+    }
+    # Redaction applies only to the audit projection, never the upstream call.
+    assert mock_client.posts[0]["json"] == args
+
+
+@pytest.mark.parametrize(
+    ("http_status", "body"),
+    [
+        (200, {"status": {"code": "odd"}, "detail": {"message": "bad status"}}),
+        (500, {"detail": {"message": "upstream failed"}}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_mcp_client_nonstandard_errors_still_get_excerpts(
+    http_status: int, body: dict[str, Any],
+) -> None:
+    captured: dict[str, Any] = {}
+
+    @asynccontextmanager
+    async def _recorder(**_kwargs: Any):
+        ctx: dict[str, Any] = {}
+        yield ctx
+        captured.update(ctx)
+
+    mock_client = _MockAsyncClient(post_response=_MockResponse(
+        status_code=http_status, json_body=body,
+    ))
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        client = McpClient(
+            server_id="test_mcp", base_url="http://mock:1234",
+            recorder=_recorder,
+        )
+        await client.call_tool("action", {})
+
+    assert captured["status"] == "error"
+    assert captured["error_excerpt"] in {"bad status", "upstream failed"}
+    assert captured["error_kind"] == "upstream_error"
+    assert captured["result_bytes"] > 0
 
 
 @pytest.mark.asyncio
@@ -332,21 +450,24 @@ async def test_resolve_by_capability_picks_matching_tag(test_db) -> None:
     scope = _fresh_scope()
 
     # Two audit_mcp instances tagged for source_audit, one binary_audit.
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="audit_mcp",
         transport=TRANSPORT_HTTP,
         endpoint="http://a1:18822",
         capability_tags=["source_audit"],
         module_scope=scope,
     )
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="audit_mcp_west",
         transport=TRANSPORT_HTTP,
         endpoint="http://a2:18822",
         capability_tags=["source_audit", "graph"],
         module_scope=scope,
     )
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="ida_headless",
         transport=TRANSPORT_HTTP,
         endpoint="http://b1:18821",
@@ -375,14 +496,16 @@ async def test_resolve_by_capability_skips_disabled(test_db) -> None:
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
 
-    live = await catalog.add_instance(
+    live = await _add_approved_instance(
+        catalog,
         name="ida_a",
         transport=TRANSPORT_HTTP,
         endpoint="http://live:18821",
         capability_tags=["binary_audit"],
         module_scope=scope,
     )
-    dead = await catalog.add_instance(
+    dead = await _add_approved_instance(
+        catalog,
         name="ida_b",
         transport=TRANSPORT_HTTP,
         endpoint="http://dead:18821",
@@ -421,14 +544,16 @@ async def test_bind_returns_pool_per_capability(test_db) -> None:
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
 
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="src_a",
         transport=TRANSPORT_HTTP,
         endpoint="http://src:18822",
         capability_tags=["source_audit"],
         module_scope=scope,
     )
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="bin_a",
         transport=TRANSPORT_HTTP,
         endpoint="http://bin:18821",
@@ -475,14 +600,16 @@ async def test_pool_for_capability_alternates_across_two_rows(test_db) -> None:
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
 
-    left = await catalog.add_instance(
+    left = await _add_approved_instance(
+        catalog,
         name="ida_left",
         transport=TRANSPORT_HTTP,
         endpoint="http://left:18821",
         capability_tags=["binary_audit"],
         module_scope=scope,
     )
-    right = await catalog.add_instance(
+    right = await _add_approved_instance(
+        catalog,
         name="ida_right",
         transport=TRANSPORT_HTTP,
         endpoint="http://right:18821",
@@ -513,7 +640,8 @@ async def test_resolve_instance_prefers_env(test_db) -> None:
     del test_db
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         name="audit_mcp",
         transport=TRANSPORT_HTTP,
         endpoint="http://catalog:18822",
@@ -542,7 +670,8 @@ async def test_resolve_instance_catalog_carries_instance_id(test_db) -> None:
     del test_db
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
-    row = await catalog.add_instance(
+    row = await _add_approved_instance(
+        catalog,
         name="audit_mcp",
         transport=TRANSPORT_HTTP,
         endpoint="http://cat:18822",
@@ -598,6 +727,10 @@ async def test_record_call_stamps_instance_id(test_db) -> None:
     ) as ctx:
         ctx["status"] = "ready"
         ctx["http_status"] = 200
+        ctx["args"] = '{"target":"x"}'
+        ctx["result_bytes"] = 123
+        ctx["error_kind"] = None
+        ctx["cached"] = True
 
     async with async_session_scope() as session:
         rows = (
@@ -611,6 +744,10 @@ async def test_record_call_stamps_instance_id(test_db) -> None:
     assert rows[0].instance_id == "inst-42"
     assert rows[0].status == "ready"
     assert rows[0].http_status == 200
+    assert rows[0].args == '{"target":"x"}'
+    assert rows[0].result_bytes == 123
+    assert rows[0].error_kind is None
+    assert rows[0].cached is True
 
 
 @pytest.mark.asyncio
@@ -679,6 +816,9 @@ async def test_mcp_client_calls_recorder_with_instance_id() -> None:
     assert captured["action"] == "scan"
     assert captured["base_url"] == "http://mock:1234"
     assert captured["ctx_final"]["status"] == "ready"
+    assert captured["ctx_final"]["args"] == '{"target":"x"}'
+    assert captured["ctx_final"]["result_bytes"] > 0
+    assert captured["ctx_final"]["cached"] is False
 
 
 # ── researcher capability wiring smoke test ───────────────────────────
@@ -700,7 +840,8 @@ async def test_vr_capability_helper_uses_catalog_when_populated(test_db) -> None
 
     # Row in the VR module scope tagged with source_audit.
     row_id = f"vrcap-{uuid4().hex[:6]}"
-    await catalog.add_instance(
+    await _add_approved_instance(
+        catalog,
         instance_id=row_id,
         name="my_audit_mcp",
         transport=TRANSPORT_HTTP,
@@ -726,14 +867,16 @@ async def test_pool_dispatch_records_alternating_instance_ids(test_db) -> None:
     catalog = McpInstanceCatalog()
     scope = _fresh_scope()
 
-    a = await catalog.add_instance(
+    a = await _add_approved_instance(
+        catalog,
         name="pool_a",
         transport=TRANSPORT_HTTP,
         endpoint="http://a:18821",
         capability_tags=["binary_audit"],
         module_scope=scope,
     )
-    b = await catalog.add_instance(
+    b = await _add_approved_instance(
+        catalog,
         name="pool_b",
         transport=TRANSPORT_HTTP,
         endpoint="http://b:18821",

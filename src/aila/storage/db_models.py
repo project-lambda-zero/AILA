@@ -23,6 +23,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     SmallInteger,
@@ -715,6 +716,87 @@ class UserRecord(TeamScopedMixin, SQLModel, table=True):
     last_login_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
+class IcuHubAccountLinkRecord(SQLModel, table=True):
+    """One user-owned opaque ICUHUB grant reference and nonsecret link state."""
+
+    __tablename__ = "icuhub_account_links"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_icuhub_account_links_user"),
+        UniqueConstraint("grant_id", name="uq_icuhub_account_links_grant"),
+        CheckConstraint(
+            "status IN ('active', 'reauthorization_required', 'revoked')",
+            name="ck_icuhub_account_links_status",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    grant_id: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_subject: str = Field(sa_column=Column(Text, nullable=False))
+    account_label: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    scopes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    status: str = Field(default="active", sa_column=Column(Text, nullable=False, index=True))
+    grant_generation: int = Field(default=1, sa_column=Column(Integer, nullable=False))
+    linked_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    last_verified_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoked_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    status_reason: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class IcuHubConnectionMetadataRecord(SQLModel, table=True):
+    """A stale-able, nonsecret connection display projection owned by one user."""
+
+    __tablename__ = "icuhub_connection_metadata"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_link_id", "connection_id", name="uq_icuhub_connection_account_connection"
+        ),
+        UniqueConstraint("user_id", "connection_id", name="uq_icuhub_connection_user_connection"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    account_link_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("icuhub_account_links.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    connection_id: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    slug: str = Field(sa_column=Column(Text, nullable=False))
+    display_name: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(sa_column=Column(Text, nullable=False))
+    allowed_operations_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    manifest_version: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    health_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    last_health_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    enrollment_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    configured_secrets_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    last_synced_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
 class OIDCProviderRecord(SQLModel, table=True):
     """OIDC provider configuration for multi-provider authentication (Phase 177).
 
@@ -867,13 +949,72 @@ class SessionMessageRecord(SQLModel, table=True):
     role: str = Field(sa_column=Column(Text, nullable=False))  # "user" | "assistant"
     content: str = Field(default="", sa_column=Column(Text, server_default=""))
     run_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    # req 25: JSON-encoded list of DanteAction dicts proposed on an
-    # assistant turn by the platform ``dante`` agent. NULL on legacy
-    # rows and on user turns. The frontend renders each action as a
-    # confirm/open button and executes the mapped mutation via the
-    # existing per-kind endpoint on operator confirm.
-    actions_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class SessionOperationRecord(SQLModel, table=True):
+    """Durable, principal-bound operation proposal and its truthful outcome.
+
+    Canonical arguments are stored so confirmation never trusts browser-supplied
+    execution input. Request authentication headers and vendor credentials are
+    deliberately absent: they live only in the confirmation request context.
+    """
+
+    __tablename__ = "session_operation_records"
+    __table_args__ = (
+        Index("ix_sor_session_id", "session_id"),
+        Index("ix_sor_message_id", "message_id"),
+        Index("ix_sor_request_id", "request_id"),
+        Index("ix_sor_user_id", "user_id"),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_sor_user_idempotency_key",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "session_id",
+            "request_id",
+            name="uq_sor_user_session_request",
+        ),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    session_id: str = Field(sa_column=Column(Text, nullable=False))
+    message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    request_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    role: str = Field(sa_column=Column(Text, nullable=False))
+    auth_type: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_grant_id: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
+    )
+    operation_id: str = Field(sa_column=Column(Text, nullable=False))
+    label: str = Field(sa_column=Column(Text, nullable=False))
+    summary: str = Field(default="", sa_column=Column(Text, server_default=""))
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    risk: str = Field(sa_column=Column(Text, nullable=False))
+    delivery: str = Field(sa_column=Column(Text, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    idempotency_key: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(default="pending", sa_column=Column(Text, server_default="pending"))
+    result: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    error: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    confirmed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
 class ExplainCacheRecord(SQLModel, table=True):
