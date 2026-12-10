@@ -25,6 +25,13 @@ import LeftRail from "./console/LeftRail";
 import Login from "./console/Login";
 import { MODULES } from "./console/nav";
 import NotificationsCenter from "./console/NotificationsCenter";
+import {
+  consolePageRouteForWindow,
+  formatConsolePageUrl,
+  parseConsolePageRoute,
+  sameConsolePageRoute,
+} from "./console/pageHistory";
+import type { ConsolePageRoute } from "./console/pageHistory";
 import { resolvePage } from "./console/pages/registry";
 import { ToastViewport } from "./console/toast";
 import ChatConsole from "./console/ChatConsole";
@@ -92,8 +99,34 @@ function ShellClock() {
   return clock;
 }
 
+function createPageWindow(route: ConsolePageRoute, id: string): WindowState | null {
+  const entry = resolvePage(route.registryKey);
+  if (!entry) return null;
+
+  const fallback = route.registryKey.split(":").pop() ?? route.registryKey;
+  let title = entry.title || fallback;
+  if (route.investigationId && (route.registryKey === "xray" || route.registryKey.endsWith(":xray"))) {
+    title = `${route.module} \u00b7 ${shortCaseId(route.module, route.investigationId)} \u00b7 x-ray`;
+  } else if (!title.startsWith(`${route.module} \u00b7 `)) {
+    title = `${route.module} \u00b7 ${title}`;
+  }
+
+  return {
+    id,
+    kind: "page",
+    title,
+    ...route,
+    minimized: false,
+    fullscreen: false,
+  };
+}
+
 function Console() {
   const user = useAuth((s) => s.user);
+  const initialWindow = useMemo(() => {
+    const route = parseConsolePageRoute(window.location);
+    return route ? createPageWindow(route, "w1") : null;
+  }, []);
 
   // Status-bar ROI badge (#212): last full month of LLM cost vs the
   // human-equivalent baseline. Hidden until a run exists for the window.
@@ -113,7 +146,7 @@ function Console() {
     ) : null;
 
   const [mode, setMode] = useState<"basic" | "advanced">("advanced");
-  const [moduleId, setModuleId] = useState("vr");
+  const [moduleId, setModuleId] = useState(initialWindow?.module ?? "vr");
   const [bound, setBound] = useState<BoundInvestigation | null>(null);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -231,9 +264,27 @@ function Console() {
   // `page`/`overlay` surfaces form the center-column drill stack (only the top
   // non-minimized one renders); `floater` surfaces (added by later reqs) render
   // concurrently. Closing a window falls back to the previously focused one.
-  const [windows, setWindows] = useState<WindowState[]>([]);
-  const [focusedId, setFocusedId] = useState<string | null>(null);
-  const winSeq = useRef(0);
+  const [windows, setWindows] = useState<WindowState[]>(() => initialWindow ? [initialWindow] : []);
+  const [focusedId, setFocusedId] = useState<string | null>(initialWindow?.id ?? null);
+  const winSeq = useRef(initialWindow ? 1 : 0);
+
+  const writePageHistory = (target: WindowState | null, mode: "push" | "replace" = "push") => {
+    const route = target?.kind === "page" && resolvePage(target.registryKey)
+      ? consolePageRouteForWindow(target)
+      : null;
+    const historyState = route && target ? { ailaConsoleWindowId: target.id } : null;
+    const nextUrl = formatConsolePageUrl(window.location, route);
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) {
+      window.history.replaceState(historyState, "", nextUrl);
+      return;
+    }
+    if (mode === "replace") {
+      window.history.replaceState(historyState, "", nextUrl);
+    } else {
+      window.history.pushState(historyState, "", nextUrl);
+    }
+  };
 
   const pageWindows = windows.filter((w) => w.kind === "page" || w.kind === "overlay");
   const activePage = [...pageWindows].reverse().find((w) => !w.minimized) ?? null;
@@ -273,6 +324,8 @@ function Console() {
 
   // Raise a window to the top of the z-stack and give it keyboard focus.
   const focusWindow = (id: string) => {
+    const target = windows.find((w) => w.id === id) ?? null;
+    if (target?.kind === "page" || target?.kind === "overlay") writePageHistory(target);
     setWindows((cur) => {
       const w = cur.find((x) => x.id === id);
       return w ? [...cur.filter((x) => x.id !== id), w] : cur;
@@ -314,14 +367,18 @@ function Console() {
       // The existing surface does not remount, so the drawer's normal focus
       // return is still required.
       closeRail();
-      setWindows(windows.map((w) => (w.id === focused.id ? { ...w, title: spec.title, section: spec.section } : w)));
+      const updated = { ...focused, title: spec.title, section: spec.section };
+      writePageHistory(updated);
+      setWindows(windows.map((w) => (w.id === focused.id ? updated : w)));
       return;
     }
     // A newly raised surface receives focus; do not send focus back to the
     // drawer's menu button as the compact rail closes underneath it.
     closeRail(false);
     const id = `w${(winSeq.current += 1)}`;
-    setWindows([...windows, { id, minimized: false, fullscreen: false, ...spec }]);
+    const opened: WindowState = { id, minimized: false, fullscreen: false, ...spec };
+    writePageHistory(opened);
+    setWindows([...windows, opened]);
     setFocusedId(id);
   };
 
@@ -427,6 +484,8 @@ function Console() {
 
   const closeWindow = (id: string) => {
     const remaining = windows.filter((w) => w.id !== id);
+    const nextActive = [...remaining].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
+    writePageHistory(nextActive);
     setWindows(remaining);
     if (focusedId === id) {
       const next = [...remaining].reverse().find((w) => !w.minimized) ?? null;
@@ -438,7 +497,10 @@ function Console() {
   };
 
   const setMinimized = (id: string, minimized: boolean) => {
-    setWindows(windows.map((w) => (w.id === id ? { ...w, minimized } : w)));
+    const updated = windows.map((w) => (w.id === id ? { ...w, minimized } : w));
+    const nextActive = [...updated].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
+    writePageHistory(nextActive);
+    setWindows(updated);
     if (minimized) {
       if (focusedId === id) {
         const next = [...windows].reverse().find((w) => w.id !== id && !w.minimized) ?? null;
@@ -453,7 +515,58 @@ function Console() {
   };
 
   const toggleFullscreen = (id: string) => setWindows(windows.map((w) => (w.id === id ? { ...w, fullscreen: !w.fullscreen } : w)));
-  const updateSection = (id: string, section: string) => setWindows(windows.map((w) => (w.id === id ? { ...w, section } : w)));
+  const updateSection = (id: string, section: string) => {
+    const updated = windows.map((w) => (w.id === id ? { ...w, section } : w));
+    const nextActive = [...updated].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
+    writePageHistory(nextActive);
+    setWindows(updated);
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseConsolePageRoute(window.location);
+      const route = parsed && resolvePage(parsed.registryKey) ? parsed : null;
+      if (!route) {
+        setWindows((current) => current.map((w) => (
+          (w.kind === "page" || w.kind === "overlay") && !w.minimized ? { ...w, minimized: true } : w
+        )));
+        setFocusedId(null);
+        return;
+      }
+
+      const historyState = window.history.state as { ailaConsoleWindowId?: unknown } | null;
+      const historyWindowId = typeof historyState?.ailaConsoleWindowId === "string"
+        ? historyState.ailaConsoleWindowId
+        : null;
+      const match = windows.find((w) => w.kind === "page" && w.id === historyWindowId)
+        ?? [...windows].reverse().find((w) => (
+          w.kind === "page" && sameConsolePageRoute(consolePageRouteForWindow(w), route)
+        ))
+        ?? [...windows].reverse().find((w) => (
+          w.kind === "page"
+          && w.module === route.module
+          && w.registryKey === route.registryKey
+          && w.investigationId === route.investigationId
+        ));
+      const id = match?.id ?? `w${(winSeq.current += 1)}`;
+      const restored = match
+        ? { ...match, ...route, minimized: false }
+        : createPageWindow(route, id);
+      if (!restored) return;
+      setWindows([...windows.filter((w) => w.id !== id), restored]);
+      setFocusedId(id);
+      setModuleId(route.module);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [windows]);
+
+  // Event handlers choose when to push. This effect only canonicalizes the
+  // current entry after React state settles, including initial restoration and
+  // browser-driven navigation, without adding a duplicate history entry.
+  useEffect(() => {
+    writePageHistory(activePage, "replace");
+  }, [activePage]);
 
   // A drill window (or full viewport when fullscreen). Intake-wizard windows
   // are hosted inline (wrapped in <ConsoleWindow> so they share the dock /

@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.154] - 2026-12-10 -- Focused agent endpoint testing and restorable results
+
+### Changed
+- Reorganized Agent Endpoint Test into a single-column Target, Checks, and Results workflow with stacked endpoint, run, attempt, profile, and conversation lists.
+- Replaced raw JSON inputs and result displays with named fields and structured values while retaining JSON as an export and resolved-configuration download format.
+- Added restorable browser navigation for workflow stages, selected runs, and expanded attempts, including reload and Back/Forward restoration.
+
+### Upgrade notes
+- No database migration is required. Rebuild the frontend to deploy the redesigned endpoint workflow and browser history behavior.
+
 ## [0.6.153] - 2026-12-08 -- Universal operation discovery and governed chat execution
 
 ### Added
