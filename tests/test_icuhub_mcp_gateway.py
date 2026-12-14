@@ -363,12 +363,12 @@ async def test_fresh_token_is_issued_for_each_http_authorization(
     monkeypatch.setattr(gateway_module, "McpClient", _Client)
     _, key_a = await IcuHubMcpGateway()._client(principal)
     headers_a = await captured["authorization_provider"](
-        type("Context", (), {"scope": "operations.execute actions.execute"})()
+        type("Context", (), {"scope": "operations:execute actions:execute"})()
     )
     _, key_b = await IcuHubMcpGateway()._client(principal)
     assert key_a == key_b
     headers_b = await captured["authorization_provider"](
-        type("Context", (), {"scope": "operations.execute actions.execute"})()
+        type("Context", (), {"scope": "operations:execute actions:execute"})()
     )
 
     assert headers_a == {"Authorization": "Bearer token-0"}

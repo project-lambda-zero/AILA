@@ -48,7 +48,7 @@ from .models import (
 
 __all__ = ["IcuHubClient"]
 
-_LINK_SCOPES = "offline_access connections.read connections.manage operations.execute actions.execute"
+_LINK_SCOPES = "offline_access connections:read connections:manage operations:execute actions:execute"
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _SCOPE = re.compile(r"^[a-z][a-z0-9_.:-]{0,63}$")
 
@@ -444,7 +444,7 @@ class IcuHubClient:
     ) -> list[IcuHubConnectionMetadata]:
         settings = await load_deployment_settings(self._registry)
         token = await self._issue_token(
-            settings, principal, "icuhub-api", "connections.read"
+            settings, principal, "icuhub-api", "connections:read"
         )
         reply = await self._request(
             settings,
@@ -467,7 +467,7 @@ class IcuHubClient:
     ) -> IcuHubSourceArchive:
         settings = await load_deployment_settings(self._registry)
         token = await self._issue_token(
-            settings, principal, "icuhub-api", "operations.execute"
+            settings, principal, "icuhub-api", "operations:execute"
         )
         body = {
             key: value

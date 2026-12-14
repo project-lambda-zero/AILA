@@ -86,7 +86,7 @@ async def test_code_exchange_discards_initial_access_token(monkeypatch) -> None:
                 "access_token": "initial-short-lived-token",
                 "token_type": "Bearer",
                 "expires_in": 300,
-                "scope": "offline_access connections.read",
+                "scope": "offline_access connections:read",
                 "grant_id": "grant-new",
                 "sub": "icuhub-user",
                 "tenant_id": "tenant-1",
@@ -128,14 +128,14 @@ async def test_broker_mints_fresh_purpose_bound_token_per_request(monkeypatch) -
         )
 
     broker = IcuHubTokenBroker(_wire(monkeypatch, httpx.MockTransport(handler)))
-    first = await broker.issue(_principal(), "icuhub-mcp", "operations.execute actions.execute")
-    second = await broker.issue(_principal(), "icuhub-mcp", "operations.execute actions.execute")
+    first = await broker.issue(_principal(), "icuhub-mcp", "operations:execute actions:execute")
+    second = await broker.issue(_principal(), "icuhub-mcp", "operations:execute actions:execute")
 
     assert first.access_token == "token-1"
     assert second.access_token == "token-2"
     assert calls == [
-        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations.execute actions.execute"},
-        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations.execute actions.execute"},
+        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations:execute actions:execute"},
+        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations:execute actions:execute"},
     ]
 
 
@@ -155,7 +155,7 @@ async def test_source_archive_is_binary_bounded_and_digest_checked(monkeypatch) 
                 "access_token": "source-token",
                 "token_type": "Bearer",
                 "expires_in": 60,
-                "scope": "operations.execute",
+                "scope": "operations:execute",
                 "grant_id": "grant-1",
                 "sub": "icuhub-user",
             })
@@ -204,8 +204,8 @@ async def test_broker_has_no_cache_entry_to_reuse() -> None:
     client = _FakeClient()
     broker = IcuHubTokenBroker(client)  # type: ignore[arg-type]
 
-    first = await broker.issue(_principal(), "icuhub-api", "connections.read")
-    second = await broker.issue(_principal(), "icuhub-api", "connections.read")
+    first = await broker.issue(_principal(), "icuhub-api", "connections:read")
+    second = await broker.issue(_principal(), "icuhub-api", "connections:read")
 
     assert first.access_token != second.access_token
     assert client.counter == 2

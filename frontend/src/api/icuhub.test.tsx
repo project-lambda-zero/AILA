@@ -28,7 +28,7 @@ function token(value = "icuhub-token") {
     expires_at: new Date(Date.now() + 60_000).toISOString(),
     expires_in: 60,
     service_url: "https://icuhub.example.test",
-    scope: "connections.manage",
+    scope: "connections:manage",
   };
 }
 
@@ -70,8 +70,8 @@ describe("ICUHUB direct transport", () => {
 
   it("obtains a fresh token for every read and never retries a mutation", async () => {
     apiFetch
-      .mockResolvedValueOnce({ ...token("first"), scope: "connections.read" })
-      .mockResolvedValueOnce({ ...token("second"), scope: "connections.read" });
+      .mockResolvedValueOnce({ ...token("first"), scope: "connections:read" })
+      .mockResolvedValueOnce({ ...token("second"), scope: "connections:read" });
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async () => new Response("[]", { status: 200 }));
 
@@ -96,7 +96,7 @@ describe("ICUHUB direct transport", () => {
   });
 
   it("allowlists connection metadata and discards config or secret response fields", async () => {
-    apiFetch.mockResolvedValue({ ...token(), scope: "connections.read" });
+    apiFetch.mockResolvedValue({ ...token(), scope: "connections:read" });
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify([{
       id: "c1",
       kind: "generic",

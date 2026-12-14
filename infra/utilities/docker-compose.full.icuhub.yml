@@ -1,0 +1,128 @@
+# Optional ICUHUB overlay for the full AILA stack. The pinned upstream runtime
+# is unreleased; this overlay does not certify live AILA/ICUHUB integration.
+# Apply only with docker-compose.full.yml and an operator-populated .env.
+
+name: aila-full
+
+x-icuhub-image: &icuhub-image
+  image: ${ICUHUB_IMAGE:-icuhub:542f19a39fba3fbab88827843ff4e22faa37a390}
+  build:
+    context: ${ICUHUB_BUILD_CONTEXT:-https://github.com/project-lambda-zero/icuhub.git#542f19a39fba3fbab88827843ff4e22faa37a390}
+    dockerfile: Dockerfile
+
+x-icuhub-runtime-environment: &icuhub-runtime-environment
+  ICUHUB_DATABASE_URL: postgresql+asyncpg://icuhub_app:${ICUHUB_APP_DB_PASSWORD:?set ICUHUB_APP_DB_PASSWORD to a URL-safe password}@icuhub-postgres:5432/icuhub
+  ICUHUB_KEK_PROVIDER: file
+  ICUHUB_KEK_FILE_PATH: /run/icuhub/kek
+
+x-icuhub-kek-mount: &icuhub-kek-mount
+  type: bind
+  source: ${ICUHUB_KEK_HOST_FILE:?set ICUHUB_KEK_HOST_FILE to the operator-held KEK file}
+  target: /run/icuhub/kek
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  icuhub-postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: icuhub_migration
+      POSTGRES_PASSWORD: ${ICUHUB_MIGRATION_DB_PASSWORD:?set ICUHUB_MIGRATION_DB_PASSWORD to a URL-safe password}
+      POSTGRES_DB: icuhub
+      ICUHUB_APP_DB_PASSWORD: ${ICUHUB_APP_DB_PASSWORD:?set ICUHUB_APP_DB_PASSWORD to a URL-safe password}
+    volumes:
+      - icuhub_postgres_data:/var/lib/postgresql/data
+      - ./icuhub-postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U icuhub_migration -d icuhub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  icuhub-migrate:
+    <<: *icuhub-image
+    restart: "no"
+    command: ["migrate", "--to", "head"]
+    environment:
+      ICUHUB_DATABASE_URL: postgresql+asyncpg://icuhub_migration:${ICUHUB_MIGRATION_DB_PASSWORD:?set ICUHUB_MIGRATION_DB_PASSWORD to a URL-safe password}@icuhub-postgres:5432/icuhub
+      ICUHUB_KEK_PROVIDER: file
+      ICUHUB_KEK_FILE_PATH: /run/icuhub/kek
+    volumes:
+      - *icuhub-kek-mount
+    depends_on:
+      icuhub-postgres:
+        condition: service_healthy
+    # The upstream image's API healthcheck does not apply to a one-shot job.
+    healthcheck:
+      disable: true
+
+  icuhub-api:
+    <<: *icuhub-image
+    restart: unless-stopped
+    command: ["api", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      <<: *icuhub-runtime-environment
+      ICUHUB_PUBLIC_BASE_URL: ${ICUHUB_PUBLIC_BASE_URL:?set ICUHUB_PUBLIC_BASE_URL to the operator HTTPS origin}
+      ICUHUB_AILA_ORIGIN: ${ICUHUB_AILA_ORIGIN:?set ICUHUB_AILA_ORIGIN to the exact AILA browser origin}
+      ICUHUB_OIDC_ISSUER: ${ICUHUB_OIDC_ISSUER:?set ICUHUB_OIDC_ISSUER}
+      ICUHUB_OIDC_AUDIENCE: ${ICUHUB_OIDC_AUDIENCE:?set ICUHUB_OIDC_AUDIENCE}
+      ICUHUB_OIDC_JWKS_URL: ${ICUHUB_OIDC_JWKS_URL:?set ICUHUB_OIDC_JWKS_URL to the direct JWKS URL}
+      ICUHUB_CONSUMER_OAUTH_ENABLED: "true"
+      ICUHUB_CONSUMER_OAUTH_ISSUER: ${ICUHUB_CONSUMER_OAUTH_ISSUER:?set ICUHUB_CONSUMER_OAUTH_ISSUER to the operator HTTPS issuer}
+      ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_FILE: /run/icuhub/consumer-signing-key
+      ICUHUB_CONSUMER_OAUTH_CLIENT_ID: ${ICUHUB_CONSUMER_OAUTH_CLIENT_ID:?set ICUHUB_CONSUMER_OAUTH_CLIENT_ID}
+      ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME: ${ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME:-AILA}
+      ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_FILE: /run/icuhub/consumer-client-secret
+      ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS: ${ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS:?set ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS to a JSON array}
+      ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES: '${ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES:-["offline_access","connections:read","connections:manage","operations:execute","actions:execute"]}'
+    volumes:
+      - *icuhub-kek-mount
+      - type: bind
+        source: ${ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_HOST_FILE:?set ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_HOST_FILE to the consumer signing key}
+        target: /run/icuhub/consumer-signing-key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE:?set ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE to the consumer client-secret file}
+        target: /run/icuhub/consumer-client-secret
+        read_only: true
+        bind:
+          create_host_path: false
+    expose:
+      - "8080"
+    depends_on:
+      icuhub-postgres:
+        condition: service_healthy
+      icuhub-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3).read()"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  icuhub-worker:
+    <<: *icuhub-image
+    restart: unless-stopped
+    command: ["worker"]
+    environment:
+      <<: *icuhub-runtime-environment
+    volumes:
+      - *icuhub-kek-mount
+    depends_on:
+      icuhub-postgres:
+        condition: service_healthy
+      icuhub-migrate:
+        condition: service_completed_successfully
+    # The worker has no HTTP listener; disable the image's inherited API probe.
+    healthcheck:
+      disable: true
+
+volumes:
+  icuhub_postgres_data:
+    name: icuhub_postgres_data

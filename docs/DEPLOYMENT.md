@@ -215,6 +215,38 @@ export AILA_JSON_LOGS=1
 The full env reference -- including the platform `ConfigRegistry` namespace and the
 VR / audit-mcp dev knobs -- lives in [`docs/ENV_VARS.md`](ENV_VARS.md).
 
+### Alternate AILA + ICUHUB deployment
+
+The existing AILA-only Compose configuration remains the default. The alternate configuration adds a separately pinned ICUHUB API, worker, migration job, and PostgreSQL database without adding ICUHUB as an AILA startup dependency:
+
+```bash
+# Fresh combined installation. Initializes AILA and migrates both databases.
+./scripts/deploy_icuhub.sh --fresh
+
+# Subsequent combined upgrade. Applies current AILA and ICUHUB migrations.
+./scripts/deploy_icuhub.sh --upgrade
+```
+
+The driver uses `infra/utilities/docker-compose.full.yml` plus `infra/utilities/docker-compose.full.icuhub.yml`. To inspect the merged configuration without starting services:
+
+```bash
+docker compose --env-file .env \
+  -f infra/utilities/docker-compose.full.yml \
+  -f infra/utilities/docker-compose.full.icuhub.yml config
+```
+
+Copy `.env.example` to `.env` and complete the commented **Alternate AILA + ICUHUB Compose deployment** block. Required inputs include two distinct URL-safe database passwords, a persistent 32-byte KEK file, the consumer OAuth signing private key, the consumer client-secret file, real OIDC issuer/audience/JWKS URLs, and exact HTTPS AILA/ICUHUB origins. Secret files must be readable by container UID `10001`; the ICUHUB file KEK must not be group/other-readable. Keep all generated material outside the repository and mount it read-only.
+
+`ICUHUB_PUBLIC_BASE_URL` and `ICUHUB_CONSUMER_OAUTH_ISSUER` must use the same externally reachable HTTPS ICUHUB origin. The origin must work from users' browsers, the AILA API, and every AILA worker because AILA uses one `base_url` for server-side and browser-direct calls. `ICUHUB_AILA_ORIGIN` is the exact console origin. Register the exact callback in `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS`; the template includes the colon-form scopes required by the pinned ICUHUB runtime.
+
+The overlay pins ICUHUB source to commit `542f19a39fba3fbab88827843ff4e22faa37a390`. `ICUHUB_IMAGE` and `ICUHUB_BUILD_CONTEXT` allow a prebuilt internal image or reviewed source override. ICUHUB `main` and tag `v0.0.1` are design-only and cannot be used. This upstream runtime is unreleased, and its current CI is not green; configuration rendering and health checks do not constitute upstream release, live IdP, or vendor acceptance.
+
+Fresh mode is only for new database volumes. Upgrade mode handles already-initialized installations at revision `0008` or later. A populated ICUHUB database from before migration `0006`, and any database at `0006` or `0007` whose owner-map and inspection stages cannot be proven, must instead follow the upstream staged owner-map and credential-rewrap procedure; the driver refuses to automate that unsafe direct-head path. Missing, multiple, or unknown migration revisions also fail closed. AILA and ICUHUB migration chains remain independently owned.
+
+The combined worker runs ICUHUB's direct REST/MCP queue worker without Kafka relay. RFC business-event delivery is not part of this installer. After startup, provision AILA's consumer through the authenticated admin route below, then link an ordinary user under **Settings > Connectors**.
+
+To stop the combined stack without deleting persistent data, run `docker compose --env-file .env -f infra/utilities/docker-compose.full.yml -f infra/utilities/docker-compose.full.icuhub.yml down`. To return to AILA-only while preserving the ICUHUB database, stop `icuhub-api`, `icuhub-worker`, and `icuhub-postgres`, then start the base file normally. Do not use `down -v` as a rollback; it deletes persistent volumes.
+
 ### Personal ICUHUB integration client
 
 ICUHUB integration is optional, but users see `not_configured` until one deployment client is fully configured. A god-tier admin provisions AILA's own confidential consumer client with:
@@ -630,4 +662,4 @@ Production checklist additions:
 
 ---
 
-*Last updated: 2026-12-08. Current Alembic head: `180_icuhub_execution_identity`.*
+*Last updated: 2026-12-14. Current Alembic head: `181_session_operations`.*

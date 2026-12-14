@@ -215,6 +215,24 @@ These fields configure AILA's single confidential ICUHUB consumer client. They d
 
 The five identity fields `base_url`, `client_id`, `client_secret_ref`, `callback_url`, and `link_return_url` must all be present before the deployment is configured. URLs must be absolute HTTP(S) URLs without embedded credentials, queries, or fragments. HTTPS is mandatory outside loopback development.
 
+The alternate Compose overlay additionally consumes ICUHUB-owned service settings; these do not become AILA ConfigRegistry keys:
+
+| Env Var | Required | Purpose |
+|---------|----------|---------|
+| `ICUHUB_APP_DB_PASSWORD` / `ICUHUB_MIGRATION_DB_PASSWORD` | Yes | Distinct URL-safe passwords for the runtime and migration PostgreSQL roles |
+| `ICUHUB_KEK_HOST_FILE` | Yes | Host path to a persistent 32-byte file KEK, mounted read-only |
+| `ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_HOST_FILE` | Yes | Host path to the consumer OAuth RSA or P-256 private key |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE` | Yes | Host path to the deployment consumer client secret; this is not an AILA plaintext-secret override |
+| `ICUHUB_PUBLIC_BASE_URL` / `ICUHUB_CONSUMER_OAUTH_ISSUER` | Yes | Shared browser-and-container-reachable HTTPS ICUHUB origin |
+| `ICUHUB_AILA_ORIGIN` | Yes | Exact AILA console origin allowed by ICUHUB CORS |
+| `ICUHUB_OIDC_ISSUER` / `ICUHUB_OIDC_AUDIENCE` / `ICUHUB_OIDC_JWKS_URL` | Yes | Real-user OIDC validation settings; ICUHUB does not use OIDC discovery |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | Yes | Consumer client id later supplied to AILA's admin provisioning route |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `542f19a39fba3fbab88827843ff4e22faa37a390` |
+
+The full template is in `.env.example`; ordered startup and migration behavior is in [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment).
+
 Prefer `PUT /admin/integrations/icuhub/client` as a god-tier admin to provision the client. That route encrypts the submitted deployment client secret through `SecretStore`, writes the resulting reference, and persists the nonsecret fields. Never put the plaintext deployment secret in `AILA_ICUHUB_*`; there is no plaintext-secret variable or fallback. If `AILA_ICUHUB_CLIENT_SECRET_REF` is supplied directly, it must name an existing readable `SecretRecord` containing only this deployment credential.
 
 Users still need their own ICUHUB account link and grant. This deployment configuration never supplies a global integration identity or vendor fallback. See [`DEPLOYMENT.md`](DEPLOYMENT.md#personal-icuhub-integration-client) and [`SECURITY_MODEL.md`](SECURITY_MODEL.md#personal-icuhub-credentials-and-grants).

@@ -72,7 +72,7 @@ class _Client:
                 grant_id=f"grant-{code}",
                 icuhub_subject="icuhub-user",
                 tenant_id="tenant-1",
-                scopes=["offline_access", "connections.read", "connections.manage"],
+                scopes=["offline_access", "connections:read", "connections:manage"],
                 connection_ids=["connection-1"],
             ),
         )
@@ -88,7 +88,7 @@ class _Client:
             icuhub_subject="icuhub-user",
             client_id="aila",
             status="active",
-            scopes=["connections.read", "connections.manage"],
+            scopes=["connections:read", "connections:manage"],
             connection_ids=["connection-1"],
         )
 
@@ -309,7 +309,7 @@ async def test_browser_token_response_is_no_store_and_not_persisted(test_db, mon
     monkeypatch.setattr(icuhub_router, "resolve_icuhub_principal", principal_resolver)
     response = Response()
     result = await icuhub_router.browser_token(
-        IcuHubBrowserTokenRequest(scope="connections.read"),
+        IcuHubBrowserTokenRequest(scope="connections:read"),
         response,
         user,
         service,  # type: ignore[arg-type]
@@ -500,7 +500,7 @@ async def test_token_broker_marks_rejected_exact_grant_inactive(
     try:
         with pytest.raises(IcuHubGrantInactiveError):
             await IcuHubTokenBroker(client).issue(
-                principal, "icuhub-mcp", "operations.execute"
+                principal, "icuhub-mcp", "operations:execute"
             )
     finally:
         unregister()

@@ -215,9 +215,9 @@ async def test_browser_token_is_always_fresh_and_never_stored(monkeypatch: pytes
         )
 
     path = "/me/integrations/icuhub/browser-token"
-    first = await middleware.dispatch(_request(path, b'{"scope":"connections.read"}'), issue)
+    first = await middleware.dispatch(_request(path, b'{"scope":"connections:read"}'), issue)
     second = await middleware.dispatch(
-        _request(path, b'{"scope":"operations.execute"}', credential="alice-new"), issue
+        _request(path, b'{"scope":"operations:execute"}', credential="alice-new"), issue
     )
 
     assert json.loads(await _response_body(first))["data"]["access_token"] == "fresh-token-1"

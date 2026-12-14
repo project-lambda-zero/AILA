@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.155] - 2026-12-14 -- Alternate AILA and ICUHUB deployment
+
+### Added
+- Added an opt-in full-stack Compose overlay and ordered installer for AILA plus a pinned ICUHUB API, worker, migration job, and separate PostgreSQL database while preserving the AILA-only deployment path.
+- Added distinct ICUHUB runtime and migration database roles, read-only operator secret mounts, fresh and upgrade workflows, non-destructive shutdown, and container health gates.
+- Documented required OIDC and HTTPS settings, secret preparation, consumer provisioning, staged legacy migration boundaries, and rollback behavior.
+
+### Fixed
+- Aligned AILA's personal ICUHUB OAuth, REST, browser, and MCP scopes with the hub's colon-form authorization contract.
+
+### Upgrade notes
+- No new AILA database migration is required. The alternate installer builds ICUHUB from pinned unreleased source and requires operator-held secrets, real OIDC settings, and a shared browser-and-container-reachable HTTPS origin. Static validation and mocked installer tests do not certify upstream CI, container startup, live IdP linking, or vendor behavior.
+
 ## [0.6.154] - 2026-12-10 -- Focused agent endpoint testing and restorable results
 
 ### Changed

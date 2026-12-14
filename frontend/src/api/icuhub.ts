@@ -35,7 +35,7 @@ export type JsonSchema = {
   maxItems?: number;
 };
 
-export type ManagementScope = "connections.read" | "connections.manage" | "operations.execute";
+export type ManagementScope = "connections:read" | "connections:manage" | "operations:execute";
 export type LinkStatus =
   | "not_configured"
   | "unlinked"
@@ -412,7 +412,7 @@ async function directJson(request: DirectRequest, options: IcuHubRequestOptions 
 }
 
 export async function listConnectors(options: IcuHubRequestOptions = {}): Promise<ConnectorSummary[]> {
-  const value = await directJson({ method: "GET", path: "/v1/connectors", scope: "connections.read" }, options);
+  const value = await directJson({ method: "GET", path: "/v1/connectors", scope: "connections:read" }, options);
   if (!Array.isArray(value)) throw new Error("Invalid ICUHUB connector catalog");
   return value.map((entry) => {
     const item = record(entry);
@@ -442,7 +442,7 @@ export async function getConnectorManifest(
   const item = record(await directJson({
     method: "GET",
     path: `/v1/connectors/${encodeURIComponent(kind)}/manifest`,
-    scope: "connections.read",
+    scope: "connections:read",
   }, options));
   if (text(item.kind, "manifest kind") !== kind) throw new Error("ICUHUB manifest kind mismatch");
   const enrollment = item.enrollment === null || item.enrollment === undefined
@@ -474,7 +474,7 @@ export async function getConnectorManifest(
 }
 
 export async function listConnections(options: IcuHubRequestOptions = {}): Promise<IcuHubConnection[]> {
-  const value = await directJson({ method: "GET", path: "/v1/connections", scope: "connections.read" }, options);
+  const value = await directJson({ method: "GET", path: "/v1/connections", scope: "connections:read" }, options);
   if (!Array.isArray(value)) throw new Error("Invalid ICUHUB connection list");
   return value.map(parseConnection);
 }
@@ -490,7 +490,7 @@ export async function createConnection(input: {
   const value = await directJson({
     method: "POST",
     path: "/v1/connections",
-    scope: "connections.manage",
+    scope: "connections:manage",
     body: {
       kind: input.kind,
       slug: input.slug,
@@ -513,7 +513,7 @@ export async function rotateConnectionSecret(
   await directResponse({
     method: "PUT",
     path: `/v1/connections/${encodeURIComponent(connectionId)}/secrets/${encodeURIComponent(field)}`,
-    scope: "connections.manage",
+    scope: "connections:manage",
     body: { value },
   }, options);
 }
@@ -525,7 +525,7 @@ export async function checkConnectionHealth(
   const value = record(await directJson({
     method: "POST",
     path: `/v1/connections/${encodeURIComponent(connectionId)}/health`,
-    scope: "connections.manage",
+    scope: "connections:manage",
   }, options));
   return { status: text(value.status, "health status"), vendorVersion: optionalText(value.vendor_version) };
 }
@@ -538,7 +538,7 @@ export async function setConnectionPaused(
   const value = await directJson({
     method: "PATCH",
     path: `/v1/connections/${encodeURIComponent(connectionId)}`,
-    scope: "connections.manage",
+    scope: "connections:manage",
     body: { status: paused ? "paused" : "active" },
   }, options);
   return parseConnection(value);
@@ -551,7 +551,7 @@ export async function deleteConnection(
   await directResponse({
     method: "DELETE",
     path: `/v1/connections/${encodeURIComponent(connectionId)}`,
-    scope: "connections.manage",
+    scope: "connections:manage",
   }, options);
 }
 
@@ -569,7 +569,7 @@ export async function startVendorOauth(
   const value = record(await directJson({
     method: "POST",
     path: `/v1/connections/${encodeURIComponent(connectionId)}/oauth/authorize`,
-    scope: "connections.manage",
+    scope: "connections:manage",
     body: {},
   }, options));
   const url = new URL(text(value.authorization_url, "vendor authorization URL"));

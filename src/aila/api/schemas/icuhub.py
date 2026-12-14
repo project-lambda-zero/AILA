@@ -64,7 +64,7 @@ class IcuHubLinkStartResponse(_ApiModel):
 
 
 class IcuHubBrowserTokenRequest(_ApiModel):
-    scope: Literal["connections.read", "connections.manage", "operations.execute"]
+    scope: Literal["connections:read", "connections:manage", "operations:execute"]
 
 
 class IcuHubBrowserTokenResponse(_ApiModel):

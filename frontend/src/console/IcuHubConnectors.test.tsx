@@ -45,7 +45,7 @@ const activeAccount: IcuHubAccount = {
   configured: true,
   status: "active",
   accountLabel: "Personal account",
-  scopes: ["connections.read", "connections.manage"],
+  scopes: ["connections:read", "connections:manage"],
   grantId: "grant-1",
   grantGeneration: 1,
   linkedAt: null,
