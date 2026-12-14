@@ -28,6 +28,7 @@ from aila.api.schemas.icuhub import (
     IcuHubConnectionView,
     IcuHubDeploymentClientRequest,
     IcuHubDeploymentClientView,
+    IcuHubLinkStartRequest,
     IcuHubLinkStartResponse,
     IcuHubLinkView,
 )
@@ -178,11 +179,15 @@ async def get_link(
 )
 async def start_link(
     response: Response,
+    body: IcuHubLinkStartRequest | None = None,
     user: UserRecord = Depends(_real_user),
     service: IcuHubLinkService = Depends(_link_service),
 ) -> DataEnvelope[IcuHubLinkStartResponse]:
     try:
-        started = await service.start_link(user)
+        started = await service.start_link(
+            user,
+            authorization_mode=body.authorization_mode if body is not None else "bootstrap",
+        )
     except IcuHubError as exc:
         _raise_safe(exc)
     response.set_cookie(

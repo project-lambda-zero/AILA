@@ -45,7 +45,7 @@ const activeAccount: IcuHubAccount = {
   configured: true,
   status: "active",
   accountLabel: "Personal account",
-  scopes: ["connections:read", "connections:manage"],
+  scopes: ["offline_access", "connections:read", "connections:manage"],
   grantId: "grant-1",
   grantGeneration: 1,
   linkedAt: null,
@@ -118,13 +118,30 @@ beforeEach(() => {
   api.listConnectors.mockResolvedValue([{ kind: "generic", capabilities: [], operations: {}, actions: {} }]);
   api.listConnections.mockResolvedValue([]);
   api.getManifest.mockResolvedValue(manifest);
+  api.startLink.mockReturnValue(new Promise(() => {}));
   window.history.replaceState(null, "", "/");
 });
 
 afterEach(() => cleanup());
 
 describe("manifest-driven personal connector settings", () => {
-  it("renders nested current schema shapes and partitions uncontrolled writeOnly secrets", async () => {
+  it("offers account creation or linking with bootstrap authorization", async () => {
+    api.fetchAccount.mockResolvedValue({
+      ...activeAccount,
+      status: "unlinked",
+      scopes: [],
+      grantId: null,
+      grantGeneration: null,
+    });
+    renderWithClient();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Create or link ICUHUB account" }));
+
+    await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
+    expect(api.startLink.mock.calls[0][0]).toBe("bootstrap");
+  });
+
+  it("partitions writeOnly secrets and starts full consent after creation", async () => {
     api.createConnection.mockResolvedValue({
       id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
       allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
@@ -154,6 +171,9 @@ describe("manifest-driven personal connector settings", () => {
     expect(input.config).not.toHaveProperty("credential");
     expect(input.secrets).toEqual({ credential: "vendor-secret" });
     expect(input.allowedOperations).toEqual(["read_items"]);
+    await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
+    expect(api.startLink.mock.calls[0][0]).toBe("full");
+    expect(JSON.stringify(api.startLink.mock.calls)).not.toContain("vendor-secret");
     await waitFor(() => expect(secret.value).toBe(""));
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("vendor-secret");
     expect(localStorage.getItem("credential")).toBeNull();

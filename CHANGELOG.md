@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.156] - 2026-12-14 -- OIDC-optional ICUHUB self-service onboarding
+
+### Added
+- Added ICUHUB-hosted local signup, email verification, login, recovery, and opaque browser sessions as independently enabled alternatives to enterprise OIDC.
+- Added a management-only bootstrap grant for account linking and an explicit second consent before execution scopes are granted to selected connections.
+- Added local-account, SMTP, and enterprise browser OIDC settings to the alternate Compose deployment without changing the AILA-only deployment path.
+
+### Changed
+- Updated **Settings > Connectors** to create or link an ICUHUB account and to start full reauthorization after connection creation.
+- Corrected ICUHUB OAuth form encoding, code-exchange audience, token renewal, response validation, and reauthorization identity binding.
+
+### Upgrade notes
+- No new AILA database migration is required. The pinned ICUHUB runtime adds migrations 0013 and 0014, which the combined installer accepts for subsequent upgrades. Local signup and recovery require operator-configured SMTP. Focused mocked tests and static deployment checks do not certify live SMTP, enterprise IdP, container, or vendor behavior.
+
 ## [0.6.155] - 2026-12-14 -- Alternate AILA and ICUHUB deployment
 
 ### Added

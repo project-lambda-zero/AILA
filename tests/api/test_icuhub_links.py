@@ -10,7 +10,11 @@ from sqlmodel import select
 
 from aila.api.auth import AuthContext
 from aila.api.routers import icuhub as icuhub_router
-from aila.api.schemas.icuhub import IcuHubBrowserTokenRequest, IcuHubLinkStartResponse
+from aila.api.schemas.icuhub import (
+    IcuHubBrowserTokenRequest,
+    IcuHubLinkStartRequest,
+    IcuHubLinkStartResponse,
+)
 from aila.platform.services.icuhub import (
     IcuHubAuthorization,
     IcuHubDeploymentIdentity,
@@ -52,8 +56,15 @@ class _Client:
         self.revoked: list[str] = []
         self.token_counter = 0
 
-    async def start_authorization(self, *, state: str, nonce: str, code_challenge: str) -> IcuHubAuthorization:
-        self.started = {"state": state, "nonce": nonce, "code_challenge": code_challenge}
+    async def start_authorization(
+        self, *, authorization_mode: str, state: str, nonce: str, code_challenge: str
+    ) -> IcuHubAuthorization:
+        self.started = {
+            "authorization_mode": authorization_mode,
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": code_challenge,
+        }
         return IcuHubAuthorization(
             authorization_url="https://icuhub.example.test/oauth/authorize?" + urlencode(
                 {"state": state, "nonce": nonce, "code_challenge": code_challenge}
@@ -61,19 +72,26 @@ class _Client:
             expires_at=datetime.now(UTC) + timedelta(minutes=10),
         )
 
-    async def exchange_authorization_code(self, *, code: str, code_verifier: str) -> IcuHubLinkCompletion:
+    async def exchange_authorization_code(
+        self, *, authorization_mode: str, code: str, code_verifier: str
+    ) -> IcuHubLinkCompletion:
         assert code_verifier
         if code in self.consumed:
             raise IcuHubRequestError("invalid_grant", status_code=400)
         self.consumed.add(code)
+        scopes = ["offline_access", "connections:read", "connections:manage"]
+        connection_ids: list[str] = []
+        if authorization_mode == "full":
+            scopes += ["operations:execute", "actions:execute"]
+            connection_ids = ["connection-1"]
         return self.completions.get(
             code,
             IcuHubLinkCompletion(
                 grant_id=f"grant-{code}",
                 icuhub_subject="icuhub-user",
                 tenant_id="tenant-1",
-                scopes=["offline_access", "connections:read", "connections:manage"],
-                connection_ids=["connection-1"],
+                scopes=scopes,
+                connection_ids=connection_ids,
             ),
         )
 
@@ -176,10 +194,12 @@ async def test_link_transaction_binds_user_state_pkce_and_reauthorization_genera
     unregister = await register_icuhub_invalidation_listener(invalidate)
     try:
         first = await service.start_link(user)
+        assert client.started["authorization_mode"] == "bootstrap"
         await service.complete_link(
             user, state=client.started["state"], code="first", cookie_value=first.cookie_value
         )
-        second = await service.start_link(user)
+        second = await service.start_link(user, authorization_mode="full")
+        assert client.started["authorization_mode"] == "full"
         with pytest.raises(IcuHubRequestError):
             await service.complete_link(
                 user, state="wrong-state", code="second", cookie_value=second.cookie_value
@@ -204,6 +224,47 @@ async def test_link_transaction_binds_user_state_pkce_and_reauthorization_genera
         user_id="user-1", team_id="team-1", grant_id="grant-first", icuhub_subject="icuhub-user"
     )]
     assert not hasattr(link, "access_token")
+
+
+@pytest.mark.asyncio
+async def test_full_reauthorization_rejects_and_revokes_a_different_subject(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    first = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=first.cookie_value
+    )
+    second = await service.start_link(user, authorization_mode="full")
+    client.completions["second"] = IcuHubLinkCompletion(
+        grant_id="grant-attacker",
+        icuhub_subject="different-user",
+        tenant_id="tenant-1",
+        scopes=[
+            "offline_access",
+            "connections:read",
+            "connections:manage",
+            "operations:execute",
+            "actions:execute",
+        ],
+        connection_ids=["connection-1"],
+    )
+
+    with pytest.raises(IcuHubRequestError) as error:
+        await service.complete_link(
+            user,
+            state=client.started["state"],
+            code="second",
+            cookie_value=second.cookie_value,
+        )
+
+    assert error.value.code == "grant_identity_changed"
+    assert client.revoked == ["grant-attacker"]
+    snapshot = await service.status(user)
+    assert snapshot.link is not None
+    assert snapshot.link.grant_id == "grant-first"
+    assert snapshot.link.icuhub_subject == "icuhub-user"
 
 
 @pytest.mark.asyncio
@@ -326,6 +387,8 @@ async def test_browser_token_response_is_no_store_and_not_persisted(test_db, mon
 
 def test_link_api_requests_have_no_vendor_secret_or_callback_override_fields() -> None:
     assert set(IcuHubBrowserTokenRequest.model_fields) == {"scope"}
+    assert set(IcuHubLinkStartRequest.model_fields) == {"authorization_mode"}
+    assert IcuHubLinkStartRequest().authorization_mode == "bootstrap"
     assert set(IcuHubLinkStartResponse.model_fields) == {"authorization_url", "expires_at"}
 
 
@@ -378,7 +441,7 @@ async def test_relink_cleanup_failure_cannot_invert_committed_success(
 
     unregister = await register_icuhub_invalidation_listener(failed_old_grant_cleanup)
     try:
-        second = await service.start_link(user)
+        second = await service.start_link(user, authorization_mode="full")
         linked = await service.complete_link(
             user,
             state=client.started["state"],
@@ -403,7 +466,7 @@ async def test_inactive_transition_is_exact_and_does_not_deactivate_superseding_
     await service.complete_link(
         user, state=client.started["state"], code="first", cookie_value=first.cookie_value
     )
-    second = await service.start_link(user)
+    second = await service.start_link(user, authorization_mode="full")
     await service.complete_link(
         user, state=client.started["state"], code="second", cookie_value=second.cookie_value
     )

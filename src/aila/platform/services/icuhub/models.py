@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 __all__ = [
     "IcuHubAudience",
     "IcuHubAuthorization",
+    "IcuHubAuthorizationMode",
     "IcuHubConnectionMetadata",
     "IcuHubDeploymentIdentity",
     "IcuHubGrantMetadata",
@@ -21,6 +22,7 @@ __all__ = [
 ]
 
 IcuHubAudience = Literal["icuhub-api", "icuhub-mcp"]
+IcuHubAuthorizationMode = Literal["bootstrap", "full"]
 
 
 class _Contract(BaseModel):

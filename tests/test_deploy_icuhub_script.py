@@ -21,6 +21,8 @@ SAFE_REVISIONS = (
     "0010_vendor_oauth",
     "0011_deferred_action_grants",
     "0012_raw_batch_retention",
+    "0013_local_authentication",
+    "0014_consumer_browser_onboarding",
 )
 STAGED_REVISIONS = (
     "0001_initial",

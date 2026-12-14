@@ -14,7 +14,7 @@ BASE_COMPOSE = UTILITIES / "docker-compose.full.yml"
 OVERLAY_COMPOSE = UTILITIES / "docker-compose.full.icuhub.yml"
 INIT_SCRIPT = UTILITIES / "icuhub-postgres-init" / "01-runtime-role.sh"
 ICUHUB_SERVICES = {"icuhub-postgres", "icuhub-migrate", "icuhub-api", "icuhub-worker"}
-PIN = "542f19a39fba3fbab88827843ff4e22faa37a390"
+PIN = "63c2d45cab97f08b620610c1586312b3dff3c02a"
 APP_PASSWORD = "${ICUHUB_APP_DB_PASSWORD:?set ICUHUB_APP_DB_PASSWORD to a URL-safe password}"
 MIGRATION_PASSWORD = (
     "${ICUHUB_MIGRATION_DB_PASSWORD:?set ICUHUB_MIGRATION_DB_PASSWORD to a URL-safe password}"
@@ -145,14 +145,11 @@ def test_database_uses_its_own_persistent_volume_and_init_script() -> None:
     assert "GRANT ALL" not in script
 
 
-def test_api_oidc_and_consumer_settings_are_operator_supplied() -> None:
+def test_api_identity_and_consumer_settings_support_local_only_mode() -> None:
     environment = _service("icuhub-api")["environment"]
     required = {
         "ICUHUB_PUBLIC_BASE_URL": "${ICUHUB_PUBLIC_BASE_URL:?set ICUHUB_PUBLIC_BASE_URL to the operator HTTPS origin}",
         "ICUHUB_AILA_ORIGIN": "${ICUHUB_AILA_ORIGIN:?set ICUHUB_AILA_ORIGIN to the exact AILA browser origin}",
-        "ICUHUB_OIDC_ISSUER": "${ICUHUB_OIDC_ISSUER:?set ICUHUB_OIDC_ISSUER}",
-        "ICUHUB_OIDC_AUDIENCE": "${ICUHUB_OIDC_AUDIENCE:?set ICUHUB_OIDC_AUDIENCE}",
-        "ICUHUB_OIDC_JWKS_URL": "${ICUHUB_OIDC_JWKS_URL:?set ICUHUB_OIDC_JWKS_URL to the direct JWKS URL}",
         "ICUHUB_CONSUMER_OAUTH_ISSUER": (
             "${ICUHUB_CONSUMER_OAUTH_ISSUER:?set ICUHUB_CONSUMER_OAUTH_ISSUER to the operator HTTPS issuer}"
         ),
@@ -166,6 +163,13 @@ def test_api_oidc_and_consumer_settings_are_operator_supplied() -> None:
         assert environment[name] == value
         assert "http://icuhub-api" not in value
 
+    for name in ("ICUHUB_OIDC_ISSUER", "ICUHUB_OIDC_AUDIENCE", "ICUHUB_OIDC_JWKS_URL"):
+        assert environment[name] == "${" + name + ":-}"
+    assert environment["ICUHUB_LOCAL_AUTH_ENABLED"] == "${ICUHUB_LOCAL_AUTH_ENABLED:-false}"
+    assert environment["ICUHUB_SIGNUP_ENABLED"] == "${ICUHUB_SIGNUP_ENABLED:-false}"
+    assert environment["ICUHUB_RECOVERY_ENABLED"] == "${ICUHUB_RECOVERY_ENABLED:-false}"
+    assert environment["ICUHUB_SMTP_HOST"] == "${ICUHUB_SMTP_HOST:-}"
+    assert environment["ICUHUB_SMTP_FROM"] == "${ICUHUB_SMTP_FROM:-}"
     assert environment["ICUHUB_CONSUMER_OAUTH_ENABLED"] == "true"
     assert environment["ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME"] == (
         "${ICUHUB_CONSUMER_OAUTH_CLIENT_DISPLAY_NAME:-AILA}"

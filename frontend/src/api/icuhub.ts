@@ -267,9 +267,14 @@ export function fetchIcuHubAccount(options: IcuHubRequestOptions = {}): Promise<
 }
 
 export async function startIcuHubLink(
+  authorizationMode: "bootstrap" | "full" = "bootstrap",
   options: IcuHubRequestOptions = {},
 ): Promise<{ authorizationUrl: string; expiresAt: string }> {
-  const value = record(await backendJson("/me/integrations/icuhub/link", options, { method: "POST" }));
+  const value = record(await backendJson("/me/integrations/icuhub/link", options, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ authorization_mode: authorizationMode }),
+  }));
   return {
     authorizationUrl: text(value.authorization_url, "authorization URL"),
     expiresAt: text(value.expires_at, "authorization expiry"),

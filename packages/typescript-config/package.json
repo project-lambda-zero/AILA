@@ -1,6 +1,6 @@
 {
   "name": "@aila/typescript-config",
-  "version": "0.6.155",
+  "version": "0.6.156",
   "private": true,
   "exports": {
     "./base": "./base.json",

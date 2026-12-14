@@ -9,6 +9,7 @@ import {
   listConnections,
   listConnectors,
   rotateConnectionSecret,
+  startIcuHubLink,
   startVendorOauth,
 } from "./icuhub";
 import { configureApi } from "./client";
@@ -44,6 +45,26 @@ afterEach(() => {
 });
 
 describe("ICUHUB direct transport", () => {
+  it("starts only named bootstrap or full authorization without credential fields", async () => {
+    apiFetch.mockResolvedValue({
+      authorization_url: "https://icuhub.example.test/oauth/authorize",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    await startIcuHubLink("full");
+    await startIcuHubLink();
+
+    expect(apiFetch.mock.calls[0][0]).toBe("/me/integrations/icuhub/link");
+    expect(apiFetch.mock.calls[0][1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ authorization_mode: "full" }),
+    });
+    expect(apiFetch.mock.calls[1][1]).toMatchObject({
+      method: "POST",
+      body: JSON.stringify({ authorization_mode: "bootstrap" }),
+    });
+  });
+
   it("sends a rotation directly to the exact ICUHUB origin without cookies or redirects", async () => {
     apiFetch.mockResolvedValue(token());
     const fetchMock = vi.mocked(fetch);

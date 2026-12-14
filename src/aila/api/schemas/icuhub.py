@@ -13,6 +13,7 @@ __all__ = [
     "IcuHubConnectionView",
     "IcuHubDeploymentClientRequest",
     "IcuHubDeploymentClientView",
+    "IcuHubLinkStartRequest",
     "IcuHubLinkStartResponse",
     "IcuHubLinkView",
 ]
@@ -56,6 +57,10 @@ class IcuHubLinkView(_ApiModel):
     revoked_at: datetime | None = None
     status_reason: str | None = None
     connections: list[IcuHubConnectionView] = Field(default_factory=list)
+
+
+class IcuHubLinkStartRequest(_ApiModel):
+    authorization_mode: Literal["bootstrap", "full"] = "bootstrap"
 
 
 class IcuHubLinkStartResponse(_ApiModel):

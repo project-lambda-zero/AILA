@@ -219,14 +219,17 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     }
   }
 
-  async function accountAction(kind: "linking" | "revoking" | "resyncing") {
+  async function accountAction(
+    kind: "linking" | "revoking" | "resyncing",
+    authorizationMode: "bootstrap" | "full" = "bootstrap",
+  ) {
     const { options, release } = operationOptions();
     setOperation({ kind });
     setError("");
     setNotice("");
     try {
       if (kind === "linking") {
-        const started = await startIcuHubLink(options);
+        const started = await startIcuHubLink(authorizationMode, options);
         if (isIcuHubIdentityCurrent(identity)) window.location.assign(started.authorizationUrl);
         return;
       }
@@ -285,11 +288,13 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       }, options);
       if (!isIcuHubIdentityCurrent(identity)) return;
       setSelectedConnectionId(created.id);
-      setNotice(`Connection ${created.displayName} created.`);
+      setNotice(`Connection ${created.displayName} created. Select the exact connections to authorize on the ICUHUB consent page.`);
       setSlug("");
       setDisplayName("");
       setConfig(initialConfig(manifest.configSchema));
       await queryClient.invalidateQueries({ queryKey: keys.connections });
+      const started = await startIcuHubLink("full", options);
+      if (isIcuHubIdentityCurrent(identity)) window.location.assign(started.authorizationUrl);
     } catch (cause) {
       await directFailure(cause, options);
     } finally {
@@ -415,9 +420,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       {account?.status === "not_configured" ? (
         <p>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</p>
       ) : null}
-      {account && ["unlinked", "revoked", "reauthorization_required"].includes(account.status) ? (
-        <button type="button" disabled={busy} onClick={() => void accountAction("linking")}>
-          {operation.kind === "linking" ? "Opening ICUHUB…" : account.status === "unlinked" ? "Link ICUHUB account" : "Reauthorize ICUHUB account"}
+      {account && ["unlinked", "revoked"].includes(account.status) ? (
+        <button type="button" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
+          {operation.kind === "linking" ? "Opening ICUHUB…" : "Create or link ICUHUB account"}
+        </button>
+      ) : null}
+      {account?.status === "reauthorization_required" ? (
+        <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
+          {operation.kind === "linking" ? "Opening ICUHUB…" : "Reauthorize ICUHUB account"}
         </button>
       ) : null}
       {account?.status === "unavailable" ? (
@@ -435,6 +445,9 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       {active ? (
         <>
           <div className="icuhub-account-actions">
+            <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
+              {operation.kind === "linking" ? "Opening ICUHUB…" : "Reauthorize connections"}
+            </button>
             <button type="button" disabled={busy} onClick={() => void accountAction("resyncing")}>
               {operation.kind === "resyncing" ? "Resyncing…" : "Resync metadata"}
             </button>

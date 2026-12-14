@@ -225,11 +225,18 @@ The alternate Compose overlay additionally consumes ICUHUB-owned service setting
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE` | Yes | Host path to the deployment consumer client secret; this is not an AILA plaintext-secret override |
 | `ICUHUB_PUBLIC_BASE_URL` / `ICUHUB_CONSUMER_OAUTH_ISSUER` | Yes | Shared browser-and-container-reachable HTTPS ICUHUB origin |
 | `ICUHUB_AILA_ORIGIN` | Yes | Exact AILA console origin allowed by ICUHUB CORS |
-| `ICUHUB_OIDC_ISSUER` / `ICUHUB_OIDC_AUDIENCE` / `ICUHUB_OIDC_JWKS_URL` | Yes | Real-user OIDC validation settings; ICUHUB does not use OIDC discovery |
+| `ICUHUB_OIDC_ISSUER` / `ICUHUB_OIDC_AUDIENCE` / `ICUHUB_OIDC_JWKS_URL` | No | Optional OIDC bearer-validation settings; ICUHUB does not use OIDC discovery |
+| `ICUHUB_OIDC_BROWSER_*` | No | Optional independent enterprise browser client settings; the client secret requires a read-only file mount |
+| `ICUHUB_LOCAL_AUTH_ENABLED` | No | Enables hosted local-account login; default `false` |
+| `ICUHUB_SIGNUP_ENABLED` / `ICUHUB_RECOVERY_ENABLED` | No | Independently enables local signup or recovery; both default `false` and require SMTP |
+| `ICUHUB_SMTP_HOST` / `ICUHUB_SMTP_PORT` / `ICUHUB_SMTP_FROM` / `ICUHUB_SMTP_SECURITY` | With signup/recovery | Deployment SMTP delivery settings for verification and recovery email |
+| `ICUHUB_SMTP_USERNAME_REF` / `ICUHUB_SMTP_PASSWORD_REF` | No | Paired ICUHUB secret references for authenticated SMTP; raw credentials are not Compose values |
+| `ICUHUB_CONSUMER_OAUTH_START_THROTTLE_*` | No | Shared pre-authentication authorization-start limits and block durations |
+| `ICUHUB_CONSUMER_OAUTH_CLEANUP_INTERVAL_SECONDS` | No | Expired and terminal authorization-request cleanup interval; default `60` |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | Yes | Consumer client id later supplied to AILA's admin provisioning route |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
-| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `542f19a39fba3fbab88827843ff4e22faa37a390` |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `63c2d45cab97f08b620610c1586312b3dff3c02a` |
 
 The full template is in `.env.example`; ordered startup and migration behavior is in [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment).
 
