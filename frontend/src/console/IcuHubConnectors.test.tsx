@@ -19,6 +19,9 @@ const api = vi.hoisted(() => ({
   setPaused: vi.fn(),
   deleteConnection: vi.fn(),
   startLink: vi.fn(),
+  getAuthorization: vi.fn(),
+  loginForm: vi.fn(),
+  verifyEmail: vi.fn(),
   startOauth: vi.fn(),
   resync: vi.fn(),
   revoke: vi.fn(),
@@ -36,6 +39,9 @@ vi.mock("../api/icuhub", async (importOriginal) => ({
   setConnectionPaused: api.setPaused,
   deleteConnection: api.deleteConnection,
   startIcuHubLink: api.startLink,
+  getIcuHubAuthorization: api.getAuthorization,
+  fetchIcuHubLoginForm: api.loginForm,
+  verifyIcuHubEmail: api.verifyEmail,
   startVendorOauth: api.startOauth,
   resyncIcuHubAccount: api.resync,
   revokeIcuHubAccount: api.revoke,
@@ -43,6 +49,7 @@ vi.mock("../api/icuhub", async (importOriginal) => ({
 
 const activeAccount: IcuHubAccount = {
   configured: true,
+  serviceUrl: "https://icuhub.example.test",
   status: "active",
   accountLabel: "Personal account",
   scopes: ["offline_access", "connections:read", "connections:manage"],
@@ -53,6 +60,34 @@ const activeAccount: IcuHubAccount = {
   revokedAt: null,
   statusReason: null,
   connections: [],
+};
+
+const authorizationUrl = "https://icuhub.example.test/oauth/authorize?response_type=code&state=opaque-state";
+const emailAuthorizationUrl = "https://icuhub.example.test/oauth/authorize";
+const accountRequestId = "6c826780-3f0d-4420-b3cf-46f275f62b15";
+const accountCapabilities = {
+  localAuth: true,
+  signup: true,
+  recovery: true,
+  enterpriseSsoUrl: null,
+};
+const authenticationRequired = {
+  status: "authentication_required" as const,
+  requestId: accountRequestId,
+  expiresAt: "2026-12-15T12:00:00Z",
+  capabilities: accountCapabilities,
+};
+const consentRequired = {
+  status: "consent_required" as const,
+  requestId: accountRequestId,
+  clientName: "AILA",
+  userName: "Local Person",
+  scopes: ["offline_access", "connections:read", "connections:manage"],
+  authorizationMode: "bootstrap" as const,
+  connections: [],
+  consentToken: "consent-capability",
+  csrfToken: "consent-csrf-capability",
+  expiresAt: "2026-12-15T12:00:00Z",
 };
 
 const manifest: ConnectorManifest = {
@@ -118,6 +153,16 @@ beforeEach(() => {
   api.listConnectors.mockResolvedValue([{ kind: "generic", capabilities: [], operations: {}, actions: {} }]);
   api.listConnections.mockResolvedValue([]);
   api.getManifest.mockResolvedValue(manifest);
+  api.getAuthorization.mockImplementation(async (_url: string, _options: unknown, continuation?: string) => (
+    continuation ? consentRequired : authenticationRequired
+  ));
+  api.loginForm.mockResolvedValue({
+    status: "form",
+    requestId: accountRequestId,
+    formCsrf: "form-csrf-capability",
+    capabilities: accountCapabilities,
+  });
+  api.verifyEmail.mockResolvedValue({ status: "authenticated", requestId: accountRequestId });
   api.startLink.mockReturnValue(new Promise(() => {}));
   window.history.replaceState(null, "", "/");
 });
@@ -125,7 +170,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("manifest-driven personal connector settings", () => {
-  it("offers account creation or linking with bootstrap authorization", async () => {
+  it("offers account creation or linking with an AILA-rendered bootstrap sign-in", async () => {
     api.fetchAccount.mockResolvedValue({
       ...activeAccount,
       status: "unlinked",
@@ -133,12 +178,72 @@ describe("manifest-driven personal connector settings", () => {
       grantId: null,
       grantGeneration: null,
     });
+    api.startLink.mockResolvedValue({ authorizationUrl, expiresAt: "2026-12-15T12:00:00Z" });
     renderWithClient();
 
     fireEvent.click(await screen.findByRole("button", { name: "Create or link ICUHUB account" }));
 
-    await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
-    expect(api.startLink.mock.calls[0][0]).toBe("bootstrap");
+    expect(await screen.findByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
+    expect(api.startLink).toHaveBeenCalledWith("bootstrap", expect.anything());
+    expect(api.getAuthorization).toHaveBeenCalledWith(authorizationUrl, expect.anything());
+    expect(api.loginForm).toHaveBeenCalledWith(authorizationUrl, accountRequestId, expect.anything());
+    expect(screen.getByLabelText("Email")).toBeTruthy();
+    expect(screen.getByLabelText("Password")).toBeTruthy();
+  });
+
+  it("renders full reauthorization in AILA instead of redirecting", async () => {
+    api.fetchAccount.mockResolvedValue({ ...activeAccount, status: "reauthorization_required" });
+    api.startLink.mockResolvedValue({ authorizationUrl, expiresAt: "2026-12-15T12:00:00Z" });
+    renderWithClient();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reauthorize ICUHUB account" }));
+
+    expect(await screen.findByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
+    expect(api.startLink).toHaveBeenCalledWith("full", expect.anything());
+  });
+
+  it("resumes an emailed capability without starting a transaction or replacing its request ID", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `/?settings=icuhub&icuhub_auth=verify#token=email-capability&request_id=${accountRequestId}`,
+    );
+    const { client } = renderWithClient();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Verify email" }));
+    expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+    await waitFor(() => expect(window.location.hash).toBe(""));
+    expect(window.location.search).toBe("");
+    expect(api.startLink).not.toHaveBeenCalled();
+    expect(api.verifyEmail).toHaveBeenCalledWith(emailAuthorizationUrl, {
+      requestId: accountRequestId,
+      token: "email-capability",
+    }, expect.anything());
+    expect(api.getAuthorization).toHaveBeenCalledWith(
+      emailAuthorizationUrl,
+      expect.anything(),
+      accountRequestId,
+    );
+    expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("email-capability");
+    expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("consent-capability");
+    expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("consent-csrf-capability");
+    expect(document.documentElement.innerHTML).not.toContain("email-capability");
+    expect(localStorage.getItem("token")).toBeNull();
+    expect(sessionStorage.getItem("token")).toBeNull();
+  });
+
+  it("reports a missing service URL without starting another transaction", async () => {
+    api.fetchAccount.mockResolvedValue({ ...activeAccount, serviceUrl: null });
+    window.history.replaceState(
+      null,
+      "",
+      `/?settings=icuhub&icuhub_auth=verify#token=email-capability&request_id=${accountRequestId}`,
+    );
+    renderWithClient();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("service URL is unavailable");
+    expect(api.startLink).not.toHaveBeenCalled();
+    expect(api.verifyEmail).not.toHaveBeenCalled();
   });
 
   it("partitions writeOnly secrets and starts full consent after creation", async () => {

@@ -359,6 +359,25 @@ async def test_revoke_failure_is_not_reported_as_revoked_and_fails_local_access_
 
 
 @pytest.mark.asyncio
+async def test_get_link_exposes_service_url_only_when_configured() -> None:
+    for configured in (True, False):
+        snapshot = SimpleNamespace(configured=configured, link=None, connections=[])
+        settings = _settings() if configured else IcuHubDeploymentSettings()
+
+        class Service:
+            async def status(self, _user):
+                return snapshot
+
+            async def settings(self, *, require_configured=False):
+                assert require_configured is False
+                return settings
+
+        result = await icuhub_router.get_link(SimpleNamespace(), Service())  # type: ignore[arg-type]
+        assert result.data.configured is configured
+        assert result.data.service_url == ("https://icuhub.example.test" if configured else None)
+
+
+@pytest.mark.asyncio
 async def test_browser_token_response_is_no_store_and_not_persisted(test_db, monkeypatch) -> None:
     user = await _user()
     client = _Client()

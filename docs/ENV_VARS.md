@@ -236,7 +236,7 @@ The alternate Compose overlay additionally consumes ICUHUB-owned service setting
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | Yes | Consumer client id later supplied to AILA's admin provisioning route |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
-| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `63c2d45cab97f08b620610c1586312b3dff3c02a` |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `101b68fc66c84d042dddc986abdcd5c4d24831a7` |
 
 The full template is in `.env.example`; ordered startup and migration behavior is in [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment).
 

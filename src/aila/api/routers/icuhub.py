@@ -113,7 +113,9 @@ def _connection_view(row: IcuHubConnectionMetadataRecord) -> IcuHubConnectionVie
     )
 
 
-def _snapshot_view(snapshot: IcuHubLinkSnapshot) -> IcuHubLinkView:
+def _snapshot_view(
+    snapshot: IcuHubLinkSnapshot, *, service_url: str | None = None
+) -> IcuHubLinkView:
     link = snapshot.link
     link_status = cast(
         Literal[
@@ -128,6 +130,7 @@ def _snapshot_view(snapshot: IcuHubLinkSnapshot) -> IcuHubLinkView:
     )
     return IcuHubLinkView(
         configured=snapshot.configured,
+        service_url=service_url,
         status=link_status,
         account_label=link.account_label if link else None,
         scopes=_string_list(link.scopes_json) if link else [],
@@ -164,13 +167,17 @@ async def get_link(
 ) -> DataEnvelope[IcuHubLinkView]:
     try:
         snapshot = await service.status(user)
+        settings = await service.settings(require_configured=False)
     except IcuHubConfigurationError:
         return DataEnvelope(data=IcuHubLinkView(configured=False, status="unavailable"))
     except IcuHubError as exc:
         _raise_safe(exc)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="Invalid stored ICUHUB metadata") from exc
-    return DataEnvelope(data=_snapshot_view(snapshot))
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
 
 
 @router.post(

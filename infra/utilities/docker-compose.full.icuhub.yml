@@ -5,9 +5,9 @@
 name: aila-full
 
 x-icuhub-image: &icuhub-image
-  image: ${ICUHUB_IMAGE:-icuhub:63c2d45cab97f08b620610c1586312b3dff3c02a}
+  image: ${ICUHUB_IMAGE:-icuhub:101b68fc66c84d042dddc986abdcd5c4d24831a7}
   build:
-    context: ${ICUHUB_BUILD_CONTEXT:-https://github.com/project-lambda-zero/icuhub.git#63c2d45cab97f08b620610c1586312b3dff3c02a}
+    context: ${ICUHUB_BUILD_CONTEXT:-https://github.com/project-lambda-zero/icuhub.git#101b68fc66c84d042dddc986abdcd5c4d24831a7}
     dockerfile: Dockerfile
 
 x-icuhub-runtime-environment: &icuhub-runtime-environment

@@ -155,6 +155,11 @@ function Console() {
     const params = new URLSearchParams(window.location.search);
     const linkMarker = params.get("icuhub");
     const vendorMarker = params.get("icuhub_oauth");
+    const authMarker = params.get("icuhub_auth");
+    if (params.get("settings") === "icuhub" && ["verify", "recover"].includes(authMarker ?? "")) {
+      setSettingsOpen(true);
+      return;
+    }
     if (
       params.get("settings") === "icuhub"
       && (["linked", "link_failed"].includes(linkMarker ?? "")
@@ -163,7 +168,11 @@ function Console() {
       setSettingsOpen(true);
       params.delete("settings");
       const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+      );
     }
   }, []);
   const [compactNav, setCompactNav] = useState(

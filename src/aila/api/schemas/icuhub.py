@@ -40,6 +40,7 @@ class IcuHubConnectionView(_ApiModel):
 
 class IcuHubLinkView(_ApiModel):
     configured: bool
+    service_url: str | None = None
     status: Literal[
         "not_configured",
         "unlinked",

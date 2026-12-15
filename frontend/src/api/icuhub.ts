@@ -1,4 +1,5 @@
 import {
+  API_BASE,
   apiFetch,
   assertApiSessionCurrent,
   currentApiSession,
@@ -61,6 +62,7 @@ export interface IcuHubConnection {
 
 export interface IcuHubAccount {
   configured: boolean;
+  serviceUrl: string | null;
   status: LinkStatus;
   accountLabel: string | null;
   scopes: string[];
@@ -107,6 +109,90 @@ interface BrowserToken {
   expiresIn: number;
   serviceUrl: string;
   scope: string;
+}
+
+export type IcuHubAuthorizationMode = "bootstrap" | "full";
+
+export interface IcuHubAccountCapabilities {
+  localAuth: boolean;
+  signup: boolean;
+  recovery: boolean;
+  enterpriseSsoUrl: string | null;
+}
+
+export interface IcuHubAuthenticationRequired {
+  status: "authentication_required";
+  requestId: string;
+  expiresAt: string;
+  capabilities: IcuHubAccountCapabilities;
+}
+
+export interface IcuHubConsentConnection {
+  connectionId: string;
+  kind: string;
+  slug: string;
+  displayName: string;
+  status: string;
+}
+
+export interface IcuHubConsentRequired {
+  status: "consent_required";
+  requestId: string;
+  clientName: string;
+  userName: string;
+  scopes: string[];
+  authorizationMode: IcuHubAuthorizationMode;
+  connections: IcuHubConsentConnection[];
+  consentToken: string;
+  csrfToken: string;
+  expiresAt: string;
+}
+
+export type IcuHubAuthorizationResponse = IcuHubAuthenticationRequired | IcuHubConsentRequired;
+
+export interface IcuHubLoginForm {
+  status: "form";
+  requestId: string;
+  formCsrf: string;
+  capabilities: IcuHubAccountCapabilities;
+}
+
+export interface IcuHubAccountStatus {
+  status: "authenticated" | "verification_required" | "recovery_sent" | "verified" | "recovered";
+  requestId: string;
+}
+
+export interface IcuHubConsentResult {
+  status: "approved" | "denied";
+  redirectUri: string;
+}
+
+const ACCOUNT_ERROR_MESSAGES: Record<string, string> = {
+  invalid: "The request could not be completed. Check the submitted information and try again.",
+  invalid_request: "The request could not be completed. Check the submitted information and try again.",
+  invalid_callback: "ICUHUB returned an invalid AILA callback. The authorization result was not accepted.",
+  credentials: "Invalid email or password.",
+  access_denied: "The authorization request was not approved.",
+  throttled: "Too many attempts. Wait before trying again.",
+  temporarily_unavailable: "The requested action is temporarily unavailable.",
+  unavailable: "The requested action is temporarily unavailable.",
+  disabled: "The requested action is disabled.",
+  verification: "Email verification could not be completed. Request a new verification email.",
+  recovery: "Password recovery could not be completed. Request a new recovery link.",
+  session: "Your browser session is invalid or expired. Sign in again.",
+  request_rejected: "The ICUHUB account request was rejected. No change was confirmed.",
+};
+
+export class IcuHubAccountError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, status: number) {
+    super(ACCOUNT_ERROR_MESSAGES[code] ?? ACCOUNT_ERROR_MESSAGES.request_rejected);
+    this.name = "IcuHubAccountError";
+    this.code = code;
+    this.status = status;
+  }
 }
 
 export class IcuHubDirectError extends Error {
@@ -199,6 +285,7 @@ function parseAccount(value: unknown): IcuHubAccount {
   if (!states.includes(status as LinkStatus)) throw new Error("Invalid ICUHUB account state");
   return {
     configured: item.configured === true,
+    serviceUrl: optionalText(item.service_url),
     status: status as LinkStatus,
     accountLabel: optionalText(item.account_label),
     scopes: item.scopes === undefined ? [] : stringList(item.scopes),
@@ -360,6 +447,304 @@ function errorCode(body: string): string {
     // Error details are untrusted and intentionally not surfaced.
   }
   return "request_rejected";
+}
+
+function boolean(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`Invalid ICUHUB ${field}`);
+  return value;
+}
+
+function safeAccountUrl(value: string): URL {
+  const url = new URL(value);
+  if (
+    (!["https:", "http:"].includes(url.protocol))
+    || (url.protocol === "http:" && !isLoopback(url.hostname))
+    || url.username
+    || url.password
+  ) {
+    throw new Error("Unsafe ICUHUB account URL");
+  }
+  return url;
+}
+
+function accountAuthorizationUrl(authorizationUrl: string): URL {
+  const url = safeAccountUrl(authorizationUrl);
+  if (url.hash || !url.pathname.endsWith("/oauth/authorize")) {
+    throw new Error("Invalid ICUHUB authorization URL");
+  }
+  return url;
+}
+
+export function validateIcuHubCallback(redirectUri: string): string {
+  const callback = safeAccountUrl(redirectUri);
+  const allowedOrigins = new Set([window.location.origin, new URL(API_BASE).origin]);
+  if (
+    !allowedOrigins.has(callback.origin)
+    || callback.pathname !== "/me/integrations/icuhub/callback"
+    || callback.hash
+  ) {
+    throw new IcuHubAccountError("invalid_callback", 502);
+  }
+  return redirectUri;
+}
+
+function accountEndpoint(authorizationUrl: string, path: string, requestId?: string): URL {
+  const base = accountAuthorizationUrl(authorizationUrl);
+  const prefix = base.pathname.slice(0, -"/oauth/authorize".length);
+  const url = new URL(`${base.origin}${prefix}${path}`);
+  if (requestId !== undefined) url.search = new URLSearchParams({ request_id: requestId }).toString();
+  return url;
+}
+
+async function accountJson(
+  url: URL,
+  options: IcuHubRequestOptions,
+  method: "GET" | "POST" = "GET",
+  body?: unknown,
+): Promise<unknown> {
+  const session = options.identity?.session ?? currentApiSession();
+  const checkpoint = () => {
+    if (options.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+    assertRequestIdentity(options.identity, session);
+  };
+  checkpoint();
+  const response = await fetch(url, {
+    method,
+    headers: {
+      Accept: "application/json",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "include",
+    cache: "no-store",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+    mode: "cors",
+    signal: options.signal,
+  });
+  checkpoint();
+  let raw: string;
+  try {
+    raw = await boundedText(response, 256 * 1024);
+  } catch (cause) {
+    if (cause instanceof IcuHubDirectError) throw new IcuHubAccountError("unavailable", 502);
+    throw cause;
+  }
+  checkpoint();
+  if (response.status !== 200) throw new IcuHubAccountError(errorCode(raw), response.status);
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    throw new Error("ICUHUB returned an invalid account response");
+  }
+}
+
+function parseCapabilities(value: unknown): IcuHubAccountCapabilities {
+  const item = record(value);
+  const enterprise = item.enterprise_sso_url;
+  return {
+    localAuth: boolean(item.local_auth, "local authentication capability"),
+    signup: boolean(item.signup, "signup capability"),
+    recovery: boolean(item.recovery, "recovery capability"),
+    enterpriseSsoUrl: enterprise === null
+      ? null
+      : safeAccountUrl(text(enterprise, "enterprise single sign-on URL")).href,
+  };
+}
+
+function parseAuthorizationResponse(value: unknown): IcuHubAuthorizationResponse {
+  const item = record(value);
+  const status = text(item.status, "authorization status");
+  const requestId = text(item.request_id, "authorization request id");
+  if (status === "authentication_required") {
+    return {
+      status,
+      requestId,
+      expiresAt: text(item.expires_at, "authorization expiry"),
+      capabilities: parseCapabilities(item.capabilities),
+    };
+  }
+  if (status !== "consent_required") throw new Error("Invalid ICUHUB authorization response");
+  const authorizationMode = text(item.authorization_mode, "authorization mode");
+  if (authorizationMode !== "bootstrap" && authorizationMode !== "full") {
+    throw new Error("Invalid ICUHUB authorization mode");
+  }
+  if (!Array.isArray(item.connections)) throw new Error("Invalid ICUHUB consent connections");
+  return {
+    status,
+    requestId,
+    clientName: text(item.client_name, "client name"),
+    userName: text(item.user_name, "user name"),
+    scopes: stringList(item.scopes),
+    authorizationMode,
+    connections: item.connections.map((entry) => {
+      const connection = record(entry);
+      return {
+        connectionId: text(connection.connection_id, "consent connection id"),
+        kind: text(connection.kind, "consent connection kind"),
+        slug: text(connection.slug, "consent connection slug"),
+        displayName: text(connection.display_name, "consent connection name"),
+        status: text(connection.status, "consent connection status"),
+      };
+    }),
+    consentToken: text(item.consent_token, "consent token"),
+    csrfToken: text(item.csrf_token, "consent CSRF token"),
+    expiresAt: text(item.expires_at, "authorization expiry"),
+  };
+}
+
+export async function getIcuHubAuthorization(
+  authorizationUrl: string,
+  options: IcuHubRequestOptions = {},
+  requestId?: string,
+): Promise<IcuHubAuthorizationResponse> {
+  const url = requestId === undefined
+    ? accountAuthorizationUrl(authorizationUrl)
+    : accountEndpoint(authorizationUrl, "/oauth/authorize", requestId);
+  return parseAuthorizationResponse(await accountJson(url, options));
+}
+
+export async function fetchIcuHubLoginForm(
+  authorizationUrl: string,
+  requestId: string,
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubLoginForm> {
+  const item = record(await accountJson(
+    accountEndpoint(authorizationUrl, "/auth/login", requestId),
+    options,
+  ));
+  if (item.status !== "form") throw new Error("Invalid ICUHUB login form response");
+  return {
+    status: "form",
+    requestId: text(item.request_id, "authorization request id"),
+    formCsrf: text(item.form_csrf, "form CSRF token"),
+    capabilities: parseCapabilities(item.capabilities),
+  };
+}
+
+function parseAccountStatus(
+  value: unknown,
+  allowed: IcuHubAccountStatus["status"][],
+): IcuHubAccountStatus {
+  const item = record(value);
+  const status = text(item.status, "account status") as IcuHubAccountStatus["status"];
+  if (!allowed.includes(status)) throw new Error("Invalid ICUHUB account response");
+  return { status, requestId: text(item.request_id, "authorization request id") };
+}
+
+export async function signInIcuHub(
+  authorizationUrl: string,
+  input: { requestId: string; email: string; password: string; formCsrf: string },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/login"), options, "POST", {
+    request_id: input.requestId,
+    email: input.email,
+    password: input.password,
+    form_csrf: input.formCsrf,
+  });
+  return parseAccountStatus(value, ["authenticated"]);
+}
+
+export async function signUpIcuHub(
+  authorizationUrl: string,
+  input: {
+    requestId: string;
+    email: string;
+    displayName: string;
+    password: string;
+    formCsrf: string;
+  },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/signup"), options, "POST", {
+    request_id: input.requestId,
+    email: input.email,
+    display_name: input.displayName,
+    password: input.password,
+    form_csrf: input.formCsrf,
+  });
+  return parseAccountStatus(value, ["verification_required"]);
+}
+
+export async function resendIcuHubVerification(
+  authorizationUrl: string,
+  input: { requestId: string; email: string; formCsrf: string },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/resend"), options, "POST", {
+    request_id: input.requestId,
+    email: input.email,
+    form_csrf: input.formCsrf,
+  });
+  return parseAccountStatus(value, ["verification_required"]);
+}
+
+export async function requestIcuHubRecovery(
+  authorizationUrl: string,
+  input: { requestId: string; email: string; formCsrf: string },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/recover"), options, "POST", {
+    request_id: input.requestId,
+    email: input.email,
+    form_csrf: input.formCsrf,
+  });
+  return parseAccountStatus(value, ["recovery_sent"]);
+}
+
+export async function verifyIcuHubEmail(
+  authorizationUrl: string,
+  input: { requestId: string; token: string },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/verify"), options, "POST", {
+    request_id: input.requestId,
+    token: input.token,
+  });
+  return parseAccountStatus(value, ["authenticated", "verified"]);
+}
+
+export async function confirmIcuHubRecovery(
+  authorizationUrl: string,
+  input: { requestId: string; token: string; password: string },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubAccountStatus> {
+  const value = await accountJson(accountEndpoint(authorizationUrl, "/auth/recover/confirm"), options, "POST", {
+    request_id: input.requestId,
+    token: input.token,
+    password: input.password,
+  });
+  return parseAccountStatus(value, ["authenticated", "recovered"]);
+}
+
+export async function submitIcuHubConsent(
+  authorizationUrl: string,
+  input: {
+    requestId: string;
+    consentToken: string;
+    csrfToken: string;
+    decision: "approve" | "deny";
+    connectionIds: string[];
+  },
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubConsentResult> {
+  const value = record(await accountJson(
+    accountEndpoint(authorizationUrl, "/oauth/authorize"),
+    options,
+    "POST",
+    {
+      request_id: input.requestId,
+      consent_token: input.consentToken,
+      csrf_token: input.csrfToken,
+      consent: input.decision,
+      connection_id: input.connectionIds,
+    },
+  ));
+  const status = text(value.status, "consent decision");
+  if (status !== "approved" && status !== "denied") throw new Error("Invalid ICUHUB consent response");
+  const redirectUri = text(value.redirect_uri, "AILA callback URL");
+  return { status, redirectUri: validateIcuHubCallback(redirectUri) };
 }
 
 interface DirectRequest {

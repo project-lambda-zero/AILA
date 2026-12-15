@@ -1,0 +1,84 @@
+.icuhub-account-flow {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-page);
+  padding: 14px;
+}
+
+.icuhub-account-flow__header,
+.icuhub-account-flow__links,
+.icuhub-account-flow__actions,
+.icuhub-account-flow__consent-metadata {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.icuhub-account-flow__header {
+  justify-content: space-between;
+}
+
+.icuhub-account-flow__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.icuhub-account-flow__form input,
+.icuhub-account-flow__connections input {
+  font: inherit;
+}
+
+.icuhub-account-flow__links,
+.icuhub-account-flow__actions {
+  align-items: flex-start;
+}
+
+.icuhub-account-flow__links button {
+  padding-inline: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent-interactive);
+}
+
+.icuhub-account-flow__consent-metadata {
+  align-items: flex-start;
+  flex-direction: column;
+  color: var(--text-muted);
+}
+
+.icuhub-account-flow__scopes,
+.icuhub-account-flow__connections {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.icuhub-account-flow__connections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.icuhub-account-flow__connections label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.icuhub-account-flow__connections input {
+  margin-top: 3px;
+}
+
+@media (forced-colors: active) {
+  .icuhub-account-flow,
+  .icuhub-account-flow__links button {
+    border-color: ButtonText;
+  }
+
+  .icuhub-account-flow__links button {
+    color: LinkText;
+  }
+}

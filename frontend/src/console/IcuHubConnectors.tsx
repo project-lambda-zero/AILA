@@ -29,6 +29,8 @@ import type {
 import { currentApiSession } from "../api/client";
 import IcuHubSchemaForm, { initialConfig, secretFieldNames, validateConfig } from "./IcuHubSchemaForm";
 import type { SecretInputMap } from "./IcuHubSchemaForm";
+import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
+import type { IcuHubEmailCapability } from "./IcuHubAccountFlow";
 
 export function icuHubKeys(
   userId: string,
@@ -85,6 +87,19 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const [confirmDelete, setConfirmDelete] = useState("");
   const secretInputs = useRef<SecretInputMap>(new Map());
   const rotationInputs = useRef<SecretInputMap>(new Map());
+  const accountFlowCounter = useRef(0);
+  const emailCapability = useRef<IcuHubEmailCapability | null>(null);
+  const emailCapabilityRead = useRef(false);
+  const [accountFlow, setAccountFlow] = useState<{
+    id: number;
+    authorizationUrl: string;
+    capability: IcuHubEmailCapability | null;
+  } | null>(null);
+  const [flowIdentityKey, setFlowIdentityKey] = useState(identityKey);
+  if (flowIdentityKey !== identityKey) {
+    setFlowIdentityKey(identityKey);
+    setAccountFlow(null);
+  }
 
   const accountQuery = useQuery({
     queryKey: keys.account,
@@ -175,6 +190,34 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     };
   }, [queryClient, identityKey]);
 
+  useEffect(() => {
+    if (!account) return;
+    if (!emailCapabilityRead.current) {
+      emailCapabilityRead.current = true;
+      emailCapability.current = consumeIcuHubEmailCapability();
+    }
+    const capability = emailCapability.current;
+    if (!capability) return;
+    if (!capability.token || !capability.requestId) {
+      setError("The ICUHUB email link is incomplete. Request a new email and try again.");
+      return;
+    }
+    if (!account.serviceUrl) {
+      setError("The ICUHUB service URL is unavailable. Contact a platform administrator before using this email link.");
+      return;
+    }
+    if (!isIcuHubIdentityCurrent(identity)) return;
+    accountFlowCounter.current += 1;
+    setError("");
+    setNotice("");
+    setAccountFlow({
+      id: accountFlowCounter.current,
+      authorizationUrl: `${account.serviceUrl}/oauth/authorize`,
+      capability,
+    });
+    emailCapability.current = null;
+  }, [identityKey, account]);
+
   function clearSecrets() {
     for (const input of secretInputs.current.values()) if (input) input.value = "";
     for (const input of rotationInputs.current.values()) if (input) input.value = "";
@@ -230,7 +273,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     try {
       if (kind === "linking") {
         const started = await startIcuHubLink(authorizationMode, options);
-        if (isIcuHubIdentityCurrent(identity)) window.location.assign(started.authorizationUrl);
+        if (!options.signal?.aborted && isIcuHubIdentityCurrent(identity)) {
+          accountFlowCounter.current += 1;
+          setAccountFlow({
+            id: accountFlowCounter.current,
+            authorizationUrl: started.authorizationUrl,
+            capability: null,
+          });
+        }
         return;
       }
       if (kind === "resyncing") {
@@ -288,13 +338,20 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       }, options);
       if (!isIcuHubIdentityCurrent(identity)) return;
       setSelectedConnectionId(created.id);
-      setNotice(`Connection ${created.displayName} created. Select the exact connections to authorize on the ICUHUB consent page.`);
+      setNotice(`Connection ${created.displayName} created. Select the exact connections to authorize in the ICUHUB authorization panel.`);
       setSlug("");
       setDisplayName("");
       setConfig(initialConfig(manifest.configSchema));
       await queryClient.invalidateQueries({ queryKey: keys.connections });
       const started = await startIcuHubLink("full", options);
-      if (isIcuHubIdentityCurrent(identity)) window.location.assign(started.authorizationUrl);
+      if (!options.signal?.aborted && isIcuHubIdentityCurrent(identity)) {
+        accountFlowCounter.current += 1;
+        setAccountFlow({
+          id: accountFlowCounter.current,
+          authorizationUrl: started.authorizationUrl,
+          capability: null,
+        });
+      }
     } catch (cause) {
       await directFailure(cause, options);
     } finally {
@@ -382,7 +439,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     }
   }
 
-  const busy = operation.kind !== "idle";
+  const busy = operation.kind !== "idle" || accountFlow !== null;
   const selectedConnection = connectionsQuery.data?.find((item) => item.id === selectedConnectionId);
   const schemaSupport = useMemo(() => {
     if (!manifest) return { secretFields: [] as string[], error: "" };
@@ -417,17 +474,30 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       {error ? <p role="alert">{error}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
 
+      {accountFlow ? (
+        <IcuHubAccountFlow
+          key={`${identityKey}:${accountFlow.id}`}
+          authorizationUrl={accountFlow.authorizationUrl}
+          identity={identity}
+          capability={accountFlow.capability}
+          onClose={() => setAccountFlow(null)}
+          onNavigate={(url) => {
+            if (isIcuHubIdentityCurrent(identity)) window.location.assign(url);
+          }}
+        />
+      ) : null}
+
       {account?.status === "not_configured" ? (
         <p>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</p>
       ) : null}
       {account && ["unlinked", "revoked"].includes(account.status) ? (
         <button type="button" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
-          {operation.kind === "linking" ? "Opening ICUHUB…" : "Create or link ICUHUB account"}
+          {operation.kind === "linking" ? "Preparing authorization…" : "Create or link ICUHUB account"}
         </button>
       ) : null}
       {account?.status === "reauthorization_required" ? (
         <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
-          {operation.kind === "linking" ? "Opening ICUHUB…" : "Reauthorize ICUHUB account"}
+          {operation.kind === "linking" ? "Preparing authorization…" : "Reauthorize ICUHUB account"}
         </button>
       ) : null}
       {account?.status === "unavailable" ? (
@@ -446,7 +516,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         <>
           <div className="icuhub-account-actions">
             <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
-              {operation.kind === "linking" ? "Opening ICUHUB…" : "Reauthorize connections"}
+              {operation.kind === "linking" ? "Preparing authorization…" : "Reauthorize connections"}
             </button>
             <button type="button" disabled={busy} onClick={() => void accountAction("resyncing")}>
               {operation.kind === "resyncing" ? "Resyncing…" : "Resync metadata"}

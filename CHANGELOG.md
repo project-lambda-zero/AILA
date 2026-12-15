@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.160] - 2026-12-15 -- AILA-rendered ICUHUB account integration
+
+### Added
+- Added in-console ICUHUB signup, signin, verification, recovery, password reset, connection-selection consent, and denial flows.
+- Added direct credentialed JSON authorization between the AILA console and the exact configured ICUHUB origin, including AILA-targeted email capability links.
+
+### Changed
+- Create/link and reauthorization no longer open ICUHUB API-hosted HTML pages. Only an explicitly selected enterprise SSO option leaves the console before the final AILA callback.
+- Updated the pinned ICUHUB runtime with bounded JSON account requests, exact-origin CORS, secure cross-origin browser cookies, and consent callbacks restricted by AILA to its own console callback.
+
+### Upgrade notes
+- No new AILA or ICUHUB database migration is required. Run the combined upgrade to rebuild the pinned ICUHUB runtime. The direct browser flow requires HTTPS and `SameSite=None; Secure` cookies when AILA and ICUHUB use different origins. Chromium verification used a disclosed frontend and ICUHUB network fixture; it does not certify live SMTP, IdP, container, or vendor behavior.
+
 ## [0.6.159] - 2026-12-15 -- Restore the established console interface
 
 ### Removed

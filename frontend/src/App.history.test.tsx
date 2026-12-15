@@ -77,7 +77,7 @@ vi.mock("./console/LeftRail", () => ({
 }));
 vi.mock("./console/Login", () => ({ default: () => <div>login fixture</div> }));
 vi.mock("./console/NotificationsCenter", () => ({ default: () => null }));
-vi.mock("./console/SettingsOverlay", () => ({ default: () => null }));
+vi.mock("./console/SettingsOverlay", () => ({ default: () => <div data-testid="settings-fixture" /> }));
 vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
 vi.mock("./console/CommandPalette", () => ({ default: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
@@ -113,6 +113,25 @@ function expectRouteless(): void {
 }
 
 describe("console page browser history", () => {
+  it("retains an ICUHUB email capability across a reload before connector consumption", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?settings=icuhub&icuhub_auth=verify#token=email-capability&request_id=opaque-request",
+    );
+
+    const first = render(<App />);
+    expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
+    expect(window.location.search).toBe("?settings=icuhub&icuhub_auth=verify");
+    expect(window.location.hash).toBe("#token=email-capability&request_id=opaque-request");
+    first.unmount();
+
+    render(<App />);
+    expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
+    expect(window.location.search).toBe("?settings=icuhub&icuhub_auth=verify");
+    expect(window.location.hash).toBe("#token=email-capability&request_id=opaque-request");
+  });
+
   it("restores a registered initial route with stage, run, attempt, and entity", () => {
     window.history.replaceState(
       null,
