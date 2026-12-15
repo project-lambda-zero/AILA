@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.158] - 2026-12-15 -- Provider-secret CLI timestamp output
+
+### Fixed
+- Fixed `set-provider-secret` and `list-provider-secrets` to emit the stored ISO timestamp directly instead of calling `isoformat()` on a string.
+
+### Upgrade notes
+- No database migration or frontend behavior change is required.
+
 ## [0.6.157] - 2026-12-15 -- AI-first workstream shell
 
 ### Added
