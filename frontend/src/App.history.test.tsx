@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +19,8 @@ vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboard
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>chat fixture</div> }));
+vi.mock("./console/ChatConsole", () => ({ default: () => <div>chat fixture</div> }));
+vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
     if (key !== "platform:docs" && key !== "pentest:assessments") return null;
@@ -31,7 +32,6 @@ vi.mock("./console/pages/registry", () => ({
           data-registry-key={key}
           data-window-id={props.windowId}
           data-entity-id={props.investigationId ?? ""}
-          data-focused={String(Boolean(props.isFocused))}
         >
           <span data-testid="page-section">{props.section ?? ""}</span>
           <button type="button" onClick={props.onMinimize}>minimize page</button>
@@ -57,7 +57,6 @@ vi.mock("./console/pages/registry", () => ({
     };
   },
 }));
-vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/IntakeWizard", () => ({ default: () => null }));
 vi.mock("./console/LeftRail", () => ({
   default: ({ moduleId, onOpenPage }: {
@@ -84,7 +83,6 @@ vi.mock("./console/CommandPalette", () => ({ default: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 beforeEach(() => {
-  localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media,
@@ -100,7 +98,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
@@ -115,21 +112,8 @@ function expectRouteless(): void {
   expect(screen.queryByTestId("page-fixture")).toBeNull();
 }
 
-function openDrawer(): void {
-  const button = screen.queryByRole("button", { name: "Open navigation" });
-  if (button) fireEvent.click(button);
-}
-
-function pageFixture(registryKey: string): HTMLElement {
-  const page = screen.getAllByTestId("page-fixture").find(
-    (candidate) => candidate.getAttribute("data-registry-key") === registryKey,
-  );
-  if (!page) throw new Error(`Missing page ${registryKey}`);
-  return page;
-}
-
 describe("console page browser history", () => {
-  it("restores a registered initial route with stage, run, attempt, and entity", async () => {
+  it("restores a registered initial route with stage, run, attempt, and entity", () => {
     window.history.replaceState(
       null,
       "",
@@ -140,9 +124,8 @@ describe("console page browser history", () => {
 
     expectSection("assessments:results:run-42:attempt-7");
     expect(screen.getByTestId("page-fixture").getAttribute("data-entity-id")).toBe("endpoint-9");
-    openDrawer();
     expect(screen.getByTestId("rail-module").textContent).toBe("pentest");
-    expect(await screen.findByText("chat fixture")).toBeTruthy();
+    expect(screen.queryByText("chat fixture")).toBeNull();
     expect(window.location.search).toContain("page=pentest%3Aassessments");
   });
 
@@ -183,7 +166,6 @@ describe("console page browser history", () => {
 
   it("route-less back hides the active page and forward restores its existing window", async () => {
     render(<App />);
-    openDrawer();
     fireEvent.click(screen.getByRole("button", { name: "open docs" }));
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
@@ -215,19 +197,15 @@ describe("console page browser history", () => {
     expect(window.location.search).toContain("page=platform%3Adocs");
     expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);
 
-    openDrawer();
     fireEvent.click(screen.getByRole("button", { name: "open assessments" }));
     expect(window.location.search).toContain("section=assessments%3Atarget");
-    expect(pageFixture("pentest:assessments").getAttribute("data-focused")).toBe("true");
     fireEvent.keyDown(document.body, { key: "`", code: "Backquote", ctrlKey: true });
-    expect(pageFixture("platform:docs").getAttribute("data-focused")).toBe("true");
-    expect(pageFixture("pentest:assessments").getAttribute("data-focused")).toBe("false");
+    expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     expect(window.location.search).toContain("page=platform%3Adocs");
 
-    fireEvent.click(within(pageFixture("platform:docs")).getByRole("button", { name: "close page" }));
+    fireEvent.click(screen.getByRole("button", { name: "close page" }));
     expect(window.location.search).toContain("page=pentest%3Aassessments");
-    expect(pageFixture("pentest:assessments").getAttribute("data-focused")).toBe("true");
-    fireEvent.click(within(pageFixture("pentest:assessments")).getByRole("button", { name: "close page" }));
+    fireEvent.click(screen.getByRole("button", { name: "close page" }));
     expectRouteless();
   });
 });

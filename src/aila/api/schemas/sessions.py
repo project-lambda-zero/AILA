@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import ConfigDict, Field, SecretStr
 
 from aila.api.schemas.common import APIModel, PaginatedResponse
-from aila.platform.agents.dante.layout import LayoutAction, LayoutContext
 from aila.platform.operations.models import (
     OperationDelivery,
     OperationError,
@@ -16,8 +15,6 @@ from aila.platform.operations.models import (
 )
 
 __all__ = [
-    "LayoutAction",
-    "LayoutContext",
     "OperationConfirmationRequest",
     "OperationInvocationRequest",
     "OperationInvocationResponse",
@@ -42,10 +39,6 @@ class SessionMessageRequest(APIModel):
     """Request body for POST /sessions/{id}/messages (D-11, TASK-03)."""
 
     content: str = Field(..., min_length=1, description="Message text from the user")
-    layout_context: LayoutContext | None = Field(
-        default=None,
-        description="Current transient workstream and pane state for this turn",
-    )
 
 
 class SessionResponse(APIModel):
@@ -108,7 +101,7 @@ class OperationInvocationRequest(APIModel):
 
 
 class SessionMessageResponse(APIModel):
-    """A durable message with operations and immediate, non-persisted pane directives."""
+    """A durable conversation message with generic operation actions."""
 
     message_id: str
     role: Literal["user", "assistant"]
@@ -116,7 +109,6 @@ class SessionMessageResponse(APIModel):
     run_id: str | None = None
     created_at: datetime
     actions: list[SessionOperationAction] = Field(default_factory=list)
-    layout_actions: list[LayoutAction] | None = None
 
 
 class OperationInvocationResponse(APIModel):

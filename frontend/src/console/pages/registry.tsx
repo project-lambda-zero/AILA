@@ -283,7 +283,7 @@ const BESPOKE = {
             workspaceId={String(row.id ?? "")}
             targetsEndpoint="/vr/targets"
             investigationsEndpoint="/vr/investigations"
-            onOpenXray={(inv, section?: string) => p.onOpenPage?.("vr", `xray:${section ?? "overview"}`, "x-ray", inv.id)}
+            onOpenXray={(inv) => p.onOpenPage?.("vr", "xray", "x-ray", inv.id)}
           />
         )}
       />
@@ -302,7 +302,7 @@ const BESPOKE = {
         detailBody={(row) => (
           <VRTargetDetail
             row={row}
-            onOpenXray={(inv, section?: string) => p.onOpenPage?.("vr", `xray:${section ?? "overview"}`, "x-ray", inv.id)}
+            onOpenXray={(inv) => p.onOpenPage?.("vr", "xray", "x-ray", inv.id)}
           />
         )}
       />

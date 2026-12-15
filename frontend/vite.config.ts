@@ -62,18 +62,8 @@ const vendorChunkGroups = [
     includeDependenciesRecursively: false,
   },
   {
-    // Carbon React web components and ai-chat-components share Lit. Without
-    // this group the vendor chunk imports Lit back through the lazy chat chunk.
-    name: "vendor-lit",
-    test: /[\\/]node_modules[\\/](lit|lit-element|lit-html|@lit|@lit-labs|@webcomponents)[\\/]/,
-    priority: 2,
-    includeDependenciesRecursively: false,
-  },
-  {
-    // ai-chat-components owns a lazy CodeMirror namespace. Splitting that
-    // namespace across this eager group emits an undefined runtime export.
     name: "vendor-carbon",
-    test: /[\\/]node_modules[\\/](?!@carbon[\\/]ai-chat-components[\\/])(@carbon|@ibm|flatpickr|react-fast-compare)[\\/]/,
+    test: /[\\/]node_modules[\\/](@carbon|@ibm|flatpickr|react-fast-compare)[\\/]/,
     priority: 1,
     includeDependenciesRecursively: false,
   },

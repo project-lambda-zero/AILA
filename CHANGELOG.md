@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.159] - 2026-12-15 -- Restore the established console interface
+
+### Removed
+- Removed the AI-first workstream shell and its replacement navigation, chat, pane, target-overview, and Carbon AI Chat dependencies.
+
+### Fixed
+- Restored the established module navigation, windows, direct lists, settings, X-Ray behavior, and console layout without changing backend workflows or stored investigation data.
+
+### Upgrade notes
+- No database migration is required. Run `pnpm install` to remove the dependencies used only by the reverted shell, then rebuild the frontend.
+
 ## [0.6.158] - 2026-12-15 -- Provider-secret CLI timestamp output
 
 ### Fixed

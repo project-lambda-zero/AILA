@@ -50,8 +50,6 @@ jobs:
   frontend:
     name: Frontend (typecheck + build)
     runs-on: ubuntu-latest
-    env:
-      IBM_TELEMETRY_DISABLED: "true"
     steps:
       - uses: actions/checkout@v4
 

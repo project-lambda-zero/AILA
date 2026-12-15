@@ -1,6 +1,6 @@
 import { Button, IconButton, SideNav, SideNavItems, SideNavLink, SideNavMenu } from "@carbon/react";
 import { Add, Pin, PinFilled, Settings } from "@carbon/icons-react";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from "react";
 
 import { useAuth } from "../api/auth";
@@ -14,24 +14,6 @@ import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
 import { selectRailRows } from "./railRows";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
-const PIN_STORAGE_PREFIX = "aila.navigation.pins.v1";
-
-function pinStorageKey(userId: string | null | undefined): string | null {
-  return userId ? `${PIN_STORAGE_PREFIX}.${encodeURIComponent(userId)}` : null;
-}
-
-function readPinned(key: string | null): string[] {
-  if (!key || typeof window === "undefined") return [];
-  try {
-    const serialized = window.localStorage.getItem(key);
-    if (!serialized) return [];
-    const value: unknown = JSON.parse(serialized);
-    if (!Array.isArray(value)) return [];
-    return [...new Set(value.filter((id): id is string => typeof id === "string"))];
-  } catch {
-    return [];
-  }
-}
 
 function toneForStatus(status: string | undefined | null): string {
   const s = (status ?? "").toLowerCase();
@@ -71,7 +53,6 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   // God-tier entries (reconcile, cross-team heatmap) are hidden from
   // team-scoped admins; the backend refuses them anyway (TEAM-06).
   const godTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
-  const userId = useAuth((s) => s.user?.id);
   const {
     moduleId,
     activeRegistryKey,
@@ -105,34 +86,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
           ? { data: [], isLoading: false, isError: false }
           : vrInvestigations;
 
-  const storageKey = pinStorageKey(userId);
-  const [pinState, setPinState] = useState(() => ({
-    key: storageKey,
-    value: readPinned(storageKey),
-  }));
-
-  // Reset before exposing or writing another user's pins during an in-place
-  // account switch. A missing identity never falls back to a shared key.
-  if (pinState.key !== storageKey) {
-    setPinState({ key: storageKey, value: readPinned(storageKey) });
-  }
-  const pinned = pinState.key === storageKey ? pinState.value : readPinned(storageKey);
-
-  useEffect(() => {
-    if (!storageKey || pinState.key !== storageKey || typeof window === "undefined") return;
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(pinState.value));
-    } catch {
-      // Pins remain usable for this mount when storage is unavailable.
-    }
-  }, [pinState, storageKey]);
-
-  const setPinned = (update: (previous: string[]) => string[]): void => {
-    setPinState((current) => {
-      const previous = current.key === storageKey ? current.value : readPinned(storageKey);
-      return { key: storageKey, value: update(previous) };
-    });
-  };
+  const [pinned, setPinned] = useState<string[]>([]);
   // Per-category collapse state for the admin block. Empty on mount so every
   // category renders header-only on first open (a compact map of what exists);
   // reset whenever the whole admin block is toggled so reopening returns to the

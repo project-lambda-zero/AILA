@@ -7,18 +7,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LeftRailProps } from "./contract";
 import LeftRail from "./LeftRail";
 
-const railTestState = vi.hoisted(() => ({
-  user: { id: "alice", role: "admin", team_id: null as null },
-  investigations: [] as Array<{ id: string; title: string; status: string }>,
-}));
-
 vi.mock("../api/auth", () => ({
-  useAuth: (selector: (state: { user: typeof railTestState.user }) => unknown) =>
-    selector({ user: railTestState.user }),
+  useAuth: (selector: (state: { user: { role: string; team_id: null } }) => unknown) =>
+    selector({ user: { role: "admin", team_id: null } }),
 }));
 
 vi.mock("../api/hooks", () => ({
-  useInvestigations: () => ({ data: railTestState.investigations, isLoading: false, isError: false }),
+  useInvestigations: () => ({ data: [], isLoading: false, isError: false }),
 }));
 
 vi.mock("../api/malwareHooks", () => ({
@@ -61,9 +56,6 @@ function AdminRailHarness() {
 
 afterEach(() => {
   cleanup();
-  localStorage.clear();
-  railTestState.user = { id: "alice", role: "admin", team_id: null };
-  railTestState.investigations = [];
 });
 
 describe("LeftRail active registry page", () => {
@@ -136,60 +128,5 @@ describe("LeftRail administration menus", () => {
     expect(props.onOpenPage).toHaveBeenCalledWith("admin", "systems", "systems");
     expect(screen.getByRole("button", { name: "admin settings" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "platform" }).getAttribute("aria-expanded")).toBe("true");
-  });
-});
-
-describe("LeftRail pin persistence", () => {
-  it("retains live and newly pinned work after the drawer remounts", () => {
-    railTestState.investigations = [
-      { id: "inv-live", title: "Live investigation", status: "running" },
-      { id: "inv-pinned", title: "Pinned investigation", status: "running" },
-    ];
-    const props = railProps();
-    const view = render(<LeftRail {...props} />);
-
-    const pin = screen.getByRole("button", { name: /Toggle pin for Pinned investigation/ });
-    fireEvent.click(pin);
-    expect(pin.getAttribute("aria-pressed")).toBe("true");
-    expect(JSON.parse(localStorage.getItem("aila.navigation.pins.v1.alice") ?? "null")).toEqual(["inv-pinned"]);
-
-    railTestState.investigations = [
-      { id: "inv-live", title: "Live investigation", status: "running" },
-      { id: "inv-pinned", title: "Pinned investigation", status: "completed" },
-    ];
-    view.rerender(<LeftRail {...props} />);
-    expect(screen.getByRole("button", { name: /Bind and open Pinned investigation/ })).toBeTruthy();
-
-    view.unmount();
-    render(<LeftRail {...props} />);
-    expect(screen.getByRole("button", { name: /Bind and open Live investigation/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Bind and open Pinned investigation/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Toggle pin for Pinned investigation/ }).getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("loads only the current user's pins across identity changes and remounts", () => {
-    localStorage.setItem("aila.navigation.pins.v1.alice", JSON.stringify(["inv-alice"]));
-    localStorage.setItem("aila.navigation.pins.v1.bob", JSON.stringify(["inv-bob"]));
-    railTestState.investigations = [
-      { id: "inv-live", title: "Live investigation", status: "running" },
-      { id: "inv-alice", title: "Alice pinned investigation", status: "completed" },
-      { id: "inv-bob", title: "Bob pinned investigation", status: "completed" },
-    ];
-    const props = railProps();
-    const view = render(<LeftRail {...props} />);
-    expect(screen.getByRole("button", { name: /Bind and open Alice pinned investigation/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Bind and open Bob pinned investigation/ })).toBeNull();
-
-    railTestState.user = { id: "bob", role: "admin", team_id: null };
-    view.rerender(<LeftRail {...props} />);
-    expect(screen.queryByRole("button", { name: /Bind and open Alice pinned investigation/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /Bind and open Bob pinned investigation/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Bind and open Live investigation/ })).toBeTruthy();
-
-    view.unmount();
-    railTestState.user = { id: "alice", role: "admin", team_id: null };
-    render(<LeftRail {...props} />);
-    expect(screen.getByRole("button", { name: /Bind and open Alice pinned investigation/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Bind and open Bob pinned investigation/ })).toBeNull();
   });
 });

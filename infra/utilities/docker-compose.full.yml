@@ -287,7 +287,6 @@ services:
     environment:
       VITE_API_BASE_URL: http://localhost:8000
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
-      IBM_TELEMETRY_DISABLED: "true"
     expose:
       - "3000"
     # Vite dev server. For production, build a static bundle and

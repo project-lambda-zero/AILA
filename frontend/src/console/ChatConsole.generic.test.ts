@@ -8,7 +8,7 @@ function source(name: string): string {
 
 describe("generic chat dispatch boundary", () => {
   it("contains no module API dispatch or obsolete proposal kinds", () => {
-    const consoleSource = source("./workstreams/WorkstreamChat.tsx");
+    const consoleSource = source("./ChatConsole.tsx");
     const sessionSource = source("../api/sessions.ts");
     const widgetSource = source("./widgets/DanteActionsWidget.tsx");
     for (const text of [consoleSource, sessionSource, widgetSource]) {
@@ -19,5 +19,13 @@ describe("generic chat dispatch boundary", () => {
     expect(consoleSource).toContain("OperationCatalog");
     expect(consoleSource).toContain("OperationActionDialog");
     expect(consoleSource).not.toMatch(/switch\s*\(\s*action\.kind/);
+  });
+
+  it("keeps only the active session in shared chat state", () => {
+    const store = source("./chatSessionStore.ts");
+    expect(store).toContain("sessionId");
+    expect(store).not.toContain("localStorage");
+    expect(store).not.toContain("actedMessageIds");
+    expect(store).not.toContain("acted:");
   });
 });

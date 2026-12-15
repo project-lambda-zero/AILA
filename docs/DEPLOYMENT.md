@@ -76,8 +76,7 @@ Service commands and replica counts are overridable without fixed container name
 git clone <repo-url>
 cd AILA
 pip install -e ".[dev]"          # backend + dev deps
-corepack enable
-IBM_TELEMETRY_DISABLED=true pnpm install  # frontend; disable IBM build telemetry
+corepack enable && pnpm install  # frontend pnpm workspace
 ```
 
 ---
