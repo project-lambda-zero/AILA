@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="880" viewBox="0 0 1400 880">
+  <defs><style>text{font-family:'Segoe UI',sans-serif;fill:#fff1e0}.mono{font-family:Consolas,monospace}.muted{fill:#d8c3a8}.faint{fill:#a89176}.pink{fill:#ff5f87}</style></defs>
+  <rect width="1400" height="880" fill="#0c0c0d"/><rect x="22" y="22" width="1356" height="836" rx="14" fill="#131314" stroke="#3a3a3a"/>
+  <path d="M22 76H1378M92 76V826" fill="none" stroke="#3a3a3a"/>
+  <text x="118" y="56" font-size="20" font-weight="700" class="pink">AILA</text>
+  <rect x="226" y="34" width="240" height="42" rx="6" fill="#2a1a20" stroke="#ad5454"/><text x="248" y="61" font-size="15" class="pink">New · VR</text>
+  <text x="490" y="63" font-size="26" class="muted">+</text><text x="1270" y="59" font-size="13" class="mono muted">SEARCH</text>
+  <text x="44" y="56" font-size="22" class="muted">☰</text>
+  <path d="M56 758l12 5v10c0 9-5 15-12 19-7-4-12-10-12-19v-10z" fill="none" stroke="#d8c3a8" stroke-width="1.5"/><circle cx="56" cy="808" r="6" fill="none" stroke="#d8c3a8" stroke-width="1.5"/><path d="M42 830c2-9 8-13 14-13s12 4 14 13" fill="none" stroke="#d8c3a8" stroke-width="1.5"/>
+  <rect x="330" y="350" width="820" height="112" rx="12" fill="#1b1b1e" stroke="#3a3a3a"/>
+  <rect x="354" y="374" width="26" height="20" rx="4" fill="#af87d7"/><text x="360" y="389" font-size="10" fill="#131314">AI</text>
+  <text x="396" y="392" font-size="16" class="faint">Research a vulnerability…</text>
+  <text x="354" y="438" font-size="15" class="muted">＋</text><text x="1100" y="440" font-size="20" class="pink">→</text>
+</svg>

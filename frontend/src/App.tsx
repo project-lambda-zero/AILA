@@ -1,4 +1,5 @@
 import {
+  ActionableNotification,
   Button,
   Header,
   HeaderGlobalAction,
@@ -8,15 +9,18 @@ import {
   HeaderName,
   HeaderNavigation,
   IconButton,
+  InlineNotification,
 } from "@carbon/react";
-import { ArrowLeft, Close, Menu, Popup } from "@carbon/icons-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, Close, Menu, Pin, PinFilled, Popup, Security, UserAvatar } from "@carbon/icons-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import "./styles/carbon-shell.css";
+import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
 import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
+import type { LayoutAction } from "./api/sessions";
 import type { BoundInvestigation, ModulePageProps } from "./console/contract";
 import type { WindowKind, WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
@@ -34,19 +38,18 @@ import {
 import type { ConsolePageRoute } from "./console/pageHistory";
 import { resolvePage } from "./console/pages/registry";
 import { ToastViewport } from "./console/toast";
-import ChatConsole from "./console/ChatConsole";
-import WidgetHost from "./console/widgets/WidgetHost";
+import { useNavigationGeometry } from "./console/useNavigationGeometry";
 import { ConsoleWindow } from "./console/window";
 import { resolveWizard } from "./console/wizards";
-
+import { WorkstreamTabs, useWorkstreams } from "./console/workstreams";
+import type { Workstream, WorkstreamPane } from "./console/workstreams";
+import { WorkstreamPaneActivityContext } from "./console/workstreams/paneActivity";
+import { pagePaneHasDirtyFields } from "./console/workstreams/pageDirty";
+const WorkstreamChat = lazy(() => import("./console/workstreams/WorkstreamChat"));
+const WidgetHost = lazy(() => import("./console/widgets/WidgetHost"));
 const SettingsOverlay = lazy(() => import("./console/SettingsOverlay"));
 const IntakeWizard = lazy(() => import("./console/IntakeWizard"));
 const CommandPalette = lazy(() => import("./console/CommandPalette"));
-
-// Faithful port of the `AILA Console` design page. Two modes: basic (console
-// tab -- general assistant, rail collapsed) and advanced (workspace tab -- full
-// left rail + bound investigation). The right rail is display:none in the mock;
-// module pages / x-ray open as an overlay in the center column. All data is live.
 
 const pad = (n: number): string => (n < 10 ? "0" : "") + n;
 
@@ -68,14 +71,8 @@ function focusableElements(root: HTMLElement): HTMLElement[] {
 
 export default function App() {
   const status = useAuth((s) => s.status);
-  // The startup refresh decides between the console and the sign-in form;
-  // render neither until it settles so a live session never flashes the form.
-  if (status === "restoring") {
-    return null;
-  }
-  if (status !== "authed") {
-    return <Login />;
-  }
+  if (status === "restoring") return null;
+  if (status !== "authed") return <Login />;
   return (
     <LiveEventsProvider>
       <Console />
@@ -99,37 +96,54 @@ function ShellClock() {
   return clock;
 }
 
-function createPageWindow(route: ConsolePageRoute, id: string): WindowState | null {
+function pageTitle(route: ConsolePageRoute): string | null {
   const entry = resolvePage(route.registryKey);
   if (!entry) return null;
-
   const fallback = route.registryKey.split(":").pop() ?? route.registryKey;
-  let title = entry.title || fallback;
+  const base = entry.title || fallback;
   if (route.investigationId && (route.registryKey === "xray" || route.registryKey.endsWith(":xray"))) {
-    title = `${route.module} \u00b7 ${shortCaseId(route.module, route.investigationId)} \u00b7 x-ray`;
-  } else if (!title.startsWith(`${route.module} \u00b7 `)) {
-    title = `${route.module} \u00b7 ${title}`;
+    return `${route.module} · ${shortCaseId(route.module, route.investigationId)} · x-ray`;
   }
+  return base.startsWith(`${route.module} · `) ? base : `${route.module} · ${base}`;
+}
 
+function routeIdentity(route: ConsolePageRoute): string {
+  return JSON.stringify([route.module, route.registryKey, route.section, route.investigationId]);
+}
+
+function paneWindow(pane: WorkstreamPane): WindowState {
   return {
-    id,
-    kind: "page",
-    title,
-    ...route,
-    minimized: false,
-    fullscreen: false,
+    id: pane.id,
+    kind: pane.windowKind ?? "page",
+    title: pane.title,
+    module: pane.moduleId,
+    registryKey: pane.registryKey ?? "",
+    section: pane.section ?? null,
+    investigationId: pane.investigationId ?? null,
+    minimized: pane.minimized ?? false,
+    fullscreen: pane.fullscreen ?? false,
   };
+}
+
+interface ConsoleHistoryState {
+  ailaConsoleWindowId?: unknown;
+  ailaWorkstreamId?: unknown;
+}
+
+interface AgentLayoutNotice {
+  workstreamId: string | null;
+  transactionId: string;
+  rejected: number;
+  stale?: boolean;
 }
 
 function Console() {
   const user = useAuth((s) => s.user);
-  const initialWindow = useMemo(() => {
-    const route = parseConsolePageRoute(window.location);
-    return route ? createPageWindow(route, "w1") : null;
-  }, []);
+  const userId = user?.id ?? "pending";
+  const workstreams = useWorkstreams(userId);
+  const activeWorkstream = workstreams.activeWorkstream;
+  const initialRoute = useMemo(() => parseConsolePageRoute(window.location), []);
 
-  // Status-bar ROI badge (#212): last full month of LLM cost vs the
-  // human-equivalent baseline. Hidden until a run exists for the window.
   const roiQ = useCostRoi(1);
   const roiBadge =
     roiQ.data && roiQ.data.run_count > 0 ? (
@@ -140,17 +154,15 @@ function Console() {
           {roiQ.data.roi_percentage.toFixed(0)}%
         </span>
         <span className="shell-statusbar__roi-meta">
-          {"\u00b7"} {roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"} {"\u00b7"} ${roiQ.data.llm_cost_usd.toFixed(2)}
+          {"·"} {roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"} {"·"} ${roiQ.data.llm_cost_usd.toFixed(2)}
         </span>
       </span>
     ) : null;
 
-  const [mode, setMode] = useState<"basic" | "advanced">("advanced");
-  const [moduleId, setModuleId] = useState(initialWindow?.module ?? "vr");
-  const [bound, setBound] = useState<BoundInvestigation | null>(null);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [agentNotice, setAgentNotice] = useState<AgentLayoutNotice | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const linkMarker = params.get("icuhub");
@@ -166,38 +178,37 @@ function Console() {
       window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
     }
   }, []);
+
   const [compactNav, setCompactNav] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches,
   );
-  const [railOpen, setRailOpen] = useState(false);
+  const navigation = useNavigationGeometry({ userId, compact: compactNav });
   const railRef = useRef<HTMLElement>(null);
   const railBackdropRef = useRef<HTMLButtonElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const userSettingsButtonRef = useRef<HTMLButtonElement>(null);
   const railWasOpen = useRef(false);
   const railReturnFocus = useRef(true);
-  const railModal = compactNav && railOpen;
+  const railModal = navigation.isModal;
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 900px)");
-    const update = () => {
-      setCompactNav(query.matches);
-      if (!query.matches) {
-        railReturnFocus.current = false;
-        setRailOpen(false);
-      }
-    };
+    const update = () => setCompactNav(query.matches);
     update();
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
 
+  const closeRail = useCallback((returnFocus = true) => {
+    railReturnFocus.current = returnFocus;
+    navigation.closeDrawer();
+  }, [navigation.closeDrawer]);
+
   useEffect(() => {
     if (!railModal) {
       if (!railWasOpen.current) return;
       railWasOpen.current = false;
-      if (compactNav && railReturnFocus.current) {
-        menuButtonRef.current?.focus({ preventScroll: true });
-      }
+      if (compactNav && railReturnFocus.current) menuButtonRef.current?.focus({ preventScroll: true });
       return;
     }
 
@@ -207,44 +218,41 @@ function Console() {
     const backdrop = railBackdropRef.current;
     const backdropWasInert = backdrop?.inert ?? false;
     const restoreInert = inertOutside(rail);
-    // The backdrop is the drawer's deliberate pointer-close control, not a
-    // background branch. Every other outer branch stays inert.
     if (backdrop) backdrop.inert = backdropWasInert;
     const focusTimer = window.setTimeout(() => {
       (focusableElements(rail)[0] ?? rail).focus({ preventScroll: true });
     }, 0);
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      const target = e.target instanceof HTMLElement
-        ? e.target
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target instanceof HTMLElement
+        ? event.target
         : document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
       const owningModal = target?.closest('[aria-modal="true"]');
       if (owningModal && owningModal !== rail) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        railReturnFocus.current = true;
-        setRailOpen(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeRail();
         return;
       }
-      if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
       const items = focusableElements(rail);
       if (items.length === 0) {
-        e.preventDefault();
+        event.preventDefault();
         rail.focus({ preventScroll: true });
         return;
       }
       const first = items[0]!;
       const last = items[items.length - 1]!;
       const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === rail || !rail.contains(active))) {
-        e.preventDefault();
+      if (event.shiftKey && (active === first || active === rail || !rail.contains(active))) {
+        event.preventDefault();
         last.focus({ preventScroll: true });
-      } else if (!e.shiftKey && (active === last || !rail.contains(active))) {
-        e.preventDefault();
+      } else if (!event.shiftKey && (active === last || !rail.contains(active))) {
+        event.preventDefault();
         first.focus({ preventScroll: true });
       }
     };
@@ -254,211 +262,249 @@ function Console() {
       document.removeEventListener("keydown", onKey, true);
       restoreInert();
     };
-  }, [railModal, compactNav]);
+  }, [railModal, compactNav, closeRail]);
 
-  const closeRail = (returnFocus = true) => {
-    railReturnFocus.current = returnFocus;
-    setRailOpen(false);
-  };
-  // Multi-window host: an ordered back-to-front stack plus the focused id.
-  // `page`/`overlay` surfaces form the center-column drill stack (only the top
-  // non-minimized one renders); `floater` surfaces (added by later reqs) render
-  // concurrently. Closing a window falls back to the previously focused one.
-  const [windows, setWindows] = useState<WindowState[]>(() => initialWindow ? [initialWindow] : []);
-  const [focusedId, setFocusedId] = useState<string | null>(initialWindow?.id ?? null);
-  const winSeq = useRef(initialWindow ? 1 : 0);
+  const moduleId = activeWorkstream?.moduleId ?? initialRoute?.module ?? "vr";
+  const bound = activeWorkstream?.bound ?? null;
+  const modDef = MODULES.find((module) => module.id === moduleId) ?? MODULES[0];
+  const windows = useMemo(
+    () => activeWorkstream?.panes.filter((pane) => pane.kind === "page").map(paneWindow) ?? [],
+    [activeWorkstream],
+  );
+  const windowById = useMemo(() => new Map(windows.map((window) => [window.id, window])), [windows]);
+  const focusedPane = activeWorkstream?.panes.find(
+    (pane) => pane.id === activeWorkstream.activePaneId && !pane.minimized,
+  ) ?? null;
+  const focusedId = focusedPane?.id ?? null;
+  const focused = focusedId ? windowById.get(focusedId) ?? null : null;
+  const activePage = focused && !focused.minimized ? focused : null;
+  const minimizedWindows = windows.filter((window) => window.minimized);
+  const visiblePanes = activeWorkstream?.panes.filter((pane) => !pane.minimized) ?? [];
+  const compactPanes = visiblePanes.filter((pane) => pane.id === activeWorkstream?.activePaneId).slice(0, 1);
+  const renderedPanes = compactNav
+    ? compactPanes.length > 0 ? compactPanes : visiblePanes.slice(0, 1)
+    : visiblePanes;
 
-  const writePageHistory = (target: WindowState | null, mode: "push" | "replace" = "push") => {
+  const routePaneHistory = useRef(new Map<string, { workstreamId: string; paneId: string }>());
+
+  const writePageHistory = (
+    target: WindowState | null,
+    mode: "push" | "replace" = "push",
+    workstreamId: string | null = activeWorkstream?.id ?? null,
+  ) => {
     const route = target?.kind === "page" && resolvePage(target.registryKey)
       ? consolePageRouteForWindow(target)
       : null;
-    const historyState = route && target ? { ailaConsoleWindowId: target.id } : null;
+    if (route && target && workstreamId) {
+      routePaneHistory.current.set(routeIdentity(route), { workstreamId, paneId: target.id });
+    }
+    const historyState: ConsoleHistoryState | null = route && target
+      ? { ailaConsoleWindowId: target.id, ailaWorkstreamId: workstreamId }
+      : null;
     const nextUrl = formatConsolePageUrl(window.location, route);
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (nextUrl === currentUrl) {
       window.history.replaceState(historyState, "", nextUrl);
       return;
     }
-    if (mode === "replace") {
-      window.history.replaceState(historyState, "", nextUrl);
-    } else {
-      window.history.pushState(historyState, "", nextUrl);
-    }
+    if (mode === "replace") window.history.replaceState(historyState, "", nextUrl);
+    else window.history.pushState(historyState, "", nextUrl);
   };
 
-  const pageWindows = windows.filter((w) => w.kind === "page" || w.kind === "overlay");
-  const activePage = [...pageWindows].reverse().find((w) => !w.minimized) ?? null;
-  const minimizedWindows = windows.filter((w) => w.minimized);
+  const engineLabel = activePage
+    ? activePage.title
+    : bound
+      ? `${shortCaseId(moduleId, bound.id)} · ${moduleId}`
+      : `${modDef.id} · ready`;
 
-  const adv = mode === "advanced";
-  const modDef = MODULES.find((m) => m.id === moduleId) ?? MODULES[0];
-  const engineLabel = useMemo(() => {
-    if (activePage) {
-      return activePage.title;
-    }
-    if (adv) {
-      return bound ? `${shortCaseId(moduleId, bound.id)} \u00b7 ${moduleId}` : `${modDef.id} \u00b7 ready`;
-    }
-    return "idle \u00b7 ready";
-  }, [activePage, adv, bound, moduleId, modDef.id]);
-
-  const nav: { label: string; on: boolean; onClick: () => void }[] = [
-    { label: "console", on: !adv, onClick: () => setMode("basic") },
-    { label: "workspace", on: adv, onClick: () => setMode("advanced") },
-    { label: "docs", on: windows.some((w) => w.id === focusedId && w.registryKey === "platform:docs" && !w.minimized), onClick: () => openNamedPage("platform", "docs", "docs") },
-  ];
-
-  // Open any registered page (left-rail page / admin item) as a window. An
-  // optional entity id binds the window to a selected row (e.g. a forensics
-  // project detail), reusing the ModulePageProps.investigationId channel.
-  //
-  // A `section` may carry an in-page sub-intent past a colon (e.g.
-  // "scan:<run_id>", "reports:<run_id>"). The registry key is derived from the
-  // base slug (part before the colon) so the same registered renderer serves
-  // both the base view and its sub-intents; the full section string is
-  // handed through to the page so it can react to the intent.
-  // Raise a page window, pushing whatever page is currently open onto the
-  // history trail first (only when the target is a genuinely different page,
-  // so an in-place section change never self-stacks). "back" walks this trail.
-  const focused = windows.find((w) => w.id === focusedId) ?? null;
-
-  // Raise a window to the top of the z-stack and give it keyboard focus.
-  const focusWindow = (id: string) => {
-    const target = windows.find((w) => w.id === id) ?? null;
-    if (target?.kind === "page" || target?.kind === "overlay") writePageHistory(target);
-    setWindows((cur) => {
-      const w = cur.find((x) => x.id === id);
-      return w ? [...cur.filter((x) => x.id !== id), w] : cur;
-    });
-    setFocusedId(id);
-  };
-
-  // Ctrl+Backquote cycles keyboard focus across open (non-minimized) windows in
-  // z-order, wrapping from the front window back to the back one. Bare Ctrl only:
-  // Shift/Alt/Meta variants fall through so the chord does not shadow other
-  // shortcuts. ConsoleWindow's own shortcut handler early-returns on ctrlKey, so
-  // this host-level cycle is the single owner of the chord (see the primitive's
-  // header comment). With fewer than two open windows there is nothing to cycle,
-  // so the event is left untouched.
+  // Canonicalization never adds browser entries. It runs before initialization
+  // in effect order so a direct URL cannot be cleared by the empty first render.
+  const initializedUser = useRef<string | null>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.code !== "Backquote") return;
-      const open = windows.filter((w) => !w.minimized);
+    if (!activeWorkstream || initializedUser.current !== userId) return;
+    writePageHistory(activePage, "replace");
+  }, [activePage, activeWorkstream, userId]);
+
+  const focusWindow = (id: string) => {
+    if (!activeWorkstream) return;
+    const pane = activeWorkstream.panes.find((candidate) => candidate.id === id);
+    if (!pane) return;
+    if (pane.minimized) workstreams.updatePane(activeWorkstream.id, id, { minimized: false });
+    workstreams.focusPane(activeWorkstream.id, id);
+    const target = windowById.get(id);
+    writePageHistory(target?.kind === "page" || target?.kind === "overlay" ? { ...target, minimized: false } : null);
+  };
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.code !== "Backquote") return;
+      const open = windows.filter((window) => !window.minimized);
       if (open.length < 2) return;
-      e.preventDefault();
-      const idx = open.findIndex((w) => w.id === focusedId);
-      focusWindow(open[(idx + 1) % open.length].id);
+      event.preventDefault();
+      const index = open.findIndex((window) => window.id === focusedId);
+      focusWindow(open[(index + 1) % open.length].id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [windows, focusedId]);
+  }, [windows, focusedId, activeWorkstream]);
 
-  // Open a registered surface as a window. Re-opening the focused page surface
-  // (same registry key + entity) updates it in place instead of stacking a
-  // duplicate; anything else pushes a new window and focuses it.
-  const openWindow = (spec: { kind: WindowKind; module: string; registryKey: string; title: string; section: string | null; investigationId: string | null }) => {
+  const openWindow = (
+    spec: {
+      kind: Exclude<WindowKind, "floater">;
+      module: string;
+      registryKey: string;
+      title: string;
+      section: string | null;
+      investigationId: string | null;
+    },
+    targetWorkstreamId = activeWorkstream?.id ?? null,
+    requestedId?: string,
+    historyMode: "push" | "replace" | "none" = "push",
+  ): WorkstreamPane | null => {
+    const targetWorkstream = targetWorkstreamId ? workstreams.getWorkstream(targetWorkstreamId) : null;
+    if (!targetWorkstream) return null;
+    const targetFocused = targetWorkstream.panes.find(
+      (pane) => pane.id === targetWorkstream.activePaneId && pane.kind === "page" && !pane.minimized,
+    );
     if (
-      focused &&
-      (focused.kind === "page" || focused.kind === "overlay") &&
-      !focused.minimized &&
-      focused.registryKey === spec.registryKey &&
-      (focused.investigationId ?? null) === spec.investigationId
+      targetFocused
+      && targetFocused.registryKey === spec.registryKey
+      && (targetFocused.investigationId ?? null) === spec.investigationId
     ) {
-      // The existing surface does not remount, so the drawer's normal focus
-      // return is still required.
       closeRail();
-      const updated = { ...focused, title: spec.title, section: spec.section };
-      writePageHistory(updated);
-      setWindows(windows.map((w) => (w.id === focused.id ? updated : w)));
-      return;
+      workstreams.updatePane(targetWorkstream.id, targetFocused.id, {
+        title: spec.title,
+        section: spec.section,
+        windowKind: spec.kind === "overlay" ? "overlay" : "page",
+        minimized: false,
+      });
+      workstreams.focusPane(targetWorkstream.id, targetFocused.id);
+      if (historyMode !== "none") {
+        writePageHistory(paneWindow({
+          ...targetFocused,
+          title: spec.title,
+          section: spec.section,
+          windowKind: spec.kind === "overlay" ? "overlay" : "page",
+        }), historyMode, targetWorkstream.id);
+      }
+      return targetFocused;
     }
-    // A newly raised surface receives focus; do not send focus back to the
-    // drawer's menu button as the compact rail closes underneath it.
+
     closeRail(false);
-    const id = `w${(winSeq.current += 1)}`;
-    const opened: WindowState = { id, minimized: false, fullscreen: false, ...spec };
-    writePageHistory(opened);
-    setWindows([...windows, opened]);
-    setFocusedId(id);
+    const opened = workstreams.openPane(targetWorkstream.id, {
+      id: requestedId,
+      kind: "page",
+      title: spec.title,
+      moduleId: spec.module,
+      sessionId: null,
+      branchId: null,
+      registryKey: spec.registryKey,
+      section: spec.section,
+      investigationId: spec.investigationId,
+      windowKind: spec.kind === "overlay" ? "overlay" : "page",
+      minimized: false,
+      fullscreen: false,
+      pinned: false,
+    });
+    if (historyMode !== "none") writePageHistory(paneWindow(opened), historyMode, targetWorkstream.id);
+    return opened;
   };
 
-  const openNamedPage = (moduleKey: string, section: string, label: string, investigationId: string | null = null) => {
+  const openNamedPage = (
+    moduleKey: string,
+    section: string,
+    label: string,
+    investigationId: string | null = null,
+    targetWorkstreamId?: string,
+  ) => {
     const colon = section.indexOf(":");
     const baseSection = colon >= 0 ? section.slice(0, colon) : section;
     const key = `${moduleKey}:${baseSection}`;
-    if (!resolvePage(key)) return;
-
-    // Clean label: strip any duplicated `${moduleKey} · ` prefix from label
-    const prefix = `${moduleKey} \u00b7 `;
+    if (!resolvePage(key)) return null;
+    const prefix = `${moduleKey} · `;
     let cleanLabel = label;
-    while (cleanLabel.startsWith(prefix)) {
-      cleanLabel = cleanLabel.slice(prefix.length);
-    }
-
-    let title: string;
-    if (investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("\u00b7 x-ray"))) {
-      title = `${moduleKey} \u00b7 ${shortCaseId(moduleKey, investigationId)} \u00b7 x-ray`;
-    } else {
-      title = `${moduleKey} \u00b7 ${cleanLabel}`;
-    }
-
-    openWindow({ kind: "page", module: moduleKey, registryKey: key, title, section, investigationId });
+    while (cleanLabel.startsWith(prefix)) cleanLabel = cleanLabel.slice(prefix.length);
+    const title = investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("· x-ray"))
+      ? `${moduleKey} · ${shortCaseId(moduleKey, investigationId)} · x-ray`
+      : `${moduleKey} · ${cleanLabel}`;
+    return openWindow(
+      { kind: "page", module: moduleKey, registryKey: key, title, section, investigationId },
+      targetWorkstreamId ?? activeWorkstream?.id ?? null,
+    );
   };
 
-  // First-run onboarding (#246): a god-tier admin whose platform has not yet
-  // recorded onboarding_completed gets the wizard opened once per console mount.
+  const openRoute = (
+    route: ConsolePageRoute,
+    targetWorkstreamId: string,
+    requestedId?: string,
+    historyMode: "push" | "replace" | "none" = "push",
+  ) => {
+    const title = pageTitle(route);
+    if (!title) return null;
+    return openWindow(
+      { kind: "page", module: route.module, registryKey: route.registryKey, title, section: route.section, investigationId: route.investigationId },
+      targetWorkstreamId,
+      requestedId,
+      historyMode,
+    );
+  };
+
+  useEffect(() => {
+    if (initializedUser.current === userId || !user) return;
+    initializedUser.current = userId;
+    const route = initialRoute && resolvePage(initialRoute.registryKey) ? initialRoute : null;
+    const historyState = window.history.state as ConsoleHistoryState | null;
+    const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string"
+      ? historyState.ailaWorkstreamId
+      : null;
+    let target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId)
+      ?? activeWorkstream
+      ?? null;
+    if (!target) {
+      if (route) target = workstreams.selectModule(route.module, route.module);
+      else if (workstreams.workstreams[0]) {
+        target = workstreams.workstreams[0];
+        workstreams.selectWorkstream(target.id);
+      } else target = workstreams.createNewWorkstream("vr", "vr");
+    } else if (workstreams.activeWorkstreamId !== target.id) workstreams.selectWorkstream(target.id);
+    if (route && target) openRoute(route, target.id, undefined, "replace");
+  }, [userId, user]);
+
   const isGodTierAdmin = user?.role === "admin" && !user?.team_id;
   const onboardingQ = usePlatformSchema(isGodTierAdmin);
   const onboardingOpened = useRef(false);
   useEffect(() => {
-    if (onboardingOpened.current || onboardingQ.data?.onboardingCompleted !== false) return;
+    if (!activeWorkstream || onboardingOpened.current || onboardingQ.data?.onboardingCompleted !== false) return;
     onboardingOpened.current = true;
     openNamedPage("admin", "onboarding", "onboarding");
-  }, [onboardingQ.data]);
+  }, [onboardingQ.data, activeWorkstream]);
 
-  // Intake wizards live in the same windows[] stack as every other page, as
-  // `overlay` windows keyed on "wizard:intake". Reusing WindowState means the
-  // intake participates in the dock, z-order, and fullscreen chrome instead
-  // of floating as a bespoke overlay outside the host.
   const openIntakeWindow = (module: string, targetId: string | null): void => {
     openWindow({
       kind: "overlay",
       module,
       registryKey: "wizard:intake",
-      title: `${module} \u00b7 new investigation`,
+      title: `${module} · new investigation`,
       section: null,
       investigationId: targetId,
     });
   };
 
-  // Registry-driven wizard opener. Intake wizards hit `openIntakeWindow`; page
-  // wizards route through `openNamedPage`. Chat's picker and confirmed
-  // wizard-bound operation handoffs both funnel through here so the console
-  // never offers a wizard the registry doesn't back with a real surface.
   const openWizard = (wizardId: string, opts?: { targetId?: string }): void => {
-    const w = resolveWizard(wizardId);
-    if (!w) return;
-    if (w.open.kind === "intake") {
-      openIntakeWindow(w.module, opts?.targetId ?? null);
+    const wizard = resolveWizard(wizardId);
+    if (!wizard) return;
+    if (wizard.open.kind === "intake") {
+      openIntakeWindow(wizard.module, opts?.targetId ?? null);
       return;
     }
-    openNamedPage(w.open.moduleKey, w.open.section, w.label, null);
+    openNamedPage(wizard.open.moduleKey, wizard.open.section, wizard.label, null);
   };
 
-  // LeftRail's "+" is module-aware: for vulnerability it raises the
-  // platform-owned admin systems registry (there is no duplicate
-  // IntakeWizard variant for that module); pentest raises its assessments
-  // page, where target and assessment creation live, because IntakeWizard has
-  // no pentest variant and would fall through to the VR wizard. Every other
-  // module opens its IntakeWizard as an overlay window.
   const requestIntake = (opts?: { moduleId?: string; targetId?: string }): void => {
     const effectiveModule = opts?.moduleId ?? moduleId;
     const targetId = opts?.targetId ?? null;
     if (effectiveModule === "vulnerability") {
-      // Systems registry is platform-owned (system-registry-platform.md
-      // req 11): the vulnerability module's "+" jumps to the admin systems
-      // page, where "+ register system" inside opens the create form.
-      openNamedPage("admin", "systems", "admin \u00b7 systems");
+      openNamedPage("admin", "systems", "admin · systems");
       return;
     }
     if (effectiveModule === "pentest") {
@@ -468,58 +514,65 @@ function Console() {
     openIntakeWindow(effectiveModule, targetId);
   };
 
-  // Opening a rail row binds it and raises the module's detail window. For
-  // vr/malware that's the X-Ray; for forensics the row is a project, so we
-  // route through the shared ForensicsProjectPage via the page registry.
-  const openInvestigation = (inv: BoundInvestigation) => {
-    setBound(inv);
-    if (moduleId === "vr") {
-      openWindow({ kind: "page", module: "vr", registryKey: "xray", title: `vr \u00b7 ${shortCaseId("vr", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
-    } else if (moduleId === "malware") {
-      openWindow({ kind: "page", module: "malware", registryKey: "malware:xray", title: `malware \u00b7 ${shortCaseId("malware", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
-    } else if (moduleId === "forensics") {
-      openNamedPage("forensics", "project", inv.title, inv.id);
+  const openInvestigation = (investigation: BoundInvestigation, sourceModule = moduleId) => {
+    if (!activeWorkstream) return;
+    workstreams.updateBound(activeWorkstream.id, investigation);
+    if (sourceModule === "vr") {
+      openWindow({ kind: "page", module: "vr", registryKey: "xray", title: `vr · ${shortCaseId("vr", investigation.id)} · x-ray`, section: "overview", investigationId: investigation.id });
+    } else if (sourceModule === "malware") {
+      openWindow({ kind: "page", module: "malware", registryKey: "malware:xray", title: `malware · ${shortCaseId("malware", investigation.id)} · x-ray`, section: "overview", investigationId: investigation.id });
+    } else if (sourceModule === "forensics") {
+      openNamedPage("forensics", "project", investigation.title, investigation.id);
     }
   };
 
   const closeWindow = (id: string) => {
-    const remaining = windows.filter((w) => w.id !== id);
-    const nextActive = [...remaining].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
-    writePageHistory(nextActive);
-    setWindows(remaining);
-    if (focusedId === id) {
-      const next = [...remaining].reverse().find((w) => !w.minimized) ?? null;
-      setFocusedId(next ? next.id : null);
-      if (compactNav && !next) {
-        window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
-      }
+    if (!activeWorkstream) return;
+    const index = activeWorkstream.panes.findIndex((pane) => pane.id === id);
+    const remaining = activeWorkstream.panes.filter((pane) => pane.id !== id);
+    const wasFocused = activeWorkstream.activePaneId === id;
+    for (const [route, identity] of routePaneHistory.current) {
+      if (identity.paneId === id) routePaneHistory.current.delete(route);
+    }
+    workstreams.closePane(activeWorkstream.id, id, "user");
+    const candidates = [...remaining.slice(Math.max(0, index)), ...remaining.slice(0, Math.max(0, index)).reverse()];
+    const next = wasFocused ? candidates.find((pane) => !pane.minimized) ?? null : focusedPane;
+    const nextWindow = next?.kind === "page" ? paneWindow(next) : null;
+    writePageHistory(nextWindow);
+    if (compactNav && !next && wasFocused) {
+      window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
     }
   };
 
   const setMinimized = (id: string, minimized: boolean) => {
-    const updated = windows.map((w) => (w.id === id ? { ...w, minimized } : w));
-    const nextActive = [...updated].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
-    writePageHistory(nextActive);
-    setWindows(updated);
+    if (!activeWorkstream) return;
+    const pane = activeWorkstream.panes.find((candidate) => candidate.id === id);
+    if (!pane || pane.kind !== "page") return;
+    workstreams.updatePane(activeWorkstream.id, id, { minimized });
     if (minimized) {
-      if (focusedId === id) {
-        const next = [...windows].reverse().find((w) => w.id !== id && !w.minimized) ?? null;
-        setFocusedId(next ? next.id : null);
-        if (compactNav && !next) {
-          window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
-        }
+      if (activeWorkstream.activePaneId === id) {
+        const next = activeWorkstream.panes.find((candidate) => candidate.id !== id && !candidate.minimized) ?? null;
+        if (next) workstreams.focusPane(activeWorkstream.id, next.id);
+        writePageHistory(next?.kind === "page" ? paneWindow(next) : null);
       }
     } else {
-      setFocusedId(id);
+      workstreams.focusPane(activeWorkstream.id, id);
+      writePageHistory(paneWindow({ ...pane, minimized: false }));
     }
   };
 
-  const toggleFullscreen = (id: string) => setWindows(windows.map((w) => (w.id === id ? { ...w, fullscreen: !w.fullscreen } : w)));
+  const toggleFullscreen = (id: string) => {
+    if (!activeWorkstream) return;
+    const pane = activeWorkstream.panes.find((candidate) => candidate.id === id);
+    if (pane?.kind === "page") workstreams.updatePane(activeWorkstream.id, id, { fullscreen: !pane.fullscreen });
+  };
+
   const updateSection = (id: string, section: string) => {
-    const updated = windows.map((w) => (w.id === id ? { ...w, section } : w));
-    const nextActive = [...updated].reverse().find((w) => (w.kind === "page" || w.kind === "overlay") && !w.minimized) ?? null;
-    writePageHistory(nextActive);
-    setWindows(updated);
+    if (!activeWorkstream) return;
+    const pane = activeWorkstream.panes.find((candidate) => candidate.id === id);
+    if (!pane || pane.kind !== "page") return;
+    workstreams.updatePane(activeWorkstream.id, id, { section });
+    if (activeWorkstream.activePaneId === id) writePageHistory(paneWindow({ ...pane, section }));
   };
 
   useEffect(() => {
@@ -527,156 +580,203 @@ function Console() {
       const parsed = parseConsolePageRoute(window.location);
       const route = parsed && resolvePage(parsed.registryKey) ? parsed : null;
       if (!route) {
-        setWindows((current) => current.map((w) => (
-          (w.kind === "page" || w.kind === "overlay") && !w.minimized ? { ...w, minimized: true } : w
-        )));
-        setFocusedId(null);
+        if (!activeWorkstream) return;
+        for (const pane of activeWorkstream.panes) {
+          if (pane.kind === "page" && !pane.minimized) {
+            workstreams.updatePane(activeWorkstream.id, pane.id, { minimized: true });
+          }
+        }
+        const next = activeWorkstream.panes.find((pane) => pane.kind !== "page" && !pane.minimized);
+        if (next) workstreams.focusPane(activeWorkstream.id, next.id);
         return;
       }
 
-      const historyState = window.history.state as { ailaConsoleWindowId?: unknown } | null;
-      const historyWindowId = typeof historyState?.ailaConsoleWindowId === "string"
-        ? historyState.ailaConsoleWindowId
-        : null;
-      const match = windows.find((w) => w.kind === "page" && w.id === historyWindowId)
-        ?? [...windows].reverse().find((w) => (
-          w.kind === "page" && sameConsolePageRoute(consolePageRouteForWindow(w), route)
+      const historyState = window.history.state as ConsoleHistoryState | null;
+      const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string" ? historyState.ailaWorkstreamId : null;
+      const historyWindowId = typeof historyState?.ailaConsoleWindowId === "string" ? historyState.ailaConsoleWindowId : null;
+      const recorded = routePaneHistory.current.get(routeIdentity(route)) ?? null;
+      let target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId)
+        ?? workstreams.state.workstreams.find((workstream) => workstream.id === recorded?.workstreamId)
+        ?? activeWorkstream
+        ?? null;
+      if (!target) target = workstreams.selectModule(route.module, route.module);
+
+      const matchIn = (workstream: Workstream) => workstream.panes.find((pane) => pane.kind === "page" && pane.id === historyWindowId)
+        ?? [...workstream.panes].reverse().find((pane) => (
+          pane.kind === "page" && sameConsolePageRoute(consolePageRouteForWindow(paneWindow(pane)), route)
         ))
-        ?? [...windows].reverse().find((w) => (
-          w.kind === "page"
-          && w.module === route.module
-          && w.registryKey === route.registryKey
-          && w.investigationId === route.investigationId
+        ?? [...workstream.panes].reverse().find((pane) => (
+          pane.kind === "page"
+          && pane.moduleId === route.module
+          && pane.registryKey === route.registryKey
+          && (pane.investigationId ?? null) === route.investigationId
         ));
-      const id = match?.id ?? `w${(winSeq.current += 1)}`;
-      const restored = match
-        ? { ...match, ...route, minimized: false }
-        : createPageWindow(route, id);
-      if (!restored) return;
-      setWindows([...windows.filter((w) => w.id !== id), restored]);
-      setFocusedId(id);
-      setModuleId(route.module);
+      let match = matchIn(target);
+      if (!match) {
+        for (const candidate of workstreams.state.workstreams) {
+          const candidateMatch = matchIn(candidate);
+          if (!candidateMatch) continue;
+          target = candidate;
+          match = candidateMatch;
+          break;
+        }
+      }
+      if (target.id !== workstreams.activeWorkstreamId) workstreams.selectWorkstream(target.id);
+      if (!match) {
+        openRoute(route, target.id, recorded?.paneId, "none");
+        return;
+      }
+      workstreams.updatePane(target.id, match.id, {
+        title: pageTitle(route) ?? match.title,
+        registryKey: route.registryKey,
+        section: route.section,
+        investigationId: route.investigationId,
+        windowKind: "page",
+        minimized: false,
+      });
+      workstreams.focusPane(target.id, match.id);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [windows]);
+  }, [activeWorkstream, workstreams.state]);
 
-  // Event handlers choose when to push. This effect only canonicalizes the
-  // current entry after React state settles, including initial restoration and
-  // browser-driven navigation, without adding a duplicate history entry.
-  useEffect(() => {
-    writePageHistory(activePage, "replace");
-  }, [activePage]);
-
-  // A drill window (or full viewport when fullscreen). Intake-wizard windows
-  // are hosted inline (wrapped in <ConsoleWindow> so they share the dock /
-  // z-order / fullscreen chrome); every other key resolves through the page
-  // registry, where the page returns its own <ConsoleWindow>.
-  const renderPage = (w: WindowState) => {
-    if (w.registryKey === "wizard:intake") {
+  const renderPage = (window: WindowState) => {
+    if (window.registryKey === "wizard:intake") {
       return (
         <ConsoleWindow
-          id={w.id}
-          title={w.title}
+          id={window.id}
+          title={window.title}
           kind="overlay"
-          isFocused={focusedId === w.id}
-          isFullscreen={w.fullscreen}
-          isMinimized={w.minimized}
-          onFocus={() => focusWindow(w.id)}
-          onClose={() => closeWindow(w.id)}
-          onMinimize={() => setMinimized(w.id, true)}
-          onToggleFullscreen={() => toggleFullscreen(w.id)}
+          isFocused={focusedId === window.id}
+          isFullscreen={window.fullscreen}
+          isMinimized={window.minimized}
+          onFocus={() => focusWindow(window.id)}
+          onClose={() => closeWindow(window.id)}
+          onMinimize={() => setMinimized(window.id, true)}
+          onToggleFullscreen={() => toggleFullscreen(window.id)}
         >
-          <Suspense
-            fallback={(
-              <div className="async-overlay-loading" role="status">
-                loading intake…
-              </div>
-            )}
-          >
+          <Suspense fallback={<div className="async-overlay-loading" role="status">loading intake…</div>}>
             <IntakeWizard
-              moduleId={w.module}
-              prefill={{ targetId: w.investigationId ?? undefined }}
-              onBind={(inv) => {
-                closeWindow(w.id);
-                openInvestigation(inv);
+              moduleId={window.module}
+              prefill={{ targetId: window.investigationId ?? undefined }}
+              onBind={(investigation) => {
+                closeWindow(window.id);
+                openInvestigation(investigation, window.module);
               }}
               onRequestUpload={() => {
-                closeWindow(w.id);
-                openNamedPage(w.module, "new-target", "upload target");
+                closeWindow(window.id);
+                openNamedPage(window.module, "new-target", "upload target");
               }}
             />
           </Suspense>
         </ConsoleWindow>
       );
     }
-    const entry = resolvePage(w.registryKey);
+    const entry = resolvePage(window.registryKey);
     const shared: ModulePageProps = {
-      section: w.section,
-      investigationId: w.investigationId,
-      windowId: w.id,
-      title: w.title,
-      isFocused: focusedId === w.id,
-      onFocus: () => focusWindow(w.id),
-      onBack: () => closeWindow(w.id),
-      onMinimize: () => setMinimized(w.id, true),
-      onNavigate: (section: string) => updateSection(w.id, section),
-      isFullscreen: w.fullscreen,
-      onToggleFullscreen: () => toggleFullscreen(w.id),
-      onOpenPage: (m: string, s: string, l: string, invId?: string | null) => openNamedPage(m, s, l, invId ?? null),
+      section: window.section,
+      investigationId: window.investigationId,
+      windowId: window.id,
+      title: window.title,
+      isFocused: focusedId === window.id,
+      onFocus: () => focusWindow(window.id),
+      onBack: () => closeWindow(window.id),
+      onMinimize: () => setMinimized(window.id, true),
+      onNavigate: (section: string) => updateSection(window.id, section),
+      isFullscreen: window.fullscreen,
+      onToggleFullscreen: () => toggleFullscreen(window.id),
+      onOpenPage: (module: string, section: string, label: string, investigationId?: string | null) => openNamedPage(module, section, label, investigationId ?? null),
       onOpenIntake: requestIntake,
     };
-    if (!entry) {
-      return (
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-faint)", fontFamily: "var(--font-mono)", fontSize: 12 }}>
-          page not available: {w.registryKey}
-        </div>
-      );
-    }
+    if (!entry) return <div className="workstream-page-unavailable">page not available: {window.registryKey}</div>;
     return entry.render(shared);
+  };
+
+  const applyAgentLayout = (workstreamId: string, actions: LayoutAction[]): void => {
+    if (actions.length === 0) return;
+    const result = workstreams.applyLayoutActions(workstreamId, actions, resolvePage, (_workstream, pane) => (
+      pane.kind === "page" && pagePaneHasDirtyFields(pane.id) ? "page has unsaved changes" : null
+    ));
+    if (result.applied.length > 0) {
+      setAgentNotice({ workstreamId, transactionId: result.transactionId, rejected: result.rejected.length });
+    } else if (result.rejected.length > 0) {
+      setAgentNotice({ workstreamId: null, transactionId: result.transactionId, rejected: result.rejected.length });
+    }
+  };
+
+  const undoAgentLayout = useCallback(() => {
+    if (!agentNotice?.workstreamId) return;
+    const undone = workstreams.undoAgentLayout(agentNotice.workstreamId, agentNotice.transactionId);
+    if (!undone) {
+      setAgentNotice((current) => current ? { ...current, stale: true } : null);
+      return;
+    }
+    workstreams.selectWorkstream(agentNotice.workstreamId);
+    setAgentNotice(null);
+  }, [agentNotice?.workstreamId, agentNotice?.transactionId, workstreams.selectWorkstream, workstreams.undoAgentLayout]);
+
+  useEffect(() => {
+    if (!agentNotice?.workstreamId) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest('[role="dialog"], [aria-modal="true"]')) return;
+      event.preventDefault();
+      undoAgentLayout();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [agentNotice?.workstreamId, undoAgentLayout]);
+
+  const openSettings = () => {
+    closeRail(false);
+    setSettingsOpen(true);
+  };
+
+  const closeWorkstreamTab = (workstreamId: string) => {
+    const closing = workstreams.workstreams.find((workstream) => workstream.id === workstreamId);
+    if (closing) {
+      const paneIds = new Set(closing.panes.map((pane) => pane.id));
+      for (const [route, identity] of routePaneHistory.current) {
+        if (paneIds.has(identity.paneId)) routePaneHistory.current.delete(route);
+      }
+    }
+    workstreams.closeWorkstream(workstreamId, "user");
+    if (closing && workstreams.workstreams.length === 1) {
+      workstreams.createNewWorkstream(closing.moduleId, closing.moduleId);
+    }
+    setAgentNotice(null);
   };
 
   return (
     <div className="shell-root">
-      {/* menu bar */}
       <Header className="shell-topbar" aria-label="AILA console">
         <HeaderMenuButton
           ref={menuButtonRef}
-          className={`shell-menu-button${railModal ? " is-active" : ""}`}
-          aria-label={railModal ? "Close navigation" : "Open navigation"}
-          aria-expanded={railModal}
+          className={`shell-menu-button${navigation.isOpen ? " is-active" : ""}`}
+          aria-label={navigation.isOpen ? "Close navigation" : "Open navigation"}
+          aria-expanded={navigation.isOpen}
           aria-controls="console-navigation"
-          isActive={railModal}
+          isActive={navigation.isOpen}
           isCollapsible
           renderMenuIcon={<Menu size={20} />}
           renderCloseIcon={<Close size={20} />}
-          onClick={() => {
-            if (railModal) {
-              closeRail();
-            } else {
-              railReturnFocus.current = true;
-              setRailOpen(true);
-            }
-          }}
+          onClick={() => navigation.toggleDrawer()}
         />
         <HeaderName as="div" prefix="" className="shell-brand">
           <img src="/aila-monogram.svg" alt="" />
           <span>AILA</span>
         </HeaderName>
         <HeaderNavigation className="shell-nav" aria-label="Primary navigation">
-          {nav.map((item) => (
-            <HeaderMenuItem
-              key={item.label}
-              as="button"
-              type="button"
-              className={`shell-nav-item${item.on ? " is-active" : ""}`}
-              aria-pressed={item.on}
-              aria-current={item.on ? "page" : undefined}
-              onClick={item.onClick}
-            >
-              {item.label}
-            </HeaderMenuItem>
-          ))}
+          <HeaderMenuItem
+            as="button"
+            type="button"
+            className="shell-nav-item"
+            aria-current={activePage?.registryKey === "platform:docs" ? "page" : undefined}
+            onClick={() => openNamedPage("platform", "docs", "docs")}
+          >
+            docs
+          </HeaderMenuItem>
         </HeaderNavigation>
         {activePage ? (
           <HeaderGlobalBar className="shell-back-bar">
@@ -687,21 +787,33 @@ function Console() {
         ) : null}
         <div className="shell-topbar-spacer" />
         <HeaderGlobalBar className="shell-global-bar">
+          {focusedPane ? (
+            <HeaderGlobalAction
+              aria-label={focusedPane.pinned ? `Unpin ${focusedPane.title}` : `Pin ${focusedPane.title}`}
+              onClick={() => workstreams.updatePane(activeWorkstream!.id, focusedPane.id, { pinned: !focusedPane.pinned })}
+            >
+              {focusedPane.pinned ? <PinFilled size={20} /> : <Pin size={20} />}
+            </HeaderGlobalAction>
+          ) : null}
           <NotificationsCenter />
           <div className="shell-context" title={engineLabel}>
-            <span
-              aria-hidden="true"
-              className={`status-icon ${activePage || adv ? "tone-ok" : "tone-muted"}`}
-            />
+            <span aria-hidden="true" className={`status-icon ${activeWorkstream ? "tone-ok" : "tone-muted"}`} />
             <span>{engineLabel}</span>
           </div>
-          <div className="shell-clock">
-            <ShellClock />
-          </div>
+          <div className="shell-clock"><ShellClock /></div>
         </HeaderGlobalBar>
       </Header>
 
-      {/* body */}
+      <div className="shell-workstream-bar">
+        <WorkstreamTabs
+          workstreams={workstreams.workstreams}
+          activeWorkstreamId={workstreams.activeWorkstreamId}
+          onSelect={workstreams.selectWorkstream}
+          onNew={() => workstreams.createNewWorkstream(moduleId, moduleId)}
+          onClose={closeWorkstreamTab}
+        />
+      </div>
+
       <main className="shell-main">
         {railModal ? (
           <button
@@ -713,122 +825,190 @@ function Console() {
             onClick={() => closeRail()}
           />
         ) : null}
-        {adv || compactNav ? (
-          <aside
-            ref={railRef}
-            id="console-navigation"
-            className={`shell-rail${railModal ? " is-open" : ""}`}
-            role={railModal ? "dialog" : undefined}
-            aria-label="Console navigation"
-            aria-modal={railModal ? true : undefined}
-            aria-hidden={compactNav ? !railOpen : undefined}
-            inert={compactNav && !railOpen ? true : undefined}
-            tabIndex={railModal ? -1 : undefined}
-          >
-            {adv || railOpen ? (
-              <LeftRail
-                moduleId={moduleId}
-                activeRegistryKey={activePage?.registryKey ?? null}
-                onSelectModule={(m) => {
-                  setModuleId(m);
-                  setBound(null);
+        <aside
+          ref={railRef}
+          id="console-navigation"
+          className={navigation.railClassName}
+          style={navigation.railStyle}
+          role={railModal ? "dialog" : undefined}
+          aria-label="Console navigation"
+          aria-modal={railModal ? true : undefined}
+          aria-hidden={!navigation.isOpen}
+          inert={!navigation.isOpen}
+          tabIndex={railModal ? -1 : undefined}
+        >
+          {navigation.isOpen ? (
+            <LeftRail
+              moduleId={moduleId}
+              activeRegistryKey={activePage?.registryKey ?? null}
+              onSelectModule={(selectedModule) => {
+                workstreams.selectModule(selectedModule, selectedModule);
+                closeRail();
+              }}
+              bound={bound}
+              onBind={(investigation) => {
+                if (investigation) openInvestigation(investigation);
+                else if (activeWorkstream) {
+                  workstreams.updateBound(activeWorkstream.id, null);
                   closeRail();
-                }}
-                bound={bound}
-                onBind={(inv) => {
-                  if (inv) {
-                    openInvestigation(inv);
-                  } else {
-                    setBound(null);
-                    closeRail();
-                  }
-                }}
-                pagesOpen={pagesOpen}
-                onTogglePages={() => setPagesOpen((v) => !v)}
-                adminOpen={adminOpen}
-                onToggleAdmin={() => setAdminOpen((v) => !v)}
-                onOpenIntake={requestIntake}
-                onOpenSettings={() => {
-                  closeRail(false);
-                  setSettingsOpen(true);
-                }}
-                onOpenPage={openNamedPage}
-              />
-            ) : null}
+                }
+              }}
+              pagesOpen={pagesOpen}
+              onTogglePages={() => setPagesOpen((value) => !value)}
+              adminOpen={adminOpen}
+              onToggleAdmin={() => setAdminOpen((value) => !value)}
+              onOpenIntake={requestIntake}
+              onOpenSettings={openSettings}
+              onOpenPage={openNamedPage}
+            />
+          ) : null}
+          {navigation.isOpen && !compactNav ? <span {...navigation.resizeHandleProps} /> : null}
+        </aside>
+
+        {!compactNav && !navigation.isOpen ? (
+          <aside className="shell-rail-minimized" aria-label="Quick settings">
+            <div className="shell-rail-minimized__spacer" />
+            <IconButton
+              type="button"
+              kind="ghost"
+              size="sm"
+              label="Admin settings"
+              aria-label="Admin settings"
+              title="Admin settings"
+              onClick={() => {
+                setAdminOpen(true);
+                navigation.openDrawer();
+              }}
+            >
+              <Security size={20} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              ref={userSettingsButtonRef}
+              type="button"
+              kind="ghost"
+              size="sm"
+              label="User settings"
+              aria-label="User settings"
+              title="User settings"
+              onClick={openSettings}
+            >
+              <UserAvatar size={20} aria-hidden="true" />
+            </IconButton>
           </aside>
         ) : null}
 
         <section className="shell-workspace" aria-label="Console workspace">
           {settingsOpen ? (
-            <Suspense
-              fallback={(
-                <div className="async-overlay-loading async-overlay-loading--fixed" role="status">
-                  loading settings…
-                </div>
-              )}
-            >
+            <Suspense fallback={<div className="async-overlay-loading async-overlay-loading--fixed" role="status">loading settings…</div>}>
               <SettingsOverlay
                 user={user}
-                invokerRef={compactNav ? menuButtonRef : undefined}
+                invokerRef={compactNav ? menuButtonRef : userSettingsButtonRef}
                 onClose={() => setSettingsOpen(false)}
-                onOpenPage={(mod, page, title) => openNamedPage(mod, page, title ?? page)}
+                onOpenPage={(module, page, title) => openNamedPage(module, page, title ?? page)}
               />
             </Suspense>
           ) : null}
-          {!activePage ? (
-            <ChatConsole
-              mode={mode}
-              moduleId={moduleId}
-              investigationId={bound?.id ?? null}
-              investigationTitle={bound?.title ?? null}
-              onToggleMode={() => setMode(adv ? "basic" : "advanced")}
-              onOpenIntake={requestIntake}
-              onOpenWizard={openWizard}
-              onOpenXray={bound ? () => openInvestigation(bound) : undefined}
-              dockOpen={minimizedWindows.length > 0}
-            />
-          ) : null}
-          {!activePage ? (
-            <WidgetHost
-              moduleId={moduleId}
-              boundId={bound?.id ?? null}
-              adv={adv}
-              onOpenPage={openNamedPage}
-              onUnbind={() => setBound(null)}
-            />
+
+          {activeWorkstream ? (
+            <div
+              className={`workstream-panes${compactNav ? " workstream-panes--compact" : ""}`}
+              data-workstream-id={activeWorkstream.id}
+            >
+              {renderedPanes.map((pane) => {
+                const window = pane.kind === "page" ? windowById.get(pane.id) : null;
+                const empty = activeWorkstream.panes.length === 1 && pane.kind === "orchestrator" && !activeWorkstream.sessionId;
+                return (
+                  <section
+                    key={`${activeWorkstream.id}:${pane.id}`}
+                    className={`workstream-pane workstream-pane--${pane.kind}${focusedId === pane.id ? " is-focused" : ""}${empty ? " workstream-pane--empty" : ""}`}
+                    aria-label={pane.title}
+                    data-pane-id={pane.id}
+                    onMouseDownCapture={() => {
+                      if (activeWorkstream.activePaneId !== pane.id) {
+                        if (pane.kind === "page") focusWindow(pane.id);
+                        else {
+                          workstreams.focusPane(activeWorkstream.id, pane.id);
+                          writePageHistory(null);
+                        }
+                      }
+                    }}
+                  >
+                    <WorkstreamPaneActivityContext.Provider value={{ active: focusedId === pane.id }}>
+                      {pane.kind === "page" && window ? renderPage(window) : (
+                      <Suspense fallback={<div className="async-overlay-loading" role="status">loading chat…</div>}>
+                        <WorkstreamChat
+                          workstream={activeWorkstream}
+                          pane={pane}
+                          onSessionChange={(workstreamId, paneId, sessionId, title) => {
+                            if (pane.kind === "orchestrator") workstreams.updateSession(workstreamId, sessionId, title);
+                            else workstreams.updatePaneSession(workstreamId, paneId, sessionId);
+                          }}
+                          onDraftChange={(workstreamId, paneId, draft, expectedDraft) => {
+                            if (pane.kind === "orchestrator") workstreams.updateDraft(workstreamId, draft, expectedDraft);
+                            else workstreams.updatePaneDraft(workstreamId, paneId, draft, expectedDraft);
+                          }}
+                          onOpenWizard={(wizardId) => openWizard(wizardId)}
+                          onTogglePin={() => workstreams.updatePane(
+                            activeWorkstream.id,
+                            pane.id,
+                            { pinned: !pane.pinned },
+                          )}
+                          onClose={() => closeWindow(pane.id)}
+                          onLayoutActions={applyAgentLayout}
+                        />
+                      </Suspense>
+                      )}
+                    </WorkstreamPaneActivityContext.Provider>
+                  </section>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="workstream-empty">
+              <Button type="button" kind="primary" onClick={() => workstreams.createNewWorkstream(moduleId, moduleId)}>
+                New workstream
+              </Button>
+            </div>
+          )}
+
+          {activeWorkstream && !activePage ? (
+            <Suspense fallback={null}>
+              <WidgetHost
+                moduleId={moduleId}
+                boundId={bound?.id ?? null}
+                adv={!compactNav}
+                onOpenPage={openNamedPage}
+                onUnbind={() => workstreams.updateBound(activeWorkstream.id, null)}
+              />
+            </Suspense>
           ) : null}
 
-          {/* Module page opens as a contained inner window inside the center
-              column -- the menu bar and left rail stay visible around it (the
-              mock's embedded look). The page's own root is position:absolute;
-              inset:0 and paints over the themed surface. No top nav. */}
-          {activePage ? renderPage(activePage) : null}
           {minimizedWindows.length > 0 ? (
             <div className="shell-dock">
               <span className="shell-dock__label">minimized</span>
-              {minimizedWindows.map((w) => (
-                <div key={w.id} className="shell-dock__item">
+              {minimizedWindows.map((window) => (
+                <div key={window.id} className="shell-dock__item">
                   <span className="shell-dock__indicator" aria-hidden="true" />
                   <Button
                     type="button"
                     kind="ghost"
                     size="sm"
                     renderIcon={Popup}
-                    onClick={() => setMinimized(w.id, false)}
+                    onClick={() => setMinimized(window.id, false)}
                     title="restore"
-                    aria-label={`restore ${w.title}`}
+                    aria-label={`restore ${window.title}`}
                     className="shell-dock__restore"
                   >
-                    <span className="shell-dock__restore-label">{w.title}</span>
+                    <span className="shell-dock__restore-label">{window.title}</span>
                   </Button>
                   <IconButton
                     type="button"
                     kind="ghost"
                     size="sm"
-                    onClick={() => closeWindow(w.id)}
+                    onClick={() => closeWindow(window.id)}
                     title="close"
-                    label={`close ${w.title}`}
-                    aria-label={`close ${w.title}`}
+                    label={`close ${window.title}`}
+                    aria-label={`close ${window.title}`}
                     className="shell-dock__close"
                   >
                     <Close size={16} />
@@ -840,17 +1020,40 @@ function Console() {
         </section>
       </main>
 
-      {/* status bar */}
       <footer className="shell-statusbar">
-        <span className={adv ? "shell-statusbar__mode is-advanced" : "shell-statusbar__mode is-basic"}>
-          {adv ? "advanced" : "basic"}
-        </span>
+        <span className="shell-statusbar__mode shell-statusbar__workstream">{moduleId}</span>
         <div className="shell-statusbar__spacer" />
         {roiBadge}
-        <div className="shell-statusbar__host">
-          <span>aila.sh</span>
-        </div>
+        <div className="shell-statusbar__host"><span>aila.sh</span></div>
       </footer>
+
+      {agentNotice?.workstreamId ? (
+        <ActionableNotification
+          className="shell-layout-notification"
+          kind="info"
+          lowContrast
+          inline
+          role="status"
+          closeOnEscape={false}
+          title="Dante updated the layout"
+          subtitle={agentNotice.stale
+            ? "Later layout changes must be undone first."
+            : agentNotice.rejected > 0 ? "Protected or unsupported directives were skipped." : undefined}
+          actionButtonLabel="Undo"
+          onActionButtonClick={undoAgentLayout}
+          onCloseButtonClick={() => setAgentNotice(null)}
+        />
+      ) : agentNotice ? (
+        <InlineNotification
+          className="shell-layout-notification"
+          kind="info"
+          lowContrast
+          role="status"
+          title="Layout unchanged"
+          subtitle="Unsupported or protected panes were not changed."
+          onCloseButtonClick={() => setAgentNotice(null)}
+        />
+      ) : null}
       <Suspense fallback={null}>
         <CommandPalette onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
       </Suspense>
@@ -858,4 +1061,3 @@ function Console() {
     </div>
   );
 }
-

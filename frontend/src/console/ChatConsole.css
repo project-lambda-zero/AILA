@@ -1,3 +1,7 @@
+/* Shared generic-session operation presentation. WorkstreamChat and its
+   OperationCatalog/OperationActionDialog surfaces use these styles; the former
+   single-session ChatConsole component no longer owns them. */
+
 .chat-console {
   flex: 1;
   display: flex;

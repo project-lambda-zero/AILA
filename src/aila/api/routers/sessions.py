@@ -39,6 +39,7 @@ from aila.api.schemas.sessions import (
     SessionResponse,
     SessionSummary,
 )
+from aila.platform.agents.dante.layout import LayoutAction, layout_context_scope
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.llm.errors import LLMError
 from aila.platform.operations import build_operation_service
@@ -155,6 +156,7 @@ def _action_to_response(record: SessionOperationRecord) -> SessionOperationActio
 def _message_to_response(
     record: SessionMessageRecord,
     actions: Sequence[SessionOperationRecord] = (),
+    layout_actions: Sequence[LayoutAction] | None = None,
 ) -> SessionMessageResponse:
     return SessionMessageResponse(
         message_id=record.id,
@@ -163,6 +165,7 @@ def _message_to_response(
         run_id=record.run_id,
         created_at=record.created_at,
         actions=[_action_to_response(action) for action in actions],
+        layout_actions=list(layout_actions) if layout_actions else None,
     )
 
 
@@ -586,7 +589,11 @@ async def _sync_message(
             detail="Platform not initialized -- check server logs for startup errors and restart the API server",
         )
 
-    async def _handle() -> tuple[SessionMessageRecord, list[SessionOperationRecord]]:
+    async def _handle() -> tuple[
+        SessionMessageRecord,
+        list[SessionOperationRecord],
+        list[LayoutAction],
+    ]:
         nonlocal execution_id
         from sqlmodel import select
 
@@ -620,39 +627,44 @@ async def _sync_message(
             await db.commit()
 
         proposals: list[OperationProposal] = []
+        layout_actions: list[LayoutAction] = []
         try:
-            reply = await platform.console_reply(
-                query=req.content,
-                history=history,
-                session_id=session_id,
-                execution_id=execution_id,
-                operation_context=_operation_context(
-                    request,
-                    auth,
+            with layout_context_scope(req.layout_context):
+                reply = await platform.console_reply(
+                    query=req.content,
+                    history=history,
                     session_id=session_id,
-                    message_id=execution_id,
-                    idempotency_key=f"dante:{session_id}:{execution_id}",
-                ),
-            )
+                    execution_id=execution_id,
+                    operation_context=_operation_context(
+                        request,
+                        auth,
+                        session_id=session_id,
+                        message_id=execution_id,
+                        idempotency_key=f"dante:{session_id}:{execution_id}",
+                    ),
+                )
             response_text = (reply.text or "").strip()
             proposals = list(reply.actions)
+            layout_actions = list(reply.layout_actions)
             if not response_text:
                 response_text = EMPTY_RESPONSE_TEXT
         except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
             _log.exception("dante console_reply failed for session %s: %s", session_id, exc)
             response_text = "I encountered an error processing your request."
             proposals = []
+            layout_actions = []
 
-        return await _persist_assistant_turn(
+        assistant, action_records = await _persist_assistant_turn(
             session_id=session_id,
             execution_id=execution_id,
             auth=auth,
             content=response_text,
             proposals=proposals,
         )
+        return assistant, action_records, layout_actions
 
-    asst_msg, action_records = await _handle()
-    return _message_to_response(asst_msg, action_records)
+    asst_msg, action_records, layout_actions = await _handle()
+    return _message_to_response(asst_msg, action_records, layout_actions)
 
 
 async def _stream_message(
@@ -746,22 +758,25 @@ async def _stream_message(
         ACTIVE_SSE.inc()
         try:
             proposals: list[OperationProposal] = []
+            layout_actions: list[LayoutAction] = []
             try:
-                reply = await platform.console_reply(
-                    query=req.content,
-                    history=history,
-                    session_id=session_id,
-                    execution_id=execution_id,
-                    operation_context=_operation_context(
-                        request,
-                        auth,
+                with layout_context_scope(req.layout_context):
+                    reply = await platform.console_reply(
+                        query=req.content,
+                        history=history,
                         session_id=session_id,
-                        message_id=execution_id,
-                        idempotency_key=f"dante:{session_id}:{execution_id}",
-                    ),
-                )
+                        execution_id=execution_id,
+                        operation_context=_operation_context(
+                            request,
+                            auth,
+                            session_id=session_id,
+                            message_id=execution_id,
+                            idempotency_key=f"dante:{session_id}:{execution_id}",
+                        ),
+                    )
                 full_text = (reply.text or "").strip()
                 proposals = list(reply.actions)
+                layout_actions = list(reply.layout_actions)
             except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
                 _log.exception(
                     "dante console_reply failed during SSE streaming for session %s: %s",
@@ -770,6 +785,7 @@ async def _stream_message(
                 )
                 full_text = "I encountered an error processing your request."
                 proposals = []
+                layout_actions = []
 
             if not full_text:
                 full_text = EMPTY_RESPONSE_TEXT
@@ -783,7 +799,11 @@ async def _stream_message(
                 content=full_text,
                 proposals=proposals,
             )
-            message = _message_to_response(assistant, action_records)
+            message = _message_to_response(
+                assistant,
+                action_records,
+                layout_actions,
+            )
             actions_payload = [
                 action.model_dump(mode="json")
                 for action in message.actions

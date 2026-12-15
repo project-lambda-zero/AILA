@@ -7,7 +7,7 @@ import { css } from "../css";
 import type { WidgetProps } from "./types";
 
 /** Read-only backlog of durable operation actions. Approval, rejection, and
- * browser delivery happen in ChatConsole; no local acted-message set filters
+ * browser delivery happen in workstream orchestrator chat; no local acted-message set filters
  * this view, so reloads show the same server-owned state. */
 
 const CAP = 12;

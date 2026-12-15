@@ -17,6 +17,8 @@ import pytest
 from pydantic import ValidationError
 
 from aila.api.schemas.sessions import (
+    LayoutAction,
+    LayoutContext,
     SessionCreateRequest,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -102,6 +104,7 @@ class TestSessionMessageRequest:
         """Non-empty content is accepted."""
         req = SessionMessageRequest(content="hello")
         assert req.content == "hello"
+        assert req.layout_context is None
 
     def test_empty_content_rejected(self) -> None:
         """Empty content string is rejected (min_length=1)."""
@@ -112,6 +115,166 @@ class TestSessionMessageRequest:
         """Missing content field is rejected."""
         with pytest.raises(ValidationError):
             SessionMessageRequest()
+
+
+class TestLayoutContracts:
+    """Layout request/directive shape, bounds, and action requirements."""
+
+    @staticmethod
+    def context_payload() -> dict[str, object]:
+        return {
+            "workstream_id": "workstream-vr",
+            "module_id": "vr",
+            "active_pane_id": "pane-main",
+            "panes": [{
+                "id": "pane-main",
+                "kind": "page",
+                "title": "Investigation",
+                "module_id": "vr",
+                "registry_key": "vr:xray",
+                "section": "overview",
+                "investigation_id": "investigation-1",
+                "branch_id": "branch-1",
+                "pinned": True,
+            }],
+        }
+
+    @staticmethod
+    def page_payload() -> dict[str, object]:
+        return {
+            "kind": "page",
+            "title": "Targets",
+            "module_id": "vr",
+            "registry_key": "vr:targets",
+        }
+
+    def test_request_accepts_complete_optional_layout_context(self) -> None:
+        req = SessionMessageRequest(
+            content="show this investigation",
+            layout_context=self.context_payload(),
+        )
+        assert req.layout_context is not None
+        assert req.layout_context.workstream_id == "workstream-vr"
+        assert req.layout_context.active_pane_id == "pane-main"
+        assert req.layout_context.panes[0].branch_id == "branch-1"
+        assert req.layout_context.panes[0].pinned is True
+
+    def test_layout_context_round_trips_through_public_schema(self) -> None:
+        context = LayoutContext.model_validate(self.context_payload())
+        assert context.model_dump(mode="json") == self.context_payload()
+
+    def test_layout_context_pane_count_is_bounded(self) -> None:
+        payload = self.context_payload()
+        payload["panes"] = [{
+            "id": f"pane-{index}",
+            "kind": "orchestrator",
+            "title": "Pane",
+            "module_id": "vr",
+            "pinned": False,
+        } for index in range(65)]
+        with pytest.raises(ValidationError):
+            LayoutContext.model_validate(payload)
+
+    @pytest.mark.parametrize("action", ["open", "split"])
+    def test_open_and_split_require_pane(self, action: str) -> None:
+        with pytest.raises(ValidationError, match="requires pane"):
+            LayoutAction(id="directive-1", action=action)
+
+    @pytest.mark.parametrize("action", ["focus", "close"])
+    def test_focus_and_close_require_pane_id(self, action: str) -> None:
+        with pytest.raises(ValidationError, match="requires pane_id"):
+            LayoutAction(id="directive-1", action=action)
+
+    @pytest.mark.parametrize("pane_ids", [None, []])
+    def test_arrange_requires_nonempty_pane_ids(self, pane_ids: list[str] | None) -> None:
+        with pytest.raises(ValidationError, match="nonempty pane_ids"):
+            LayoutAction(id="directive-1", action="arrange", pane_ids=pane_ids)
+
+    def test_arrange_requires_unique_pane_ids(self) -> None:
+        with pytest.raises(ValidationError, match="unique pane_ids"):
+            LayoutAction(
+                id="directive-1",
+                action="arrange",
+                pane_ids=["pane-main", "pane-main"],
+            )
+
+    def test_arrange_pane_id_count_is_bounded(self) -> None:
+        with pytest.raises(ValidationError):
+            LayoutAction(
+                id="directive-1",
+                action="arrange",
+                pane_ids=[f"pane-{index}" for index in range(65)],
+            )
+
+    def test_arrange_accepts_full_visible_pane_order(self) -> None:
+        action = LayoutAction(
+            id="directive-1",
+            action="arrange",
+            pane_ids=["pane-targets", "pane-main"],
+        )
+        assert action.pane_ids == ["pane-targets", "pane-main"]
+
+    def test_split_carries_source_pane_id(self) -> None:
+        action = LayoutAction(
+            id="directive-1",
+            action="split",
+            pane_id="pane-main",
+            pane=self.page_payload(),
+        )
+        assert action.pane_id == "pane-main"
+
+    def test_pane_ids_are_only_valid_for_arrange(self) -> None:
+        with pytest.raises(ValidationError, match="only valid for arrange"):
+            LayoutAction(
+                id="directive-1",
+                action="focus",
+                pane_id="pane-main",
+                pane_ids=["pane-main"],
+            )
+
+    @pytest.mark.parametrize("action", ["navigate", "open_url", "execute"])
+    def test_unknown_action_types_are_rejected(self, action: str) -> None:
+        with pytest.raises(ValidationError):
+            LayoutAction(id="directive-1", action=action)
+
+    @pytest.mark.parametrize(
+        "registry_key",
+        ["https://example.invalid", "javascript:alert(1)", "vr/targets", "vr:targets?x=1"],
+    )
+    def test_unsafe_registry_key_shapes_are_rejected(self, registry_key: str) -> None:
+        pane = {**self.page_payload(), "registry_key": registry_key}
+        with pytest.raises(ValidationError):
+            LayoutAction(id="directive-1", action="open", pane=pane)
+
+    @pytest.mark.parametrize("registry_key", ["xray", "vr:targets", "wizard:intake"])
+    def test_safe_registry_key_shapes_are_accepted(self, registry_key: str) -> None:
+        pane = {**self.page_payload(), "registry_key": registry_key}
+        action = LayoutAction(id="directive-1", action="open", pane=pane)
+        assert action.pane is not None
+        assert action.pane.registry_key == registry_key
+
+    def test_directive_field_lengths_are_bounded(self) -> None:
+        with pytest.raises(ValidationError):
+            LayoutAction(
+                id="x" * 129,
+                action="arrange",
+                pane_ids=["pane-main"],
+            )
+        with pytest.raises(ValidationError):
+            LayoutAction(
+                id="directive-1",
+                action="open",
+                pane={**self.page_payload(), "title": "x" * 201},
+            )
+
+    def test_arbitrary_execution_fields_are_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="extra_forbidden"):
+            LayoutAction(
+                id="directive-1",
+                action="focus",
+                pane_id="pane-main",
+                url="https://example.invalid",
+            )
 
 
 class TestSessionResponse:

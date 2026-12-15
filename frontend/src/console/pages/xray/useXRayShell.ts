@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
+import { WorkstreamPaneActivityContext } from "../../workstreams/paneActivity";
 import { KEY_TO_VIEW, isOverviewDrawer, isViewKey, type LayoutPanes, type PaneView, type XRayView } from "./layout";
 import { PV_HIDE, PV_ZOOM } from "./theme";
 
@@ -47,6 +48,7 @@ export function useXRayShell({
   control: PauseControl;
   onNavigate: (section: string) => void;
 }): XRayShell {
+  const { active } = useContext(WorkstreamPaneActivityContext);
   const [focus, setFocus] = useState("transcript");
   const [zoom, setZoom] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string[]>([]);
@@ -55,6 +57,7 @@ export function useXRayShell({
   const [palQuery, setPalQuery] = useState("");
   const [palSel, setPalSel] = useState(0);
 
+  const activeRef = useRef(active);
   const focusRef = useRef(focus);
   const viewRef = useRef(view);
   const navRef = useRef(onNavigate);
@@ -65,6 +68,7 @@ export function useXRayShell({
   const helpRef = useRef(help);
   const paletteRef = useRef(palette);
   const panesRef = useRef(layoutPanes);
+  activeRef.current = active;
   focusRef.current = focus;
   viewRef.current = view;
   navRef.current = onNavigate;
@@ -91,6 +95,7 @@ export function useXRayShell({
       setZoom(null);
     };
     const onKeyDown = (e: globalThis.KeyboardEvent): void => {
+      if (!activeRef.current) return;
       const tgt = e.target;
       if (
         tgt instanceof HTMLInputElement ||

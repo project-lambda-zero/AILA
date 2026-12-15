@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,11 +19,11 @@ vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboard
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-vi.mock("./console/ChatConsole", () => ({ default: () => <div>chat fixture</div> }));
-vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
+vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>chat fixture</div> }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => key === "platform:docs" ? { render: () => <div>docs fixture</div> } : null,
 }));
+vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/IntakeWizard", () => ({ default: () => <div>intake fixture</div> }));
 vi.mock("./console/LeftRail", () => ({
   default: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
@@ -35,10 +36,32 @@ vi.mock("./console/LeftRail", () => ({
 }));
 vi.mock("./console/Login", () => ({ default: () => <div>login fixture</div> }));
 vi.mock("./console/NotificationsCenter", () => ({ default: () => null }));
+vi.mock("./console/SettingsOverlay", () => ({
+  default: ({
+    onClose,
+    invokerRef,
+  }: {
+    onClose: () => void;
+    invokerRef?: { current: HTMLElement | null };
+  }) => {
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+      const invoker = invokerRef?.current;
+      closeRef.current?.focus({ preventScroll: true });
+      return () => invoker?.focus({ preventScroll: true });
+    }, [invokerRef]);
+    return (
+      <div role="dialog" aria-label="User settings">
+        <button ref={closeRef} type="button" onClick={onClose}>Close settings</button>
+      </div>
+    );
+  },
+}));
 vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal("innerWidth", 390);
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media,
@@ -54,27 +77,21 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
 describe("compact primary navigation", () => {
-  it("keeps every named destination reachable at a 390px viewport", () => {
+  it("keeps workstream controls and every named destination reachable at a 390px viewport", () => {
     render(<App />);
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    const consoleButton = within(nav).getByRole("button", { name: "console" });
-    const workspaceButton = within(nav).getByRole("button", { name: "workspace" });
     const docsButton = within(nav).getByRole("button", { name: "docs" });
 
-    expect(workspaceButton.textContent).toBe("workspace");
-    expect(workspaceButton.getAttribute("aria-current")).toBe("page");
-    fireEvent.click(consoleButton);
-    expect(consoleButton.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(workspaceButton);
-    expect(workspaceButton.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "New workstream" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "vr" })).toBeTruthy();
     fireEvent.click(docsButton);
     expect(screen.getByText("docs fixture")).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "console" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "workspace" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open navigation" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "docs" })).toBeTruthy();
   });
 
@@ -91,9 +108,16 @@ describe("compact primary navigation", () => {
     const desktopRail = document.getElementById("console-navigation") as HTMLElement;
     expect(desktopRail.getAttribute("role")).toBeNull();
     expect(desktopRail.getAttribute("aria-modal")).toBeNull();
-    expect(desktopRail.getAttribute("aria-hidden")).toBeNull();
+    expect(desktopRail.getAttribute("aria-hidden")).toBe("true");
+    expect(desktopRail.inert).toBe(true);
+    expect(screen.queryByRole("button", { name: "rail first" })).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Resize navigation" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    expect(desktopRail.getAttribute("aria-hidden")).toBe("false");
     expect(desktopRail.inert).toBe(false);
     expect(screen.getByRole("button", { name: "rail first" })).toBeTruthy();
+    expect(screen.getByRole("separator", { name: "Resize navigation" })).toBeTruthy();
   });
 
   it("restores compact Settings to the visible menu instead of the hidden rail invoker", async () => {

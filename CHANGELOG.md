@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.157] - 2026-12-15 -- AI-first workstream shell
+
+### Added
+- Added per-user persistent workstream tabs with objective titles, bound investigations, restorable drafts, pane history, and explicit new, resume, split, focus, reorder, pin, close, and undo controls.
+- Added Carbon AI Chat component-based orchestrator and specialist panes using real module transcripts and branch-targeted steering, plus validated Dante layout directives shared with direct manipulation.
+- Added target-level phase and result-domain overviews that use existing stage and investigation data and open the intact X-Ray surfaces.
+- Added pointer and keyboard navigation resizing with per-user geometry persistence.
+
+### Changed
+- Reorganized the console around the active workstream while preserving every module page, list, form, wizard, settings entry, admin role gate, notification, docs entry, and saved widget layout.
+- Navigation now starts minimized and opens the complete existing rail; investigation pins survive drawer closure and reload.
+- X-Ray keyboard commands are scoped to the active workstream pane without changing X-Ray layouts or investigation behavior.
+- Disabled IBM build telemetry in CI and the full-stack frontend container environment.
+
+### Fixed
+- Preserved in-flight chat sends and newer draft edits across workstream switches, rejected unknown specialist branches, and protected pinned panes and edited page forms from agent-directed closure.
+- Corrected Carbon chat production chunk ownership so the optimized frontend bootstraps without module initialization failures.
+
+### Upgrade notes
+- No database migration is required. Workstream and navigation geometry are stored per user in browser localStorage. Run `pnpm install` to adopt the pinned Carbon chat components, then rebuild the frontend. `IBM_TELEMETRY_DISABLED=true` is required for CI and container installs. Chromium verification used a disclosed frontend-only network fixture and does not certify a live backend, database, IdP, or vendor integration.
+
 ## [0.6.156] - 2026-12-14 -- OIDC-optional ICUHUB self-service onboarding
 
 ### Added

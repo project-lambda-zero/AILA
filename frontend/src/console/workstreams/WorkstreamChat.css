@@ -1,0 +1,106 @@
+.workstream-chat {
+  flex: 1 1 auto;
+  display: flex;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--cds-layer-01);
+  color: var(--cds-text-primary);
+}
+
+.workstream-chat__header {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cds-spacing-03);
+  inline-size: 100%;
+  min-block-size: var(--cds-spacing-09);
+  padding: var(--cds-spacing-03) var(--cds-spacing-05);
+  border-block-end: 1px solid var(--cds-border-subtle-01);
+  background: var(--cds-layer-02);
+}
+
+.workstream-chat__title {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  color: var(--cds-text-primary);
+  font-size: var(--cds-label-02-font-size, 0.875rem);
+  font-weight: var(--cds-label-02-font-weight, 600);
+  line-height: var(--cds-label-02-line-height, 1.25);
+  overflow-wrap: anywhere;
+}
+
+.workstream-chat__header .cds--tag {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.workstream-chat__operations-button {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+
+.workstream-chat__response {
+  display: grid;
+  gap: var(--cds-spacing-03);
+  min-inline-size: 0;
+}
+
+.workstream-chat__response cds-aichat-markdown {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.workstream-chat .chat-message__operations {
+  inline-size: 100%;
+  margin-block-start: var(--cds-spacing-03);
+}
+
+.workstream-chat .chat-operation {
+  border-color: var(--cds-border-subtle-01);
+  border-inline-start-color: var(--cds-border-interactive);
+  background: var(--cds-layer-02);
+}
+
+.workstream-chat cds-aichat-prompt-line-shell::part(prompt-container) {
+  border: 1px solid var(--cds-border-strong-01);
+  border-radius: 0;
+  background: var(--cds-field-01);
+}
+
+.workstream-chat .cds--inline-loading,
+.workstream-chat .cds--inline-notification {
+  inline-size: 100%;
+}
+
+.workstream-chat__payload {
+  margin-block-start: var(--cds-spacing-03);
+  color: var(--cds-text-secondary);
+}
+
+.workstream-chat__payload > summary {
+  min-block-size: var(--cds-spacing-07);
+  cursor: pointer;
+}
+
+.workstream-chat__payload > .ui-structured-value {
+  margin-block-start: var(--cds-spacing-03);
+}
+
+.workstream-chat--unbound {
+  align-items: flex-start;
+  padding: var(--cds-spacing-05);
+}
+
+@media (pointer: coarse) {
+  .workstream-chat__header {
+    min-block-size: var(--cds-spacing-10);
+  }
+
+  .workstream-chat__operations-button {
+    min-block-size: var(--cds-spacing-09);
+  }
+}

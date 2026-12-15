@@ -79,23 +79,6 @@ export interface PageOpenerProps {
  * focused parts above that it reads. */
 export type ModulePageProps = WindowChromeProps & SectionRouteProps & EntityBindingProps & PageOpenerProps;
 
-export interface ChatConsoleProps {
-  mode: "basic" | "advanced";
-  moduleId: string;
-  investigationId: string | null;
-  investigationTitle: string | null;
-  onToggleMode: () => void;
-  onOpenIntake: (opts?: { moduleId?: string; targetId?: string }) => void;
-  /** Open a wizard by its registry id (see console/wizards). Chat's picker
-   * uses `wizardsForModule` to enumerate; confirmed generic operations pass
-   * their trusted `binding.wizard_id` through the same entry point. */
-  onOpenWizard: (wizardId: string, opts?: { targetId?: string }) => void;
-  onOpenXray?: () => void;
-  /** True while a minimized page dock occupies the bottom of the center column.
-   * The composer reserves space for it so it stays clickable. */
-  dockOpen?: boolean;
-}
-
 export interface IntakeWizardProps {
   moduleId: string;
   onBind: (inv: BoundInvestigation) => void;

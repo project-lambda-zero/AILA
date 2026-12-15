@@ -6395,6 +6395,18 @@ def create_vr_router() -> APIRouter:
                         detail="Investigation has no primary branch -- DB inconsistency.",
                     )
                 branch_id = primary_branch.id
+            else:
+                branch = (await uow.session.exec(
+                    select(VRInvestigationBranchRecord).where(
+                        VRInvestigationBranchRecord.id == branch_id,
+                        VRInvestigationBranchRecord.investigation_id == investigation_id,
+                    )
+                )).first()
+                if branch is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Branch {branch_id} not found in investigation {investigation_id}.",
+                    )
 
             msg = VRInvestigationMessageRecord(
                 investigation_id=investigation_id,

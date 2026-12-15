@@ -9,6 +9,48 @@ export interface OperationInvocationResponse {
   message: SessionMessage | null;
 }
 
+export interface LayoutContext {
+  workstream_id: string;
+  module_id: string;
+  active_pane_id: string;
+  panes: Array<{
+    id: string;
+    kind: "orchestrator" | "specialist" | "page";
+    title: string;
+    module_id: string;
+    registry_key: string | null;
+    section: string | null;
+    investigation_id: string | null;
+    branch_id: string | null;
+    pinned: boolean;
+  }>;
+}
+
+export interface LayoutAction {
+  id: string;
+  action: "open" | "split" | "focus" | "close" | "arrange";
+  pane_id?: string;
+  /** Full visible-pane order for arrange actions. */
+  pane_ids?: string[];
+  pane?: {
+    kind: "specialist" | "page";
+    title: string;
+    module_id: string;
+    registry_key?: string;
+    section?: string;
+    investigation_id?: string;
+    branch_id?: string;
+  };
+  focus?: boolean;
+}
+
+export interface PostSessionMessageRequest {
+  content: string;
+  /** Posts to a session created in the same tick, before the hook re-binds. */
+  sessionId?: string;
+  layout_context?: LayoutContext;
+}
+
 export interface SessionMessage {
   message_id: string;
   role: "user" | "assistant" | "system";
@@ -16,6 +58,7 @@ export interface SessionMessage {
   run_id?: string | null;
   created_at?: string;
   actions?: SessionOperationAction[];
+  layout_actions?: LayoutAction[];
 }
 
 export interface SessionSummary {
@@ -105,15 +148,15 @@ export function useCreateSession() {
 
 export function usePostSessionMessage(sessionId: string | null) {
   const qc = useQueryClient();
-  return useMutation<SessionMessage, Error, { content: string; sessionId?: string }>({
-    // `sessionId` override lets the caller post to a session that was just
-    // created in the same tick, before the hook re-binds to the new id.
-    // Backend SessionMessageRequest forbids extra fields, so send only content.
-    mutationFn: (body) =>
-      apiFetch<SessionMessage>(`/sessions/${body.sessionId ?? sessionId}/messages`, {
+  return useMutation<SessionMessage, Error, PostSessionMessageRequest>({
+    mutationFn: (body) => {
+      const request: { content: string; layout_context?: LayoutContext } = { content: body.content };
+      if (body.layout_context) request.layout_context = body.layout_context;
+      return apiFetch<SessionMessage>(`/sessions/${body.sessionId ?? sessionId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content: body.content }),
-      }),
+        body: JSON.stringify(request),
+      });
+    },
     onSuccess: (_data, vars) => {
       const sid = vars.sessionId ?? sessionId;
       qc.invalidateQueries({ queryKey: ["sessions", sid, "messages"] });

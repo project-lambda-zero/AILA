@@ -127,11 +127,13 @@ export function useMcpCalls(id: string | null) {
 export function usePostMessage(id: string | null) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (arg: string | { text: string; intent?: string }) => {
+    mutationFn: (arg: string | { text: string; intent?: string; branchId?: string }) => {
       const text = typeof arg === "string" ? arg : arg.text;
       const intent = typeof arg === "string" ? undefined : arg.intent;
+      const branchId = typeof arg === "string" ? undefined : arg.branchId;
       const body: Record<string, unknown> = { text };
       if (intent) body.explicit_intent = intent;
+      if (branchId !== undefined) body.branch_id = branchId;
       return apiFetch<Message>(`/vr/investigations/${id}/messages`, {
         method: "POST",
         body: JSON.stringify(body),

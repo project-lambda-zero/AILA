@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="880" viewBox="0 0 1400 880">
+  <defs><style>text{font-family:'Segoe UI',sans-serif;fill:#fff1e0}.mono{font-family:Consolas,monospace}.muted{fill:#d8c3a8}.faint{fill:#a89176}.pink{fill:#ff5f87}.mint{fill:#97dbbe}.amber{fill:#ffb85f}</style></defs>
+  <rect width="1400" height="880" fill="#0c0c0d"/><rect x="22" y="22" width="1356" height="836" rx="14" fill="#131314" stroke="#3a3a3a"/>
+  <path d="M22 76H1378M92 76V826" fill="none" stroke="#3a3a3a"/>
+  <text x="118" y="56" font-size="20" font-weight="700" class="pink">AILA</text>
+  <rect x="226" y="34" width="238" height="42" rx="6" fill="#1b1b1e"/><text x="248" y="61" font-size="15" class="muted">SSH forensics</text><circle cx="440" cy="54" r="4" fill="#97dbbe"/>
+  <rect x="472" y="34" width="306" height="42" rx="6" fill="#2a1a20" stroke="#ad5454"/><text x="494" y="61" font-size="15" class="pink">Heap overflow variants</text><circle cx="752" cy="54" r="4" fill="#ff5f87"/>
+  <text x="802" y="63" font-size="26" class="muted">+</text><text x="1270" y="59" font-size="13" class="mono muted">SEARCH</text>
+  <text x="44" y="56" font-size="22" class="muted">☰</text>
+  <path d="M56 758l12 5v10c0 9-5 15-12 19-7-4-12-10-12-19v-10z" fill="none" stroke="#d8c3a8" stroke-width="1.5"/><circle cx="56" cy="808" r="6" fill="none" stroke="#d8c3a8" stroke-width="1.5"/><path d="M42 830c2-9 8-13 14-13s12 4 14 13" fill="none" stroke="#d8c3a8" stroke-width="1.5"/>
+
+  <text x="142" y="124" font-size="18">Heap overflow variants</text>
+  <rect x="1198" y="96" width="140" height="38" rx="6" fill="#1b1b1e" stroke="#3a3a3a"/><text x="1234" y="120" font-size="13">Open X-Ray</text>
+  <rect x="490" y="176" width="570" height="64" rx="9" fill="#202023"/><text x="514" y="215" font-size="16">Research variants of CVE-2023-4863.</text>
+  <rect x="404" y="270" width="430" height="60" rx="9" fill="#1b1b1e"/><rect x="422" y="289" width="26" height="20" rx="4" fill="#af87d7"/><text x="428" y="304" font-size="10" fill="#131314">AI</text><text x="464" y="309" font-size="15">Variant hunt running.</text>
+  <rect x="404" y="382" width="700" height="138" rx="12" fill="#1b1b1e" stroke="#ad5454"/>
+  <text x="434" y="422" font-size="16">CVE-2023-4863</text><text x="1010" y="422" font-size="13" class="mono amber">64%</text>
+  <text x="434" y="458" font-size="13" class="muted">Discovery ✓   Analysis ✓   Variant hunt running   Validation pending</text>
+  <rect x="434" y="478" width="88" height="32" rx="5" fill="#ff5f87"/><text x="460" y="499" font-size="12" fill="#1a0a12">View</text>
+  <rect x="304" y="748" width="872" height="56" rx="9" fill="#1b1b1e" stroke="#3a3a3a"/><text x="330" y="782" font-size="14" class="faint">Steer research…</text><text x="1136" y="784" font-size="18" class="pink">→</text>
+</svg>
