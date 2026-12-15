@@ -116,6 +116,18 @@ describe("SettingsOverlay identity and actions", () => {
     fireEvent.click(screen.getByRole("button", { name: /sign out/ }));
     expect(logout).toHaveBeenCalledTimes(1);
   });
+
+  it("exposes real setting groups as named single-layer sections", () => {
+    render(<SettingsOverlay user={null} onClose={vi.fn()} />);
+
+    expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
+    for (const name of ["Profile", "Sessions", "Connectors", "Appearance"]) {
+      const region = screen.getByRole("region", { name });
+      expect(region.querySelectorAll(":scope > .settings-section__body")).toHaveLength(1);
+      expect(region.querySelector(".settings-section__body .settings-section__body")).toBeNull();
+    }
+    expect(screen.queryByRole("region", { name: "Administration" })).toBeNull();
+  });
 });
 
 describe("SettingsOverlay AILA theme selection", () => {

@@ -30,9 +30,9 @@ const api = vi.hoisted(() => ({
 vi.mock("../api/icuhub", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   fetchIcuHubAccount: api.fetchAccount,
-  listConnectors: api.listConnectors,
+  listPublicConnectors: api.listConnectors,
   listConnections: api.listConnections,
-  getConnectorManifest: api.getManifest,
+  getPublicConnectorManifest: api.getManifest,
   createConnection: api.createConnection,
   rotateConnectionSecret: api.rotateSecret,
   checkConnectionHealth: api.checkHealth,
@@ -141,9 +141,12 @@ function renderWithClient(userId = "user-1") {
   return { client, ...render(<QueryClientProvider client={client}><IcuHubConnectors userId={userId} /></QueryClientProvider>) };
 }
 
+async function selectConnector() {
+  fireEvent.click(await screen.findByRole("button", { name: "Select generic" }));
+}
+
 async function selectManifest() {
-  await screen.findByRole("option", { name: "generic" });
-  fireEvent.change(screen.getByLabelText("Connector"), { target: { value: "generic" } });
+  await selectConnector();
   await screen.findByLabelText("Base URL");
 }
 
@@ -170,7 +173,41 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("manifest-driven personal connector settings", () => {
-  it("offers account creation or linking with an AILA-rendered bootstrap sign-in", async () => {
+  it("loads real summaries and manifests while unlinked without starting account authorization", async () => {
+    api.fetchAccount.mockResolvedValue({
+      ...activeAccount,
+      status: "unlinked",
+      scopes: [],
+      grantId: null,
+      grantGeneration: null,
+    });
+    api.listConnectors.mockResolvedValue([{
+      kind: "generic",
+      capabilities: ["Tickets"],
+      operations: { read_items: "read" },
+      actions: {},
+    }]);
+    renderWithClient();
+
+    expect(await screen.findByText("Capabilities: Tickets")).toBeTruthy();
+    expect(screen.getByText("Operations: read_items")).toBeTruthy();
+    expect(api.listConnectors).toHaveBeenCalledWith(activeAccount.serviceUrl, expect.anything());
+    expect(api.listConnections).not.toHaveBeenCalled();
+    expect(api.startLink).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "Sign in to authorize the connection" })).toBeNull();
+
+    await selectManifest();
+
+    expect(api.getManifest).toHaveBeenCalledWith("generic", activeAccount.serviceUrl, expect.anything());
+    expect(screen.getByText(/This manifest remains read-only/)).toBeTruthy();
+    const submit = screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    fireEvent.submit(submit.closest("form")!);
+    expect(api.createConnection).not.toHaveBeenCalled();
+    expect(api.startLink).not.toHaveBeenCalled();
+  });
+
+  it("offers explicit account connection with an AILA-rendered bootstrap sign-in", async () => {
     api.fetchAccount.mockResolvedValue({
       ...activeAccount,
       status: "unlinked",
@@ -181,7 +218,7 @@ describe("manifest-driven personal connector settings", () => {
     api.startLink.mockResolvedValue({ authorizationUrl, expiresAt: "2026-12-15T12:00:00Z" });
     renderWithClient();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Create or link ICUHUB account" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect ICUHUB account" }));
 
     expect(await screen.findByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
     expect(api.startLink).toHaveBeenCalledWith("bootstrap", expect.anything());
@@ -196,6 +233,9 @@ describe("manifest-driven personal connector settings", () => {
     api.startLink.mockResolvedValue({ authorizationUrl, expiresAt: "2026-12-15T12:00:00Z" });
     renderWithClient();
 
+    expect(await screen.findByRole("button", { name: "Select generic" })).toBeTruthy();
+    expect(api.listConnections).not.toHaveBeenCalled();
+    expect(api.startLink).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "Reauthorize ICUHUB account" }));
 
     expect(await screen.findByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
@@ -293,8 +333,7 @@ describe("manifest-driven personal connector settings", () => {
       },
     });
     renderWithClient();
-    await screen.findByRole("option", { name: "generic" });
-    fireEvent.change(screen.getByLabelText("Connector"), { target: { value: "generic" } });
+    await selectConnector();
     await waitFor(() => expect(api.getManifest).toHaveBeenCalled());
 
     expect(await screen.findByText(/unsupported-schema/)).toBeTruthy();
@@ -315,8 +354,7 @@ describe("manifest-driven personal connector settings", () => {
       },
     });
     renderWithClient();
-    await screen.findByRole("option", { name: "generic" });
-    fireEvent.change(screen.getByLabelText("Connector"), { target: { value: "generic" } });
+    await selectConnector();
     const ratio = await screen.findByLabelText("Ratio") as HTMLInputElement;
     expect(ratio.hasAttribute("min")).toBe(false);
     expect(ratio.hasAttribute("max")).toBe(false);

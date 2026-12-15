@@ -1,0 +1,71 @@
+# AI-First Cyber-Operations Frontend Design
+
+Status: **implemented**
+
+## 1. Product thesis
+
+AILA is an AI-orchestrated security workbench. Chat expresses intent; investigations, integrations, targets, evidence, exports, and approvals remain durable objects. The interface uses one compact chrome bar, a complete on-demand module navigator, and one focused work surface per workstream.
+
+## 2. Binding decisions
+
+| ID | Decision | Binding outcome |
+| --- | --- | --- |
+| D1 | AI-first for security operators | Chat is the default command surface. Structured controls open when the task needs them. |
+| D2 | Durable per-user workstreams | Tabs retain their objective, generic session, bound object, drafts, current page, and current specialist in browser storage scoped to the authenticated user. |
+| D3 | One focused surface | A workstream focuses exactly one of objective chat, a registered page/wizard, or a specialist transcript. Opening another page replaces the visible page; it never creates a split, grid, floating window, or dock. Other current objects remain stored. |
+| D4 | User-owned navigation | Only explicit user actions select modules, create/close tabs, open pages, switch surfaces, or steer specialists. Session responses never control shell geometry. |
+| D5 | No layout protocol | The frontend sends message content only to generic sessions. It does not send `layout_context`, consume `layout_actions`, or restore the Dante layout backend. |
+| D6 | Midnight Cloud 8 preserved | Keep the charcoal/cream/pink palette, status colors, Familjen/Apoc/Monaspace fonts, and existing Carbon role mappings. |
+| D7 | Carbon behavior | Carbon owns tabs, navigation controls, chat presentation, focus, keyboard interaction, and AI labels. Custom CSS supplies only focused geometry and cyber-specific presentation. |
+| D8 | Compact single chrome | Menu, brand, real workstream tabs, New/Close, search, docs, notifications, and current context share one 48px bar. No second tab/header row or novelty outer frame. |
+| D9 | Latest-active module resume | Selecting a module resumes its most recently updated workstream. Only explicit New creates another objective. Closing a tab affects only that tab. |
+| D10 | Minimal empty state | A new workstream shows only a centered module-aware composer. No visible widget, dashboard, recent-items table, feature card, or secondary surface is enabled by default. |
+| D11 | Complete current navigation | The drawer preserves every module, direct list, wizard, pinned work item, admin category, role gate, and user settings entry. |
+| D12 | Resizable drawer | Desktop navigation starts minimized, opens as a drawer, supports pointer and keyboard resizing, and persists width/minimized state per user. Compact navigation remains an ephemeral accessible modal. |
+| D13 | Generic governed operations | Objective chat uses content-only session APIs and the existing operation catalog, action cards, approval dialogs, binary/secret handling, and wizard handoffs. |
+| D14 | Specialist steering | A user selects a real VR or malware branch from the bound investigation. The focused specialist validates branch inventory, shows that branch transcript, and posts steering with its branch id. |
+| D15 | Existing module surfaces | Registered pages, direct lists, forms, wizards, settings, X-Ray, browser history, evidence, exports, and provenance remain intact. Only the active page mounts. |
+| D16 | Shared geometry | The shell root exposes `--aila-chrome-height` and `--aila-nav-width`. Surfaces are flush to the viewport and use small semantic radii. |
+| D17 | Existing ICUHUB continuity | SettingsOverlay props and lazy ICUHUB connector wiring remain unchanged. Verify/recover links open settings early without parameter cleanup; other callbacks retain the URL hash during cleanup. |
+| D18 | Carbon chat packaging | `@carbon/ai-chat-components` is catalog-pinned and lazy-loaded. Lit and Carbon chunks stay acyclic, and dependency-install telemetry is disabled in CI and containers. |
+
+## 3. State and interaction contract
+
+- `activeSurface` is `chat`, `page`, or `specialist`; there is no pane collection or layout history.
+- The current page and specialist remain durable when objective chat is focused. Page Close/Minimize returns to objective chat without a dock.
+- Page identity is stable at `<workstream-id>:page`, so section changes and browser navigation preserve the active surface identity.
+- Browser history stores the workstream and page ids. Direct registered deep links restore module, section, and entity.
+- Generic sessions create and post only by explicit user action. Workstreams do not automatically borrow another objective's session.
+- Send locks survive tab switches; expected-draft checks prevent an older send from clearing newer input.
+- No new plan review, execution-mode, risk-tier, or layout-approval step is introduced.
+
+## 4. Component architecture
+
+| Surface | Implementation |
+| --- | --- |
+| Chrome | Carbon `Header`, menu/global actions, `WorkstreamTabs` (`Tabs`, `TabList`, dismissable `Tab`) |
+| Navigation | Existing `LeftRail` plus `useNavigationGeometry`; per-user width, minimized state, and investigation pins |
+| Objective chat | Lazy `WorkstreamChat` using Carbon AI Chat primitives and existing generic operation components |
+| Specialist chat | Same focused component bound to validated VR/malware branch transcript and steering hooks |
+| Pages and wizards | Existing registry renderers and `ConsoleWindow` chrome inside one `.workstream-surface` |
+| Settings | Existing lazy `SettingsOverlay` with its current props and ICUHUB account/callback behavior |
+| Persistence | Versioned per-user localStorage for workstreams and navigation; no database migration |
+
+## 5. Acceptance criteria
+
+| Scenario | Passing behavior |
+| --- | --- |
+| Start or resume work | Default route shows the new aesthetic and centered composer. Module selection resumes the latest objective; New creates one empty tab. |
+| Switch work | Only the selected workstream and its single focused surface mount. Drafts and current objects survive tab switches and reloads. |
+| Browse and operate | Every visible tab, drawer item, search/docs action, chat action, page control, and settings entry performs its real action. |
+| Open structured work | A page or wizard replaces the visible page without overlapping windows, a multi-pane grid, or a minimized dock. |
+| Steer a specialist | The user chooses a real branch and sends branch-targeted steering; objective session and draft remain independent. |
+| Navigate history | Registered deep links, section/run/attempt/entity routes, route-less Back, and emailed ICUHUB capabilities remain wired. |
+| Use compact and keyboard layouts | The single chrome remains usable, compact navigation traps/restores focus, and drawer resizing has keyboard equivalents. |
+| Preserve identity | No replacement palette, stacked header, decorative control, fake count, default widget, or agent-controlled layout mechanism appears. |
+
+## 6. Implementation record
+
+The focused shell supersedes the earlier split-pane prototype. `App.tsx` composes per-user workstreams with one active surface. The workstream reducer contains no open/split/focus/reorder pane protocol or agent layout transactions. Generic session contracts remain content-only. Carbon chat is lazy-loaded; CI and full-stack container dependency installation set `IBM_TELEMETRY_DISABLED=true`.
+
+Focused regressions cover tab lifecycle, latest-module resume, per-user persistence, single-page replacement, no default widgets/dock/second chrome, browser history, compact drawer isolation, navigation geometry, and the content-only generic chat boundary. No database migration is required.

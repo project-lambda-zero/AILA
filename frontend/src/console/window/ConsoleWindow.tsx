@@ -296,6 +296,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     <div
       ref={windowRef}
       role="dialog"
+      className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""}`}
       aria-label={title}
       aria-modal={isModal ? true : undefined}
       tabIndex={-1}

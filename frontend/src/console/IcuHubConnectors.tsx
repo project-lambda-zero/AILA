@@ -8,10 +8,10 @@ import {
   createConnection,
   deleteConnection,
   fetchIcuHubAccount,
-  getConnectorManifest,
+  getPublicConnectorManifest,
   isIcuHubIdentityCurrent,
   listConnections,
-  listConnectors,
+  listPublicConnectors,
   resyncIcuHubAccount,
   revokeIcuHubAccount,
   rotateConnectionSecret,
@@ -109,10 +109,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   });
   const account = accountQuery.data;
   const active = account?.status === "active";
+  const serviceUrl = account?.serviceUrl ?? null;
   const connectorsQuery = useQuery({
-    queryKey: keys.connectors,
-    queryFn: ({ signal }) => listConnectors({ identity, signal }),
-    enabled: active,
+    queryKey: [...keys.connectors, serviceUrl],
+    queryFn: ({ signal }) => {
+      if (!serviceUrl) throw new Error("ICUHUB service URL is unavailable");
+      return listPublicConnectors(serviceUrl, { signal });
+    },
+    enabled: Boolean(serviceUrl),
     retry: false,
   });
   const connectionsQuery = useQuery({
@@ -122,9 +126,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     retry: false,
   });
   const manifestQuery = useQuery({
-    queryKey: keys.manifest(selectedKind),
-    queryFn: ({ signal }) => getConnectorManifest(selectedKind, { identity, signal }),
-    enabled: active && Boolean(selectedKind),
+    queryKey: [...keys.manifest(selectedKind), serviceUrl],
+    queryFn: ({ signal }) => {
+      if (!serviceUrl) throw new Error("ICUHUB service URL is unavailable");
+      return getPublicConnectorManifest(selectedKind, serviceUrl, { signal });
+    },
+    enabled: Boolean(serviceUrl && selectedKind),
     retry: false,
   });
   const manifest = manifestQuery.data;
@@ -311,7 +318,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   async function submitConnection(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!manifest || schemaSupport.error || operation.kind !== "idle") return;
+    if (!active || !manifest || schemaSupport.error || operation.kind !== "idle") return;
     const configErrors = validateConfig(manifest.configSchema, config);
     if (configErrors.length) {
       setError(configErrors.join(" "));
@@ -460,7 +467,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }, [manifest, schemaSupport.error, config]);
 
   return (
-    <section className="icuhub-connectors" aria-label="Personal ICUHUB connectors">
+    <section className="icuhub-connectors" aria-label="ICUHUB connectors">
       <div className="icuhub-account-header">
         <div>
           <strong>Personal connections</strong>
@@ -492,7 +499,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       ) : null}
       {account && ["unlinked", "revoked"].includes(account.status) ? (
         <button type="button" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
-          {operation.kind === "linking" ? "Preparing authorization…" : "Create or link ICUHUB account"}
+          {operation.kind === "linking" ? "Preparing authorization…" : "Connect ICUHUB account"}
         </button>
       ) : null}
       {account?.status === "reauthorization_required" ? (
@@ -599,75 +606,102 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
               );
             })}
           </section>
-
-          <section aria-label="Add a personal connection">
-            <h3>Add a connection</h3>
-            {connectorsQuery.isLoading ? <p role="status">Loading connector catalog…</p> : null}
-            {connectorsQuery.isError ? <p role="alert">The connector catalog could not be loaded.</p> : null}
-            <label htmlFor="icuhub-connector-kind">Connector</label>
-            <select
-              id="icuhub-connector-kind"
-              value={selectedKind}
-              disabled={busy}
-              onChange={(event) => {
-                setSelectedKind(event.target.value);
-                setSelectedConnectionId("");
-                setConfig({});
-                clearSecrets();
-              }}
-            >
-              <option value="">Select a connector</option>
-              {connectorsQuery.data?.map((connector) => <option key={connector.kind} value={connector.kind}>{connector.kind}</option>)}
-            </select>
-            {selectedKind && manifestQuery.isLoading ? <p role="status">Loading full manifest…</p> : null}
-            {manifestQuery.isError ? <p role="alert">The connector manifest could not be loaded.</p> : null}
-            {manifest ? (
-              <div className="icuhub-manifest-metadata">
-                <span>Version {manifest.version}</span>
-                <span>Authentication: {manifest.auth.join(", ")}</span>
-                {manifest.scopes.length ? (
-                  <details>
-                    <summary>Required vendor scopes and probes</summary>
-                    <ul>{manifest.scopes.map((scope) => <li key={scope.name}><strong>{scope.name}</strong>: {scope.probe}</li>)}</ul>
-                  </details>
-                ) : null}
-              </div>
-            ) : null}
-            {manifest ? (
-              <form onSubmit={(event) => void submitConnection(event)}>
-                <div className="icuhub-field">
-                  <label htmlFor="icuhub-connection-slug">Slug</label>
-                  <input id="icuhub-connection-slug" required minLength={1} maxLength={64} value={slug} onChange={(event) => setSlug(event.target.value)} />
-                </div>
-                <div className="icuhub-field">
-                  <label htmlFor="icuhub-connection-name">Display name</label>
-                  <input id="icuhub-connection-name" required minLength={1} maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-                </div>
-                <IcuHubSchemaForm root={manifest.configSchema} value={config} onChange={setConfig} secretInputs={secretInputs} />
-                <fieldset>
-                  <legend>Allowed operations</legend>
-                  <p>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</p>
-                  {[...manifest.operations, ...manifest.actions].map((item) => (
-                    <label key={item.name}>
-                      <input
-                        type="checkbox"
-                        checked={allowedOperations.includes(item.name)}
-                        onChange={(event) => setAllowedOperations((current) => event.target.checked
-                          ? [...current, item.name]
-                          : current.filter((name) => name !== item.name))}
-                      />
-                      {item.name} ({item.classification})
-                    </label>
-                  ))}
-                </fieldset>
-                <button type="submit" disabled={busy || Boolean(schemaSupport.error) || configErrors.length > 0 || !slug || !displayName}>
-                  {operation.kind === "creating" ? "Creating…" : "Create personal connection"}
-                </button>
-              </form>
-            ) : null}
-          </section>
         </>
       ) : null}
+
+      <section aria-label="ICUHUB connector catalog">
+        <h3>Connector catalog</h3>
+        <p>Browse connector capabilities and configuration schemas without linking an ICUHUB account.</p>
+        {account && !serviceUrl ? <p>The connector catalog is unavailable because the ICUHUB service URL is not configured.</p> : null}
+        {connectorsQuery.isLoading ? <p role="status">Loading connector catalog…</p> : null}
+        {connectorsQuery.isError ? <p role="alert">The connector catalog could not be loaded.</p> : null}
+        {connectorsQuery.data?.length === 0 ? <p>No connectors are registered.</p> : null}
+        {connectorsQuery.data?.length ? (
+          <div className="icuhub-catalog">
+            {connectorsQuery.data.map((connector) => {
+              const operations = Object.keys(connector.operations);
+              const actions = Object.keys(connector.actions);
+              return (
+                <article className="icuhub-connection" key={connector.kind}>
+                  <div>
+                    <strong>{connector.kind}</strong>
+                    {connector.capabilities.length ? <span>Capabilities: {connector.capabilities.join(", ")}</span> : null}
+                    {operations.length ? <span>Operations: {operations.join(", ")}</span> : null}
+                    {actions.length ? <span>Actions: {actions.join(", ")}</span> : null}
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={selectedKind === connector.kind}
+                    disabled={busy || selectedKind === connector.kind}
+                    onClick={() => {
+                      setSelectedKind(connector.kind);
+                      setSelectedConnectionId("");
+                      setConfig({});
+                      clearSecrets();
+                    }}
+                  >
+                    Select {connector.kind}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        ) : null}
+        {selectedKind && manifestQuery.isLoading ? <p role="status">Loading full manifest…</p> : null}
+        {manifestQuery.isError ? <p role="alert">The connector manifest could not be loaded.</p> : null}
+        {manifest ? (
+          <div className="icuhub-manifest-metadata">
+            {manifest.displayName ? <strong>{manifest.displayName}</strong> : null}
+            {manifest.description ? <p>{manifest.description}</p> : null}
+            <span>Version {manifest.version}</span>
+            <span>Authentication: {manifest.auth.join(", ")}</span>
+            {manifest.scopes.length ? (
+              <details>
+                <summary>Required vendor scopes and probes</summary>
+                <ul>{manifest.scopes.map((scope) => <li key={scope.name}><strong>{scope.name}</strong>: {scope.probe}</li>)}</ul>
+              </details>
+            ) : null}
+          </div>
+        ) : null}
+        {manifest && !active ? (
+          <p>Connect or reauthorize your ICUHUB account to create or manage personal connections. This manifest remains read-only.</p>
+        ) : null}
+        {manifest ? (
+          <form onSubmit={(event) => void submitConnection(event)}>
+            <fieldset disabled={!active || busy}>
+              <legend>Personal connection details</legend>
+              <div className="icuhub-field">
+                <label htmlFor="icuhub-connection-slug">Slug</label>
+                <input id="icuhub-connection-slug" required minLength={1} maxLength={64} value={slug} onChange={(event) => setSlug(event.target.value)} />
+              </div>
+              <div className="icuhub-field">
+                <label htmlFor="icuhub-connection-name">Display name</label>
+                <input id="icuhub-connection-name" required minLength={1} maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+              </div>
+              <IcuHubSchemaForm root={manifest.configSchema} value={config} onChange={setConfig} secretInputs={secretInputs} />
+              <fieldset>
+                <legend>Allowed operations</legend>
+                <p>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</p>
+                {[...manifest.operations, ...manifest.actions].map((item) => (
+                  <label key={item.name}>
+                    <input
+                      type="checkbox"
+                      checked={allowedOperations.includes(item.name)}
+                      onChange={(event) => setAllowedOperations((current) => event.target.checked
+                        ? [...current, item.name]
+                        : current.filter((name) => name !== item.name))}
+                    />
+                    {item.name} ({item.classification})
+                  </label>
+                ))}
+              </fieldset>
+              <button type="submit" disabled={!active || busy || Boolean(schemaSupport.error) || configErrors.length > 0 || !slug || !displayName}>
+                {operation.kind === "creating" ? "Creating…" : "Create personal connection"}
+              </button>
+            </fieldset>
+          </form>
+        ) : null}
+      </section>
     </section>
   );
 }

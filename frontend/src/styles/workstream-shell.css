@@ -1,0 +1,191 @@
+/* Focused workstream geometry. Colors and type remain Midnight Cloud/Carbon roles. */
+.shell-root {
+  --aila-chrome-height: 48px;
+  --aila-nav-width: 56px;
+  block-size: 100dvh;
+  overflow: hidden;
+}
+
+.shell-root .shell-topbar.cds--header {
+  flex-basis: var(--aila-chrome-height);
+  height: var(--aila-chrome-height);
+  min-height: var(--aila-chrome-height);
+}
+
+.shell-root .shell-menu-button.cds--header__menu-trigger {
+  display: inline-flex;
+  flex: 0 0 var(--aila-chrome-height);
+  width: var(--aila-chrome-height);
+  min-height: var(--aila-chrome-height);
+  margin-left: 0;
+}
+
+.shell-root .shell-topbar .workstream-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell-root .shell-topbar .workstream-tabs > .cds--tabs {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell-root .shell-topbar .workstream-tabs .cds--tab--list {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.shell-root .shell-topbar .workstream-tabs .cds--tabs__nav-link {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell-root .shell-topbar .workstream-tabs__new.cds--btn--icon-only {
+  flex: 0 0 var(--aila-chrome-height);
+  width: var(--aila-chrome-height);
+  min-width: var(--aila-chrome-height);
+  min-height: var(--aila-chrome-height);
+  padding: 0;
+  border-left: 1px solid var(--border-faint);
+  border-radius: 0;
+}
+
+.shell-root .shell-main {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell-root .shell-rail.navigation-drawer {
+  z-index: 35;
+}
+
+.shell-rail-minimized {
+  display: flex;
+  flex: 0 0 56px;
+  flex-direction: column;
+  align-items: center;
+  width: 56px;
+  min-height: 0;
+  padding: var(--space-2) 0;
+  background: var(--surface-chrome);
+  border-right: 1px solid var(--border-faint);
+}
+
+.shell-rail-minimized__spacer {
+  flex: 1;
+}
+
+.shell-rail-minimized .cds--btn--icon-only {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0;
+  color: var(--text-muted);
+  border-radius: var(--radius-sm);
+}
+
+.shell-root .shell-workspace {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-page);
+}
+
+.workstream-surface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-page);
+}
+
+.workstream-surface--empty {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+}
+
+.workstream-surface > .console-window:not(.console-window--fullscreen) > .window-footer {
+  display: none;
+}
+
+.workstream-page-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--space-5);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+}
+
+.workstream-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+
+.shell-statusbar__workstream {
+  background: var(--accent);
+  text-transform: uppercase;
+}
+
+.shell-statusbar .shell-clock {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--space-3);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 1100px) {
+  .shell-root .shell-context {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .shell-root .shell-brand > span {
+    display: none;
+  }
+
+  .shell-root .shell-brand.cds--header__name {
+    padding-inline: var(--space-2);
+  }
+
+  .workstream-surface--empty {
+    padding: var(--space-3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workstream-tabs .cds--tabs__nav-link {
+    transition: none;
+  }
+}

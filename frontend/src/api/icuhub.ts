@@ -313,6 +313,10 @@ export interface IcuHubRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface IcuHubPublicRequestOptions {
+  signal?: AbortSignal;
+}
+
 export function captureIcuHubIdentity(
   userId: string,
   teamId: string | null,
@@ -801,18 +805,60 @@ async function directJson(request: DirectRequest, options: IcuHubRequestOptions 
   return body ? JSON.parse(body) : null;
 }
 
-export async function listConnectors(options: IcuHubRequestOptions = {}): Promise<ConnectorSummary[]> {
-  const value = await directJson({ method: "GET", path: "/v1/connectors", scope: "connections:read" }, options);
+async function publicJson(
+  serviceUrl: string,
+  path: string,
+  options: IcuHubPublicRequestOptions = {},
+): Promise<unknown> {
+  const checkpoint = () => {
+    if (options.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+  };
+  checkpoint();
+  const response = await fetch(directUrl(serviceUrl, path), {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    credentials: "omit",
+    cache: "no-store",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+    mode: "cors",
+    signal: options.signal,
+  });
+  checkpoint();
+  if (response.status !== 200) {
+    throw new IcuHubDirectError(errorCode(await boundedText(response, 65536)), response.status);
+  }
+  const body = await boundedText(response, 8 * 1024 * 1024);
+  checkpoint();
+  return body ? JSON.parse(body) : null;
+}
+
+function parseConnectorCatalog(value: unknown): ConnectorSummary[] {
   if (!Array.isArray(value)) throw new Error("Invalid ICUHUB connector catalog");
   return value.map((entry) => {
     const item = record(entry);
+    const operations = record(item.operations);
+    const actions = record(item.actions);
+    if (Object.values(operations).some((classification) => typeof classification !== "string")) {
+      throw new Error("Invalid ICUHUB connector operations");
+    }
+    if (Object.values(actions).some((classification) => typeof classification !== "string")) {
+      throw new Error("Invalid ICUHUB connector actions");
+    }
     return {
       kind: text(item.kind, "connector kind"),
       capabilities: item.capabilities === undefined ? [] : stringList(item.capabilities),
-      operations: record(item.operations) as Record<string, string>,
-      actions: record(item.actions) as Record<string, string>,
+      operations: operations as Record<string, string>,
+      actions: actions as Record<string, string>,
     };
   });
+}
+
+export async function listPublicConnectors(
+  serviceUrl: string,
+  options: IcuHubPublicRequestOptions = {},
+): Promise<ConnectorSummary[]> {
+  return parseConnectorCatalog(await publicJson(serviceUrl, "/v1/connectors", options));
 }
 
 function parseManifestOperation(value: unknown): ManifestOperation {
@@ -825,15 +871,8 @@ function parseManifestOperation(value: unknown): ManifestOperation {
   };
 }
 
-export async function getConnectorManifest(
-  kind: string,
-  options: IcuHubRequestOptions = {},
-): Promise<ConnectorManifest> {
-  const item = record(await directJson({
-    method: "GET",
-    path: `/v1/connectors/${encodeURIComponent(kind)}/manifest`,
-    scope: "connections:read",
-  }, options));
+function parseConnectorManifest(kind: string, value: unknown): ConnectorManifest {
+  const item = record(value);
   if (text(item.kind, "manifest kind") !== kind) throw new Error("ICUHUB manifest kind mismatch");
   const enrollment = item.enrollment === null || item.enrollment === undefined
     ? null
@@ -861,6 +900,19 @@ export async function getConnectorManifest(
       ? { oauth: { supported: true, scopes: oauth.scopes === undefined ? [] : stringList(oauth.scopes) } }
       : null,
   };
+}
+
+export async function getPublicConnectorManifest(
+  kind: string,
+  serviceUrl: string,
+  options: IcuHubPublicRequestOptions = {},
+): Promise<ConnectorManifest> {
+  const value = await publicJson(
+    serviceUrl,
+    `/v1/connectors/${encodeURIComponent(kind)}/manifest`,
+    options,
+  );
+  return parseConnectorManifest(kind, value);
 }
 
 export async function listConnections(options: IcuHubRequestOptions = {}): Promise<IcuHubConnection[]> {

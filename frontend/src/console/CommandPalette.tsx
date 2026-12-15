@@ -32,7 +32,7 @@ function isEditableTarget(tgt: EventTarget | null): boolean {
   );
 }
 
-export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey: string, section: string, label: string) => void }): JSX.Element | null {
+export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavigate: (moduleKey: string, section: string, label: string) => void; openRequest?: number }): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState(0);
@@ -43,6 +43,14 @@ export default function CommandPalette({ onNavigate }: { onNavigate: (moduleKey:
     onEscape: () => setOpen(false),
     initialFocusRef: inputRef,
   });
+
+  useEffect(() => {
+    if (openRequest > 0) {
+      setQuery("");
+      setSel(0);
+      setOpen(true);
+    }
+  }, [openRequest]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {

@@ -1,7 +1,7 @@
 {
   "name": "@aila/shell",
   "private": true,
-  "version": "0.6.160",
+  "version": "0.6.161",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
@@ -13,6 +13,7 @@
     "clean": "rm -rf dist node_modules .vite"
   },
   "dependencies": {
+    "@carbon/ai-chat-components": "catalog:ui",
     "@carbon/icons-react": "catalog:ui",
     "@carbon/react": "catalog:ui",
     "ag-grid-community": "catalog:ui",

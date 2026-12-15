@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import WidgetHost, { computeRects } from "./WidgetHost";
+import WidgetHost, { computeRects, type WidgetViewport } from "./WidgetHost";
 
 const widgetLayout = vi.hoisted(() => ({
   version: 1 as const,
@@ -37,24 +37,37 @@ vi.mock("../window", () => ({
 
 afterEach(() => cleanup());
 
+function viewport(overrides: Partial<WidgetViewport> = {}): WidgetViewport {
+  return {
+    width: 1440,
+    height: 500,
+    navWidth: 0,
+    chromeHeight: 48,
+    statusHeight: 24,
+    contentLeft: 300,
+    contentRight: 1100,
+    ...overrides,
+  };
+}
+
 describe("WidgetHost floater geometry", () => {
   it("omits stacked entries that do not fit instead of clamping them together", () => {
     const rects = computeRects([
       { id: "first", kind: "clock", side: "right", order: 0 },
       { id: "second", kind: "clock", side: "right", order: 1 },
-    ], 1440, 260, 0);
+    ], viewport({ height: 260 }));
 
-    expect(rects.first).toEqual({ x: 1208, y: 40, w: 220, h: 112 });
+    expect(rects.first).toEqual({ x: 1208, y: 60, w: 220, h: 112 });
     expect(rects.second).toBeUndefined();
   });
 
-  it("omits bottom entries that would cross the menu bar or another floater", () => {
+  it("omits bottom entries that would cross the shell chrome or another floater", () => {
     const rects = computeRects([
       { id: "lower", kind: "clock", side: "bottom", order: 0 },
       { id: "upper", kind: "clock", side: "bottom", order: 1 },
-    ], 1440, 260, 0);
+    ], viewport({ height: 260 }));
 
-    expect(rects.lower?.y).toBe(118);
+    expect(rects.lower?.y).toBe(112);
     expect(rects.upper).toBeUndefined();
   });
 
@@ -63,25 +76,63 @@ describe("WidgetHost floater geometry", () => {
       { id: "right", kind: "clock", side: "right", order: 0 },
       { id: "top", kind: "clock", side: "top", order: 1 },
       { id: "bottom", kind: "clock", side: "bottom", order: 2 },
-    ], 1440, 500, 0);
+    ], viewport());
 
-    expect(rects.right?.y).toBe(40);
-    expect(rects.top?.y).toBe(162);
-    expect(rects.bottom?.y).toBe(358);
+    expect(rects.right?.y).toBe(60);
+    expect(rects.top?.y).toBe(182);
+    expect(rects.bottom?.y).toBe(352);
     for (const rect of Object.values(rects)) {
-      expect(rect.x).toBeGreaterThanOrEqual(1142); // chat right edge + gap
+      expect(rect.x).toBeGreaterThanOrEqual(1112);
     }
     expect(rects.right!.y + rects.right!.h).toBeLessThanOrEqual(rects.top!.y);
     expect(rects.top!.y + rects.top!.h).toBeLessThanOrEqual(rects.bottom!.y);
   });
 
-  it("skips every docking side when the rail leaves no usable gap beside chat", () => {
+  it("uses measured navigation and chrome offsets on both docking sides", () => {
+    const rects = computeRects([
+      { id: "left", kind: "clock", side: "left", order: 0 },
+      { id: "right", kind: "clock", side: "right", order: 0 },
+    ], viewport({
+      width: 1600,
+      height: 700,
+      navWidth: 184,
+      chromeHeight: 64,
+      statusHeight: 0,
+      contentLeft: 480,
+      contentRight: 1240,
+    }));
+
+    expect(rects.left).toEqual({ x: 196, y: 76, w: 220, h: 112 });
+    expect(rects.right).toEqual({ x: 1368, y: 76, w: 220, h: 112 });
+  });
+
+  it("prefers measured workspace bounds when shell variables are unavailable", () => {
+    const rects = computeRects([
+      { id: "left", kind: "clock", side: "left", order: 0 },
+    ], viewport({
+      navWidth: 0,
+      workspaceLeft: 232,
+      workspaceRight: 1440,
+      contentLeft: 600,
+      contentRight: 1100,
+    }));
+
+    expect(rects.left?.x).toBe(244);
+  });
+
+  it("skips docking when the measured surface leaves no usable side gap", () => {
     const rects = computeRects([
       { id: "left", kind: "clock", side: "left", order: 0 },
       { id: "right", kind: "clock", side: "right", order: 0 },
       { id: "top", kind: "clock", side: "top", order: 0 },
       { id: "bottom", kind: "clock", side: "bottom", order: 0 },
-    ], 1280, 900, 216);
+    ], viewport({
+      width: 1280,
+      height: 900,
+      navWidth: 240,
+      contentLeft: 360,
+      contentRight: 1200,
+    }));
 
     expect(rects).toEqual({});
   });
@@ -104,6 +155,9 @@ describe("WidgetHost minimized chip controls", () => {
 
     const restore = screen.getByRole("button", { name: "restore clock" }) as HTMLButtonElement;
     const close = screen.getByRole("button", { name: "close clock" }) as HTMLButtonElement;
+    expect(restore.parentElement?.parentElement?.style.top).toBe(
+      "calc(var(--aila-chrome-height, 48px) + var(--space-2))",
+    );
     for (const button of [restore, close]) {
       expect(Number.parseFloat(button.style.fontSize)).toBeGreaterThanOrEqual(13);
       expect(button.style.minHeight).toBe("var(--control-h)");

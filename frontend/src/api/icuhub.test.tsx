@@ -9,8 +9,9 @@ import {
   fetchIcuHubAccount,
   fetchIcuHubLoginForm,
   getIcuHubAuthorization,
+  getPublicConnectorManifest,
   listConnections,
-  listConnectors,
+  listPublicConnectors,
   rotateConnectionSecret,
   signInIcuHub,
   startIcuHubLink,
@@ -71,6 +72,70 @@ describe("ICUHUB direct transport", () => {
     });
   });
 
+  it("loads public catalog metadata without tokens, cookies, or browser-token requests", async () => {
+    currentToken = "aila-access-token";
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify([{
+        kind: "generic/git",
+        capabilities: ["Source"],
+        operations: { read_repository: "read" },
+        actions: {},
+        streams: ["repository"],
+      }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        format_version: 1,
+        kind: "generic/git",
+        version: "1.0.0",
+        display_name: "Generic Git",
+        config_schema: { type: "object", properties: {} },
+        auth: ["BearerToken"],
+        scopes: [],
+        operations: [],
+        actions: [],
+      }), { status: 200 }));
+
+    await expect(listPublicConnectors("https://icuhub.example.test/hub/")).resolves.toEqual([{
+      kind: "generic/git",
+      capabilities: ["Source"],
+      operations: { read_repository: "read" },
+      actions: {},
+    }]);
+    await expect(getPublicConnectorManifest(
+      "generic/git",
+      "https://icuhub.example.test/hub/",
+    )).resolves.toMatchObject({ kind: "generic/git", displayName: "Generic Git" });
+
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://icuhub.example.test/hub/v1/connectors");
+    expect(String(fetchMock.mock.calls[1][0])).toBe("https://icuhub.example.test/hub/v1/connectors/generic%2Fgit/manifest");
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init).toMatchObject({
+        method: "GET",
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        headers: { Accept: "application/json" },
+      });
+      expect(init?.headers).not.toHaveProperty("Authorization");
+    }
+  });
+
+  it("rejects invalid public service URLs without token or network fallback", async () => {
+    currentToken = "aila-access-token";
+
+    await expect(listPublicConnectors("https://user:secret@icuhub.example.test")).rejects.toThrow("Invalid ICUHUB service URL");
+    await expect(getPublicConnectorManifest(
+      "generic",
+      "https://icuhub.example.test/hub?target=https://other.example.test",
+    )).rejects.toThrow("Invalid ICUHUB service URL");
+
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("sends a rotation directly to the exact ICUHUB origin without cookies or redirects", async () => {
     apiFetch.mockResolvedValue(token());
     const fetchMock = vi.mocked(fetch);
@@ -102,8 +167,8 @@ describe("ICUHUB direct transport", () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async () => new Response("[]", { status: 200 }));
 
-    await listConnectors();
-    await listConnectors();
+    await listConnections();
+    await listConnections();
 
     expect(apiFetch).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: "Bearer first" });

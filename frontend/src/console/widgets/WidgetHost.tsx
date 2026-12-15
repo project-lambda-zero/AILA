@@ -1,16 +1,12 @@
-/** WidgetHost -- docks visible widgets around the chat panel as always-on-top
- * floaters (req 32). The host owns per-session close/minimize/fullscreen/focus
+/** WidgetHost -- positions explicitly enabled widgets around the focused
+ * workstream surface. The host owns per-session close/minimize/fullscreen/focus
  * for each widget window; drag/resize is owned by the ConsoleWindow primitive
  * (its rect is seeded once from initialRect). Layout is read from
  * `useWidgetLayout` and NOT mutated here -- the editor page owns persistence.
  *
- * Geometry: the center column hosts the ~820px chat panel; we place `left`
- * widgets in the region between the 216px left rail (0 in basic mode) and the
- * chat's left edge, `right` widgets between the chat's right edge and the
- * viewport, and `bottom`/`top` widgets right-aligned against the viewport
- * edge. A viewport-resize listener updates a coarse geometry signature that is
- * mixed into every widget's React key so a resize remounts the floater with a
- * fresh initialRect (ConsoleWindow's internal rect is seeded once). */
+ * Geometry follows the live shell custom properties and the focused surface's
+ * measured bounds. Resize observation updates each widget's React key so its
+ * ConsoleWindow receives a fresh initialRect without preserving stale geometry. */
 
 import { useEffect, useMemo, useState, type CSSProperties, type JSX } from "react";
 
@@ -28,10 +24,8 @@ interface WidgetHostProps {
   onUnbind?: () => void;
 }
 
-const MENU_BAR_H = 40; // 32px bar + 8px breathing room
-const STATUS_BAR_H = 30; // 24px bar + 6px breathing room
+const FALLBACK_CHROME_H = 48;
 const GAP_PAD = 12;
-const CHAT_HALF = 410; // ~820px chat panel
 const MIN_WIDGET_W = 160;
 const STACK_GAP = 10;
 
@@ -40,25 +34,100 @@ interface Region {
   w: number;
 }
 
+interface Bounds {
+  left: number;
+  right: number;
+}
+
+export interface WidgetViewport {
+  width: number;
+  height: number;
+  navWidth: number;
+  chromeHeight: number;
+  statusHeight: number;
+  workspaceLeft?: number;
+  workspaceRight?: number;
+  contentLeft?: number;
+  contentRight?: number;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function cssLength(styles: CSSStyleDeclaration | null, property: string, fallback: number): number {
+  const value = Number.parseFloat(styles?.getPropertyValue(property) ?? "");
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function horizontalBounds(element: Element | null | undefined): Bounds | null {
+  if (!element) return null;
+  const rect = element.getBoundingClientRect();
+  if (!(rect.width > 0) || !Number.isFinite(rect.left) || !Number.isFinite(rect.right)) return null;
+  return { left: rect.left, right: rect.right };
+}
+
+function readViewport(): WidgetViewport {
+  const width = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const height = typeof window !== "undefined" ? window.innerHeight : 900;
+  if (typeof document === "undefined") {
+    return { width, height, navWidth: 0, chromeHeight: FALLBACK_CHROME_H, statusHeight: 0 };
+  }
+
+  const root = document.querySelector<HTMLElement>(".shell-root");
+  const styles = getComputedStyle(root ?? document.documentElement);
+  const workspace = root?.querySelector<HTMLElement>(".shell-workspace");
+  const surface = workspace?.querySelector<HTMLElement>(".workstream-chat");
+  const status = root?.querySelector<HTMLElement>(".shell-statusbar");
+  const workspaceBounds = horizontalBounds(workspace);
+  const surfaceBounds = horizontalBounds(surface);
+  const navWidth = cssLength(styles, "--aila-nav-width", 0);
+  const workspaceLeft = workspaceBounds?.left ?? navWidth;
+  const workspaceRight = workspaceBounds?.right ?? width;
+  const fallbackWidth = Math.max(0, workspaceRight - workspaceLeft) / 3;
+
+  return {
+    width,
+    height,
+    navWidth,
+    chromeHeight: cssLength(styles, "--aila-chrome-height", FALLBACK_CHROME_H),
+    statusHeight: status ? cssLength(styles, "--statusbar-h", 0) : 0,
+    workspaceLeft,
+    workspaceRight,
+    contentLeft: surfaceBounds?.left ?? workspaceLeft + fallbackWidth,
+    contentRight: surfaceBounds?.right ?? workspaceRight - fallbackWidth,
+  };
+}
+
 export function computeRects(
   entries: WidgetLayoutEntry[],
-  vpW: number,
-  vpH: number,
-  railW: number,
+  viewport: WidgetViewport,
 ): Record<string, WindowRect> {
-  const top = MENU_BAR_H;
-  const bottomLimit = Math.max(top, vpH - STATUS_BAR_H);
-  const sectionCenter = railW + (vpW - railW) / 2;
-  const chatLeft = sectionCenter - CHAT_HALF;
-  const chatRight = sectionCenter + CHAT_HALF;
+  const { width: vpW, height: vpH } = viewport;
+  const top = Math.max(0, viewport.chromeHeight) + GAP_PAD;
+  const bottomLimit = Math.max(top, vpH - Math.max(0, viewport.statusHeight) - GAP_PAD);
+  const workspaceLeft = clamp(viewport.workspaceLeft ?? viewport.navWidth, 0, vpW);
+  const workspaceRight = clamp(viewport.workspaceRight ?? vpW, workspaceLeft, vpW);
+  const workspaceWidth = Math.max(0, workspaceRight - workspaceLeft);
+  const contentLeft = clamp(
+    viewport.contentLeft ?? workspaceLeft + workspaceWidth / 3,
+    workspaceLeft,
+    workspaceRight,
+  );
+  const contentRight = clamp(
+    viewport.contentRight ?? workspaceLeft + (workspaceWidth * 2) / 3,
+    contentLeft,
+    workspaceRight,
+  );
 
-  const leftStart = railW + GAP_PAD;
-  const leftEnd = chatLeft - GAP_PAD;
-  const rightStart = chatRight + GAP_PAD;
-  const rightEnd = vpW - GAP_PAD;
-
-  const leftRegion: Region = { x: leftStart, w: Math.max(0, leftEnd - leftStart) };
-  const rightRegion: Region = { x: rightStart, w: Math.max(0, rightEnd - rightStart) };
+  const leftRegion: Region = {
+    x: workspaceLeft + GAP_PAD,
+    w: Math.max(0, contentLeft - workspaceLeft - GAP_PAD * 2),
+  };
+  const rightRegion: Region = {
+    x: contentRight + GAP_PAD,
+    w: Math.max(0, workspaceRight - contentRight - GAP_PAD * 2),
+  };
 
   // Per-side cursors retain the declared stacking order. Candidate rectangles
   // are also checked against every placement because top/right/bottom share
@@ -82,7 +151,7 @@ export function computeRects(
 
     const region = entry.side === "left" ? leftRegion : rightRegion;
     // Top/bottom floaters also dock in the right gap. Using the same horizontal
-    // bounds as right floaters keeps every default placement clear of the chat.
+    // bounds as right floaters keeps every placement clear of the focused surface.
     if (region.w < MIN_WIDGET_W) continue;
     const w = Math.min(baseW, region.w);
     const x = entry.side === "left" ? region.x : region.x + region.w - w;
@@ -118,13 +187,10 @@ export function computeRects(
 }
 
 const chipStripStyle: CSSProperties = css(
-  "position:fixed;right:10px;top:42px;z-index:41;display:flex;flex-direction:column;gap:6px;pointer-events:none;",
+  "position:fixed;right:var(--space-3);top:calc(var(--aila-chrome-height, 48px) + var(--space-2));z-index:41;display:flex;flex-direction:column;gap:6px;max-height:calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4));overflow:auto;pointer-events:none;",
 );
 const chipRowStyle: CSSProperties = css(
-  "pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;box-shadow:0 4px 14px rgba(0,0,0,0.35);",
-);
-const chipDotStyle: CSSProperties = css(
-  "width:7px;height:7px;background:var(--accent);box-shadow:0 0 7px var(--accent);flex:0 0 auto;",
+  "pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-panel);",
 );
 const chipBtnStyle: CSSProperties = css(
   "background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;",
@@ -142,27 +208,50 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
   const [minimized, setMinimized] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [fullscreenId, setFullscreenId] = useState<string | null>(null);
-  const [vp, setVp] = useState(() => ({
-    w: typeof window !== "undefined" ? window.innerWidth : 1440,
-    h: typeof window !== "undefined" ? window.innerHeight : 900,
-  }));
+  const [viewport, setViewport] = useState<WidgetViewport>(() => readViewport());
 
   useEffect(() => {
-    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+    const update = () => setViewport(readViewport());
+    update();
+    window.addEventListener("resize", update);
 
-  const railW = adv ? 216 : 0;
-  const geoSig = `${railW}:${Math.round(vp.w / 80)}:${Math.round(vp.h / 80)}`;
+    const root = document.querySelector<HTMLElement>(".shell-root");
+    const workspace = root?.querySelector<HTMLElement>(".shell-workspace");
+    const surface = workspace?.querySelector<HTMLElement>(".workstream-chat");
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    for (const element of [root, workspace, surface]) {
+      if (element) observer?.observe(element);
+    }
+
+    return () => {
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [adv]);
+
+  const geoSig = [
+    viewport.width,
+    viewport.height,
+    viewport.navWidth,
+    viewport.chromeHeight,
+    viewport.statusHeight,
+    viewport.workspaceLeft,
+    viewport.workspaceRight,
+    viewport.contentLeft,
+    viewport.contentRight,
+  ].join(":");
 
   const visible = useMemo(
     () => effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && !minimized.has(e.id)),
     [effective, closed, minimized],
   );
-  const rects = useMemo(() => computeRects(visible, vp.w, vp.h, railW), [visible, vp.w, vp.h, railW]);
+  const displayed = useMemo(
+    () => fullscreenId ? visible.filter((entry) => entry.id === fullscreenId) : visible,
+    [visible, fullscreenId],
+  );
+  const rects = useMemo(() => computeRects(displayed, viewport), [displayed, viewport]);
 
-  const minimizedEntries = effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && minimized.has(e.id));
+  const minimizedEntries = fullscreenId ? [] : effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && minimized.has(e.id));
 
   const handleClose = (id: string) => {
     setClosed((prev) => {
@@ -202,7 +291,7 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
 
   return (
     <>
-      {visible.map((entry) => {
+      {displayed.map((entry) => {
         const cat = WIDGET_CATALOG[entry.kind];
         if (!cat) return null;
         const rect = rects[entry.id];
@@ -238,7 +327,6 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
             const title = cat?.title ?? entry.kind;
             return (
               <div key={entry.id} style={chipRowStyle}>
-                <span style={chipDotStyle} />
                 <button
                   type="button"
                   onClick={() => restore(entry.id)}

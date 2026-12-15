@@ -19,7 +19,7 @@ vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboard
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-vi.mock("./console/ChatConsole", () => ({ default: () => <div>chat fixture</div> }));
+vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>chat fixture</div> }));
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
@@ -83,6 +83,7 @@ vi.mock("./console/CommandPalette", () => ({ default: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 beforeEach(() => {
+  localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media,
@@ -98,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
@@ -143,6 +145,7 @@ describe("console page browser history", () => {
 
     expectSection("assessments:results:run-42:attempt-7");
     expect(screen.getByTestId("page-fixture").getAttribute("data-entity-id")).toBe("endpoint-9");
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     expect(screen.getByTestId("rail-module").textContent).toBe("pentest");
     expect(screen.queryByText("chat fixture")).toBeNull();
     expect(window.location.search).toContain("page=pentest%3Aassessments");
@@ -185,7 +188,7 @@ describe("console page browser history", () => {
 
   it("route-less back hides the active page and forward restores its existing window", async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "open docs" }));
+    fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
@@ -202,28 +205,23 @@ describe("console page browser history", () => {
     act(() => window.history.back());
     await waitFor(() => expect(screen.queryByTestId("page-fixture")).not.toBeNull());
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
-    expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).not.toBe(windowId);
+    expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);
   });
 
-  it("keeps minimizing, restoring, focusing, and closing routes canonical", () => {
+  it("returns to chat without a dock and restores the same focused page", () => {
     window.history.replaceState(null, "", "/?module=platform&page=platform%3Adocs&section=docs");
     render(<App />);
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
     fireEvent.click(screen.getByRole("button", { name: "minimize page" }));
     expectRouteless();
-    fireEvent.click(screen.getByRole("button", { name: "restore platform · docs" }));
+    expect(document.querySelector(".shell-dock")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(window.location.search).toContain("page=platform%3Adocs");
     expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);
+    expect(document.querySelectorAll(".workstream-surface")).toHaveLength(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "open assessments" }));
-    expect(window.location.search).toContain("section=assessments%3Atarget");
-    fireEvent.keyDown(document.body, { key: "`", code: "Backquote", ctrlKey: true });
-    expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
-    expect(window.location.search).toContain("page=platform%3Adocs");
-
-    fireEvent.click(screen.getByRole("button", { name: "close page" }));
-    expect(window.location.search).toContain("page=pentest%3Aassessments");
     fireEvent.click(screen.getByRole("button", { name: "close page" }));
     expectRouteless();
   });

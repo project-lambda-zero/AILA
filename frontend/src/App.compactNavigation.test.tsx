@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +19,7 @@ vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboard
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-vi.mock("./console/ChatConsole", () => ({ default: () => <div>chat fixture</div> }));
+vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>chat fixture</div> }));
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => key === "platform:docs" ? { render: () => <div>docs fixture</div> } : null,
@@ -35,10 +36,26 @@ vi.mock("./console/LeftRail", () => ({
 }));
 vi.mock("./console/Login", () => ({ default: () => <div>login fixture</div> }));
 vi.mock("./console/NotificationsCenter", () => ({ default: () => null }));
+vi.mock("./console/SettingsOverlay", () => ({
+  default: ({ onClose, invokerRef }: { onClose: () => void; invokerRef: React.RefObject<HTMLButtonElement | null> }) => {
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+      closeRef.current?.focus();
+      return () => invokerRef.current?.focus();
+    }, [invokerRef]);
+    return (
+      <div role="dialog" aria-label="User settings">
+        <button ref={closeRef} type="button" onClick={onClose}>Close settings</button>
+      </div>
+    );
+  },
+}));
 vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.stubGlobal("innerWidth", 390);
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media,
@@ -54,28 +71,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
 describe("compact primary navigation", () => {
-  it("keeps every named destination reachable at a 390px viewport", () => {
+  it("keeps tabs, search, and docs in one compact bar", async () => {
     render(<App />);
-    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    const consoleButton = within(nav).getByRole("button", { name: "console" });
-    const workspaceButton = within(nav).getByRole("button", { name: "workspace" });
-    const docsButton = within(nav).getByRole("button", { name: "docs" });
+    expect(document.querySelectorAll(".shell-topbar")).toHaveLength(1);
+    expect(document.querySelector(".shell-workstream-bar")).toBeNull();
+    expect(screen.getByRole("tab", { name: "vr" })).toBeTruthy();
 
-    expect(workspaceButton.textContent).toBe("workspace");
-    expect(workspaceButton.getAttribute("aria-current")).toBe("page");
-    fireEvent.click(consoleButton);
-    expect(consoleButton.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(workspaceButton);
-    expect(workspaceButton.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(docsButton);
+    fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByText("docs fixture")).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "console" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "workspace" })).toBeTruthy();
-    expect(within(nav).getByRole("button", { name: "docs" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
+    expect(screen.getByRole("button", { name: "Exit fullscreen" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
+    expect(screen.getByRole("button", { name: "Enter fullscreen" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByRole("dialog", { name: "command palette" })).toBeTruthy();
   });
 
   it("opens the modal rail at 900px and retains the desktop rail at 901px", () => {
@@ -88,10 +102,11 @@ describe("compact primary navigation", () => {
     cleanup();
     vi.stubGlobal("innerWidth", 901);
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     const desktopRail = document.getElementById("console-navigation") as HTMLElement;
     expect(desktopRail.getAttribute("role")).toBeNull();
     expect(desktopRail.getAttribute("aria-modal")).toBeNull();
-    expect(desktopRail.getAttribute("aria-hidden")).toBeNull();
+    expect(desktopRail.getAttribute("aria-hidden")).toBe("false");
     expect(desktopRail.inert).toBe(false);
     expect(screen.getByRole("button", { name: "rail first" })).toBeTruthy();
   });

@@ -6,7 +6,6 @@ import { useAuth } from "../api/auth";
 import { currentApiSession } from "../api/client";
 import { THEMES, applyTheme, loadTheme } from "../theme";
 import type { SettingsOverlayProps } from "./contract";
-import { css } from "./css";
 import { useDialogFocus } from "./useDialogFocus";
 
 /** User settings with Carbon controls and the existing dialog architecture. */
@@ -39,9 +38,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
       aria-modal="true"
       aria-label="User settings"
       tabIndex={-1}
-      style={css(
-        `position:fixed;inset:0;z-index:50;overflow:auto;background:var(--surface-page);display:block;`,
-      )}
+      className="settings-overlay"
     >
       <Button
         ref={closeRef}
@@ -51,73 +48,38 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
         aria-label="Close settings"
         title="Close settings"
         onClick={onClose}
-        style={css(`position:absolute;top:10px;right:14px;z-index:2;`)}
+        className="settings-overlay__close"
       >
         Close settings
       </Button>
-      <div
-        style={css(
-          `max-width:760px;margin:0 auto;padding:22px 20px;display:flex;flex-direction:column;gap:15px;`,
-        )}
-      >
-        {/* Profile ---------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>◔</span>
-          <span style={css(`font-weight:700;`)}>Profile</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
-          )}
-        >
-          <div
-            style={css(
-              `display:flex;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);`,
-            )}
-          >
-            <span style={css(`font-size:12px;color:var(--text-muted);`)}>Username</span>
-            <span style={css(`flex:1;`)}></span>
-            <span style={css(`font-size:13px;color:var(--text-primary);`)}>{username}</span>
-          </div>
-          <div
-            style={css(
-              `display:flex;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);`,
-            )}
-          >
-            <span style={css(`font-size:12px;color:var(--text-muted);`)}>Role</span>
-            <span style={css(`flex:1;`)}></span>
-            <span
-              style={css(
-                `font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:var(--accent-interactive);border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);padding:2px 8px;border-radius:var(--radius-pill);`,
-              )}
-            >
-              {role}
-            </span>
-          </div>
-          <div style={css(`margin-top:8px;font-size:12px;color:var(--text-faint);`)}>
-            Contact your administrator to change your role or username.
-          </div>
-        </div>
+      <div className="settings-overlay__content">
+        <header className="settings-overlay__header">
+          <h1>Settings</h1>
+          <p>Account, connections, and console preferences.</p>
+        </header>
 
-        {/* Sessions --------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>▭</span>
-          <span style={css(`font-weight:700;`)}>Sessions</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
-          )}
-        >
-          <div style={css(`margin-top:0;display:flex;align-items:center;gap:16px;`)}>
+        <section className="settings-section" aria-labelledby={`${id}-profile`}>
+          <h2 id={`${id}-profile`} className="settings-section__title">Profile</h2>
+          <div className="settings-section__body">
+            <dl className="settings-profile">
+              <div className="settings-row">
+                <dt>Username</dt>
+                <dd>{username}</dd>
+              </div>
+              <div className="settings-row">
+                <dt>Role</dt>
+                <dd><span className="settings-role">{role}</span></dd>
+              </div>
+            </dl>
+            <p className="settings-note">
+              Contact your administrator to change your role or username.
+            </p>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby={`${id}-sessions`}>
+          <h2 id={`${id}-sessions`} className="settings-section__title">Sessions</h2>
+          <div className="settings-section__body settings-actions">
             <Button
               type="button"
               kind="secondary"
@@ -132,49 +94,31 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
               sign out →
             </Button>
           </div>
-        </div>
+        </section>
 
-        {/* Personal connectors ------------------------------------------------ */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>⇄</span>
-          <span style={css(`font-weight:700;`)}>Connectors</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
-          )}
-        >
-          {user?.id ? (
-            <Suspense fallback={<div role="status">loading personal connectors…</div>}>
-              <IcuHubConnectors
-                key={`${user.id}:${user.team_id ?? ""}:${authGeneration}`}
-                userId={user.id}
-                teamId={user.team_id ?? null}
-              />
-            </Suspense>
-          ) : (
-            <div style={css(`font-size:12px;color:var(--text-faint);`)}>
-              Personal connector settings require a signed-in user.
-            </div>
-          )}
-        </div>
+        <section className="settings-section" aria-labelledby={`${id}-connectors`}>
+          <h2 id={`${id}-connectors`} className="settings-section__title">Connectors</h2>
+          <div className="settings-section__body settings-section__body--connectors">
+            {user?.id ? (
+              <Suspense fallback={<p role="status" className="settings-note">loading personal connectors…</p>}>
+                <IcuHubConnectors
+                  key={`${user.id}:${user.team_id ?? ""}:${authGeneration}`}
+                  userId={user.id}
+                  teamId={user.team_id ?? null}
+                />
+              </Suspense>
+            ) : (
+              <p className="settings-note">
+                Personal connector settings require a signed-in user.
+              </p>
+            )}
+          </div>
+        </section>
 
-        {/* Administration (god-tier admins only) ----------------------------- */}
         {isGodTier ? (
-          <>
-            <div style={css(`display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`)}>
-              <span>⚙</span>
-              <span style={css(`font-weight:700;`)}>Administration</span>
-            </div>
-            <div
-              style={css(
-                `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
-              )}
-            >
+          <section className="settings-section" aria-labelledby={`${id}-administration`}>
+            <h2 id={`${id}-administration`} className="settings-section__title">Administration</h2>
+            <div className="settings-section__body">
               <Button
                 type="button"
                 kind="secondary"
@@ -185,42 +129,32 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
               >
                 open platform onboarding wizard →
               </Button>
-              <div style={css(`margin-top:6px;font-size:12px;color:var(--text-faint);`)}>
+              <p className="settings-note">
                 Review and toggle opt-in platform capabilities and their prerequisites.
-              </div>
+              </p>
             </div>
-          </>
+          </section>
         ) : null}
 
-        {/* Appearance ------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>◈</span>
-          <span style={css(`font-weight:700;`)}>Appearance</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:var(--radius-md);padding:14px 16px;`,
-          )}
-        >
-          <Select
-            id={`${id}-theme`}
-            labelText="Color theme"
-            value={theme}
-            onChange={(event) => {
-              const nextTheme = event.target.value;
-              setTheme(nextTheme);
-              applyTheme(nextTheme);
-            }}
-          >
-            {THEMES.map(([themeName]) => (
-              <SelectItem key={themeName} value={themeName} text={themeName} />
-            ))}
-          </Select>
-        </div>
+        <section className="settings-section" aria-labelledby={`${id}-appearance`}>
+          <h2 id={`${id}-appearance`} className="settings-section__title">Appearance</h2>
+          <div className="settings-section__body settings-form-row">
+            <Select
+              id={`${id}-theme`}
+              labelText="Color theme"
+              value={theme}
+              onChange={(event) => {
+                const nextTheme = event.target.value;
+                setTheme(nextTheme);
+                applyTheme(nextTheme);
+              }}
+            >
+              {THEMES.map(([themeName]) => (
+                <SelectItem key={themeName} value={themeName} text={themeName} />
+              ))}
+            </Select>
+          </div>
+        </section>
       </div>
     </div>
   );

@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.161] - 2026-12-15 -- Focused visual shell and dynamic integrations
+
+### Added
+- Added durable per-user workstream tabs, independent drafts, Carbon AI Chat presentation, resizable navigation, and a single focused chat, page, wizard, or specialist surface.
+- Added immediate browsing of live ICUHUB connector summaries and manifest-driven configuration forms before account authorization.
+- Restored target identity, execution phases, and result-domain navigation into the intact X-Ray surfaces.
+
+### Changed
+- Applied the recovered Midnight Cloud 8 visual system through shared shell, module, form, settings, and widget surfaces without replacing the existing palette or typography.
+- Moved account signup and signin behind an explicit Connect or Reauthorize action. Static catalog metadata is publicly readable; personal connections, credentials, and execution remain grant-protected.
+- Updated the pinned ICUHUB runtime to 2517efedb3fc7b43880e35a7079e009321e7edb5.
+
+### Fixed
+- Removed overlapping page windows, duplicate focused-window footers, stacked header rows, default visible widgets, decorative layout controls, and agent-authored pane orchestration.
+- Fixed command-palette opening, compact Settings focus restoration, widget geometry, and catalog layout on compact screens.
+- Preserved direct lists, settings, admin role gates, chat operations, browser history, emailed ICUHUB capabilities, and X-Ray workflows.
+
+### Upgrade notes
+- No database migration is required. Run `pnpm install` and rebuild the frontend. Rebuild the pinned ICUHUB runtime to enable anonymous static catalog metadata. Chromium verification used a disclosed frontend/network fixture and does not certify live backend, SMTP, IdP, or vendor behavior.
+
 ## [0.6.160] - 2026-12-15 -- AILA-rendered ICUHUB account integration
 
 ### Added
