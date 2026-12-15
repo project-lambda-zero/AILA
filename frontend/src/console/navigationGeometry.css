@@ -9,9 +9,9 @@
   transform: translateX(-100%);
   visibility: hidden;
   pointer-events: none;
-  background: var(--cds-background, var(--surface-chrome));
-  border-right-color: var(--cds-border-subtle, var(--border-faint));
-  box-shadow: var(--cds-shadow, var(--shadow-window));
+  background: #131314;
+  border-right: 1px solid #3a3a3a;
+  box-shadow: none;
   transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
 }
 

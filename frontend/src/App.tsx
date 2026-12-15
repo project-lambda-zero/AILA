@@ -1,20 +1,8 @@
-import {
-  Button,
-  Header,
-  HeaderGlobalAction,
-  HeaderGlobalBar,
-  HeaderMenuButton,
-  HeaderName,
-  IconButton,
-} from "@carbon/react";
-import { ArrowLeft, Close, Document, Maximize, Menu, Search, Security, UserAvatar } from "@carbon/icons-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
 
 import "./styles/carbon-shell.css";
 import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
-import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
 import type { BoundInvestigation, ModulePageProps } from "./console/contract";
@@ -23,7 +11,6 @@ import { shortCaseId } from "./console/ids";
 import { inertOutside } from "./console/useDialogFocus";
 import LeftRail from "./console/LeftRail";
 import Login from "./console/Login";
-import { MODULES } from "./console/nav";
 import NotificationsCenter from "./console/NotificationsCenter";
 import {
   consolePageRouteForWindow,
@@ -45,7 +32,6 @@ const SettingsOverlay = lazy(() => import("./console/SettingsOverlay"));
 const IntakeWizard = lazy(() => import("./console/IntakeWizard"));
 const CommandPalette = lazy(() => import("./console/CommandPalette"));
 
-const pad = (n: number): string => (n < 10 ? "0" : "") + n;
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -73,18 +59,8 @@ export default function App() {
   );
 }
 
-function ShellClock() {
-  const [clock, setClock] = useState("");
-  useEffect(() => {
-    const tick = () => {
-      const date = new Date();
-      setClock(`${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, []);
-  return clock;
+function newWorkstreamTitle(moduleId: string): string {
+  return `New · ${moduleId.toUpperCase()}`;
 }
 
 function pageTitle(route: ConsolePageRoute): string | null {
@@ -123,7 +99,6 @@ function Console() {
   const workstreams = useWorkstreams(userId);
   const activeWorkstream = workstreams.activeWorkstream;
   const initialRoute = useMemo(() => parseConsolePageRoute(window.location), []);
-  const roiQ = useCostRoi(1);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -281,7 +256,7 @@ function Console() {
   };
 
   const createWorkstreamTab = () => {
-    const created = workstreams.createNewWorkstream(moduleId, moduleId);
+    const created = workstreams.createNewWorkstream(moduleId, newWorkstreamTitle(moduleId));
     writeRouteHistory(null, created.id, null);
   };
 
@@ -383,8 +358,8 @@ function Console() {
       ? historyState.ailaWorkstreamId
       : null;
     let target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId) ?? null;
-    if (!target && route) target = workstreams.selectModule(route.module, route.module);
-    if (!target) target = activeWorkstream ?? workstreams.workstreams[0] ?? workstreams.selectModule("vr", "vr");
+    if (!target && route) target = workstreams.selectModule(route.module, newWorkstreamTitle(route.module));
+    if (!target) target = activeWorkstream ?? workstreams.workstreams[0] ?? workstreams.selectModule("vr", newWorkstreamTitle("vr"));
     if (workstreams.activeWorkstreamId !== target.id) workstreams.selectWorkstream(target.id);
     if (route) openRoute(route, target.id, "replace");
   }, [userId, user]);
@@ -488,7 +463,7 @@ function Console() {
         : null;
       const target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId)
         ?? activeWorkstream
-        ?? workstreams.selectModule(route.module, route.module);
+        ?? workstreams.selectModule(route.module, newWorkstreamTitle(route.module));
       if (target.id !== workstreams.activeWorkstreamId) workstreams.selectWorkstream(target.id);
       openRoute(route, target.id, "none");
     };
@@ -545,38 +520,23 @@ function Console() {
     closeRail(false);
     setSettingsOpen(true);
   };
-  const engineLabel = activePage
-    ? activePage.title
-    : activeSpecialist
-      ? activeSpecialist.title
-      : bound
-        ? `${shortCaseId(moduleId, bound.id)} · ${moduleId}`
-        : `${MODULES.find((module) => module.id === moduleId)?.id ?? moduleId} · ready`;
-  const shellStyle = {
-    "--aila-chrome-height": "48px",
-    "--aila-nav-width": navigation.isOpen && !compactNav ? `${navigation.width}px` : compactNav ? "0px" : "56px",
-  } as CSSProperties;
   const emptyChat = activeWorkstream?.activeSurface === "chat" && !activeWorkstream.sessionId;
 
   return (
-    <div className="shell-root" style={shellStyle}>
-      <Header className="shell-topbar" aria-label="AILA console">
-        <HeaderMenuButton
+    <div className="shell-root">
+      <header className="shell-topbar" aria-label="AILA console">
+        <button
           ref={menuButtonRef}
+          type="button"
           className={`shell-menu-button${navigation.isOpen ? " is-active" : ""}`}
           aria-label={navigation.isOpen ? "Close navigation" : "Open navigation"}
           aria-expanded={navigation.isOpen}
           aria-controls="console-navigation"
-          isActive={navigation.isOpen}
-          isCollapsible
-          renderMenuIcon={<Menu size={20} />}
-          renderCloseIcon={<Close size={20} />}
           onClick={navigation.toggleDrawer}
-        />
-        <HeaderName as="div" prefix="" className="shell-brand">
-          <img src="/aila-monogram.svg" alt="" />
-          <span>AILA</span>
-        </HeaderName>
+        >
+          <span className="shell-menu-glyph" aria-hidden="true">{navigation.isOpen ? "×" : "☰"}</span>
+        </button>
+        <div className="shell-brand"><span>AILA</span></div>
         <WorkstreamTabs
           workstreams={workstreams.workstreams}
           activeWorkstreamId={workstreams.activeWorkstreamId}
@@ -584,36 +544,17 @@ function Console() {
           onNew={createWorkstreamTab}
           onClose={closeWorkstreamTab}
         />
-        <HeaderGlobalBar className="shell-global-bar">
-          {activePage ? (
-            <HeaderGlobalAction aria-label="back" onClick={() => activeWorkstream && showChat(activeWorkstream.id)}>
-              <ArrowLeft size={20} />
-            </HeaderGlobalAction>
-          ) : null}
-          {activePage ? (
-            <HeaderGlobalAction
-              aria-label={activePage.fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-              onClick={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !activePage.fullscreen })}
-            >
-              <Maximize size={20} />
-            </HeaderGlobalAction>
-          ) : null}
-          <HeaderGlobalAction
+        <div className="shell-global-bar">
+          <button
+            type="button"
+            className="shell-search"
             aria-label="Search"
             onClick={() => setCommandPaletteRequest((request) => request + 1)}
           >
-            <Search size={20} />
-          </HeaderGlobalAction>
-          <HeaderGlobalAction aria-label="docs" onClick={() => openNamedPage("platform", "docs", "docs")}>
-            <Document size={20} />
-          </HeaderGlobalAction>
-          <NotificationsCenter />
-          <div className="shell-context" title={engineLabel}>
-            <span aria-hidden="true" className={`status-icon ${activeWorkstream ? "tone-ok" : "tone-muted"}`} />
-            <span>{engineLabel}</span>
-          </div>
-        </HeaderGlobalBar>
-      </Header>
+            SEARCH
+          </button>
+        </div>
+      </header>
 
       <main className="shell-main">
         {railModal ? (
@@ -621,7 +562,7 @@ function Console() {
             ref={railBackdropRef}
             type="button"
             className="shell-rail-backdrop"
-            aria-label="Close navigation"
+            aria-label="Dismiss navigation"
             tabIndex={-1}
             onClick={() => closeRail()}
           />
@@ -639,11 +580,38 @@ function Console() {
           tabIndex={railModal ? -1 : undefined}
         >
           {navigation.isOpen ? (
+            <div className="shell-drawer-utilities" aria-label="Console utilities">
+              <button type="button" aria-label="docs" onClick={() => openNamedPage("platform", "docs", "docs")}>docs</button>
+              <NotificationsCenter />
+              {activePage ? (
+                <button
+                  type="button"
+                  aria-label="back"
+                  onClick={() => {
+                    if (activeWorkstream) showChat(activeWorkstream.id);
+                    closeRail(false);
+                  }}
+                >
+                  back
+                </button>
+              ) : null}
+              {activePage ? (
+                <button
+                  type="button"
+                  aria-label={activePage.fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+                  onClick={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !activePage.fullscreen })}
+                >
+                  {activePage.fullscreen ? "exit fullscreen" : "enter fullscreen"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {navigation.isOpen ? (
             <LeftRail
               moduleId={moduleId}
               activeRegistryKey={activePage?.registryKey ?? null}
               onSelectModule={(selectedModule) => {
-                const target = workstreams.selectModule(selectedModule, selectedModule);
+                const target = workstreams.selectModule(selectedModule, newWorkstreamTitle(selectedModule));
                 closeRail();
                 writeWorkstreamHistory(target);
               }}
@@ -669,12 +637,9 @@ function Console() {
 
         {!compactNav && !navigation.isOpen ? (
           <aside className="shell-rail-minimized" aria-label="Quick settings">
-            <div className="shell-rail-minimized__spacer" />
-            <IconButton
+            <button
               type="button"
-              kind="ghost"
-              size="sm"
-              label="Admin settings"
+              className="shell-rail-minimized__admin"
               aria-label="Admin settings"
               title="Admin settings"
               onClick={() => {
@@ -682,20 +647,23 @@ function Console() {
                 navigation.openDrawer();
               }}
             >
-              <Security size={20} aria-hidden="true" />
-            </IconButton>
-            <IconButton
+              <svg viewBox="0 0 24 34" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path d="M12 0l12 5v10c0 9-5 15-12 19-7-4-12-10-12-19V5z" />
+              </svg>
+            </button>
+            <button
               ref={userSettingsButtonRef}
               type="button"
-              kind="ghost"
-              size="sm"
-              label="User settings"
+              className="shell-rail-minimized__user"
               aria-label="User settings"
               title="User settings"
               onClick={openSettings}
             >
-              <UserAvatar size={20} aria-hidden="true" />
-            </IconButton>
+              <svg viewBox="0 0 30 28" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <circle cx="15" cy="6" r="6" />
+                <path d="M1 28c2-9 8-13 14-13s12 4 14 13" />
+              </svg>
+            </button>
           </aside>
         ) : null}
 
@@ -730,13 +698,14 @@ function Console() {
                     onOpenSpecialist={workstreams.openSpecialist}
                     onShowChat={(workstreamId) => showChat(workstreamId)}
                     onOpenWizard={(wizardId) => openWizard(wizardId)}
+                    onOpenXRay={openInvestigation}
                   />
                 </Suspense>
               )}
             </section>
           ) : (
             <div className="workstream-empty">
-              <Button type="button" kind="primary" onClick={createWorkstreamTab}>New workstream</Button>
+              <button type="button" className="workstream-empty__new" onClick={createWorkstreamTab}>New workstream</button>
             </div>
           )}
           {activeWorkstream && !activePage ? (
@@ -751,23 +720,6 @@ function Console() {
         </section>
       </main>
 
-      <footer className="shell-statusbar">
-        <span className="shell-statusbar__mode shell-statusbar__workstream">{moduleId}</span>
-        <div className="shell-statusbar__spacer" />
-        {roiQ.data && roiQ.data.run_count > 0 ? (
-          <span className="shell-statusbar__roi">
-            <span className="shell-statusbar__roi-label">roi</span>
-            <span className="shell-statusbar__roi-value">
-              {roiQ.data.roi_percentage >= 0 ? "+" : ""}{roiQ.data.roi_percentage.toFixed(0)}%
-            </span>
-            <span className="shell-statusbar__roi-meta">
-              {"·"} {roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"} {"·"} ${roiQ.data.llm_cost_usd.toFixed(2)}
-            </span>
-          </span>
-        ) : null}
-        <div className="shell-clock"><ShellClock /></div>
-        <div className="shell-statusbar__host"><span>aila.sh</span></div>
-      </footer>
       <Suspense fallback={null}>
         <CommandPalette openRequest={commandPaletteRequest} onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
       </Suspense>

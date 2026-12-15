@@ -9,13 +9,16 @@
  * and every action invalidates that copy plus the parent list so the pane
  * reflects a re-enqueue without a manual reselect.
  *
- * Sections are independently collapsible panels: each native <button> header
- * carries `aria-expanded` and `aria-controls` pointing at its region panel id
- * (`aria-labelledby` back), keyboard-operable. The overview also retains target
- * identity, derives Carbon phases from the same persisted stage records, and
- * exposes the VR result-domain index. Domain selection reveals the existing
- * target-investigation navigation; investigation rows launch the corresponding
- * X-Ray section through the same callback.
+ * The native overview reproduces the reference composition with ordinary DOM
+ * controls and real target, stage, and investigation data. Operational panels
+ * stay mounted but are disclosed on demand from the target title. Domain
+ * selection reveals the existing target-investigation navigation;
+ * investigation rows launch the corresponding X-Ray section through the same
+ * callback.
+ *
+ * Operational sections are independently collapsible panels: each native
+ * button header carries `aria-expanded` and `aria-controls` pointing at its
+ * region panel id (`aria-labelledby` back), keyboard-operable.
  *
  * Stage rows are limited to the stages
  * that apply to the target's kind, mirroring the backend
@@ -24,7 +27,6 @@
 import type { JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ContainedList, ContainedListItem, ProgressIndicator, ProgressStep, Tag } from "@carbon/react";
 
 import { apiFetch } from "../../api/client";
 import { asRecord, readStr } from "../../api/parse";
@@ -35,6 +37,7 @@ import { StatusBadge } from "./badges";
 import StructuredValue from "./StructuredValue";
 import SastAuditResults from "./SastAuditResults";
 import TargetInvestigations from "./TargetInvestigations";
+import "./VRTargetDetail.css";
 
 
 // The stages a target's kind actually runs. Mirrors the backend
@@ -71,10 +74,10 @@ export interface TargetPhaseModel {
   currentIndex: number;
 }
 
-/** Build the Carbon phase model only from applicable, persisted stage records.
- * The first unfinished record is current: Carbon marks every preceding step
- * complete, so choosing a later running record could otherwise invent completion
- * for an earlier pending or failed record. */
+/** Build the phase model only from applicable, persisted stage records. The
+ * first unfinished record is current: every preceding step is complete, so
+ * choosing a later running record could otherwise invent completion for an
+ * earlier pending or failed record. */
 export function deriveTargetPhases(
   stageOrder: readonly string[],
   analysisStages: Record<string, StageInfo>,
@@ -107,9 +110,59 @@ export function deriveTargetPhases(
   };
 }
 
+type NativePhaseTone = "complete" | "active" | "pending" | "failed";
+interface NativePhaseValue {
+  text: string;
+  tone: NativePhaseTone;
+}
+
+function stagePhaseValue(steps: readonly TargetPhaseStep[]): NativePhaseValue {
+  if (steps.length === 0) return { text: "pending", tone: "pending" };
+  if (steps.every((step) => step.complete)) return { text: "✓", tone: "complete" };
+  const current = steps.find((step) => step.invalid || !step.complete);
+  if (current?.invalid) return { text: "failed", tone: "failed" };
+  if (current) return { text: current.secondaryLabel, tone: "active" };
+  return { text: "pending", tone: "pending" };
+}
+
+function completedInvestigationCount(investigations: readonly Investigation[]): number {
+  return investigations.filter((inv) => {
+    const status = (inv.status ?? "").toLowerCase();
+    return status === "done" || status === "completed" || status === "succeeded";
+  }).length;
+}
+
+function investigationPhaseValue(investigations: readonly Investigation[]): NativePhaseValue {
+  if (investigations.length === 0) return { text: "pending", tone: "pending" };
+  const complete = completedInvestigationCount(investigations);
+  const failed = investigations.some((inv) => (inv.status ?? "").toLowerCase() === "failed");
+  if (complete === investigations.length) return { text: "✓", tone: "complete" };
+  return {
+    text: `${complete} of ${investigations.length} complete`,
+    tone: failed ? "failed" : "active",
+  };
+}
+
+function latestConversationTimestamp(investigations: readonly Investigation[]): string | null {
+  let latest: number | null = null;
+  for (const inv of investigations) {
+    const value = inv.updated_at ?? inv.created_at ?? inv.started_at ?? null;
+    if (!value) continue;
+    const time = Date.parse(value);
+    if (Number.isNaN(time) || (latest !== null && time <= latest)) continue;
+    latest = time;
+  }
+  if (latest === null) return null;
+  const time = new Date(latest).toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `Latest ${time}`;
+}
+
 const NOT_RECORDED = "Not recorded";
 
-const rootCss = css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-mono);");
 const toolbarCss = css("display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;");
 const kvGrid = css("display:grid;grid-template-columns:minmax(120px,160px) 1fr;gap:var(--space-1) var(--space-3);font-size:13px;align-content:start;min-width:0;");
 const kvLabel = css("font-size:12px;color:var(--text-faint);letter-spacing:0.04em;word-break:break-word;");
@@ -118,12 +171,6 @@ const sectionBox = css("border:1px solid var(--border-soft);border-radius:var(--
 const sectionBody = css("padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-3);min-width:0;");
 const sectionTitleCss = css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);");
 const metaCss = css("font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);");
-const identityCss = css("display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2) 0;");
-const identityTextCss = css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;");
-const identityNameCss = css("font-size:20px;line-height:1.3;color:var(--text-primary);overflow-wrap:anywhere;");
-const identityBadgesCss = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
-const phaseOverviewCss = css("max-width:100%;overflow-x:auto;padding:var(--space-2) 0;");
-const domainFocusHeadCss = css("display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap;min-height:var(--control-h);padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border);background:var(--surface-chrome);");
 const stageCardCss = css("border:1px solid var(--border-faint);border-radius:var(--radius-xs);background:var(--surface-sunk);padding:var(--space-2) var(--space-3);display:flex;flex-direction:column;gap:var(--space-1);min-width:0;");
 const stageHeadCss = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
 const errBoxCss = css("margin:0;padding:var(--space-1) var(--space-2);border:1px solid var(--status-err);border-radius:var(--radius-xs);background:color-mix(in srgb,var(--status-err) 8%,transparent);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--status-err);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;");
@@ -202,6 +249,52 @@ function KV({ label, children }: { label: string; children: ReactNode }): JSX.El
   );
 }
 
+function DomainInvestigations({
+  investigations,
+  loading,
+  error,
+  onOpenXray,
+}: {
+  investigations: readonly Investigation[];
+  loading: boolean;
+  error: unknown;
+  onOpenXray: (inv: Investigation) => void;
+}): JSX.Element {
+  if (loading) return <div className="target-investigations__state">loading investigations…</div>;
+  if (error) {
+    return (
+      <div className="target-investigations__state target-investigations__state--error">
+        could not load investigations — {error instanceof Error ? error.message : "request failed"}
+      </div>
+    );
+  }
+  if (investigations.length === 0) {
+    return <div className="target-investigations__state">no investigation is running for this target.</div>;
+  }
+  return (
+    <div className="target-investigations">
+      <div className="target-investigations__heading">investigations ({investigations.length})</div>
+      {investigations.map((inv) => (
+        <button
+          key={inv.id}
+          type="button"
+          className="target-investigations__row"
+          title={`open x-ray for ${inv.title}`}
+          onClick={() => onOpenXray(inv)}
+        >
+          <StatusBadge value={inv.status} />
+          <span className="target-investigations__title">{inv.title}</span>
+          <span className="target-investigations__metadata">{inv.kind ?? "Not recorded"}</span>
+          {typeof inv.branch_count === "number" ? (
+            <span className="target-investigations__branches">{inv.branch_count} br</span>
+          ) : null}
+          <span className="target-investigations__open">{"▸"}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Runs `run` only after the operator accepts the native confirm prompt. */
 function confirmThen(message: string, run: () => void): void {
   if (window.confirm(message)) run();
@@ -229,6 +322,15 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
     refetchInterval: 15000,
   });
 
+  const investigationsQ = useQuery({
+    queryKey: ["target-investigations", "/vr/investigations", id],
+    queryFn: () => apiFetch<Investigation[]>(`/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`),
+    enabled: Boolean(id),
+    retry: false,
+    refetchInterval: 15000,
+    staleTime: 15000,
+  });
+
   const t = useMemo<TargetDetail>(
     () => parseTargetDetail({ ...row, ...asRecord(live.data) }),
     [row, live.data],
@@ -242,6 +344,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   const [open, setOpen] = useState<Record<string, boolean>>({ status: true });
   const toggle = (key: string): void => setOpen((cur) => ({ ...cur, [key]: !cur[key] }));
+  const [operationsOpen, setOperationsOpen] = useState(false);
   const [selectedDomainId, setSelectedDomainId] = useState<ResultDomainId | null>(null);
   const selectedDomain = RESULT_DOMAINS.find((domain) => domain.id === selectedDomainId) ?? null;
 
@@ -290,8 +393,8 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   if (deleted) {
     return (
-      <div style={rootCss}>
-        <div style={noticeOkCss}>target deleted &mdash; close this panel with the {"\u2715"} above.</div>
+      <div className="vr-target-detail vr-target-detail--deleted">
+        <div style={noticeOkCss}>target deleted &mdash; close this panel with the {"✕"} above.</div>
       </div>
     );
   }
@@ -304,21 +407,138 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
   const secondary = t.secondary_languages;
   const apkOverview = t.apk_overview;
   const descriptor = t.descriptor;
+  const investigations = investigationsQ.data ?? [];
+  const primaryInvestigation = investigations[0] ?? null;
+  const discoveryStageName = isApk ? "apk_decode" : "ingestion";
+  const discoveryPhase = stagePhaseValue(relevantStages.filter((step) => step.name === discoveryStageName));
+  const analysisPhase = stagePhaseValue(relevantStages.filter((step) => step.name !== discoveryStageName));
+  const variantInvestigations = investigations.filter((inv) =>
+    `${inv.kind ?? ""} ${inv.strategy_family ?? ""}`.toLowerCase().includes("variant"),
+  );
+  const validationInvestigations = investigations.filter((inv) =>
+    (inv.kind ?? "").toLowerCase().includes("valid") || inv.verifier_verdict != null,
+  );
+  const variantPhase = investigationPhaseValue(variantInvestigations);
+  const validationPhase = investigationPhaseValue(validationInvestigations);
+  const validationCount = validationInvestigations.length > 0
+    ? `${completedInvestigationCount(validationInvestigations)} of ${validationInvestigations.length} complete`
+    : null;
+  const nativePhases = [
+    { id: "discovery", label: "Discovery", value: discoveryPhase },
+    { id: "analysis", label: "Analysis", value: analysisPhase },
+    { id: "variant-hunt", label: "Variant hunt", value: variantPhase },
+    { id: "validation", label: "Validation", value: validationPhase },
+  ] as const;
+  const latestConversation = latestConversationTimestamp(investigations);
 
   return (
-    <div style={rootCss}>
-      <section aria-label="Target identity" style={identityCss}>
-        <div style={identityTextCss}>
-          <span style={identityNameCss}>{targetName}</span>
-          <span style={metaCss}>
-            {t.kind ?? NOT_RECORDED} {"\u00b7"} {t.workspace_name ?? NOT_RECORDED} {"\u00b7"} {t.id}
-          </span>
+    <div className="vr-target-detail">
+      <section className="vr-target-overview" aria-label="Target identity">
+        <button
+          type="button"
+          className="vr-target-overview__title"
+          aria-label={targetName}
+          aria-expanded={operationsOpen}
+          aria-controls="vrtd-operations"
+          title="Target operations"
+          onClick={() => setOperationsOpen((value) => !value)}
+        >
+          {targetName}
+        </button>
+        <button
+          type="button"
+          className="vr-target-overview__xray"
+          disabled={!primaryInvestigation}
+          title={primaryInvestigation ? `Open X-Ray for ${primaryInvestigation.title}` : "No investigation is available for this target"}
+          onClick={() => {
+            if (primaryInvestigation) onOpenXray(primaryInvestigation, "overview");
+          }}
+        >
+          Open X-Ray
+        </button>
+
+        <div className="vr-target-phase-strip" aria-label="Target analysis phases">
+          {nativePhases.map((phase) => (
+            <span
+              key={phase.id}
+              className={`vr-target-phase vr-target-phase--${phase.id} vr-target-phase--${phase.value.tone}`}
+            >
+              {phase.label} {phase.value.text}
+            </span>
+          ))}
         </div>
-        <div style={identityBadgesCss}>
+
+        <nav className="vr-target-domains" aria-label="Result domains">
+          {RESULT_DOMAINS.map((domain) => {
+            const selected = selectedDomainId === domain.id;
+            const value = selected
+              ? "Selected"
+              : domain.id === "conversation" && latestConversation
+                ? latestConversation
+                : domain.id === "validation" && validationCount
+                  ? validationCount
+                  : "Open";
+            const valueClass = domain.id === "conversation" && latestConversation && !selected
+              ? "vr-target-domain__count--latest"
+              : domain.id === "validation" && validationCount && !selected
+                ? "vr-target-domain__count--summary"
+                : "";
+            return (
+              <button
+                key={domain.id}
+                type="button"
+                className="vr-target-domain"
+                data-domain={domain.id}
+                aria-label={domain.label}
+                aria-pressed={selected}
+                onClick={() => setSelectedDomainId(domain.id)}
+              >
+                <span className="vr-target-domain__label">{domain.label}</span>
+                <span className={`vr-target-domain__count ${valueClass}`}>{value}</span>
+                <span className="vr-target-domain__arrow" aria-hidden="true">→</span>
+              </button>
+            );
+          })}
+        </nav>
+      </section>
+
+      {selectedDomain ? (
+        <section className="vr-target-domain-focus" aria-labelledby="vrtd-selected-domain">
+          <div className="vr-target-domain-focus__head">
+            <span id="vrtd-selected-domain" style={sectionTitleCss}>{selectedDomain.label}</span>
+            <span style={metaCss}>Investigation X-Ray</span>
+            <button type="button" className="button-ghost" onClick={() => setSelectedDomainId(null)}>Close</button>
+          </div>
+          <div style={sectionBody}>
+            <DomainInvestigations
+              investigations={investigations}
+              loading={investigationsQ.isLoading}
+              error={investigationsQ.error}
+              onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
+            />
+          </div>
+        </section>
+      ) : null}
+
+      <section
+        id="vrtd-operations"
+        className="vr-target-operations"
+        aria-label="Target operations"
+        hidden={!operationsOpen}
+      >
+        <div className="vr-target-operations__head">
+          <div className="vr-target-operations__identity">
+            <strong>{targetName}</strong>
+            <span style={metaCss}>
+              {t.kind ?? NOT_RECORDED} {"·"} {t.workspace_name ?? NOT_RECORDED} {"·"} {t.id}
+            </span>
+          </div>
           <StatusBadge value={t.status ?? NOT_RECORDED} />
           <StatusBadge value={t.analysis_state ?? NOT_RECORDED} tone={analysisTone(t.analysis_state)} />
+          <button type="button" className="button-ghost" onClick={() => setOperationsOpen(false)}>
+            Close target operations
+          </button>
         </div>
-      </section>
 
       {/* Action toolbar -- every applicable target operation, gated on kind + state. */}
       <div style={toolbarCss}>
@@ -474,27 +694,6 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
           </pre>
         ) : null}
 
-        {relevantStages.length > 0 ? (
-          <div style={phaseOverviewCss}>
-            <ProgressIndicator
-              aria-label="Target analysis phases"
-              currentIndex={phaseModel.currentIndex}
-              spaceEqually
-            >
-              {relevantStages.map((phase) => (
-                <ProgressStep
-                  key={phase.name}
-                  complete={phase.complete}
-                  invalid={phase.invalid}
-                  label={phase.label}
-                  secondaryLabel={phase.secondaryLabel}
-                  description={`${phase.label}: ${phase.secondaryLabel}`}
-                />
-              ))}
-            </ProgressIndicator>
-          </div>
-        ) : null}
-
         <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <div style={metaCss}>stages ({relevantStages.length})</div>
           {relevantStages.length === 0 ? (
@@ -521,36 +720,6 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
           )}
         </div>
       </Section>
-
-      <div style={sectionBox}>
-        <ContainedList label="Result domains" kind="on-page" size="md">
-          {RESULT_DOMAINS.map((domain) => (
-            <ContainedListItem
-              key={domain.id}
-              onClick={() => setSelectedDomainId(domain.id)}
-              action={<Tag size="sm">{selectedDomainId === domain.id ? "Selected" : "Open"}</Tag>}
-            >
-              {domain.label}
-            </ContainedListItem>
-          ))}
-        </ContainedList>
-      </div>
-
-      {selectedDomain ? (
-        <section aria-labelledby="vrtd-selected-domain" style={sectionBox}>
-          <div style={domainFocusHeadCss}>
-            <span id="vrtd-selected-domain" style={sectionTitleCss}>{selectedDomain.label}</span>
-            <Tag size="sm">Investigation X-Ray</Tag>
-          </div>
-          <div style={sectionBody}>
-            <TargetInvestigations
-              targetId={id}
-              endpoint="/vr/investigations"
-              onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
-            />
-          </div>
-        </section>
-      ) : null}
 
       {/* Details -- kind-specific descriptor + languages + provenance. */}
       <Section sectionKey="details" title="details" open={open.details ?? false} onToggle={() => toggle("details")}>
@@ -592,6 +761,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
       <Section sectionKey="investigations" title="investigations" open={open.investigations ?? false} onToggle={() => toggle("investigations")}>
         <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} />
       </Section>
+      </section>
     </div>
   );
 }

@@ -12,7 +12,6 @@ vi.mock("./api/auth", () => {
   const state = { status: "authed", user: { id: "user-1", username: "operator", role: "operator", team_id: "team-1" } };
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
-vi.mock("./api/cost", () => ({ useCostRoi: () => ({ data: undefined }) }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/liveEvents", () => ({ LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("./console/workstreams/WorkstreamChat", () => ({
@@ -131,16 +130,17 @@ describe("single-surface workstream shell", () => {
     expect(secondMalwareId).not.toBe(malwareId);
     expect(screen.getAllByRole("button", { name: /^select / })).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole("button", { name: "select vr 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "select New · VR 1" }));
     expect(activeId()).toBe(vrId);
     expect(screen.getByRole("textbox", { name: `Draft ${vrId}` })).toHaveProperty("value", "VR draft");
-    fireEvent.click(screen.getByRole("button", { name: "close vr 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "close New · VR 1" }));
     expect(activeId()).not.toBe(vrId);
   });
 
   it("replaces the focused page instead of stacking panes and retains its identity", async () => {
     render(<App />);
     const workstreamId = activeId();
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     const docsId = screen.getByTestId("page-platform:docs").getAttribute("data-window-id");
 
@@ -153,6 +153,7 @@ describe("single-surface workstream shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "minimize vr:targets" }));
     expect(await screen.findByTestId("focused-chat")).toBeTruthy();
     expect(document.querySelector(".shell-dock")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-platform:docs").getAttribute("data-window-id")).toBe(docsId);
     expect(docsId).toBe(`${workstreamId}:page`);

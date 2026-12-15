@@ -14,7 +14,6 @@ vi.mock("./api/auth", () => {
   };
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
-vi.mock("./api/cost", () => ({ useCostRoi: () => ({ data: undefined }) }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -76,18 +75,21 @@ afterEach(() => {
 });
 
 describe("compact primary navigation", () => {
-  it("keeps tabs, search, and docs in one compact bar", async () => {
+  it("keeps tabs and search in the compact bar and docs/page controls in the drawer", async () => {
     render(<App />);
     expect(document.querySelectorAll(".shell-topbar")).toHaveLength(1);
     expect(document.querySelector(".shell-workstream-bar")).toBeNull();
-    expect(screen.getByRole("tab", { name: "vr" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "New · VR" })).toBeTruthy();
 
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByText("docs fixture")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "Enter fullscreen" }));
     expect(screen.getByRole("button", { name: "Exit fullscreen" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
     expect(screen.getByRole("button", { name: "Enter fullscreen" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByRole("dialog", { name: "command palette" })).toBeTruthy();
   });
@@ -228,11 +230,10 @@ describe("compact navigation drawer isolation", () => {
     fireEvent.click(menu);
 
     const drawer = screen.getByRole("dialog", { name: "Console navigation" });
-    const first = screen.getByRole("button", { name: "rail first" });
+    const first = screen.getByRole("button", { name: "docs" });
     const last = screen.getByRole("button", { name: "rail last" });
     await waitFor(() => expect(document.activeElement).toBe(first));
     expect((document.querySelector(".shell-topbar") as HTMLElement).inert).toBe(true);
-    expect((document.querySelector(".shell-statusbar") as HTMLElement).inert).toBe(true);
     expect((screen.getByLabelText("Console workspace") as HTMLElement).inert).toBe(true);
     expect(outside.inert).toBe(true);
     expect(previouslyInert.inert).toBe(true);
@@ -248,7 +249,6 @@ describe("compact navigation drawer isolation", () => {
     expect(outside.inert).toBe(false);
     expect(previouslyInert.inert).toBe(true);
     expect((document.querySelector(".shell-topbar") as HTMLElement).inert).toBe(false);
-    expect((document.querySelector(".shell-statusbar") as HTMLElement).inert).toBe(false);
     expect((screen.getByLabelText("Console workspace") as HTMLElement).inert).toBe(false);
     expect(document.activeElement).toBe(menu);
   });
@@ -257,7 +257,7 @@ describe("compact navigation drawer isolation", () => {
     const { container } = render(<App />);
     const menu = screen.getByRole("button", { name: "Open navigation" });
     fireEvent.click(menu);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "rail first" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "docs" })));
     const backdrop = container.querySelector(".shell-rail-backdrop") as HTMLButtonElement;
     expect(backdrop.inert).toBe(false);
 
@@ -271,7 +271,7 @@ describe("compact navigation drawer isolation", () => {
     await act(async () => { await Promise.resolve(); });
     const menu = screen.getByRole("button", { name: "Open navigation" });
     fireEvent.click(menu);
-    const first = screen.getByRole("button", { name: "rail first" });
+    const first = screen.getByRole("button", { name: "docs" });
     await waitFor(() => expect(document.activeElement).toBe(first));
 
     fireEvent.keyDown(first, { key: "k", ctrlKey: true });

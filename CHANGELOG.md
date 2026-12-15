@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.162] - 2026-12-15 -- Exact reference workstreams and flexible transports
+
+### Changed
+- Rebuilt the shell, live workstream chat, and VR target overview at the three native 1400x880 reference compositions, including the rounded outer frame, reference typography, tab geometry, transcript cards, and target result domains.
+- Updated the pinned ICUHUB runtime to 1ebf31e7aaec2d85b8db805551cf2dbe5789808f.
+
+### Fixed
+- Restored immediate user messages, visible pending activity, assistant responses, operation review, and reachable specialist steering in workstream chat.
+- Enabled explicit loopback HTTP testbed account flows with same-site cookies while retaining Secure cross-site HTTPS behavior, exact-origin CORS, and Origin/CSRF enforcement.
+- Added private-CA trust configuration for browser and Python HTTPS clients without disabling certificate or hostname verification.
+
+### Upgrade notes
+- No database migration is required. Run `pnpm install` and rebuild the frontend. Rebuild the pinned ICUHUB runtime for HTTP testbed and private-CA support. Chromium verification used a disclosed stateful HTTP fixture and does not certify live backend, SMTP, IdP, container, or vendor behavior.
+
 ## [0.6.161] - 2026-12-15 -- Focused visual shell and dynamic integrations
 
 ### Added

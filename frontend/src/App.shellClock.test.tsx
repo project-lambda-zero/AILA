@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,6 @@ vi.mock("./api/auth", () => {
   const state = { status: "authed", user: { id: "user-1", username: "operator", role: "operator", team_id: "team-1" } };
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
-vi.mock("./api/cost", () => ({ useCostRoi: () => ({ data: undefined }) }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/liveEvents", () => ({ LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("./console/workstreams/WorkstreamChat", () => ({
@@ -41,8 +40,6 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   renders.chat = 0;
   renders.page = 0;
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date(2026, 0, 1, 10, 20, 30));
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media, matches: false, onchange: null,
     addListener: () => undefined, removeListener: () => undefined,
@@ -52,31 +49,27 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-describe("App shell clock rendering", () => {
-  it("advances without rerendering the focused chat", async () => {
+describe("App native reference shell", () => {
+  it("renders only reference chrome without a clock, statusbar, or monogram", async () => {
     render(<App />);
-    expect(screen.getByText("10:20:30")).toBeTruthy();
-    await act(async () => { await Promise.resolve(); });
-    const before = renders.chat;
-    act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByText("10:20:31")).toBeTruthy();
-    expect(renders.chat).toBe(before);
-    fireEvent.click(screen.getByRole("button", { name: "New workstream" }));
-    expect(renders.chat).toBeGreaterThan(before);
+    expect(await screen.findByText("chat fixture")).toBeTruthy();
+    expect(screen.getByText("AILA")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Search" })).toHaveProperty("textContent", "SEARCH");
+    expect(document.querySelector(".shell-statusbar")).toBeNull();
+    expect(document.querySelector(".shell-clock")).toBeNull();
+    expect(document.querySelector(".shell-brand img")).toBeNull();
+    expect(screen.queryByRole("button", { name: "docs" })).toBeNull();
   });
 
-  it("advances without rerendering the focused page", () => {
+  it("keeps docs functional through the real navigation drawer", async () => {
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
-    const before = renders.page;
-    act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByText("10:20:31")).toBeTruthy();
-    expect(renders.page).toBe(before);
-    fireEvent.click(screen.getByRole("button", { name: "docs" }));
-    expect(renders.page).toBeGreaterThan(before);
+    expect(await screen.findByTestId("page-fixture")).toBeTruthy();
+    expect(renders.page).toBeGreaterThan(0);
+    expect(document.querySelector(".shell-statusbar")).toBeNull();
   });
 });

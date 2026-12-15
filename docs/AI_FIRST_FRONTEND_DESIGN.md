@@ -15,9 +15,9 @@ AILA is an AI-orchestrated security workbench. Chat expresses intent; investigat
 | D3 | One focused surface | A workstream focuses exactly one of objective chat, a registered page/wizard, or a specialist transcript. Opening another page replaces the visible page; it never creates a split, grid, floating window, or dock. Other current objects remain stored. |
 | D4 | User-owned navigation | Only explicit user actions select modules, create/close tabs, open pages, switch surfaces, or steer specialists. Session responses never control shell geometry. |
 | D5 | No layout protocol | The frontend sends message content only to generic sessions. It does not send `layout_context`, consume `layout_actions`, or restore the Dante layout backend. |
-| D6 | Midnight Cloud 8 preserved | Keep the charcoal/cream/pink palette, status colors, Familjen/Apoc/Monaspace fonts, and existing Carbon role mappings. |
-| D7 | Carbon behavior | Carbon owns tabs, navigation controls, chat presentation, focus, keyboard interaction, and AI labels. Custom CSS supplies only focused geometry and cyber-specific presentation. |
-| D8 | Compact single chrome | Menu, brand, real workstream tabs, New/Close, search, docs, notifications, and current context share one 48px bar. No second tab/header row or novelty outer frame. |
+| D6 | Native reference palette and type | The reference shell uses #0c0c0d, #131314, #3a3a3a, #ff5f87, #d8c3a8, and #a89176 with Segoe UI for ordinary text and Consolas for mono text. Other product themes remain available outside this native reference render. |
+| D7 | Reference-native chrome behavior | Native buttons implement exact brand, menu, search, tab, New, Close, and quick-settings presentation. Tabs retain roving focus, automatic arrow/Home/End selection, and Delete to close. Carbon continues to own drawer navigation and chat controls where its appearance does not replace the reference chrome. |
+| D8 | Exact native shell geometry | At 1400x880 the page is #0c0c0d and the shell is x=22, y=22, 1356x836 with a 14px radius and #3a3a3a border. The header ends at y=76 (54px), the minimized rail ends at x=92 (70px), and no statusbar exists. Menu, text-only AILA brand, real tabs/New, and text SEARCH occupy the reference positions. Docs, notifications, Back, and fullscreen controls remain real actions inside the navigation drawer. |
 | D9 | Latest-active module resume | Selecting a module resumes its most recently updated workstream. Only explicit New creates another objective. Closing a tab affects only that tab. |
 | D10 | Minimal empty state | A new workstream shows only a centered module-aware composer. No visible widget, dashboard, recent-items table, feature card, or secondary surface is enabled by default. |
 | D11 | Complete current navigation | The drawer preserves every module, direct list, wizard, pinned work item, admin category, role gate, and user settings entry. |
@@ -25,7 +25,7 @@ AILA is an AI-orchestrated security workbench. Chat expresses intent; investigat
 | D13 | Generic governed operations | Objective chat uses content-only session APIs and the existing operation catalog, action cards, approval dialogs, binary/secret handling, and wizard handoffs. |
 | D14 | Specialist steering | A user selects a real VR or malware branch from the bound investigation. The focused specialist validates branch inventory, shows that branch transcript, and posts steering with its branch id. |
 | D15 | Existing module surfaces | Registered pages, direct lists, forms, wizards, settings, X-Ray, browser history, evidence, exports, and provenance remain intact. Only the active page mounts. |
-| D16 | Shared geometry | The shell root exposes `--aila-chrome-height` and `--aila-nav-width`. Surfaces are flush to the viewport and use small semantic radii. |
+| D16 | Shared geometry | The shell root exposes `--aila-shell-inset: 22px`, `--aila-header-height: 54px`, `--aila-chrome-height: 76px`, and `--aila-nav-width: 92px` at the native viewport. The chrome and nav variables are viewport offsets for existing fixed-position surfaces. Header tabs are x=226, y=34, 42px high with 6px radii; the shell and focused surface use the reference radii rather than flush/small-radius substitutes. |
 | D17 | Existing ICUHUB continuity | SettingsOverlay props and lazy ICUHUB connector wiring remain unchanged. Verify/recover links open settings early without parameter cleanup; other callbacks retain the URL hash during cleanup. |
 | D18 | Carbon chat packaging | `@carbon/ai-chat-components` is catalog-pinned and lazy-loaded. Lit and Carbon chunks stay acyclic, and dependency-install telemetry is disabled in CI and containers. |
 
@@ -43,7 +43,7 @@ AILA is an AI-orchestrated security workbench. Chat expresses intent; investigat
 
 | Surface | Implementation |
 | --- | --- |
-| Chrome | Carbon `Header`, menu/global actions, `WorkstreamTabs` (`Tabs`, `TabList`, dismissable `Tab`) |
+| Chrome | Native reference `header`, menu/search buttons, text-only brand, and `WorkstreamTabs`; Close is hover/focus-only and New remains visible. Drawer utilities host docs, notifications, Back, and fullscreen. |
 | Navigation | Existing `LeftRail` plus `useNavigationGeometry`; per-user width, minimized state, and investigation pins |
 | Objective chat | Lazy `WorkstreamChat` using Carbon AI Chat primitives and existing generic operation components |
 | Specialist chat | Same focused component bound to validated VR/malware branch transcript and steering hooks |
@@ -66,6 +66,6 @@ AILA is an AI-orchestrated security workbench. Chat expresses intent; investigat
 
 ## 6. Implementation record
 
-The focused shell supersedes the earlier split-pane prototype. `App.tsx` composes per-user workstreams with one active surface. The workstream reducer contains no open/split/focus/reorder pane protocol or agent layout transactions. Generic session contracts remain content-only. Carbon chat is lazy-loaded; CI and full-stack container dependency installation set `IBM_TELEMETRY_DISABLED=true`.
+The focused shell supersedes the earlier split-pane prototype. `App.tsx` composes per-user workstreams with one active surface inside the native 1400x880 reference frame: 22px outer inset, rounded 1356x836 shell, 54px header, 70px minimized rail, and no statusbar. Reference typography is Segoe UI with Consolas for mono text. The workstream reducer contains no open/split/focus/reorder pane protocol or agent layout transactions. Generic session contracts remain content-only. Carbon chat is lazy-loaded; CI and full-stack container dependency installation set `IBM_TELEMETRY_DISABLED=true`.
 
 Focused regressions cover tab lifecycle, latest-module resume, per-user persistence, single-page replacement, no default widgets/dock/second chrome, browser history, compact drawer isolation, navigation geometry, and the content-only generic chat boundary. No database migration is required.

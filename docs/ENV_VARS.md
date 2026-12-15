@@ -223,7 +223,7 @@ The alternate Compose overlay additionally consumes ICUHUB-owned service setting
 | `ICUHUB_KEK_HOST_FILE` | Yes | Host path to a persistent 32-byte file KEK, mounted read-only |
 | `ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_HOST_FILE` | Yes | Host path to the consumer OAuth RSA or P-256 private key |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE` | Yes | Host path to the deployment consumer client secret; this is not an AILA plaintext-secret override |
-| `ICUHUB_PUBLIC_BASE_URL` / `ICUHUB_CONSUMER_OAUTH_ISSUER` | Yes | Shared browser-and-container-reachable HTTPS ICUHUB origin |
+| `ICUHUB_PUBLIC_BASE_URL` / `ICUHUB_CONSUMER_OAUTH_ISSUER` | Yes | Shared browser-and-container-reachable ICUHUB origin; HTTPS outside explicit loopback testbeds |
 | `ICUHUB_AILA_ORIGIN` | Yes | Exact AILA console origin allowed by ICUHUB CORS |
 | `ICUHUB_OIDC_ISSUER` / `ICUHUB_OIDC_AUDIENCE` / `ICUHUB_OIDC_JWKS_URL` | No | Optional OIDC bearer-validation settings; ICUHUB does not use OIDC discovery |
 | `ICUHUB_OIDC_BROWSER_*` | No | Optional independent enterprise browser client settings; the client secret requires a read-only file mount |
@@ -236,7 +236,12 @@ The alternate Compose overlay additionally consumes ICUHUB-owned service setting
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | Yes | Consumer client id later supplied to AILA's admin provisioning route |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
-| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `2517efedb3fc7b43880e35a7079e009321e7edb5` |
+| `SSL_CERT_FILE` / `SSL_CERT_DIR` | No | Trusted CA bundle file or hashed directory for Python AILA/ICUHUB HTTPS clients; mount the path read-only in each applicable container and keep verification enabled |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `1ebf31e7aaec2d85b8db805551cf2dbe5789808f` |
+
+For account and consent JSON, cross-site HTTPS uses `SameSite=None; Secure`. Same-host loopback HTTP across different ports uses `SameSite=Lax` without `Secure` and without the Secure-only `__Host-` cookie-name prefix; exact-origin credentialed CORS and Origin/CSRF checks remain required. Hosted HTML remains Lax. Cross-site HTTP is rejected with a requirement to use HTTPS or a same-origin/same-site reverse proxy. Use one loopback hostname consistently, such as `localhost` on both origins.
+
+Private-CA HTTPS requires an authenticated root in the OS/browser trust store and explicit Python client trust through `SSL_CERT_FILE` or `SSL_CERT_DIR`. AILA Compose can import roots from `AILA_ENTERPRISE_CA_HOST_DIR`; ICUHUB containers need a read-only bundle mount and environment override. Do not disable certificate or hostname verification. See [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment) for the complete trust and loopback examples.
 
 The full template is in `.env.example`; ordered startup and migration behavior is in [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment).
 

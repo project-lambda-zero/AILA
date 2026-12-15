@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-/** Focused coverage for the target overview. Only HTTP is faked; target
- * parsing, Carbon selection, investigation navigation, and X-Ray launch props
- * run unchanged. */
+/** Focused coverage for the native target overview. Only HTTP is faked; target
+ * parsing, real phase derivation, domain selection, investigation navigation,
+ * and X-Ray launch props run unchanged. */
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -43,6 +43,7 @@ const INVESTIGATION: Investigation = {
   target_id: "tgt-1",
   status: "running",
   kind: "research",
+  updated_at: "2026-12-15T09:42:00Z",
 };
 
 let container: HTMLDivElement;
@@ -64,14 +65,17 @@ async function flush(): Promise<void> {
   });
 }
 
-async function renderDetail(onOpenXray: (inv: Investigation, section?: "overview" | "records" | "graphs" | "oracle" | "finding") => void = () => undefined): Promise<void> {
+async function renderDetail(
+  onOpenXray: (inv: Investigation, section?: "overview" | "records" | "graphs" | "oracle" | "finding") => void = () => undefined,
+  investigations: Investigation[] = [INVESTIGATION],
+): Promise<void> {
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input);
     if (url.pathname === TARGET_PATH && (init?.method ?? "GET") === "GET") return jsonResponse(ROW);
     if (url.pathname === "/vr/investigations") {
       investigationReads += 1;
       expect(url.searchParams.get("target_id")).toBe("tgt-1");
-      return jsonResponse({ data: [INVESTIGATION] });
+      return jsonResponse({ data: investigations });
     }
     return jsonResponse({ data: [] });
   });
@@ -87,7 +91,9 @@ async function renderDetail(onOpenXray: (inv: Investigation, section?: "overview
 }
 
 function buttonNamed(label: string): HTMLButtonElement {
-  const button = Array.from(container.querySelectorAll("button")).find((candidate) => candidate.textContent === label);
+  const button = Array.from(container.querySelectorAll("button")).find(
+    (candidate) => candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+  );
   if (!button) throw new Error(`no button "${label}"`);
   return button;
 }
@@ -164,27 +170,69 @@ describe("VRTargetDetail real phase derivation", () => {
 });
 
 describe("VRTargetDetail result domains", () => {
-  it("opens one focused domain through the existing target investigation navigation", async () => {
+  it("renders the native composition from real data and discloses operations on demand", async () => {
     await renderDetail();
 
     expect(container.querySelector('section[aria-labelledby="vrtd-selected-domain"]')).toBeNull();
-    expect(investigationReads).toBe(0);
+    expect(investigationReads).toBe(1);
     const identity = container.querySelector('section[aria-label="Target identity"]');
     expect(identity?.textContent).toContain("CVE-2026-0001");
-    expect(identity?.textContent).toContain("source_repo");
-    expect(identity?.textContent).toContain("Research");
-    expect(identity?.textContent).toContain("tgt-1");
+    expect(identity?.textContent).not.toContain("source_repo");
+    expect(identity?.textContent).not.toContain("Research");
+    expect(identity?.textContent).not.toContain("tgt-1");
+    expect(container.querySelectorAll(".vr-target-domain")).toHaveLength(6);
+    for (const domain of ["hypotheses", "evidence", "variants", "validation", "artifacts"]) {
+      expect(container.querySelector(`[data-domain="${domain}"] .vr-target-domain__count`)?.textContent).toBe("Open");
+    }
+
     const phases = container.querySelector('[aria-label="Target analysis phases"]');
-    expect(phases?.textContent).toContain("ingestion");
-    expect(phases?.textContent).toContain("capability profile");
-    expect(phases?.textContent).toContain("current");
-    expect(phases?.textContent).toContain("function ranking");
+    expect(phases?.textContent).toContain("Discovery ✓");
+    expect(phases?.textContent).toContain("Analysis current");
+    expect(phases?.textContent).toContain("Variant hunt pending");
+    expect(phases?.textContent).toContain("Validation pending");
+    expect(container.querySelector('[data-domain="conversation"] .vr-target-domain__count')?.textContent).toMatch(/^Latest \d{2}:\d{2}$/);
+
+    const operations = container.querySelector<HTMLElement>("#vrtd-operations");
+    expect(operations?.hidden).toBe(true);
+    await clickButton("CVE-2026-0001");
+    expect(operations?.hidden).toBe(false);
+    expect(operations?.textContent).toContain("source_repo");
+    expect(operations?.textContent).toContain("Research");
+    expect(operations?.textContent).toContain("tgt-1");
+    await clickButton("Close target operations");
+    expect(operations?.hidden).toBe(true);
+  });
+
+  it("opens a real target investigation directly in X-Ray", async () => {
+    const onOpenXray = vi.fn();
+    await renderDetail(onOpenXray);
+
+    await clickButton("Open X-Ray");
+
+    expect(onOpenXray).toHaveBeenCalledTimes(1);
+    expect(onOpenXray).toHaveBeenCalledWith(INVESTIGATION, "overview");
+  });
+
+  it("uses real validation completion rather than an illustrative count", async () => {
+    await renderDetail(() => undefined, [
+      INVESTIGATION,
+      { ...INVESTIGATION, id: "inv-2", kind: "validation", status: "completed", verifier_verdict: "supported" },
+      { ...INVESTIGATION, id: "inv-3", kind: "validation", status: "running", verifier_verdict: null },
+    ]);
+
+    expect(container.querySelector('[data-domain="validation"] .vr-target-domain__count')?.textContent).toBe("1 of 2 complete");
+    expect(container.querySelector('[aria-label="Target analysis phases"]')?.textContent).toContain("Validation 1 of 2 complete");
+  });
+
+  it("opens one focused domain through the existing target investigation navigation", async () => {
+    await renderDetail();
 
     await clickButton("Hypotheses");
 
     expect(focusedDomain().querySelector("#vrtd-selected-domain")?.textContent).toBe("Hypotheses");
     expect(focusedDomain().textContent).toContain("CVE investigation");
     expect(focusedDomain().textContent).not.toContain("hypotheses are available in X-Ray Records");
+    expect(container.querySelector('[data-domain="hypotheses"] .vr-target-domain__count')?.textContent).toBe("Selected");
     expect(investigationReads).toBe(1);
 
     await clickButton("Conversation");

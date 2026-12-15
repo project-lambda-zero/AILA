@@ -14,7 +14,6 @@ vi.mock("./api/auth", () => {
   };
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
-vi.mock("./api/cost", () => ({ useCostRoi: () => ({ data: undefined }) }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -188,6 +187,7 @@ describe("console page browser history", () => {
 
   it("route-less back hides the active page and forward restores its existing window", async () => {
     render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
@@ -217,6 +217,7 @@ describe("console page browser history", () => {
     expectRouteless();
     expect(document.querySelector(".shell-dock")).toBeNull();
 
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(window.location.search).toContain("page=platform%3Adocs");
     expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);
