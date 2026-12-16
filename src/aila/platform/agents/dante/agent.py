@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import text
+from sqlalchemy import String, bindparam, text
 
 from aila.platform.agents.dante.prompt import (
     _REGISTRY,
@@ -113,7 +113,9 @@ async def _build_investigations_context(
                 WHERE (:team_id IS NULL OR i.team_id = :team_id)
                 ORDER BY i.created_at DESC
                 LIMIT 6
-            """).bindparams(team_id=team_id)
+            """).bindparams(
+                bindparam("team_id", value=team_id, type_=String)
+            )
             vr_res = list((await db.exec(vr_q)).all())
 
             # Targeted VR lookups if matched
@@ -126,7 +128,10 @@ async def _build_investigations_context(
                     WHERE i.id LIKE :p
                       AND (:team_id IS NULL OR i.team_id = :team_id)
                     LIMIT 2
-                """).bindparams(p=f"{prefix}%", team_id=team_id)
+                """).bindparams(
+                    bindparam("team_id", value=team_id, type_=String),
+                    p=f"{prefix}%",
+                )
                 t_res = list((await db.exec(t_q)).all())
                 vr_res.extend(t_res)
 
@@ -162,7 +167,9 @@ async def _build_investigations_context(
                     WHERE (:team_id IS NULL OR i.team_id = :team_id)
                     ORDER BY i.created_at DESC
                     LIMIT 4
-                """).bindparams(team_id=team_id)
+                """).bindparams(
+                    bindparam("team_id", value=team_id, type_=String)
+                )
                 mw_res = list((await db.exec(mw_q)).all())
                 if mw_res:
                     lines.append("\n### Malware Investigations:")
@@ -187,7 +194,9 @@ async def _build_investigations_context(
                     WHERE (:team_id IS NULL OR team_id = :team_id)
                     ORDER BY created_at DESC
                     LIMIT 4
-                """).bindparams(team_id=team_id)
+                """).bindparams(
+                    bindparam("team_id", value=team_id, type_=String)
+                )
                 for_res = list((await db.exec(for_q)).all())
                 if for_res:
                     lines.append("\n### Forensics Investigations:")

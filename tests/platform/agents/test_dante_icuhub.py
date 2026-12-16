@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy import String
+from sqlalchemy.dialects import postgresql
 
 import aila.platform.agents.dante.agent as dante_agent
 import aila.platform.prompts.seeds as prompt_seeds
@@ -429,7 +431,7 @@ async def test_actions_come_only_from_operation_service_proposals() -> None:
 
 
 @pytest.mark.asyncio
-async def test_investigation_context_applies_team_filter_to_every_query(
+async def test_investigation_context_applies_typed_team_filter_to_every_query(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     statements: list[str] = []
@@ -440,6 +442,8 @@ async def test_investigation_context_applies_team_filter_to_every_query(
 
     class _DB:
         async def exec(self, statement: Any) -> _Result:
+            statement.compile(dialect=postgresql.dialect())
+            assert isinstance(statement._bindparams["team_id"].type, String)
             statements.append(str(statement))
             return _Result()
 

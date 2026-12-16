@@ -12,7 +12,6 @@ import {
 } from "../../api/sessions";
 import type { Message } from "../../api/types";
 import OperationActionDialog from "../chat/OperationActionDialog";
-import OperationCatalog from "../chat/OperationCatalog";
 import type { OperationBinaryFileMap } from "../chat/operationBinary";
 import type { OperationSecretMap } from "../chat/operationSecrets";
 import StructuredValue from "../pages/StructuredValue";
@@ -354,7 +353,6 @@ function Composer({
   placeholder,
   onDraftChange,
   onSend,
-  onOpenOperations,
 }: {
   id: string;
   title: string;
@@ -365,7 +363,6 @@ function Composer({
   placeholder: string;
   onDraftChange: (draft: string) => void;
   onSend: () => void;
-  onOpenOperations?: () => void;
 }): JSX.Element {
   const trimmed = draft.trim();
   const send = (): void => {
@@ -397,18 +394,6 @@ function Composer({
           send();
         }}
       />
-      {empty && onOpenOperations ? (
-        <button
-          type="button"
-          className="workstream-chat__add-operation"
-          aria-label="Open operation catalog"
-          title="Open operation catalog"
-          disabled={sending || disabled}
-          onClick={onOpenOperations}
-        >
-          ＋
-        </button>
-      ) : null}
       <button
         type="submit"
         className="workstream-chat__send"
@@ -475,7 +460,6 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const draftRef = useRef(draft);
   const sendKey = `${workstream.id}:objective`;
   const sending = useSending(sendKey);
-  const [catalogOpen, setCatalogOpen] = useState(false);
   const [selectedAction, setSelectedAction] = useState<SessionOperationAction | null>(null);
   const [actionSessionId, setActionSessionId] = useState<string | null>(null);
   const [actionFiles, setActionFiles] = useState<Record<string, OperationBinaryFileMap>>({});
@@ -526,23 +510,12 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     }
   };
 
-  const openCatalog = async (): Promise<void> => {
-    if (sending || createSession.isPending) return;
-    try {
-      if (!sessionId) await createBoundSession("Operations");
-      setCatalogOpen(true);
-    } catch (error) {
-      toast.fail("open operation catalog", error);
-    }
-  };
-
   const openAction = (action: SessionOperationAction, files?: OperationBinaryFileMap, secrets?: OperationSecretMap): void => {
     if (!sessionId) return;
     if (files) setActionFiles((current) => ({ ...current, [action.id]: files }));
     if (secrets) setActionSecrets((current) => ({ ...current, [action.id]: secrets }));
     setActionSessionId(sessionId);
     setSelectedAction(action);
-    setCatalogOpen(false);
   };
 
   const closeAction = (): void => {
@@ -587,7 +560,6 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
               : "Steer research…"}
             onDraftChange={changeDraft}
             onSend={() => void send()}
-            onOpenOperations={() => void openCatalog()}
           />
         )}
       >
@@ -610,9 +582,6 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         </Transcript>
       </ChatFrame>
 
-      {catalogOpen && sessionId ? (
-        <OperationCatalog sessionId={sessionId} onClose={() => setCatalogOpen(false)} onOpenAction={openAction} />
-      ) : null}
       {selectedAction && actionSessionId ? (
         <OperationActionDialog
           key={selectedAction.id}

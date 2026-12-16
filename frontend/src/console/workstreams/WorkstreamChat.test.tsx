@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionOperationAction } from "../../api/operations";
@@ -35,12 +35,6 @@ vi.mock("../../api/malwareHooks", () => ({
 
 vi.mock("@carbon/ai-chat-components/es/react/markdown.js", () => ({
   default: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
-}));
-
-vi.mock("../chat/OperationCatalog", () => ({
-  default: ({ sessionId }: { sessionId: string }) => (
-    <div role="dialog" aria-label="Operation catalog">{sessionId}</div>
-  ),
 }));
 
 vi.mock("../chat/OperationActionDialog", () => ({
@@ -137,21 +131,20 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("WorkstreamChat exact reference surfaces", () => {
-  it("opens the real operation catalog from the empty composer", async () => {
+  it("keeps the empty composer chat-only without creating an inner operations window", () => {
     const workstream = createWorkstream("workstream-1", "vr", "New · VR", NOW);
     const chatProps = props(workstream);
-    const { rerender } = render(<WorkstreamChat {...chatProps} />);
+    render(<WorkstreamChat {...chatProps} />);
 
     expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("empty");
     expect(screen.getByTestId("workstream-composer").classList.contains("workstream-chat__composer--empty")).toBe(true);
-    expect(screen.getByPlaceholderText("Research a vulnerability…")).toBeTruthy();
+    const input = screen.getByPlaceholderText("Research a vulnerability…");
+    fireEvent.input(input, { target: { value: "Research the actual objective" } });
+    expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "Research the actual objective");
     expect(screen.queryByRole("heading")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open operation catalog" }));
-    await waitFor(() => expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-1", "Operations"));
-
-    rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-1", title: "Operations" }} />);
-    expect(screen.getByRole("dialog", { name: "Operation catalog" }).textContent).toBe("session-1");
+    expect(screen.queryByRole("button", { name: "Open operation catalog" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.createSession).not.toHaveBeenCalled();
   });
 
   it("renders real transcript and operation data and opens the bound X-Ray", () => {

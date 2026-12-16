@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.163] - 2026-12-16 -- Chat send and composer correction
+
+### Fixed
+- Typed every investigation-context team bind explicitly for PostgreSQL, preventing the untyped-parameter failure that returned 500 during chat sends.
+- Removed the composer operation shortcut that created an Operations session and opened an inner catalog window instead of preserving the chat objective.
+
+### Upgrade notes
+- No database migration is required. Restart the backend and rebuild the frontend. PostgreSQL bind typing is covered by dialect-level regression tests; no live production request was replayed.
+
 ## [0.6.162] - 2026-12-15 -- Exact reference workstreams and flexible transports
 
 ### Changed
