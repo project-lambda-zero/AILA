@@ -26,6 +26,7 @@ from aila.api.schemas.audit import (
     AuditSealListResponse,
     AuditSealResponse,
 )
+from aila.api.schemas.envelope import DataEnvelope
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import AuditEventRecord, AuditSealRecord
 
@@ -75,7 +76,7 @@ def _audit_event_to_response(record: AuditEventRecord) -> AuditEventResponse:
     )
 
 
-@router.get("/events", response_model=AuditListResponse, summary="List audit events")
+@router.get("/events", response_model=DataEnvelope[AuditListResponse], summary="List audit events")
 async def list_audit_events(
     run_id: str | None = Query(default=None, description="Filter to one run"),
     stage: list[str] | None = Query(default=None, description="Stage filter (repeated or comma-OR)"),
@@ -88,7 +89,7 @@ async def list_audit_events(
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> AuditListResponse:
+) -> DataEnvelope[AuditListResponse]:
     """Query audit events with structured filtering.
 
     Supports AND-across-fields, OR-within-a-field filtering (repeated
@@ -134,20 +135,21 @@ async def list_audit_events(
     offset = (page - 1) * page_size
     page_rows = rows[offset : offset + page_size]
     pages = math.ceil(total / page_size) if total > 0 else 0
-    return AuditListResponse(
+    response = AuditListResponse(
         total=total,
         page=page,
         page_size=page_size,
         pages=pages,
         items=[_audit_event_to_response(r) for r in page_rows],
     )
+    return DataEnvelope(data=response)
 
 
-@router.get("/events/{run_id}", response_model=AuditListResponse, summary="Get audit trail for one run")
+@router.get("/events/{run_id}", response_model=DataEnvelope[AuditListResponse], summary="Get audit trail for one run")
 async def get_run_audit_events(
     run_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> AuditListResponse:
+) -> DataEnvelope[AuditListResponse]:
     """Return all audit events for a specific workflow run.
 
     Returns all events without additional pagination -- use GET /audit/events
@@ -171,13 +173,14 @@ async def get_run_audit_events(
 
     rows = await _query()
     items = [_audit_event_to_response(r) for r in rows]
-    return AuditListResponse(
+    response = AuditListResponse(
         total=len(items),
         page=1,
         page_size=max(len(items), 1),
         pages=1 if items else 0,
         items=items,
     )
+    return DataEnvelope(data=response)
 
 
 # ---------------------------------------------------------------------------

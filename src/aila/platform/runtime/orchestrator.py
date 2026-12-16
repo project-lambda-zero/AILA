@@ -174,6 +174,7 @@ class AILAPlatform:
         operation_context: OperationContext,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> DanteReply:
         """Run Dante against the caller-authorized live operation catalog."""
         await self._ensure_initialized()
@@ -206,6 +207,7 @@ class AILAPlatform:
                 operation_context=operation_context,
                 bound_module_id=bound_module_id,
                 bound_investigation_id=bound_investigation_id,
+                on_delta=on_delta,
             )
 
     async def execute_action(

@@ -29,6 +29,25 @@ const READINESS = {
   existing_task_id: null,
 };
 
+const PROJECT = {
+  id: "project-1",
+  name: "Lab project",
+  description: "",
+  system_id: 7,
+  system_name: "lab-01",
+  evidence_directory: "/evidence/project-1",
+  analyzer_os: "linux",
+  project_kind: "disk_evidence",
+  status: "ready",
+  failure_reason: null,
+  evidence_count: 0,
+  artifact_count: 0,
+  lead_count: 0,
+  investigation_count: 0,
+  created_at: null,
+  updated_at: null,
+};
+
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 }
@@ -42,9 +61,10 @@ function backend(calls: Call[], task: { status: string; error: string | null }) 
     const method = init?.method ?? "GET";
     calls.push({ method, path });
 
+    if (method === "GET" && path === "/forensics/projects/project-1") return jsonResponse({ data: PROJECT });
     if (method === "POST" && path.endsWith("/readiness-check")) return jsonResponse({ data: { task_id: "task-1", status: "queued" } });
     if (path === "/tasks/task-1/result") return jsonResponse({ data: READINESS });
-    if (path === "/tasks/task-1") return jsonResponse({ task_id: "task-1", status: task.status, error: task.error });
+    if (path === "/tasks/task-1") return jsonResponse({ data: { task_id: "task-1", status: task.status, error: task.error }, error: null, meta: {} });
     return jsonResponse({ data: [] });
   });
 }
@@ -82,6 +102,7 @@ describe("ForensicsProjectPage readiness check", () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
     renderPage();
 
+    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
     fireEvent.click(screen.getByText("readiness check"));
 
     expect(await screen.findByText("readiness check completed successfully.")).toBeTruthy();
@@ -93,6 +114,7 @@ describe("ForensicsProjectPage readiness check", () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
     renderPage();
 
+    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
     const opener = screen.getByRole("button", { name: "readiness check" });
     const background = screen.getByRole("main");
     background.inert = true;
@@ -127,6 +149,7 @@ describe("ForensicsProjectPage readiness check", () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
     renderPage();
 
+    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
     fireEvent.click(screen.getByRole("button", { name: "readiness check" }));
 
     const table = await screen.findByRole("table");
@@ -140,7 +163,7 @@ describe("ForensicsProjectPage readiness check", () => {
     expect(screen.getByText("Tool").closest("thead")).not.toBeNull();
     expect(screen.getByText("tool checks (1)").classList.contains("forensics-readiness-tools-caption")).toBe(true);
     expect(screen.getByText("machine readiness").classList.contains("forensics-modal-title")).toBe(true);
-    expect(screen.getByText("system").closest("dl")?.classList.contains("forensics-readiness-details")).toBe(true);
+    expect(screen.getByText("system", { selector: "dt" }).closest("dl")?.classList.contains("forensics-readiness-details")).toBe(true);
     expect(screen.getByText("installed").classList.contains("tone-ok")).toBe(true);
     expect(screen.getByText("installed").querySelector(".status-icon")?.textContent).toBe("✓");
   });
@@ -149,6 +172,7 @@ describe("ForensicsProjectPage readiness check", () => {
     vi.stubGlobal("fetch", backend(calls, { status: "failed", error: "worker crashed" }));
     renderPage();
 
+    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
     fireEvent.click(screen.getByText("readiness check"));
 
     const message = await screen.findByText(/readiness-check failed: worker task task-1 failed: worker crashed/);
@@ -157,5 +181,50 @@ describe("ForensicsProjectPage readiness check", () => {
     expect(notice?.getAttribute("role")).toBe("alert");
     expect(notice?.className).not.toContain("forensics-tone-warn");
     expect(calls.some((c) => c.path.endsWith("/result"))).toBe(false);
+  });
+
+  it("keeps a phantom project inert and renders a structured error instead of API JSON", async () => {
+    let projectCalls = 0;
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input), "http://test.local").pathname;
+      if (path === "/forensics/projects/project-1") {
+        projectCalls += 1;
+        if (projectCalls === 1) {
+          return new Response(JSON.stringify({ detail: [{ loc: ["path", "project_id"], msg: "not found" }] }), {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return jsonResponse({ data: PROJECT });
+      }
+      return jsonResponse({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderPage();
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toContain("could not load project: Request failed (HTTP 404).");
+    expect(document.body.textContent).not.toContain('"detail"');
+    expect(document.body.textContent).not.toContain('"project_id"');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    for (const label of [
+      "readiness check",
+      "full analysis (disk_evidence only)",
+      "+ new investigation",
+      "download writeups.md",
+      "download directives.md",
+    ]) {
+      const control = screen.getByRole("button", { name: label }) as HTMLButtonElement;
+      expect(control.disabled).toBe(true);
+      fireEvent.click(control);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry project" }));
+    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    for (const label of ["readiness check", "+ new investigation", "download writeups.md", "download directives.md"]) {
+      expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(false);
+    }
   });
 });

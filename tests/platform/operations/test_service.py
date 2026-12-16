@@ -502,6 +502,30 @@ async def _http_descriptor(
 
 
 @pytest.mark.asyncio
+async def test_module_facets_survive_module_filter_in_one_search(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+
+    @app.get("/platform-status", response_model=_ReadResponse)
+    async def platform_status() -> dict[str, str]:
+        return {"value": "ready"}
+
+    service = OperationService(platform, app)
+    page = await service.search_page(
+        "",
+        context=_context(app, role="admin", team_id=None),
+        module_id="synthetic",
+        limit=100,
+    )
+
+    assert page.items
+    assert all(item.module_id == "synthetic" for item in page.items)
+    assert page.module_counts["synthetic"] == page.total
+    assert page.module_counts["platform"] == 1
+
+
+@pytest.mark.asyncio
 async def test_generated_catalog_covers_routes_tools_and_module_actions(
     operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
 ) -> None:
@@ -849,7 +873,7 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             )
             assert response.status_code == 200, response.text
             assert plaintext not in response.text
-            return response.json()
+            return response.json()["data"]
 
         first = await propose()
         first_action = first["action"]
@@ -858,12 +882,12 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             json={"secrets": {pointer: "wrong-cookie"}},
         )
         assert wrong.status_code == 200, wrong.text
-        assert wrong.json()["result"]["error"]["kind"] == "secure_input_confirmation"
+        assert wrong.json()["data"]["result"]["error"]["kind"] == "secure_input_confirmation"
         replay_after_failure = await client.post(
             f"/sessions/secure-session/actions/{first_action['id']}/confirm",
             json={"secrets": {pointer: plaintext}},
         )
-        assert replay_after_failure.json()["action"]["status"] == "failed"
+        assert replay_after_failure.json()["data"]["action"]["status"] == "failed"
         assert effects["secure_writes"] == []
 
         second = await propose()
@@ -873,15 +897,15 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             json={"secrets": {pointer: plaintext}},
         )
         assert confirmed.status_code == 200, confirmed.text
-        assert confirmed.json()["action"]["status"] == "completed"
+        assert confirmed.json()["data"]["action"]["status"] == "completed"
         assert plaintext not in confirmed.text
         replay = await client.post(
             f"/sessions/secure-session/actions/{second_action['id']}/confirm",
             json={"secrets": {pointer: plaintext}},
         )
         assert replay.status_code == 200
-        assert replay.json()["action"]["status"] == "completed"
-        assert replay.json()["message"] is None
+        assert replay.json()["data"]["action"]["status"] == "completed"
+        assert replay.json()["data"]["message"] is None
 
     assert len(effects["secure_writes"]) == 1
     with session_scope() as session:
@@ -1420,7 +1444,7 @@ async def test_session_rejects_plaintext_without_persisting_an_action_row(
         )
 
     assert response.status_code == 200, response.text
-    payload = response.json()
+    payload = response.json()["data"]
     assert payload["action"] is None
     assert payload["result"]["status"] == "failed"
     assert payload["result"]["error"]["kind"] == "secret_arguments_rejected"

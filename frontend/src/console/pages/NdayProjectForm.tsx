@@ -104,9 +104,9 @@ function buildSpec(
  * -------------------------------------------------------------------------- */
 
 const panelBox =
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
+  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);";
 const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
@@ -117,7 +117,7 @@ const sectionLabel = css(
 const labelStyle = css(
   "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
-const fieldCol = css("display:flex;flex-direction:column;gap:4px;");
+const fieldCol = css("display:flex;flex-direction:column;gap:var(--space-1);");
 const inputStyle = css(
   "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
 );
@@ -125,7 +125,7 @@ const selectStyle = inputStyle;
 const chipRow = css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;");
 
 function modeButton(active: boolean): string {
-  return `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
+  return `padding:var(--space-2) 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
     active ? "var(--accent)" : "var(--text-primary)"
   };background:${
     active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -191,7 +191,7 @@ function IngestBlock({
               }
             />
           </label>
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:8px;")}>
+          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2);")}>
             <label style={fieldCol}>
               <span style={labelStyle}>build command</span>
               <input
@@ -410,7 +410,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", padding: 12 }}>
+      <main style={{ flex: 1, minHeight: 0, display: "flex", padding: "var(--space-3)" }}>
         <div style={{ ...css(`flex:1;${panelBox}`) }}>
           <div style={panelTitle}>
             <span style={dot} />
@@ -422,19 +422,19 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
           </div>
           <div
             style={css(
-              "flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:16px;max-width:760px;",
+              "flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:var(--space-4);max-width:760px;",
             )}
           >
             {created ? (
               <div
                 style={css(
-                  "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
+                  "display:flex;flex-direction:column;gap:var(--space-3);padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
                 )}
               >
                 <div style={css("font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
                   {"n-day project created \u00b7 VR_INVESTIGATE_HUB started"}
                 </div>
-                <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
+                <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px var(--space-3);font-size:13px;")}>
                   <span style={css("color:var(--text-faint);")}>id</span>
                   <span style={css("color:var(--text-primary);word-break:break-all;")}>{created.id}</span>
                   <span style={css("color:var(--text-faint);")}>name</span>
@@ -562,7 +562,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                         ))}
                       </select>
                     </label>
-                    <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;padding-bottom:8px;")}>
+                    <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;padding-bottom:var(--space-2);")}>
                       <input
                         type="checkbox"
                         checked={sourceAvailable}
@@ -620,7 +620,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
             {error ? (
               <div
                 style={css(
-                  "padding:8px 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;",
+                  "padding:var(--space-2) 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;",
                 )}
               >
                 {error}
@@ -636,7 +636,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                 type="button"
                 onClick={onBack}
                 style={css(
-                  "padding:0 12px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
+                  "padding:0 var(--space-3);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
                 )}
               >
                 {created ? "close" : "cancel"}
@@ -651,7 +651,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   onClick={(): void => void onSubmit()}
                   disabled={!canSubmit}
                   style={css(
-                    `padding:0 16px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:${
+                    `padding:0 var(--space-4);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:${
                       canSubmit ? "pointer" : "not-allowed"
                     };opacity:${canSubmit ? 1 : 0.5};`,
                   )}
@@ -699,7 +699,7 @@ export function CveReproduceDetail({
     ["title", val("title")],
   ];
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
       <button
         type="button"
         onClick={onReproduce}
@@ -709,7 +709,7 @@ export function CveReproduceDetail({
       >
         {"reproduce \u25b8 start n-day project"}
       </button>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px var(--space-3);font-size:13px;")}>
         {fields
           .filter(([, v]) => v !== "")
           .map(([k, v]) => (
@@ -720,7 +720,7 @@ export function CveReproduceDetail({
           ))}
       </div>
       {val("description") ? (
-        <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
           <span style={css("color:var(--text-faint);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;")}>
             description
           </span>

@@ -18,17 +18,17 @@ const PERSONA_RULES: PersonaRules = VR_PERSONA_RULES;
 export function BranchLanes({ invId, branchList }: { invId: string | null; branchList: readonly Branch[] }): JSX.Element {
   const op = useBranchOp(invId);
   return (
-    <div style={css("flex:0 0 auto;display:flex;flex-direction:column;gap:6px;max-height:50%;overflow:auto;")}>
+    <div style={css("flex:0 0 auto;display:flex;flex-direction:column;gap:var(--space-2);max-height:50%;overflow:auto;")}>
       <div style={css("font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);")}>branch lanes ({branchList.length})</div>
       {branchList.length === 0 ? (
-        <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);padding:4px 0;")}>no branches spawned yet.</div>
+        <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);padding:var(--space-1) 0;")}>no branches spawned yet.</div>
       ) : (
         branchList.map((b) => {
           const name = (b.persona_voice ?? "branch").toUpperCase();
           const role = PERSONA_RULES.roles[(b.persona_voice ?? "").toLowerCase()] ?? (b.strategy_family ?? "").split(".").pop() ?? "";
           return (
-            <div key={b.id} style={css("display:flex;flex-direction:column;gap:7px;padding:7px 11px;border:1px solid var(--border-soft);border-radius:3px;background:var(--surface-card);")}>
-              <div style={css("display:flex;align-items:center;gap:10px;")}>
+            <div key={b.id} style={css("display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:3px;background:var(--surface-card);")}>
+              <div style={css("display:flex;align-items:center;gap:var(--space-3);")}>
                 <span style={css(`width:8px;height:8px;flex:0 0 auto;border-radius:1px;background:${b.promoted ? H.mint : personaTone(name)};`)} />
                 <span style={css(`font-size:12px;font-weight:700;letter-spacing:0.08em;color:${personaTone(name)};`)}>{name}</span>
                 <span style={css("font-size:12px;color:var(--text-faint);")}>{role}</span>
@@ -59,7 +59,7 @@ export function GraphsView({
   branchList: readonly Branch[];
 }): JSX.Element {
   return (
-    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;padding:12px;gap:10px;")}>
+    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;padding:var(--space-3);gap:var(--space-3);")}>
       <Panel {...pv("phasegraph")} title="dispatch hub · vr.investigate.hub" tag="3" signature="phase graph">
         <div style={css("display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;")}>
           <svg viewBox="0 0 1160 420" preserveAspectRatio="xMidYMid meet" style={{ width: "100%", height: "100%", flex: 1, minHeight: 0, background: "var(--surface-page)" }}>

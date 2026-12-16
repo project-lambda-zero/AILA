@@ -185,32 +185,32 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
       showPrimary={step !== 1}
     >
       {step === 0 && (
-        <div style={css("display:flex;flex-direction:column;gap:14px;")}>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Name</span>
             <input
               value={projectName}
               onChange={(e): void => setDescField("project_name", e.target.value)}
               placeholder="Project name"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:var(--space-2) var(--space-3);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             />
           </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Description</span>
             <textarea
               value={description}
               onChange={(e): void => setDescField("description", e.target.value)}
               placeholder={"Brief description of the investigation\u2026"}
               rows={3}
-              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.45;border-radius:3px;")}
+              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:var(--space-2) var(--space-3);color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.45;border-radius:3px;")}
             />
           </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer Machine</span>
             <select
               value={machineId}
               onChange={(e): void => setDescField("analyzer_machine", e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:var(--space-2) var(--space-3);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             >
               <option value="">{"Select a system\u2026"}</option>
               {fxSystems.map((s) => (
@@ -223,7 +223,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
           </label>
           <div>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Kind</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
+            <div style={css("display:flex;gap:8px;margin-top:var(--space-2);")}>
               {cfg.projectKinds.map((p) => {
                 const on = currentKind === p.k;
                 return (
@@ -232,7 +232,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                     type="button"
                     onClick={(): void => setKind(p.k)}
                     style={css(
-                      `flex:1;display:flex;flex-direction:column;gap:4px;padding:11px 12px;text-align:left;cursor:pointer;border-radius:3px;border:1px solid ${
+                      `flex:1;display:flex;flex-direction:column;gap:4px;padding:var(--space-3);text-align:left;cursor:pointer;border-radius:3px;border:1px solid ${
                         on ? "var(--accent)" : "var(--border-soft)"
                       };background:${
                         on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "var(--surface-card)"
@@ -245,13 +245,13 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                 );
               })}
             </div>
-            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
+            <div style={css("margin-top:var(--space-2);font-size:13px;line-height:1.5;color:var(--text-muted);")}>
               {activePk?.l ?? ""}: {activePk?.explain ?? ""}
             </div>
           </div>
           <div>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer OS</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
+            <div style={css("display:flex;gap:8px;margin-top:var(--space-2);")}>
               {cfg.osKinds.map((o) => {
                 const on = analyzerOs === o.k;
                 return (
@@ -272,29 +272,29 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                 );
               })}
             </div>
-            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
+            <div style={css("margin-top:var(--space-2);font-size:13px;line-height:1.5;color:var(--text-muted);")}>
               {activeOs?.explain ?? ""}
             </div>
           </div>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Evidence Directory</span>
             <input
               value={evdir}
               onChange={(e): void => setDescField("evidence_directory", e.target.value)}
               placeholder="Absolute path on the analyzer"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
+              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:var(--space-2) var(--space-3);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
             />
           </label>
         </div>
       )}
 
       {step === 1 && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <div style={css("font-size:13px;color:var(--text-muted);")}>
             {fxBusy ? `creating project + checking readiness on system ${machineId} \u2014 ${evdir}` : ""}
           </div>
           {fxError ? (
-            <div style={css("padding:9px 11px;border:1px solid var(--status-err, #d64545);background:color-mix(in srgb,var(--status-err, #d64545) 8%,transparent);border-radius:3px;font-size:13px;color:var(--text-primary);")}>
+            <div style={css("padding:var(--space-2) var(--space-3);border:1px solid var(--status-err);background:color-mix(in srgb,var(--status-err) 8%,transparent);border-radius:3px;font-size:13px;color:var(--text-primary);")}>
               {fxError}
             </div>
           ) : null}
@@ -302,12 +302,12 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
       )}
 
       {step === 2 && fxResult && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css(`padding:10px 12px;border:1px solid ${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};background:color-mix(in srgb,${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"} 7%,transparent);border-radius:3px;`)}>
-            <div style={css(`font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
+          <div style={css(`padding:var(--space-2) var(--space-3);border:1px solid ${fxResult.ready ? "var(--status-ok)" : "var(--status-err)"};background:color-mix(in srgb,${fxResult.ready ? "var(--status-ok)" : "var(--status-err)"} 7%,transparent);border-radius:3px;`)}>
+            <div style={css(`font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err)"};`)}>
               {fxResult.ready ? "readiness passed \u00b7 case ready" : "readiness failed \u2014 project created, fix the analyzer and re-check"}
             </div>
-            <div style={css("margin-top:7px;display:grid;grid-template-columns:96px 1fr;gap:5px 10px;font-size:13px;")}>
+            <div style={css("margin-top:var(--space-2);display:grid;grid-template-columns:96px 1fr;gap:var(--space-1) var(--space-2);font-size:13px;")}>
               <span style={css("color:var(--text-faint);")}>project</span>
               <span style={css("color:var(--text-primary);")}>{projectName}</span>
               <span style={css("color:var(--text-faint);")}>kind</span>
@@ -320,18 +320,18 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               <span style={css("color:var(--text-primary);word-break:break-all;")}>{evdir}</span>
             </div>
             {fxResult.message ? (
-              <div style={css("margin-top:7px;font-size:13px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
+              <div style={css("margin-top:var(--space-2);font-size:13px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
             ) : null}
           </div>
           <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>tool checks</div>
           {fxResult.tools.map((t) => {
             const ok = t.status === "ok" || t.status === "present" || t.status === "available";
             const stStyle = css(
-              `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err, #d64545)" : "var(--text-muted)"};`,
+              `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err)" : "var(--text-muted)"};`,
             );
             return (
-              <div key={t.tool_name} style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}>
-                <span style={css(`width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${ok ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)} />
+              <div key={t.tool_name} style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}>
+                <span style={css(`width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${ok ? "var(--status-ok)" : "var(--status-err)"};`)} />
                 <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
                   <span style={css("font-size:13px;color:var(--text-primary);")}>{t.tool_name}{t.required ? "" : " (opt)"}</span>
                   <span style={css("font-size:13px;color:var(--text-faint);")}>{t.version || t.message || ""}</span>

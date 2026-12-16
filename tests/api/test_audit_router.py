@@ -109,7 +109,7 @@ async def test_filter_stage_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 2
     assert all(item["stage"] == "ssh" for item in data["items"])
 
@@ -125,7 +125,7 @@ async def test_filter_stage_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3  # 2 ssh + 1 scan
     returned_stages = {item["stage"] for item in data["items"]}
     assert returned_stages == {"ssh", "scan"}
@@ -142,7 +142,7 @@ async def test_filter_action_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["action"] == "connect"
 
@@ -158,7 +158,7 @@ async def test_filter_action_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 2
     returned_actions = {item["action"] for item in data["items"]}
     assert returned_actions == {"connect", "persist"}
@@ -175,7 +175,7 @@ async def test_filter_status_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 4
     assert all(item["status"] == "completed" for item in data["items"])
 
@@ -191,7 +191,7 @@ async def test_filter_status_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
 
 
@@ -206,7 +206,7 @@ async def test_filter_user_id_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3
     assert all(item["user_id"] == "system" for item in data["items"])
 
@@ -222,7 +222,7 @@ async def test_filter_user_id_no_match(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 
@@ -238,7 +238,7 @@ async def test_filter_cross_field_and(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["stage"] == "ssh"
     assert data["items"][0]["action"] == "connect"
@@ -258,7 +258,7 @@ async def test_pagination_first_page(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 2
     assert data["pages"] == 3
@@ -277,7 +277,7 @@ async def test_pagination_last_page_partial(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 1
     assert data["pages"] == 3
@@ -294,7 +294,7 @@ async def test_pagination_beyond_last_page(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 0
     assert data["pages"] == 3
@@ -311,7 +311,7 @@ async def test_pagination_large_page_size(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 5
     assert data["pages"] == 1
@@ -361,7 +361,7 @@ async def test_filter_whitespace_only_returns_all(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5  # all records returned
 
 
@@ -380,7 +380,7 @@ async def test_filter_empty_commas_returns_all(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5  # all records returned
 
 
@@ -398,7 +398,7 @@ async def test_filter_sql_injection_safe(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 
@@ -425,7 +425,7 @@ async def test_run_events_returns_all_for_run(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 5
     # All events belong to the seeded run
@@ -446,6 +446,6 @@ async def test_run_events_nonexistent_run_returns_empty(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []

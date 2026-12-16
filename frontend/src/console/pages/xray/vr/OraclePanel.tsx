@@ -69,7 +69,7 @@ function DecisionForm({ request, branches, decide }: { request: LedgerRow; branc
   };
 
   return (
-    <div onClick={stopClick} style={{ ...actionRow, marginTop: 6 }}>
+    <div onClick={stopClick} style={{ ...actionRow, marginTop: "var(--space-2)" }}>
       <span style={formLabel}>vote as</span>
       <select value={approver} onChange={(e) => setApprover(e.target.value)} aria-label="approver branch" className="xray-field">
         <option value="">choose branch</option>
@@ -117,27 +117,27 @@ export function OraclePanel({
           const stateLabel = ratified ? "ratified" : v.rejecters.length > 0 ? "rejected" : (r.status ?? "open");
 
           return (
-            <div key={r.id} style={css("padding:8px 11px;border-bottom:1px solid var(--border-faint);")}>
+            <div key={r.id} style={css("padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);")}>
               <button
                 type="button"
                 onClick={() => onDetail({ title: `req #${r.id} · ${intent}`, body: ledgerText(r.text) })}
                 className="xray-record-button"
                 style={css("display:block;padding:0;color:inherit;")}
               >
-                <span style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
+                <span style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}>
                   <span style={css("font-size:12px;color:var(--text-faint);")}>req #{r.id}</span>
-                  <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};border:1px solid color-mix(in srgb,${H.lav} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{intent}</span>
+                  <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};border:1px solid color-mix(in srgb,${H.lav} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>{intent}</span>
                   <span style={css("flex:1;")} />
                   <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${ratified ? H.mint : stateLabel === "rejected" ? H.err : H.amber};`)}>{stateLabel}</span>
                 </span>
-                <span style={css("margin-top:4px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:13px;")}>
+                <span style={css("margin-top:var(--space-1);display:grid;grid-template-columns:auto 1fr;gap:var(--space-1) var(--space-3);font-size:13px;")}>
                   {author ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>author</span><span style={css(`color:${personaTone(author)};`)}>{author}</span></>) : null}
                   {r.target_capability ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>capability</span><span style={css("color:var(--text-primary);")}>{r.target_capability}</span></>) : null}
                   {r.objective_key ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>objective</span><span style={css("color:var(--text-primary);")}>{r.objective_key}</span></>) : null}
                   {v.approvers.length > 0 ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>approved by</span><span style={css(`color:${H.mint};`)}>{v.approvers.map(voterName).join(", ")}</span></>) : null}
                   {v.rejecters.length > 0 ? (<><span style={css("font-size:12px;color:var(--text-faint);")}>rejected by</span><span style={css(`color:${H.err};`)}>{v.rejecters.map(voterName).join(", ")}</span></>) : null}
                 </span>
-                <span style={css("display:block;margin-top:4px;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(r.text)}</span>
+                <span style={css("display:block;margin-top:var(--space-1);font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(r.text)}</span>
               </button>
               {ratified ? null : <DecisionForm request={r} branches={branches} decide={decide} />}
             </div>

@@ -26,10 +26,11 @@
  */
 import type { JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
+import { Button, InlineLoading, InlineNotification } from "@carbon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
-import { asRecord, readStr } from "../../api/parse";
+import { apiErrDetail, asRecord, readStr } from "../../api/parse";
 import { parseTargetDetail, type StageInfo, type TargetDetail } from "../../api/targetDetail";
 import type { Investigation } from "../../api/types";
 import { css } from "../css";
@@ -251,23 +252,11 @@ function KV({ label, children }: { label: string; children: ReactNode }): JSX.El
 
 function DomainInvestigations({
   investigations,
-  loading,
-  error,
   onOpenXray,
 }: {
   investigations: readonly Investigation[];
-  loading: boolean;
-  error: unknown;
   onOpenXray: (inv: Investigation) => void;
 }): JSX.Element {
-  if (loading) return <div className="target-investigations__state">loading investigations…</div>;
-  if (error) {
-    return (
-      <div className="target-investigations__state target-investigations__state--error">
-        could not load investigations — {error instanceof Error ? error.message : "request failed"}
-      </div>
-    );
-  }
   if (investigations.length === 0) {
     return <div className="target-investigations__state">no investigation is running for this target.</div>;
   }
@@ -322,10 +311,14 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
     refetchInterval: 15000,
   });
 
+  const liveRecord = asRecord(live.data);
+  const resolvedTargetId = liveRecord ? readStr(liveRecord, "id") : null;
+  const entityLoaded = live.isSuccess && id !== "" && resolvedTargetId === id;
+
   const investigationsQ = useQuery({
     queryKey: ["target-investigations", "/vr/investigations", id],
     queryFn: () => apiFetch<Investigation[]>(`/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`),
-    enabled: Boolean(id),
+    enabled: entityLoaded,
     retry: false,
     refetchInterval: 15000,
     staleTime: 15000,
@@ -395,6 +388,79 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
     return (
       <div className="vr-target-detail vr-target-detail--deleted">
         <div style={noticeOkCss}>target deleted &mdash; close this panel with the {"✕"} above.</div>
+      </div>
+    );
+  }
+
+  if (!id) {
+    return (
+      <div className="vr-target-detail vr-target-detail--unresolved">
+        <InlineNotification kind="error" role="alert" lowContrast hideCloseButton title="Target not found" subtitle="No target id was supplied." />
+      </div>
+    );
+  }
+  if (live.isPending) {
+    return (
+      <div className="vr-target-detail vr-target-detail--loading">
+        <InlineLoading status="active" description="Loading target…" />
+      </div>
+    );
+  }
+  if (live.isError) {
+    return (
+      <div className="vr-target-detail vr-target-detail--error">
+        <InlineNotification
+          kind="error"
+          role="alert"
+          lowContrast
+          hideCloseButton
+          title="Could not load target"
+          subtitle={apiErrDetail(live.error)}
+        />
+        <Button kind="ghost" size="sm" disabled={live.isFetching} onClick={() => void live.refetch()}>
+          Retry target query
+        </Button>
+      </div>
+    );
+  }
+  if (!entityLoaded) {
+    return (
+      <div className="vr-target-detail vr-target-detail--unresolved">
+        <InlineNotification
+          kind="error"
+          role="alert"
+          lowContrast
+          hideCloseButton
+          title="Target not found"
+          subtitle={`The requested target "${id}" could not be resolved. No target actions are available.`}
+        />
+        <Button kind="ghost" size="sm" disabled={live.isFetching} onClick={() => void live.refetch()}>
+          Retry target query
+        </Button>
+      </div>
+    );
+  }
+  if (investigationsQ.isPending) {
+    return (
+      <div className="vr-target-detail vr-target-detail--loading">
+        <InlineLoading status="active" description="Loading target investigations…" />
+      </div>
+    );
+  }
+  if (investigationsQ.isError) {
+    return (
+      <div className="vr-target-detail vr-target-detail--error">
+        <InlineNotification
+          kind="error"
+          role="alert"
+          lowContrast
+          hideCloseButton
+          title="Could not load target investigations"
+          subtitle={apiErrDetail(investigationsQ.error)}
+        />
+        <Button kind="ghost" size="sm" disabled={investigationsQ.isFetching} onClick={() => void investigationsQ.refetch()}>
+          Retry investigations query
+        </Button>
       </div>
     );
   }
@@ -512,8 +578,6 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
           <div style={sectionBody}>
             <DomainInvestigations
               investigations={investigations}
-              loading={investigationsQ.isLoading}
-              error={investigationsQ.error}
               onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
             />
           </div>

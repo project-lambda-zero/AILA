@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OperationDescriptor, SessionOperationAction } from "../../api/operations";
@@ -72,6 +72,10 @@ function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 }
 
+function dataJson(value: unknown, status = 200): Response {
+  return json({ data: value, error: null, meta: {} }, status);
+}
+
 function renderCatalog(onOpenAction = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
@@ -87,11 +91,98 @@ function renderCatalog(onOpenAction = vi.fn()) {
 afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("OperationCatalog", () => {
+  it("debounces bursts to one request and exposes progress until that request settles", async () => {
+    const read = descriptor("http.inspect_target", "Inspect target", "read");
+    const requested: URL[] = [];
+    let finishSearch: ((response: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        requested.push(url);
+        if (url.searchParams.get("query") === "inspect") {
+          // The ES2022 test lib predates Promise.withResolvers.
+          return new Promise<Response>((resolve) => {
+            finishSearch = resolve;
+          });
+        }
+        return dataJson({ items: [read], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    renderCatalog();
+    expect(await screen.findByText("1 shown · 1 matching operations")).toBeTruthy();
+    expect(requested).toHaveLength(1);
+
+    vi.useFakeTimers();
+    const search = screen.getByRole("searchbox", { name: "search operations" });
+    fireEvent.change(search, { target: { value: "i" } });
+    fireEvent.change(search, { target: { value: "ins" } });
+    fireEvent.change(search, { target: { value: "inspect" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(249);
+    });
+    expect(requested).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(requested).toHaveLength(2);
+    expect(requested.filter((url) => url.searchParams.get("query") === "inspect")).toHaveLength(1);
+    expect(screen.getByText("searching operations")).toBeTruthy();
+    expect(document.querySelector(".operation-catalog")?.getAttribute("aria-busy")).toBe("true");
+    expect(finishSearch).not.toBeNull();
+
+    await act(async () => {
+      finishSearch?.(dataJson({ items: [read], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } }));
+      // Flush the fetch -> response-body -> query-notification promise chain,
+      // not just the resolver's first microtask.
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("1 shown · 1 matching operations")).toBeTruthy();
+    expect(screen.queryByText("discovering operations")).toBeNull();
+    expect(document.querySelector(".operation-catalog")?.getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("uses canonical module labels while retaining raw ids in option values and requests", async () => {
+    const read = { ...descriptor("vr.inspect_target", "Inspect target", "read"), module_id: "vr" };
+    const campaign = { ...descriptor("pentest.create_campaign", "Create campaign", "write"), module_id: "pentest" };
+    const requested: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        requested.push(url);
+        return dataJson({
+          items: [read, campaign],
+          total: 2,
+          module_counts: { vr: 1, pentest: 1 },
+          origin_counts: { http: 2 },
+        });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    renderCatalog();
+
+    const vrOption = await screen.findByRole("option", { name: "vulnerability research (1)" }) as HTMLOptionElement;
+    const pentestOption = screen.getByRole("option", { name: "Agent Endpoint Tests (1)" }) as HTMLOptionElement;
+    expect(vrOption.value).toBe("vr");
+    expect(pentestOption.value).toBe("pentest");
+    expect(screen.queryByRole("option", { name: "vr (1)" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "pentest (1)" })).toBeNull();
+    expect(screen.getByText("vulnerability research")).toBeTruthy();
+    expect(screen.getByText("Agent Endpoint Tests")).toBeTruthy();
+    expect(screen.queryByText("vr")).toBeNull();
+    expect(screen.queryByText("pentest")).toBeNull();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "module" }), { target: { value: "pentest" } });
+    await waitFor(() => expect(requested.some((url) => url.searchParams.get("module_id") === "pentest")).toBe(true));
+  });
+
   it("discovers a new module, validates its generated schema, and runs a safe read", async () => {
     const read = descriptor("http.inspect_target", "Inspect target", "read");
     const write = descriptor("http.create_report", "Create report", "write");
@@ -99,12 +190,12 @@ describe("OperationCatalog", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
       if (url.pathname === "/operations") {
-        return json({ items: [read, write], total: 2, module_counts: { new_module: 2 }, origin_counts: { http: 2 } });
+        return dataJson({ items: [read, write], total: 2, module_counts: { new_module: 2 }, origin_counts: { http: 2 } });
       }
-      if (url.pathname === `/operations/${read.operation_id}`) return json(read);
+      if (url.pathname === `/operations/${read.operation_id}`) return dataJson(read);
       if (url.pathname === `/sessions/session-1/operations/${read.operation_id}/invoke`) {
         invoke(init?.body);
-        return json({
+        return dataJson({
           action: null,
           result: { status: "completed", operation_id: read.operation_id, data: { target: "target-1", findings: 0 }, error: null, proposal: null },
           message: null,
@@ -141,11 +232,11 @@ describe("OperationCatalog", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
       if (url.pathname === "/operations") {
-        return json({ items: [write], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
+        return dataJson({ items: [write], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
       }
-      if (url.pathname === `/operations/${write.operation_id}`) return json(write);
+      if (url.pathname === `/operations/${write.operation_id}`) return dataJson(write);
       if (url.pathname === `/sessions/session-1/operations/${write.operation_id}/invoke`) {
-        return json({
+        return dataJson({
           action: proposed,
           result: {
             status: "awaiting_confirmation",
@@ -194,12 +285,12 @@ describe("OperationCatalog", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
       if (url.pathname === "/operations") {
-        return json({ items: [secure], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
+        return dataJson({ items: [secure], total: 1, module_counts: { new_module: 1 }, origin_counts: { http: 1 } });
       }
-      if (url.pathname === `/operations/${secure.operation_id}`) return json(secure);
+      if (url.pathname === `/operations/${secure.operation_id}`) return dataJson(secure);
       if (url.pathname === `/sessions/session-1/operations/${secure.operation_id}/invoke`) {
         invocationBody = String(init?.body);
-        return json({
+        return dataJson({
           action: proposed,
           result: {
             status: "awaiting_confirmation",
@@ -230,7 +321,7 @@ describe("OperationCatalog", () => {
   });
 
   it("keeps the catalog keyboard-dismissible", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ items: [], total: 0, module_counts: {}, origin_counts: {} })));
+    vi.stubGlobal("fetch", vi.fn(async () => dataJson({ items: [], total: 0, module_counts: {}, origin_counts: {} })));
     const { onClose } = renderCatalog();
     const search = await screen.findByRole("searchbox", { name: "search operations" });
     await waitFor(() => expect(document.activeElement).toBe(search));

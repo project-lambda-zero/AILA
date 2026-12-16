@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -50,7 +51,6 @@ class ScoringOutput(BaseModel):
 
 class TestRequireChoice:
     """_require_choice guards empty provider responses (no opaque IndexError)."""
-
     def test_empty_choices_raises_retryable(self) -> None:
         completion = MagicMock()
         completion.choices = []
@@ -64,6 +64,59 @@ class TestRequireChoice:
         completion = MagicMock()
         completion.choices = [sentinel, object()]
         assert _require_choice(completion, "hadi") is sentinel
+
+
+@pytest.mark.asyncio
+async def test_streaming_tool_call_deltas_preserve_executor_contract() -> None:
+    chunks = [
+        SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=[SimpleNamespace(
+                        index=0,
+                        id="call-1",
+                        function=SimpleNamespace(name="operation_", arguments='{"value":'),
+                    )],
+                ),
+                finish_reason=None,
+            )],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=[SimpleNamespace(
+                        index=0,
+                        id=None,
+                        function=SimpleNamespace(name="search", arguments="1}"),
+                    )],
+                ),
+                finish_reason="tool_calls",
+            )],
+            usage=None,
+        ),
+    ]
+
+    async def provider_stream():
+        for chunk in chunks:
+            yield chunk
+
+    provider = MagicMock()
+    provider.chat.completions.create = AsyncMock(return_value=provider_stream())
+    completion = await client_mod._create_completion(
+        provider,
+        {"model": "test", "messages": []},
+        on_content=lambda _text: None,
+        call_state=None,
+    )
+
+    call = completion.choices[0].message.tool_calls[0]
+    assert completion.choices[0].finish_reason == "tool_calls"
+    assert call.id == "call-1"
+    assert call.function.name == "operation_search"
+    assert call.function.arguments == '{"value":1}'
 
 
 # ---------------------------------------------------------------------------
@@ -98,10 +151,11 @@ def _make_completion(
     completion_tokens: int = 5,
 ) -> MagicMock:
     """Build a mock ChatCompletion response."""
-    usage = MagicMock()
-    usage.prompt_tokens = prompt_tokens
-    usage.completion_tokens = completion_tokens
-    usage.total_tokens = prompt_tokens + completion_tokens
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
 
     message = MagicMock()
     message.content = content
@@ -216,6 +270,45 @@ class TestChatJson:
         assert parsed["score"] == 8.5
 
     @pytest.mark.asyncio
+    async def test_provider_deltas_are_forwarded_and_aggregated_once(
+        self,
+        client: AilaLLMClient,
+    ) -> None:
+        chunks = [
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=content, tool_calls=None),
+                    finish_reason=None,
+                )],
+                usage=None,
+            )
+            for content in ('{"score":8.5', ',"reasoning":', '"critical vuln"}')
+        ]
+
+        async def provider_stream():
+            for chunk in chunks:
+                yield chunk
+
+        with patch("aila.platform.llm.client.AsyncOpenAI") as mock_oai:
+            mock_instance = AsyncMock()
+            mock_instance.chat.completions.create = AsyncMock(return_value=provider_stream())
+            mock_oai.return_value = mock_instance
+            deltas: list[str] = []
+
+            response = await client.chat_json(
+                "scoring",
+                [{"role": "user", "content": "score this"}],
+                ScoringOutput.model_json_schema(),
+                on_content=deltas.append,
+            )
+
+        assert deltas == ['{"score":8.5', ',"reasoning":', '"critical vuln"}']
+        assert response.content == "".join(deltas)
+        create_kwargs = mock_instance.chat.completions.create.await_args.kwargs
+        assert create_kwargs["stream"] is True
+        assert create_kwargs["stream_options"] == {"include_usage": True}
+
+    @pytest.mark.asyncio
     async def test_kill_switch(self, disabled_client: AilaLLMClient) -> None:
         schema = ScoringOutput.model_json_schema()
         response = await disabled_client.chat_json("scoring", [{"role": "user", "content": "test"}], schema)
@@ -284,7 +377,7 @@ class TestChatStructured:
         attempt (not just the historical single-retry).
         """
         cap = 3
-        monkeypatch.setattr(client_mod, "_STRUCTURED_JSON_MAX_ATTEMPTS", cap)
+        monkeypatch.setattr(client_mod, "_resolve_structured_json_max_attempts", lambda: cap)
 
         bad_1 = '{"score": "nope", "reasoning": 1}'
         bad_2 = '{"score": null, "reasoning": null}'
@@ -321,7 +414,7 @@ class TestChatStructured:
     ) -> None:
         """All N attempts malformed -> raise LLMError(retryable=False) after N."""
         cap = 3
-        monkeypatch.setattr(client_mod, "_STRUCTURED_JSON_MAX_ATTEMPTS", cap)
+        monkeypatch.setattr(client_mod, "_resolve_structured_json_max_attempts", lambda: cap)
 
         bad = '{"score": "not_a_number", "reasoning": 123}'
         completions = [_make_completion(content=bad) for _ in range(cap)]
@@ -355,7 +448,7 @@ class TestChatStructured:
         and the extracted partial JSON, so the model can fix the specific
         field rather than reguess the whole schema.
         """
-        monkeypatch.setattr(client_mod, "_STRUCTURED_JSON_MAX_ATTEMPTS", 2)
+        monkeypatch.setattr(client_mod, "_resolve_structured_json_max_attempts", lambda: 2)
 
         # Parseable JSON, wrong shape -- ValidationError with a partial payload.
         bad = json.dumps({"score": "not_a_number", "reasoning": 123})
@@ -396,21 +489,17 @@ class TestChatStructured:
         assert "ScoringOutput" in correction_user["content"]
 
     def test_env_override_controls_attempt_cap(self) -> None:
-        """AILA_LLM_STRUCTURED_JSON_MAX_ATTEMPTS controls the cap at import.
+        """The platform config env var controls each structured-call cap.
 
-        The constant is read at module import time (same pattern as
-        _MAX_RETRIES). This test spawns a fresh interpreter under a
-        patched env so the read is exercised end-to-end without
-        corrupting the parent process's already-imported client module
-        (reloading the module would rebind LLMResponse and break every
-        subsequent isinstance() check in this test file).
+        A fresh interpreter exercises the env > DB > default chain without
+        mutating the parent process's process-wide ConfigRegistry.
         """
-        env = {**os.environ, "AILA_LLM_STRUCTURED_JSON_MAX_ATTEMPTS": "7"}
+        env = {**os.environ, "AILA_PLATFORM_LLM_STRUCTURED_JSON_MAX_ATTEMPTS": "7"}
         result = subprocess.run(
             [
                 sys.executable, "-c",
                 "import aila.platform.llm.client as m; "
-                "print(m._STRUCTURED_JSON_MAX_ATTEMPTS)",
+                "print(m._resolve_structured_json_max_attempts())",
             ],
             check=True, capture_output=True, text=True, env=env,
         )
@@ -815,6 +904,72 @@ class TestToolCalling:
 
         assert response.content == "CVE-2024-0001 is critical"
         assert response.usage["total_tokens"] == 30  # 15 + 15 merged
+
+    @pytest.mark.asyncio
+    async def test_tool_loop_streams_only_final_reply_not_intermediate_preamble(self) -> None:
+        store = FakeSecretStore({"openai_api_key": "sk-test"})
+        reg = FakeRegistry({"platform.llm_max_tool_steps_scoring": 5})
+        c = AilaLLMClient(registry=reg, secret_store=store)  # type: ignore[arg-type]
+        tc = _make_tool_call("tc-final-only", "get_cve", {"cve_id": "CVE-1"})
+        intermediate_chunks = [
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content="Intermediate preamble", tool_calls=None),
+                    finish_reason=None,
+                )],
+                usage=None,
+            ),
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        tool_calls=[SimpleNamespace(index=0, id=tc.id, function=tc.function)],
+                    ),
+                    finish_reason="tool_calls",
+                )],
+                usage=None,
+            ),
+        ]
+        final_chunks = [
+            SimpleNamespace(
+                choices=[SimpleNamespace(
+                    delta=SimpleNamespace(content=content, tool_calls=None),
+                    finish_reason=finish_reason,
+                )],
+                usage=None,
+            )
+            for content, finish_reason in (("Final ", None), ("reply", "stop"))
+        ]
+
+        async def stream(chunks):
+            for chunk in chunks:
+                yield chunk
+
+        executor_calls: list[str] = []
+        deltas: list[str] = []
+
+        async def executor(name: str, args: dict[str, Any]) -> str:
+            executor_calls.append(name)
+            return "tool result"
+
+        with patch("aila.platform.llm.client.AsyncOpenAI") as mock_oai:
+            mock_instance = AsyncMock()
+            mock_instance.chat.completions.create = AsyncMock(
+                side_effect=[stream(intermediate_chunks), stream(final_chunks)]
+            )
+            mock_oai.return_value = mock_instance
+            response = await c.chat(
+                "scoring",
+                [{"role": "user", "content": "analyze"}],
+                tools=[{"type": "function", "function": {"name": "get_cve", "parameters": {}}}],
+                tool_executor=executor,
+                on_content=deltas.append,
+            )
+
+        assert response.content == "Final reply"
+        assert deltas == ["Final reply"]
+        assert "Intermediate preamble" not in "".join(deltas)
+        assert executor_calls == ["get_cve"]
 
     @pytest.mark.asyncio
     async def test_tool_calling_disabled_when_max_steps_zero(self) -> None:

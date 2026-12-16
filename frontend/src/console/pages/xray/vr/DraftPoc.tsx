@@ -64,7 +64,7 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
   const language = poc?.language ?? (pocMsg ? readStr(pocMsg.payload, "language") : null) ?? "python";
 
   return (
-    <div style={css("padding:8px;display:flex;flex-direction:column;gap:8px;")}>
+    <div style={css("padding:var(--space-2);display:flex;flex-direction:column;gap:var(--space-2);")}>
       <div style={actionRow}>
         {findingIds.length > 1 ? (
           <>

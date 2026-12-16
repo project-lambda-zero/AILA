@@ -16,6 +16,9 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
+from sqlalchemy import event
+
+from aila.storage.database import get_async_engine
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -261,11 +264,25 @@ async def test_cross_team_view_aggregates(
         )
         assert r.status_code == 201
 
-    resp = await async_client.get(
-        "/admin/teams/cross-view",
-        headers={"Authorization": f"Bearer {admin_token}"},
-    )
+    aggregate_selects: list[str] = []
+
+    def _capture_count(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
+        normalized = " ".join(statement.split()).upper()
+        if normalized.startswith("SELECT") and "COUNT(" in normalized and "TEAM_ID" in normalized:
+            aggregate_selects.append(normalized)
+
+    engine = get_async_engine()
+    event.listen(engine.sync_engine, "before_cursor_execute", _capture_count)
+    try:
+        resp = await async_client.get(
+            "/admin/teams/cross-view",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _capture_count)
     assert resp.status_code == 200
+    assert len(aggregate_selects) == 3
+    assert all("GROUP BY" in statement for statement in aggregate_selects)
     data = resp.json()["data"]
     names = {row["team_name"] for row in data}
     assert {"ct-alpha", "ct-beta"} <= names

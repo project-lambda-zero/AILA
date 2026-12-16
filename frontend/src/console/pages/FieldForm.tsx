@@ -325,30 +325,30 @@ function coerceScalar(v: string): unknown {
 // ---------- styling ---------------------------------------------------------
 
 const label = css(
-  "display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);",
+  "display:flex;flex-direction:column;gap:var(--space-1);font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);",
 );
 const help = css(
   "font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.02em;text-transform:none;",
 );
 const inputStyle = css(
-  "box-sizing:border-box;min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px 8px;letter-spacing:0.02em;text-transform:none;",
+  "box-sizing:border-box;min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px var(--space-2);letter-spacing:0.02em;text-transform:none;",
 );
 const textareaStyle = css(
-  "box-sizing:border-box;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:7px 8px;letter-spacing:0.02em;text-transform:none;min-height:max(72px,var(--control-h));resize:vertical;",
+  "box-sizing:border-box;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:7px var(--space-2);letter-spacing:0.02em;text-transform:none;min-height:max(72px,var(--control-h));resize:vertical;",
 );
-const chipRow = css("display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:5px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
+const chipRow = css("display:flex;flex-wrap:wrap;gap:var(--space-1);align-items:center;padding:5px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
 const chip = css(
-  "display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--border-soft);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;",
+  "display:inline-flex;align-items:center;gap:var(--space-1);padding:2px 6px;border:1px solid var(--border-soft);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;",
 );
 const chipInput = css(
-  "flex:1;min-width:80px;min-height:var(--control-h);background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:2px 4px;text-transform:none;letter-spacing:0.02em;",
+  "flex:1;min-width:80px;min-height:var(--control-h);background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:2px var(--space-1);text-transform:none;letter-spacing:0.02em;",
 );
 const kvRow = css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;");
 const kvBox = css("display:flex;flex-direction:column;gap:6px;padding:6px;background:color-mix(in srgb,var(--surface-sunk) 50%,transparent);border:1px solid var(--border-soft);border-radius:2px;");
 const rowBtn = css(
-  "box-sizing:border-box;min-height:var(--control-h);padding:2px 8px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+  "box-sizing:border-box;min-height:var(--control-h);padding:2px var(--space-2);border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
 );
-const stepCard = css("display:flex;flex-direction:column;gap:8px;padding:9px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
+const stepCard = css("display:flex;flex-direction:column;gap:var(--space-2);padding:9px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
 const primaryBtn = css(
   "box-sizing:border-box;min-height:var(--control-h);padding:6px 14px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
 );
@@ -356,7 +356,7 @@ const ghostBtn = css(
   "box-sizing:border-box;min-height:var(--control-h);padding:6px 14px;border:1px solid var(--border);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
 );
 const errBox = css(
-  "border:1px solid var(--status-err);border-radius:2px;padding:8px 10px;background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;white-space:pre-wrap;",
+  "border:1px solid var(--status-err);border-radius:2px;padding:var(--space-2) 10px;background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;white-space:pre-wrap;",
 );
 
 // ---------- widgets ---------------------------------------------------------
@@ -508,7 +508,7 @@ function StepsEditor({
       ) : null}
       {value.map((step, i) => (
         <div key={i} style={stepCard}>
-          <div style={css("display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.1em;color:var(--text-muted);")}>
+          <div style={css("display:flex;align-items:center;gap:var(--space-2);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.1em;color:var(--text-muted);")}>
             <span>step {i + 1}</span>
             <span style={css("flex:1;")} />
             <button type="button" style={rowBtn} onClick={() => remove(i)}>remove step</button>
@@ -684,7 +684,7 @@ export default function FieldForm({
         e.preventDefault();
         submit();
       }}
-      style={css("display:flex;flex-direction:column;min-height:0;max-height:100%;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-md,3px);box-shadow:var(--shadow-window);")}
+      style={css("display:flex;flex-direction:column;min-height:0;max-height:100%;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-window);")}
     >
       <header style={css("flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
         <span style={css("width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);")} />
@@ -699,7 +699,7 @@ export default function FieldForm({
           {"\u2715"}
         </button>
       </header>
-      <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>
+      <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-4) 18px;display:flex;flex-direction:column;gap:14px;")}>
         {spec.fields.map((f) => {
           const v = state[f.name];
           const key = f.name;
@@ -752,7 +752,7 @@ export default function FieldForm({
               );
             case "checkbox":
               return (
-                <label key={key} style={css("display:flex;align-items:center;gap:8px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);letter-spacing:0.02em;text-transform:none;")}>
+                <label key={key} style={css("display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);letter-spacing:0.02em;text-transform:none;")}>
                   <input
                     type="checkbox"
                     checked={Boolean(v)}
@@ -816,7 +816,7 @@ export default function FieldForm({
         })}
         {errMessage ? <div role="alert" style={errBox}>{errMessage}</div> : null}
       </div>
-      <footer style={css("flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:11px 14px;background:var(--surface-chrome);border-top:1px solid var(--border);")}>
+      <footer style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:11px 14px;background:var(--surface-chrome);border-top:1px solid var(--border);")}>
         <span style={css("flex:1;")} />
         <button type="button" style={ghostBtn} onClick={onCancel} disabled={mutation.isPending}>
           cancel

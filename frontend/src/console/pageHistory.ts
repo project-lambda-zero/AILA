@@ -1,4 +1,5 @@
 import type { WindowState } from "./window";
+import { resolvePage } from "./pages/registry";
 
 export interface ConsolePageRoute {
   module: string;
@@ -10,17 +11,31 @@ export interface ConsolePageRoute {
 type LocationSnapshot = Pick<Location, "pathname" | "search" | "hash">;
 
 const ROUTE_PARAMS = ["module", "page", "section", "entity"] as const;
+const INVESTIGATION_PAGES: Record<string, true> = {
+  xray: true,
+  "vr:xray": true,
+  "malware:xray": true,
+  "forensics:project": true,
+};
+const ENTITY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NIL_UUID = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
 
 export function parseConsolePageRoute(location: Pick<Location, "search">): ConsolePageRoute | null {
   const params = new URLSearchParams(location.search);
   const module = params.get("module");
   const registryKey = params.get("page");
-  if (!module || !registryKey) return null;
+  if (!module || !registryKey || !resolvePage(registryKey)) return null;
+  if (registryKey === "xray" ? module !== "vr" : !registryKey.startsWith(`${module}:`)) return null;
+  const investigationId = params.get("entity") || null;
+  if (
+    INVESTIGATION_PAGES[registryKey]
+    && (!investigationId || !ENTITY_UUID.test(investigationId) || NIL_UUID.test(investigationId))
+  ) return null;
   return {
     module,
     registryKey,
     section: params.get("section") || null,
-    investigationId: params.get("entity") || null,
+    investigationId,
   };
 }
 

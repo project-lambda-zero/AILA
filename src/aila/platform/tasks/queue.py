@@ -349,24 +349,26 @@ async def _drop_arq_in_progress_key(task_id: str, redis_url: str) -> bool:
     keys on the next sweep. Returns True on a clean delete, False on
     failure.
     """
-    client = aioredis.Redis.from_url(redis_url, socket_connect_timeout=2.0)
+    client: aioredis.Redis | None = None
     try:
+        client = aioredis.Redis.from_url(redis_url, socket_connect_timeout=2.0)
         await client.delete(f"{ARQ_IN_PROGRESS_PREFIX}{task_id}")
         return True
-    except (OSError, TimeoutError, RuntimeError) as exc:
+    except (OSError, TimeoutError, RedisError, RuntimeError, ValueError) as exc:
         _log.warning(
             "queue._drop_arq_in_progress_key(%s) failed: %s -- reaper "
             "will reconcile on the next sweep", task_id, exc,
         )
         return False
     finally:
-        try:
-            await client.aclose()
-        except (OSError, RuntimeError) as close_exc:
-            _log.debug(
-                "queue._drop_arq_in_progress_key(%s) client.aclose() failed: %s",
-                task_id, close_exc,
-            )
+        if client is not None:
+            try:
+                await client.aclose()
+            except (OSError, TimeoutError, RedisError, RuntimeError) as close_exc:
+                _log.debug(
+                    "queue._drop_arq_in_progress_key(%s) client.aclose() failed: %s",
+                    task_id, close_exc,
+                )
 
 
 async def requeue_same_job_id(task_id: str, *, track: str | None = None) -> bool:

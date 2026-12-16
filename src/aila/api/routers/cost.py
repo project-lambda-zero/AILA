@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import select
 
 from aila.api.auth import AuthContext, require_user_or_api_key
@@ -79,7 +79,9 @@ async def get_run_cost_breakdown(
     """Return per-model cost breakdown for a single run (LLM-COST-01).
 
     TeamScopedMixin auto-filters to the authenticated team's records.
-    Returns empty models list when run not found (no 404 -- run may have no LLM calls).
+    Model token and call aggregates include configured calls only. Positive
+    recorded dollars on unpriced or legacy-unknown rows remain visible as
+    known_legacy_cost_usd; known_cost_usd adds them to configured spend.
     """
     async with async_session_scope() as session:
         stmt = select(LLMCostRecord).where(LLMCostRecord.run_id == run_id)
@@ -87,9 +89,32 @@ async def get_run_cost_breakdown(
             stmt = stmt.where(LLMCostRecord.team_id == auth.team_id)
         records = (await session.exec(stmt)).all()
 
-    # Aggregate by model_id
+    # Aggregate configured calls by model_id. Unpriced and legacy-unknown rows
+    # are counted separately instead of becoming misleading zero-dollar models.
     model_map: dict[str, dict[str, Any]] = {}
+    unpriced_count = 0
+    unknown_pricing_count = 0
     for rec in records:
+        if rec.pricing_status != "configured":
+            if rec.pricing_status == "unpriced":
+                unpriced_count += 1
+            else:
+                unknown_pricing_count += 1
+            if rec.cost_usd <= 0.0:
+                continue
+            legacy_entry = model_map.setdefault(
+                rec.model_id,
+                {
+                    "model_id": rec.model_id,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "cost_usd": 0.0,
+                    "known_legacy_cost_usd": 0.0,
+                    "call_count": 0,
+                },
+            )
+            legacy_entry["known_legacy_cost_usd"] += rec.cost_usd
+            continue
         entry = model_map.setdefault(
             rec.model_id,
             {
@@ -97,6 +122,7 @@ async def get_run_cost_breakdown(
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "cost_usd": 0.0,
+                "known_legacy_cost_usd": 0.0,
                 "call_count": 0,
             },
         )
@@ -111,13 +137,17 @@ async def get_run_cost_breakdown(
             prompt_tokens=e["prompt_tokens"],
             completion_tokens=e["completion_tokens"],
             total_tokens=e["prompt_tokens"] + e["completion_tokens"],
-            cost_usd=round(e["cost_usd"], 6),
+            cost_usd=e["cost_usd"],
+            known_legacy_cost_usd=e["known_legacy_cost_usd"],
+            known_cost_usd=e["cost_usd"] + e["known_legacy_cost_usd"],
             call_count=e["call_count"],
         )
         for e in model_map.values()
     ]
 
-    total_cost = round(sum(m.cost_usd for m in models), 6)
+    total_cost = sum(m.cost_usd for m in models)
+    known_legacy_cost = sum(m.known_legacy_cost_usd for m in models)
+    known_cost = total_cost + known_legacy_cost
     total_tokens = sum(m.total_tokens for m in models)
 
     # #155: attach the process-local cache-hit-rate gauge when the
@@ -144,8 +174,12 @@ async def get_run_cost_breakdown(
         data=CostBreakdownResponse(
             run_id=run_id,
             total_cost_usd=total_cost,
+            known_legacy_cost_usd=known_legacy_cost,
+            known_cost_usd=known_cost,
             total_tokens=total_tokens,
             models=models,
+            unpriced_count=unpriced_count,
+            unknown_pricing_count=unknown_pricing_count,
             cache_hit_rate=cache_hit_rate,
             cache_read_tokens=cache_read_tokens,
             cache_write_tokens=cache_write_tokens,
@@ -172,6 +206,9 @@ async def get_cost_history(
     """Return monthly aggregated cost data with per-model breakdown (LLM-COST-04).
 
     Excludes task_type='cost_estimation' from totals (T-175-10).
+    Token and call aggregates include configured calls only. Configured dollars,
+    positive recorded legacy dollars, and their known total are returned
+    separately; zero unpriced and zero legacy-unknown rows remain excluded.
     Explicit team_id filter enforces tenant isolation at the application layer.
     """
     since = datetime.now(UTC) - timedelta(days=months * 30)
@@ -182,15 +219,31 @@ async def get_cost_history(
         func.date_trunc("month", LLMCostRecord.created_at),
         "YYYY-MM",
     )
+    configured_record = LLMCostRecord.pricing_status == "configured"
+    known_legacy_cost = case(
+        (configured_record, 0.0),
+        (LLMCostRecord.cost_usd > 0.0, LLMCostRecord.cost_usd),
+        else_=0.0,
+    )
     async with async_session_scope() as session:
         stmt = (
             select(
                 month_expr.label("year_month"),
                 LLMCostRecord.model_id.label("model_id"),  # type: ignore[attr-defined]
-                func.coalesce(func.sum(LLMCostRecord.prompt_tokens), 0).label("prompt_tokens"),
-                func.coalesce(func.sum(LLMCostRecord.completion_tokens), 0).label("completion_tokens"),
-                func.coalesce(func.sum(LLMCostRecord.cost_usd), 0.0).label("cost_usd"),
-                func.count().label("call_count"),
+                func.coalesce(func.sum(case(
+                    (configured_record, LLMCostRecord.prompt_tokens),
+                    else_=0,
+                )), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(case(
+                    (configured_record, LLMCostRecord.completion_tokens),
+                    else_=0,
+                )), 0).label("completion_tokens"),
+                func.coalesce(func.sum(case(
+                    (configured_record, LLMCostRecord.cost_usd),
+                    else_=0.0,
+                )), 0.0).label("cost_usd"),
+                func.coalesce(func.sum(known_legacy_cost), 0.0).label("known_legacy_cost_usd"),
+                func.coalesce(func.sum(case((configured_record, 1), else_=0)), 0).label("call_count"),
             )
             .where(LLMCostRecord.created_at >= since)
             .where(LLMCostRecord.task_type != _COST_ESTIMATION_TASK_TYPE)
@@ -199,6 +252,25 @@ async def get_cost_history(
         )
         if auth.team_id is not None:
             stmt = stmt.where(LLMCostRecord.team_id == auth.team_id)
+
+        count_stmt = (
+            select(
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "unpriced", 1),
+                    else_=0,
+                )), 0).label("unpriced_count"),
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "configured", 0),
+                    (LLMCostRecord.pricing_status == "unpriced", 0),
+                    else_=1,
+                )), 0).label("unknown_pricing_count"),
+            )
+            .where(LLMCostRecord.created_at >= since)
+            .where(LLMCostRecord.task_type != _COST_ESTIMATION_TASK_TYPE)
+        )
+        if auth.team_id is not None:
+            count_stmt = count_stmt.where(LLMCostRecord.team_id == auth.team_id)
+        count_row = (await session.exec(count_stmt)).one()
         rows = (await session.exec(stmt)).all()
 
     # Bucket the flat (year_month, model_id) rows into MonthlyCostEntry ->
@@ -209,14 +281,21 @@ async def get_cost_history(
         ym = row.year_month if row.year_month is not None else "unknown"
         prompt_tokens = int(row.prompt_tokens or 0)
         completion_tokens = int(row.completion_tokens or 0)
+        configured_cost = float(row.cost_usd or 0.0)
+        legacy_cost = float(row.known_legacy_cost_usd or 0.0)
+        configured_calls = int(row.call_count or 0)
+        if configured_calls == 0 and legacy_cost <= 0.0:
+            continue
         month_map.setdefault(ym, []).append(
             ModelCostEntry(
                 model_id=row.model_id,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 total_tokens=prompt_tokens + completion_tokens,
-                cost_usd=round(float(row.cost_usd or 0.0), 6),
-                call_count=int(row.call_count or 0),
+                cost_usd=configured_cost,
+                known_legacy_cost_usd=legacy_cost,
+                known_cost_usd=configured_cost + legacy_cost,
+                call_count=configured_calls,
             )
         )
 
@@ -226,18 +305,26 @@ async def get_cost_history(
         month_entries.append(
             MonthlyCostEntry(
                 year_month=ym,
-                total_cost_usd=round(sum(m.cost_usd for m in models), 6),
+                total_cost_usd=sum(m.cost_usd for m in models),
+                known_legacy_cost_usd=sum(m.known_legacy_cost_usd for m in models),
+                known_cost_usd=sum(m.known_cost_usd for m in models),
                 total_tokens=sum(m.total_tokens for m in models),
                 models=models,
             )
         )
 
-    grand_total = round(sum(e.total_cost_usd for e in month_entries), 6)
+    grand_total = sum(e.total_cost_usd for e in month_entries)
+    known_legacy_cost = sum(e.known_legacy_cost_usd for e in month_entries)
+    known_cost = grand_total + known_legacy_cost
 
     return DataEnvelope(
         data=CostHistoryResponse(
             months=month_entries,
             grand_total_usd=grand_total,
+            known_legacy_cost_usd=known_legacy_cost,
+            known_cost_usd=known_cost,
+            unpriced_count=int(count_row.unpriced_count or 0),
+            unknown_pricing_count=int(count_row.unknown_pricing_count or 0),
         )
     )
 
@@ -261,7 +348,8 @@ async def estimate_scan_cost(
 ) -> DataEnvelope[CostEstimateResponse]:
     """Estimate pre-scan cost from team-scoped historical averages (LLM-COST-03).
 
-    For task_types with history: estimated = target_count * avg_cost_per_call.
+    For task_types with configured-price history: estimated = target_count * avg_cost_per_call.
+    Unpriced and legacy-unknown calls never become zero-cost samples.
     For task_types without history: worst_case = target_count * fallback_max_tokens
       * (fallback_price_per_1k / 1000). Fallback values come from ConfigRegistry
       (never hardcoded) per T-175-13.
@@ -288,6 +376,7 @@ async def estimate_scan_cost(
                 .where(LLMCostRecord.team_id == auth.team_id)
                 .where(LLMCostRecord.task_type.in_(task_types))  # type: ignore[union-attr]
                 .where(LLMCostRecord.task_type != _COST_ESTIMATION_TASK_TYPE)
+                .where(LLMCostRecord.pricing_status == "configured")
                 .group_by(LLMCostRecord.task_type)
             )
             rows = (await session.exec(stmt)).all()
@@ -451,7 +540,9 @@ async def get_roi(
 ) -> DataEnvelope[ROIResponse]:
     """Return ROI: LLM cost vs human-equivalent cost side-by-side (LLM-COST-05).
 
-    LLM cost: SUM(cost_usd) WHERE task_type != 'cost_estimation' (T-175-10).
+    Configured LLM cost and positive recorded legacy dollars are returned
+    separately; ROI uses their known total so legacy spend cannot create false
+    100% savings. Zero unpriced and zero legacy-unknown rows are counted apart.
     Human cost: SUM(human_cost_usd) WHERE human_cost_usd IS NOT NULL AND task_type != 'cost_estimation'.
     Human hours: SUM(human_cost_hours) WHERE human_cost_hours IS NOT NULL AND task_type != 'cost_estimation'.
 
@@ -461,7 +552,7 @@ async def get_roi(
     stay NULL (issue #38 -- previously an even split across records existing at
     estimation time silently dropped human cost for any row that landed after).
 
-    ROI = ((human_cost - llm_cost) / human_cost) * 100 if human_cost > 0 else 0.
+    ROI = ((human_cost - known_llm_cost) / human_cost) * 100 if human_cost > 0 else 0.
     Explicit team_id filter enforces tenant isolation at the application layer.
     """
     now = datetime.now(UTC)
@@ -475,10 +566,27 @@ async def get_roi(
     async with async_session_scope() as session:
         stmt = (
             select(
-                func.coalesce(func.sum(LLMCostRecord.cost_usd), 0.0).label("llm_cost"),
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "configured", LLMCostRecord.cost_usd),
+                    else_=0.0,
+                )), 0.0).label("llm_cost"),
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "configured", 0.0),
+                    (LLMCostRecord.cost_usd > 0.0, LLMCostRecord.cost_usd),
+                    else_=0.0,
+                )), 0.0).label("known_legacy_cost"),
                 func.coalesce(func.sum(LLMCostRecord.human_cost_usd), 0.0).label("human_cost"),
                 func.coalesce(func.sum(LLMCostRecord.human_cost_hours), 0.0).label("human_hours"),
                 func.count(func.distinct(LLMCostRecord.run_id)).label("run_count"),
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "unpriced", 1),
+                    else_=0,
+                )), 0).label("unpriced_count"),
+                func.coalesce(func.sum(case(
+                    (LLMCostRecord.pricing_status == "configured", 0),
+                    (LLMCostRecord.pricing_status == "unpriced", 0),
+                    else_=1,
+                )), 0).label("unknown_pricing_count"),
             )
             .where(LLMCostRecord.created_at >= since)
             .where(LLMCostRecord.task_type != _COST_ESTIMATION_TASK_TYPE)
@@ -488,22 +596,28 @@ async def get_roi(
         row = (await session.exec(stmt)).one()
 
     llm_cost = float(row.llm_cost or 0.0)
+    known_legacy_cost = float(row.known_legacy_cost or 0.0)
+    known_cost = llm_cost + known_legacy_cost
     human_cost = float(row.human_cost or 0.0)
     human_hours = float(row.human_hours or 0.0)
     run_count = int(row.run_count or 0)
 
     roi_percentage = 0.0
     if human_cost > 0:
-        roi_percentage = ((human_cost - llm_cost) / human_cost) * 100.0
+        roi_percentage = ((human_cost - known_cost) / human_cost) * 100.0
 
     return DataEnvelope(
         data=ROIResponse(
             period_start=period_start,
             period_end=period_end,
-            llm_cost_usd=round(llm_cost, 6),
+            llm_cost_usd=llm_cost,
+            known_legacy_cost_usd=known_legacy_cost,
+            known_cost_usd=known_cost,
             human_equivalent_cost_usd=round(human_cost, 6),
             human_equivalent_hours=round(human_hours, 2),
             roi_percentage=round(roi_percentage, 2),
             run_count=run_count,
+            unpriced_count=int(row.unpriced_count or 0),
+            unknown_pricing_count=int(row.unknown_pricing_count or 0),
         )
     )

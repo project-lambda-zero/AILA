@@ -34,7 +34,7 @@ export function HypothesisListPanel({
             aria-pressed={selected?.id === h.id}
             onClick={() => onSelect(h)}
             className="xray-record-button"
-            style={css("display:flex;align-items:center;gap:9px;")}
+            style={css("display:flex;align-items:center;gap:var(--space-2);")}
           >
             <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
             <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
@@ -72,7 +72,7 @@ export function HypothesisDetailPanel({
           })()}
         </div>
       ) : (
-        <div style={css("padding:13px;")}>
+        <div style={css("padding:var(--space-3);")}>
           <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select a hypothesis on the left.</div>
           <div style={kv}>
             <span style={kLabel}>states</span><span style={kVal}>live, rejected, resolved</span>
@@ -97,7 +97,7 @@ export function HypothesisDrawerList({ hypList, onOpen }: { hypList: readonly Hy
           type="button"
           onClick={() => onOpen(h)}
           className="xray-record-button"
-          style={css("display:flex;align-items:center;gap:8px;")}
+          style={css("display:flex;align-items:center;gap:var(--space-2);")}
         >
           <span style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{h.id}</span>
           <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
@@ -117,7 +117,7 @@ export function ActivityFeed({ recentMsgs, resolvePersona }: { recentMsgs: reado
       {recentMsgs.slice(0, 50).map((m) => {
         const pr = resolvePersona(m);
         return (
-          <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:7px;padding:5px 11px;")}>
+          <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-3);")}>
             <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${pr.tone};`)} />
             <span style={css(`flex:0 0 auto;font-size:12px;font-weight:700;color:${pr.tone};`)}>{pr.name}</span>
             <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{turnProse(m)}</span>

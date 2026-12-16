@@ -76,6 +76,8 @@ async function renderDetail(row: Record<string, unknown> = ROW): Promise<void> {
     );
   });
   await flush();
+  // Entity resolution enables the investigations query in a second React Query wave.
+  await flush();
   requests = [];
 }
 

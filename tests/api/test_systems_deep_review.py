@@ -122,7 +122,7 @@ async def test_list_systems_paginated_response(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3
     assert data["page"] == 1
     assert data["page_size"] == 2
@@ -141,7 +141,7 @@ async def test_list_systems_page_two(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3
     assert data["page"] == 2
     assert len(data["items"]) == 1  # 3 total, page_size=2, page=2 -> 1 remaining
@@ -157,7 +157,7 @@ async def test_list_systems_empty(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["pages"] == 0
     assert data["items"] == []

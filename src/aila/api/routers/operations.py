@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.deps import get_platform
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.operations import OperationDescriptor, OperationSearchResult
 from aila.platform.operations import (
     OperationAuthorizationError,
@@ -27,7 +28,7 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=OperationSearchResult, summary="Discover operations")
+@router.get("", response_model=DataEnvelope[OperationSearchResult], summary="Discover operations")
 async def list_operations(
     request: Request,
     query: str = Query(default="", max_length=500),
@@ -35,32 +36,32 @@ async def list_operations(
     origin: OperationOrigin | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> OperationSearchResult:
+) -> DataEnvelope[OperationSearchResult]:
     service = _service(request, get_platform(request))
-    return await service.search_page(
+    result = await service.search_page(
         query,
         context=_context(request, auth),
         module_id=module_id,
         origin=origin,
         limit=limit,
     )
+    return DataEnvelope(data=result)
 
 
 @router.get(
     "/{operation_id:path}",
-    response_model=OperationDescriptor,
+    response_model=DataEnvelope[OperationDescriptor],
     summary="Describe one operation",
 )
 async def describe_operation(
     operation_id: str,
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> OperationDescriptor:
+) -> DataEnvelope[OperationDescriptor]:
     service = _service(request, get_platform(request))
     try:
-        return await service.describe(
-            operation_id, context=_context(request, auth)
-        )
+        descriptor = await service.describe(operation_id, context=_context(request, auth))
+        return DataEnvelope(data=descriptor)
     except OperationNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -22,7 +22,7 @@ from uuid import uuid4
 
 import sqlalchemy.exc
 import structlog
-from sqlalchemy import func, text
+from sqlalchemy import Boolean, DateTime, String, bindparam, func, text
 from sqlmodel import select
 
 from aila.platform.contracts import utc_now
@@ -105,6 +105,16 @@ async def check_monthly_budget(team_id: str | None, registry: ConfigRegistry) ->
                     "WHERE NOT EXISTS ("
                     "  SELECT 1 FROM notification_records WHERE source_entity_id = :source_entity_id"
                     ")"
+                ).bindparams(
+                    bindparam("id", type_=String),
+                    bindparam("user_id", type_=String),
+                    bindparam("title", type_=String),
+                    bindparam("body", type_=String),
+                    bindparam("category", type_=String),
+                    bindparam("source_module", type_=String),
+                    bindparam("source_entity_id", type_=String),
+                    bindparam("is_read", type_=Boolean),
+                    bindparam("created_at", type_=DateTime(timezone=True)),
                 ),
                 {
                     "id": new_id,

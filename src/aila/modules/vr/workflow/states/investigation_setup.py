@@ -261,38 +261,59 @@ async def _resolve_cve_intel(question: str) -> list[dict[str, Any]]:
         return []
 
 
-async def _has_unvoted_pending_draft(branch: Any) -> bool:
-    """True while a draft outcome exists that *branch* has not voted on.
+async def _completed_branches_with_pending_review(branches: list[Any]) -> set[str]:
+    """Return completed branch ids that still have an unvoted draft outcome.
 
-    Gate for reactivating a completed sibling during auto-deliberation.
-    A completed branch is only worth resurrecting when there is real
-    review work -- an unvoted pending draft. Once every eligible sibling
-    has voted (approve / reject / request_edit / abstain), reactivating
-    them just resets already-cast work and cycles the investigation
-    until the auto-continue cap. Returning False here lets a fully-
-    deliberated split finding settle: the panel goes quiet, the
-    investigation completes, and the unapproved draft is held for the
-    operator to review.
+    The two reads cover the whole completed sibling set. Each branch keeps the
+    original predicate: drafts it proposed itself do not count, and one draft
+    without its review is enough to make reactivation worthwhile.
     """
+    if not branches:
+        return set()
+    investigation_ids = list({branch.investigation_id for branch in branches})
+    branch_ids = [str(branch.id) for branch in branches]
     async with UnitOfWork() as uow:
-        draft_ids = (await uow.session.exec(
-            _select(VRInvestigationOutcomeRecord.id).where(
-                VRInvestigationOutcomeRecord.investigation_id
-                == branch.investigation_id,
+        draft_rows = (await uow.session.exec(
+            _select(
+                VRInvestigationOutcomeRecord.id,
+                VRInvestigationOutcomeRecord.investigation_id,
+                VRInvestigationOutcomeRecord.branch_id,
+            ).where(
+                VRInvestigationOutcomeRecord.investigation_id.in_(investigation_ids),
                 VRInvestigationOutcomeRecord.state == "draft",
-                VRInvestigationOutcomeRecord.branch_id != branch.id,
             ),
         )).all()
-        if not draft_ids:
-            return False
-        voted = (await uow.session.exec(
-            _select(VRInvestigationOutcomeReviewRecord.outcome_id).where(
-                VRInvestigationOutcomeReviewRecord.reviewer_branch_id
-                == branch.id,
-                VRInvestigationOutcomeReviewRecord.outcome_id.in_(draft_ids),
-            ),
-        )).all()
-    return len(set(voted)) < len(set(draft_ids))
+        # SQL ``branch_id != :id`` excludes NULL proposers; retain that
+        # predicate when applying the per-branch exclusions in memory.
+        drafts = [row for row in draft_rows if row[2] is not None]
+        draft_ids = [str(row[0]) for row in drafts]
+        voted: set[tuple[str, str]] = set()
+        if draft_ids:
+            voted = {
+                (str(reviewer_id), str(outcome_id))
+                for reviewer_id, outcome_id in (await uow.session.exec(
+                    _select(
+                        VRInvestigationOutcomeReviewRecord.reviewer_branch_id,
+                        VRInvestigationOutcomeReviewRecord.outcome_id,
+                    ).where(
+                        VRInvestigationOutcomeReviewRecord.reviewer_branch_id.in_(branch_ids),
+                        VRInvestigationOutcomeReviewRecord.outcome_id.in_(draft_ids),
+                    ),
+                )).all()
+            }
+
+    reactivatable: set[str] = set()
+    for branch in branches:
+        branch_id = str(branch.id)
+        for outcome_id, draft_inv_id, proposer_branch_id in drafts:
+            if str(draft_inv_id) != str(branch.investigation_id):
+                continue
+            if str(proposer_branch_id) == branch_id:
+                continue
+            if (branch_id, str(outcome_id)) not in voted:
+                reactivatable.add(branch_id)
+                break
+    return reactivatable
 
 
 # Adjudication uses the critic routing (a critical judgment call). An
@@ -447,7 +468,7 @@ async def _spawn_persona_siblings_and_enqueue(
         strip_case_state=lambda raw: _strip_rejected_from_state(
             _strip_directives_from_state(raw),
         ),
-        should_reactivate=_has_unvoted_pending_draft,
+        reactivation_filter=_completed_branches_with_pending_review,
         sizing_hint=sizing_hint,
     )
 

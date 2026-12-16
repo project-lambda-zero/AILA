@@ -80,7 +80,7 @@ const familyHeader: CSSProperties = {
   display: "flex",
   flexDirection: "column",
   gap: 4,
-  paddingBottom: 6,
+  paddingBottom: "var(--space-2)",
   borderBottom: "1px solid var(--border-faint)",
 };
 const familyTitle: CSSProperties = {
@@ -99,7 +99,7 @@ const familyBlurb: CSSProperties = {
 const rowGrid: CSSProperties = {
   display: "grid",
   gridTemplateColumns: "minmax(240px,1.4fr) minmax(160px,1fr) auto auto",
-  gap: 10,
+  gap: "var(--space-3)",
   alignItems: "center",
   padding: "8px 0",
   borderBottom: "1px solid var(--border-faint)",
@@ -114,7 +114,7 @@ const rowKey: CSSProperties = {
 };
 const rowChips: CSSProperties = {
   display: "flex",
-  gap: 6,
+  gap: "var(--space-2)",
   alignItems: "center",
   flexWrap: "wrap",
 };
@@ -299,7 +299,7 @@ export default function CostConfigs(): JSX.Element {
     body = <div style={emptyNote}>{apiErrMessage(query.error)}</div>;
   } else {
     body = (
-      <div style={{ ...pad, ...stack, gap: 22 }}>
+      <div style={{ ...pad, ...stack, gap: "var(--space-6)" }}>
         {FAMILIES.map((fam) => {
           const items = grouped[fam.id];
           return (
@@ -309,7 +309,7 @@ export default function CostConfigs(): JSX.Element {
                 <div style={familyBlurb}>{fam.blurb}</div>
               </header>
               {items.length === 0 ? (
-                <div style={{ ...prose, padding: "10px 0" }}>
+                <div style={{ ...prose, padding: "var(--space-3) 0" }}>
                   No keys currently configured in this family. {fam.blurb}
                 </div>
               ) : (

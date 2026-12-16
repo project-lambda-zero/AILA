@@ -116,18 +116,28 @@ class OperationService:
         descriptors = await self._all_operations(
             context, include_mcp=origin is None or origin == "mcp"
         )
-        matches = [
+        searchable = [
             descriptor
             for descriptor in descriptors
-            if self._visible(descriptor, context)
-            and (module_id is None or descriptor.module_id == module_id)
-            and (origin is None or descriptor.origin == origin)
-            and self._matches(descriptor, query)
+            if self._visible(descriptor, context) and self._matches(descriptor, query)
+        ]
+        # Module facets ignore only the module selection, so one response keeps
+        # every module switch reachable. The selected page and origin facets
+        # still honor every active filter.
+        origin_matches = [
+            descriptor
+            for descriptor in searchable
+            if origin is None or descriptor.origin == origin
+        ]
+        module_counts = Counter(
+            item.module_id or item.server_id or "platform" for item in origin_matches
+        )
+        matches = [
+            descriptor
+            for descriptor in origin_matches
+            if module_id is None or descriptor.module_id == module_id
         ]
         matches.sort(key=lambda item: (-self._score(item, query), item.operation_id))
-        module_counts = Counter(
-            item.module_id or item.server_id or "platform" for item in matches
-        )
         origin_counts = Counter(item.origin for item in matches)
         return OperationSearchResult(
             items=matches[:limit],

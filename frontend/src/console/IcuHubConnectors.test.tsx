@@ -156,6 +156,8 @@ beforeEach(() => {
   api.listConnectors.mockResolvedValue([{ kind: "generic", capabilities: [], operations: {}, actions: {} }]);
   api.listConnections.mockResolvedValue([]);
   api.getManifest.mockResolvedValue(manifest);
+  api.checkHealth.mockResolvedValue({ status: "healthy", vendorVersion: null });
+  api.deleteConnection.mockResolvedValue(undefined);
   api.getAuthorization.mockImplementation(async (_url: string, _options: unknown, continuation?: string) => (
     continuation ? consentRequired : authenticationRequired
   ));
@@ -307,17 +309,20 @@ describe("manifest-driven personal connector settings", () => {
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     const input = api.createConnection.mock.calls[0][0];
-    expect(input.config).toMatchObject({
+    expect(input.config).toEqual({
       base_url: "https://vendor.example.test",
-      nested: { endpoint: "/v2", retries: 2 },
-      tags: [],
-      mode: "safe",
+      nested: { endpoint: "/v2" },
     });
+    expect(input.config).not.toHaveProperty("nested.retries");
+    expect(input.config).not.toHaveProperty("tags");
+    expect(input.config).not.toHaveProperty("mode");
     expect(input.config).not.toHaveProperty("credential");
     expect(input.secrets).toEqual({ credential: "vendor-secret" });
     expect(input.allowedOperations).toEqual(["read_items"]);
+    await waitFor(() => expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything()));
     await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
     expect(api.startLink.mock.calls[0][0]).toBe("full");
+    expect(await screen.findByText(/created and connectivity validated \(healthy\)/)).toBeTruthy();
     expect(JSON.stringify(api.startLink.mock.calls)).not.toContain("vendor-secret");
     await waitFor(() => expect(secret.value).toBe(""));
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("vendor-secret");
@@ -386,6 +391,27 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.queryByText(/Connection .* created/)).toBeNull();
   });
 
+  it("validates connectivity after creation and never starts consent for an unhealthy connection", async () => {
+    api.createConnection.mockResolvedValue({
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: ["credential"], lastSyncedAt: null,
+    });
+    api.checkHealth.mockResolvedValue({ status: "unhealthy", vendorVersion: null });
+    renderWithClient();
+    await selectManifest();
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
+    fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
+    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("was created, but connectivity validation returned unhealthy");
+    expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything());
+    expect(api.startLink).not.toHaveBeenCalled();
+  });
+
   it("partitions every query key by user and removes cached data on unmount", async () => {
     const { client, unmount } = renderWithClient("alice");
     await waitFor(() => expect(client.getQueryData(icuHubKeys("alice").account)).toEqual(activeAccount));
@@ -420,6 +446,24 @@ describe("manifest-driven personal connector settings", () => {
     await selectManifest();
     expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("");
+  });
+
+  it("deletes a selected connection through the real management action", async () => {
+    api.listConnections.mockResolvedValue([{
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: ["credential"], lastSyncedAt: null,
+    }]);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    await screen.findByLabelText("Base URL");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+
+    await waitFor(() => expect(api.deleteConnection).toHaveBeenCalledWith("c1", expect.anything()));
+    expect(await screen.findByText("Connection deleted.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
   });
 
   it("resynchronizes the real account after upstream grant revocation", async () => {

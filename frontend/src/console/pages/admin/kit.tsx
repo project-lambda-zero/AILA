@@ -35,7 +35,7 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
       isFullscreen={page.isFullscreen}
       onToggleFullscreen={page.onToggleFullscreen}
     >
-      <div style={css("position:absolute;inset:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;font-size:12px;")}>
+      <div style={css("position:absolute;inset:0;overflow:auto;padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-4);font-size:12px;")}>
         {children}
       </div>
     </ConsoleWindow>
@@ -44,8 +44,8 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
 
 export function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }): JSX.Element {
   return (
-    <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0;")}>
-      <header style={css("display:flex;align-items:center;gap:9px;")}>
+    <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:var(--space-3) var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
+      <header style={css("display:flex;align-items:center;gap:var(--space-2);")}>
         <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
         <span style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
         <span style={css("flex:1;")} />
@@ -76,7 +76,7 @@ export function QueryState({ loading, error, empty, emptyText }: { loading: bool
 
 export function KvGrid({ rows }: { rows: readonly (readonly [label: string, value: ReactNode])[] }): JSX.Element {
   return (
-    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:13px;align-items:baseline;")}>
+    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;align-items:baseline;")}>
       {rows.map(([label, value]) => (
         <div key={label} style={css("display:contents;")}>
           <span style={css(FAINT)}>{label}</span>
@@ -171,7 +171,7 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
 /** Labelled form control: caption above the field. */
 export function Field({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex-direction:column;gap:3px;min-width:0;")}>
+    <label style={css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;")}>
       <span style={formLabel}>{label}</span>
       {children}
     </label>

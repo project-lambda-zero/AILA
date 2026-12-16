@@ -28,6 +28,37 @@ function renderConfiguredColumn(column: PageColumn, row: DataRow) {
   );
 }
 
+describe("semantic page configuration", () => {
+  const timeCases = [
+    { configKey: "admin:api-keys", field: "revoked_at" },
+    { configKey: "admin:dead-letter", field: "dead_lettered_at" },
+    { configKey: "admin:llm-log", field: "timestamp" },
+    { configKey: "admin:sessions", field: "expires_at" },
+    { configKey: "vr:cves", field: "published_at" },
+    { configKey: "vulnerability:cves", field: "published_at" },
+  ] as const;
+
+  it.each(timeCases)("renders $configKey $field as readable UTC in the grid", ({ configKey, field }) => {
+    const column = PAGE_CONFIGS[configKey].columns.find((candidate) => candidate.field === field);
+    if (!column) throw new Error(`Expected the configured ${field} column`);
+
+    const { container } = renderConfiguredColumn(column, { id: "row-1", [field]: "2026-01-02T03:04:05Z" });
+
+    expect(column.kind).toBe("time");
+    expect(container.querySelector("td")?.textContent).toBe("02 Jan 2026, 03:04:05 UTC");
+  });
+
+  it("renders precise sub-cent spend in the admin LLM grid", () => {
+    const column = PAGE_CONFIGS["admin:llm-log"].columns.find((candidate) => candidate.field === "cost_usd");
+    if (!column) throw new Error("Expected the configured LLM cost column");
+
+    const { container } = renderConfiguredColumn(column, { id: "call-1", cost_usd: 0.00000123 });
+
+    expect(column.kind).toBe("cost");
+    expect(container.querySelector("td")?.textContent).toBe("$0.00000123");
+  });
+});
+
 describe("numeric page configuration", () => {
   it("renders CVSS through the real findings config as a number, not a severity badge", () => {
     const column: PageColumn | undefined = PAGE_CONFIGS["vr:findings"].columns.find((candidate) => candidate.field === "cvss_score");

@@ -49,7 +49,7 @@ export function SchedulePicker({
   const expr = cronFromSchedule(st);
   const preview = nextRuns(expr, 3);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
       <p style={helpText}>
         {
           "pick a preset or supply a raw cron string. the preview below shows the next three fire times computed by the same 5-field parser the backend uses (croniter). schedules run in utc."
@@ -71,7 +71,7 @@ export function SchedulePicker({
         </select>
       </label>
       {preset && (preset.needsTime || preset.needsWeekday || preset.needsDayOfMonth) ? (
-        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;")}>
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:calc(var(--space-1) * 2.5);")}>
           {preset.needsTime ? (
             <label style={fieldCol}>
               <span style={labelStyle}>time (utc)</span>
@@ -138,19 +138,19 @@ export function SchedulePicker({
       ) : null}
       <div
         style={css(
-          "padding:9px 11px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:6px;",
+          "padding:calc(var(--space-1) * 2.25) calc(var(--space-1) * 2.75);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);",
         )}
       >
         <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
           {"resolved schedule"}
         </span>
-        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:13px;")}>
+        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;")}>
           <span style={css("color:var(--text-faint);")}>cron</span>
           <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{expr || "\u2014"}</span>
           <span style={css("color:var(--text-faint);")}>in plain english</span>
           <span style={css("color:var(--text-primary);")}>{expr ? humanizeCron(expr) : "\u2014"}</span>
           <span style={css("color:var(--text-faint);")}>next 3 runs</span>
-          <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
+          <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:calc(var(--space-1) / 2);")}>
             {preview.length > 0
               ? preview.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
               : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days -- check the expression"}</span>}

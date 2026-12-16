@@ -54,12 +54,12 @@ export function EventTimeline({
   if (events.length === 0) return <div style={evNote}>no events.</div>;
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:5px;padding-top:8px;border-top:1px solid var(--border-faint);")}>
+    <div style={css("display:flex;flex-direction:column;gap:5px;padding-top:var(--space-2);border-top:1px solid var(--border-faint);")}>
       <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>activity</div>
       {events.map((ev, i) => (
         <div
           key={`${ev.created_at ?? ""}-${ev.stage ?? ""}-${i}`}
-          style={css("display:flex;align-items:center;gap:8px;padding:4px 6px;border:1px solid var(--border-faint);border-radius:2px;background:var(--surface-sunk);font-size:13px;")}
+          style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) 6px;border:1px solid var(--border-faint);border-radius:2px;background:var(--surface-sunk);font-size:13px;")}
         >
           <span style={css("color:var(--text-faint);white-space:nowrap;font-variant-numeric:tabular-nums;")}>
             {typeof ev.created_at === "string" ? ev.created_at.replace("T", " ").slice(0, 19) : ""}
@@ -76,4 +76,4 @@ export function EventTimeline({
   );
 }
 
-const evNote = css("padding:6px 4px;font-size:13px;color:var(--text-faint);");
+const evNote = css("padding:6px var(--space-1);font-size:13px;color:var(--text-faint);");

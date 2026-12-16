@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 
-from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlmodel import select
@@ -28,6 +27,7 @@ from aila.api.schemas.automation import (
     AutomationScheduleUpdate,
 )
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
+from aila.platform.automation import is_valid_cron_expression
 from aila.platform.automation.grants import require_schedule_principal
 from aila.platform.automation.models import (
     ICUHUB_GRANT_REQUIRED_DISABLE_REASON,
@@ -64,16 +64,13 @@ def _get_registry(request: Request) -> AutomationRegistry:
 
 
 def _validate_cron(expression: str) -> None:
-    """Validate cron expression via croniter.
+    """Validate cron syntax and field bounds before persisting a schedule.
 
-    Follows the same pattern as scheduled_reports.py (T-138-20).
     Never passes cron expressions to shell -- only stores after validation.
-
-    ``croniter`` is a hard runtime dependency (see ``pyproject.toml``); it is
-    imported at module top so an install-time drift surfaces at API boot
-    rather than silently accepting whatever cron string an operator posts.
+    The shared validator uses the hard ``croniter`` runtime dependency so
+    install-time drift surfaces at API boot rather than accepting bad input.
     """
-    if not croniter.is_valid(expression):
+    if not is_valid_cron_expression(expression):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Invalid cron expression: '{expression}'. Example: '0 9 * * MON'",

@@ -121,7 +121,8 @@ for cand in candidates:
         if p.exists():
             resolved = p
             break
-    except Exception:
+    except Exception as exc:
+        print(f"path probe failed for {{cand}}: {{type(exc).__name__}}: {{exc}}", file=sys.stderr)
         continue
 
 if resolved is None:

@@ -35,8 +35,11 @@ export default function TargetInvestigations({ targetId, endpoint, onOpenXray }:
   }
   if (q.isError) {
     return (
-      <div className="target-investigations__state target-investigations__state--error">
+      <div className="target-investigations__state target-investigations__state--error" role="alert">
         could not load investigations &mdash; {q.error instanceof Error ? q.error.message : "request failed"}
+        <button type="button" className="button-ghost" disabled={q.isFetching} onClick={() => void q.refetch()}>
+          Retry investigations
+        </button>
       </div>
     );
   }

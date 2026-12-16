@@ -42,7 +42,7 @@ export function RecordsView({
   return (
     <div style={grid2}>
       <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
-        <span style={css("display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-faint);")}>
+        <span style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--text-faint);")}>
           <span>{narrativeLedger.length} entries</span>
           {auditLedger.length > 0 ? (
             <button
@@ -73,7 +73,7 @@ export function RecordsView({
                 aria-pressed={ledgerSel?.id === e.id}
                 onClick={() => setLedgerSel(e)}
                 className="xray-record-button"
-                style={css(`display:flex;align-items:center;gap:9px;${isAudit ? "opacity:0.55;" : ""}`)}
+                style={css(`display:flex;align-items:center;gap:var(--space-2);${isAudit ? "opacity:0.55;" : ""}`)}
               >
                 <span style={css("flex:0 0 auto;min-width:52px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-faint);")}>{clockTime(e.created_at) || "\u2014"}</span>
                 <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;min-width:64px;color:${e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream};`)}>{e.intent ? e.intent.replace(/_/g, " ") : e.kind}</span>
@@ -99,9 +99,9 @@ export function RecordsView({
             <span style={kLabel}>text</span><span style={kVal}>{ledgerText(ledgerSel.text)}</span>
           </div>
         ) : (
-          <div style={css("padding:13px;")}>
+          <div style={css("padding:var(--space-3);")}>
             <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select an entry on the left.</div>
-            <div style={css("margin-top:11px;")}>
+            <div style={css("margin-top:var(--space-3);")}>
               <div style={kv}>
                 <span style={kLabel}>entries</span><span style={kVal}>{narrativeLedger.length} narrative, {auditLedger.length} audit</span>
                 <span style={kLabel}>kinds</span><span style={kVal}>discovery, request, decision, objective, note, recovery</span>

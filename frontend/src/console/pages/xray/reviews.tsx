@@ -52,7 +52,7 @@ export function ReviewThread({
   const [comment, setComment] = useState("");
 
   return (
-    <div onClick={stopClick} style={css("display:flex;flex-direction:column;gap:6px;")}>
+    <div onClick={stopClick} style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
       {loading ? (
         <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>loading reviews…</div>
       ) : reviews.length === 0 ? (
@@ -63,8 +63,8 @@ export function ReviewThread({
           const tone = isReviewVote(r.vote) ? VOTE_TONE[r.vote] : "var(--text-muted)";
 
           return (
-            <div key={r.id} style={css("display:flex;flex-direction:column;gap:2px;padding:5px 8px;border-left:2px solid var(--border-soft);")}>
-              <div style={css("display:flex;align-items:center;gap:8px;font-size:12px;")}>
+            <div key={r.id} style={css("display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-1) var(--space-2);border-left:2px solid var(--border-soft);")}>
+              <div style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;")}>
                 <span style={css(`font-weight:700;letter-spacing:0.06em;color:${personaTone(persona)};`)}>{persona}</span>
                 <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${tone};`)}>{r.vote.replace(/_/g, " ")}</span>
                 <span style={css("flex:1;")} />

@@ -7,7 +7,7 @@ Covers branches NOT tested by test_tasks.py:
   - List filtering: track, status, combined
   - SSE edge cases: nonexistent task, inaccessible task
   - Submit endpoint: platform=None (503), reader RBAC (403)
-  - Response shape: cancel/resume response content, has_checkpoint=False
+  - Response shape: cancel/resume response content, cursor-backed has_checkpoint
 
 FILE-08: every function read, every branch tested, zero dead code.
 """
@@ -47,6 +47,21 @@ def _seed_task(
         session.commit()
         session.refresh(record)
     return record
+
+
+@pytest.fixture
+def successful_cancel_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _successful_drop(_task_id: str, _redis_url: str) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://cancel-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._drop_arq_in_progress_key",
+        _successful_drop,
+    )
 
 
 # ===========================================================================
@@ -120,6 +135,7 @@ async def test_admin_can_cancel_any_group_task(
     async_client: AsyncClient,
     admin_token: str,
     test_db,
+    successful_cancel_cleanup: None,
 ) -> None:
     """FILE-08: admin bypass -- admin CAN cancel a task with any group_id."""
     task = _seed_task(status=TaskStatus.QUEUED, group_id="reader")
@@ -179,6 +195,7 @@ async def test_cancel_running_task_returns_200(
     async_client: AsyncClient,
     admin_token: str,
     test_db,
+    successful_cancel_cleanup: None,
 ) -> None:
     """Cancel RUNNING task returns 200 -- RUNNING is non-terminal."""
     task = _seed_task(status=TaskStatus.RUNNING, group_id="admin")
@@ -300,8 +317,8 @@ async def test_list_with_track_filter(
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["total"] >= 1
-    for task in data["tasks"]:
+    assert data["meta"]["total"] >= 1
+    for task in data["data"]:
         assert task["track"] == "vuln", "Track filter must narrow results to matching track"
 
 
@@ -322,8 +339,8 @@ async def test_list_with_status_filter(
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["total"] >= 1
-    for task in data["tasks"]:
+    assert data["meta"]["total"] >= 1
+    for task in data["data"]:
         assert task["status"] == "running", "Status filter must narrow results to matching status"
 
 
@@ -344,8 +361,8 @@ async def test_list_with_track_and_status_filter(
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["total"] >= 1
-    for task in data["tasks"]:
+    assert data["meta"]["total"] >= 1
+    for task in data["data"]:
         assert task["track"] == "vuln", "Combined filter must match track"
         assert task["status"] == "queued", "Combined filter must match status"
 
@@ -398,6 +415,7 @@ async def test_cancel_response_contains_task_id_and_status(
     async_client: AsyncClient,
     admin_token: str,
     test_db,
+    successful_cancel_cleanup: None,
 ) -> None:
     """FILE-08: cancel response contains task_id and status='cancelled'."""
     task = _seed_task(status=TaskStatus.QUEUED, group_id="admin")
@@ -407,7 +425,7 @@ async def test_cancel_response_contains_task_id_and_status(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["task_id"] == task.id
     assert data["status"] == "cancelled"
 
@@ -417,31 +435,40 @@ async def test_resume_response_contains_task_id_and_status(
     async_client: AsyncClient,
     admin_token: str,
     test_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """FILE-08: resume response contains task_id and status='queued'."""
     task = _seed_task(status=TaskStatus.PAUSED, group_id="admin")
+
+    async def _successful_enqueue(**_broker_options: object) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://resume-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._enqueue_arq_job",
+        _successful_enqueue,
+    )
 
     response = await async_client.post(
         f"/tasks/{task.id}/resume",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["task_id"] == task.id
     assert data["status"] == "queued"
 
 
 @pytest.mark.asyncio
-async def test_has_checkpoint_always_false_phase_179(
+async def test_has_checkpoint_false_without_cursor(
     async_client: AsyncClient,
     admin_token: str,
     test_db,
 ) -> None:
-    """Phase 179: legacy cursor column dropped; has_checkpoint is always False.
-
-    The schema field is retained until Phase 180 wires a workflow-cursor
-    lookup to surface engine cursor presence.
-    """
+    """No workflow_state_cursor row means the task has no checkpoint."""
     task = _seed_task(status=TaskStatus.QUEUED, group_id="admin")
 
     response = await async_client.get(
@@ -449,5 +476,5 @@ async def test_has_checkpoint_always_false_phase_179(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["has_checkpoint"] is False

@@ -6,10 +6,10 @@ import { asRecord } from "../api/parse";
 import { css } from "./css";
 import "./pages/data/CarbonTable.css";
 
-const listCss = css("display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr);gap:5px 12px;margin:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;");
+const listCss = css("display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr);gap:5px var(--space-3);margin:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;");
 const keyCss = css("color:var(--text-muted);overflow-wrap:anywhere;");
 const valueCss = css("margin:0;min-width:0;color:var(--text-primary);overflow-wrap:anywhere;");
-const nestedCss = css("padding-left:8px;border-left:1px solid var(--border-soft);");
+const nestedCss = css("padding-left:var(--space-2);border-left:1px solid var(--border-soft);");
 const textCss = css("white-space:pre-wrap;");
 const numberCss = css("display:block;font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;");
 
@@ -158,7 +158,7 @@ export function StructuredData({ value, label = "Structured data", depth = 0 }: 
       );
     }
     return (
-      <ol aria-label={label} style={css("display:flex;flex-direction:column;gap:6px;margin:0;padding-left:20px;")}>
+      <ol aria-label={label} style={css("display:flex;flex-direction:column;gap:6px;margin:0;padding-left:var(--space-5);")}>
         {rows.map((item, index) => (
           <li key={index}><StructuredData value={item} label={`${label} item ${index + 1}`} depth={depth + 1} /></li>
         ))}

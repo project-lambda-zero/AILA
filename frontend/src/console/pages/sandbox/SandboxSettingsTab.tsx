@@ -57,7 +57,7 @@ export function SandboxSettingsTab(): JSX.Element {
   };
 
   return (
-    <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;")}>
+    <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:calc(var(--space-1) * 3.5);")}>
       <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
         Platform isolation limits, execution timeouts, and guest binary paths:
       </div>
@@ -65,9 +65,10 @@ export function SandboxSettingsTab(): JSX.Element {
       {configQ.isPending ? (
         <InlineLoading status="active" description="Loading sandbox settings…" />
       ) : configQ.isError ? (
-        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
           <InlineNotification
             kind="error"
+            role="alert"
             lowContrast
             hideCloseButton
             title="Could not load sandbox settings"
@@ -110,7 +111,7 @@ export function SandboxSettingsTab(): JSX.Element {
                         aria-label={`Value for ${r.key}`}
                         value={editVal}
                         onChange={(e) => setEditVal(e.target.value)}
-                        style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:3px 6px;border-radius:2px;width:100%;")}
+                        style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:calc(var(--space-1) * 0.75) calc(var(--space-1) * 1.5);border-radius:2px;width:100%;")}
                       />
                     ) : (
                       <span>{r.effective_value || r.value || "\u2014"}</span>
@@ -119,7 +120,7 @@ export function SandboxSettingsTab(): JSX.Element {
                   <TableCell>{r.effective_source}</TableCell>
                   <TableCell style={{ textAlign: "right" }}>
                     {editKey === r.key ? (
-                      <div style={css("display:inline-flex;gap:4px;")}>
+                      <div style={css("display:inline-flex;gap:var(--space-1);")}>
                         <Button size="sm" onClick={() => void handleSave(r)} disabled={updateConfig.isPending}>
                           {updateConfig.isPending ? "Saving…" : "Save"}
                         </Button>
@@ -139,6 +140,7 @@ export function SandboxSettingsTab(): JSX.Element {
       {updateConfig.isError ? (
         <InlineNotification
           kind="error"
+          role="alert"
           lowContrast
           hideCloseButton
           title="Could not save the sandbox setting"

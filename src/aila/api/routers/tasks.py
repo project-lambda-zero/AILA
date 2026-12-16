@@ -47,11 +47,10 @@ from aila.api.constants import (
 )
 from aila.api.limiter import limiter
 from aila.api.metrics import ACTIVE_SSE
-from aila.api.schemas.envelope import DataEnvelope
+from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
 from aila.api.schemas.tasks import (
     DrainQueueResponse,
     TaskActionResponse,
-    TaskListResponse,
     TaskResponse,
     TaskResumeRequest,
 )
@@ -71,7 +70,12 @@ from aila.platform.tasks.artifacts import (
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.platform.tasks.storage import TaskRepository
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import ArtifactRecord, ReportArtifactRecord, WorkflowStateTransition
+from aila.storage.db_models import (
+    ArtifactRecord,
+    ReportArtifactRecord,
+    WorkflowStateCursor,
+    WorkflowStateTransition,
+)
 
 __all__ = ["router"]
 
@@ -85,7 +89,75 @@ router = APIRouter(
 )
 
 
-def _record_to_response(record: TaskRecord) -> TaskResponse:
+def _available_pdf_task_ids(rows: list[tuple[str, str]]) -> set[str]:
+    """Return only task ids whose PDF passes the same confinement check as download."""
+    return {
+        task_id
+        for task_id, stored_path in rows
+        if _confined_task_pdf_path(stored_path) is not None
+    }
+
+
+async def _task_output_availability(
+    session: Any,
+    task_ids: list[str],
+) -> dict[str, tuple[bool, bool, bool]]:
+    """Bulk-load checkpoint, durable result, and PDF availability for a task page."""
+    if not task_ids:
+        return {}
+    checkpoint_ids = set(
+        (
+            await session.exec(
+                select(WorkflowStateCursor.run_id).where(
+                    WorkflowStateCursor.run_id.in_(task_ids)  # type: ignore[union-attr]
+                )
+            )
+        ).all()
+    )
+    result_rows = (
+        await session.exec(
+            select(ArtifactRecord.run_id).where(
+                ArtifactRecord.run_id.in_(task_ids),  # type: ignore[union-attr]
+                ArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                ArtifactRecord.artifact_type == TASK_RESULT_ARTIFACT_TYPE,
+            )
+        )
+    ).all()
+    result_ids = {task_id for task_id in result_rows if task_id is not None}
+    pdf_rows = [
+        (task_id, stored_path)
+        for task_id, stored_path in (
+            await session.exec(
+                select(ReportArtifactRecord.run_id, ReportArtifactRecord.path).where(
+                    ReportArtifactRecord.run_id.in_(task_ids),  # type: ignore[union-attr]
+                    ReportArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                    ReportArtifactRecord.artifact_type == TASK_PDF_ARTIFACT_TYPE,
+                )
+            )
+        ).all()
+    ]
+    pdf_ids = (
+        await run_blocking_io(_available_pdf_task_ids, pdf_rows)
+        if pdf_rows
+        else set()
+    )
+    return {
+        task_id: (
+            task_id in checkpoint_ids,
+            task_id in result_ids,
+            task_id in pdf_ids,
+        )
+        for task_id in task_ids
+    }
+
+
+def _record_to_response(
+    record: TaskRecord,
+    *,
+    has_checkpoint: bool,
+    has_result: bool,
+    has_artifact: bool,
+) -> TaskResponse:
     return TaskResponse(
         task_id=record.id,
         track=record.track,
@@ -102,16 +174,15 @@ def _record_to_response(record: TaskRecord) -> TaskResponse:
         completed_at=record.completed_at,
         heartbeat_at=record.heartbeat_at,
         error=record.error,
-        # Phase 179: cursor column dropped; state lives in
-        # workflow_state_cursor. Always False until Phase 180 wires a
-        # workflow-cursor lookup for the schema field.
-        has_checkpoint=False,
+        has_checkpoint=has_checkpoint,
+        has_result=has_result,
+        has_artifact=has_artifact,
     )
 
 
 @router.get(
     "",
-    response_model=TaskListResponse,
+    response_model=DataEnvelope[list[TaskResponse]],
     summary="List tasks visible to the authenticated user",
 )
 async def list_tasks(
@@ -129,18 +200,18 @@ async def list_tasks(
         description="Row offset for pagination",
     ),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskListResponse:
-    """Return all tasks visible to the authenticated user.
+) -> DataEnvelope[list[TaskResponse]]:
+    """Return one bounded page and the unpaginated matching-task total.
 
     Admin role sees all tasks. Other roles see only tasks in their group_id.
-    Optional track and status query parameters narrow the result set.
-    Pagination is bounded by ``TaskRepository.LIST_PAGE_MAX`` (#40-6) so a
-    long-lived deployment cannot force a full-table load through the API.
+    Optional track and status query parameters narrow both queries identically.
     """
 
-    async def _query() -> list[TaskRecord]:
+    async def _query() -> tuple[
+        list[TaskRecord], int, dict[str, tuple[bool, bool, bool]]
+    ]:
         async with async_session_scope() as session:
-            return await TaskRepository.list_for_user(
+            records = await TaskRepository.list_for_user(
                 session,
                 auth,
                 track=track,
@@ -148,12 +219,31 @@ async def list_tasks(
                 limit=limit,
                 offset=offset,
             )
+            total = await TaskRepository.count_for_user(
+                session,
+                auth,
+                track=track,
+                status=task_status,
+            )
+            availability = await _task_output_availability(
+                session, [record.id for record in records]
+            )
+            return records, total, availability
 
-    records = await _query()
-    return TaskListResponse(
-        tasks=[_record_to_response(r) for r in records],
-        total=len(records),
-    )
+    records, total, availability = await _query()
+    page: list[TaskResponse] = []
+    for record in records:
+        has_checkpoint, has_result, has_artifact = availability[record.id]
+        page.append(
+            _record_to_response(
+                record,
+                has_checkpoint=has_checkpoint,
+                has_result=has_result,
+                has_artifact=has_artifact,
+            )
+        )
+    meta = PaginatedMeta(total=total, offset=offset, limit=limit).model_dump()
+    return DataEnvelope(data=page, meta=meta)
 
 
 # ---- Admin queue management helpers (OPS-04/OPS-05) ----
@@ -311,42 +401,53 @@ def _external_cancel_detail(request: Request, task_id: str, record: TaskRecord) 
 
 @router.get(
     "/{task_id}",
-    response_model=TaskResponse,
+    response_model=DataEnvelope[TaskResponse],
     summary="Get a single task by ID",
 )
 async def get_task(
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskResponse:
+) -> DataEnvelope[TaskResponse]:
     """Return a single task visible to the authenticated user.
 
     Raises 404 if the task does not exist or is not accessible to the caller.
     """
 
-    async def _fetch() -> TaskRecord | None:
+    async def _fetch() -> tuple[TaskRecord | None, tuple[bool, bool, bool]]:
         async with async_session_scope() as session:
-            return await TaskRepository.get_for_user(session, task_id, auth)
+            record = await TaskRepository.get_for_user(session, task_id, auth)
+            if record is None:
+                return None, (False, False, False)
+            availability = await _task_output_availability(session, [task_id])
+            return record, availability[task_id]
 
-    record = await _fetch()
+    record, (has_checkpoint, has_result, has_artifact) = await _fetch()
     if record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
         )
-    return _record_to_response(record)
+    return DataEnvelope(
+        data=_record_to_response(
+            record,
+            has_checkpoint=has_checkpoint,
+            has_result=has_result,
+            has_artifact=has_artifact,
+        )
+    )
 
 
 @limiter.limit("60/minute")
 @router.post(
     "/{task_id}/cancel",
-    response_model=TaskActionResponse,
+    response_model=DataEnvelope[TaskActionResponse],
     summary="Cancel a non-terminal task",
 )
 async def cancel_task(
     request: Request,
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskActionResponse:
+) -> DataEnvelope[TaskActionResponse]:
     """Mark a non-terminal task as CANCELLED.
 
     Returns 409 Conflict if the task is already in a terminal state
@@ -417,13 +518,15 @@ async def cancel_task(
 
     await _audit_cancel()
 
-    return TaskActionResponse(task_id=task_id, status=TaskStatus.CANCELLED)
+    return DataEnvelope(
+        data=TaskActionResponse(task_id=task_id, status=TaskStatus.CANCELLED)
+    )
 
 
 @limiter.limit("60/minute")
 @router.post(
     "/{task_id}/resume",
-    response_model=TaskActionResponse,
+    response_model=DataEnvelope[TaskActionResponse],
     summary="Resume a paused task (MOD-09)",
 )
 async def resume_task(
@@ -431,7 +534,7 @@ async def resume_task(
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
     body: TaskResumeRequest | None = None,
-) -> TaskActionResponse:
+) -> DataEnvelope[TaskActionResponse]:
     """Transition a PAUSED task back to QUEUED (MOD-09/D-11).
 
     Returns 409 Conflict if the task is not in PAUSED state.
@@ -491,7 +594,9 @@ async def resume_task(
 
     await _audit_resume()
 
-    return TaskActionResponse(task_id=task_id, status=TaskStatus.QUEUED)
+    return DataEnvelope(
+        data=TaskActionResponse(task_id=task_id, status=TaskStatus.QUEUED)
+    )
 
 
 @limiter.limit("60/minute")
@@ -535,20 +640,25 @@ async def list_task_transitions(
     return DataEnvelope(data=[TransitionView.from_model(r) for r in rows])
 
 
-def _confined_task_pdf_path(stored_path: str) -> Path:
-    """Resolve a stored task PDF path, rejecting anything outside report_dir.
+def _confined_task_pdf_path(stored_path: str) -> Path | None:
+    """Resolve an available task PDF, rejecting paths outside report_dir.
 
     Symlinks are resolved before the containment check, so a link that points
     outside the report directory is refused the same way as a traversal path.
     """
-    root = get_settings().report_dir.resolve()
-    candidate = Path(stored_path).resolve()
-    if candidate.parent != root or not candidate.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Task artifact file is not available.",
+    try:
+        root = get_settings().report_dir.resolve()
+        candidate = Path(stored_path).resolve()
+        available = candidate.parent == root and candidate.is_file()
+    except (OSError, RuntimeError) as exc:
+        _log.warning(
+            "task PDF path rejected stored_path=%r error=%s: %s",
+            stored_path,
+            type(exc).__name__,
+            exc,
         )
-    return candidate
+        return None
+    return candidate if available else None
 
 
 @limiter.limit("60/minute")
@@ -579,6 +689,7 @@ async def get_task_result(
             await session.exec(
                 select(ArtifactRecord).where(
                     ArtifactRecord.run_id == task_id,
+                    ArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
                     ArtifactRecord.artifact_type == TASK_RESULT_ARTIFACT_TYPE,
                 )
             )
@@ -631,6 +742,11 @@ async def get_task_artifact(
             detail=f"No PDF artifact has been stored for task {task_id!r}.",
         )
     pdf_path = await run_blocking_io(_confined_task_pdf_path, artifact.path)
+    if pdf_path is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task artifact file is not available.",
+        )
     return FileResponse(pdf_path, media_type="application/pdf")
 
 

@@ -157,14 +157,14 @@ export function InteractiveSandboxTerminal({
   const targetTool = status?.backend === "firecracker" ? "firecracker" : "nsjail";
 
   return (
-    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;background:#080808;overflow:hidden;")}>
+    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface-page);overflow:hidden;")}>
       {/* Quick Action Preset Chips */}
       <div
         style={css(
-          "flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#0d0d0d;border-bottom:1px solid #1a1a1a;flex-wrap:wrap;",
+          "flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding:calc(var(--space-1) * 1.5) var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border-faint);flex-wrap:wrap;",
         )}
       >
-        <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
+        <div style={css("display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);flex-wrap:wrap;")}>
           <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);text-transform:uppercase;letter-spacing:0.06em;")}>
             quick exec:
           </span>
@@ -185,8 +185,8 @@ export function InteractiveSandboxTerminal({
           </button>
         </div>
 
-        <div style={css("display:flex;align-items:center;gap:10px;")}>
-          <label style={css("display:flex;align-items:center;gap:4px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
+        <div style={css("display:flex;align-items:center;gap:calc(var(--space-1) * 2.5);")}>
+          <label style={css("display:flex;align-items:center;gap:var(--space-1);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
             <input
               type="checkbox"
               checked={networkEgress}
@@ -204,20 +204,20 @@ export function InteractiveSandboxTerminal({
       <div
         ref={terminalScrollRef}
         style={css(
-          "flex:1;min-height:0;padding:12px 14px;overflow-y:auto;font-family:var(--font-mono, monospace);font-size:13px;line-height:1.45;color:#d4d4d4;",
+          "flex:1;min-height:0;padding:var(--space-3) calc(var(--space-1) * 3.5);overflow-y:auto;font-family:var(--font-mono, monospace);font-size:13px;line-height:1.45;color:var(--text-primary);",
         )}
       >
         {/* Dynamic Reactive Banner Header */}
-        <div style={css("color:#50fa7b;font-weight:700;padding-bottom:2px;")}>
+        <div style={css("color:var(--status-ok);font-weight:700;padding-bottom:calc(var(--space-1) / 2);")}>
           AILA Platform Sandbox Isolation Terminal
         </div>
-        <div style={css("color:#888;font-size:12px;padding-bottom:8px;border-bottom:1px solid #1a1a1a;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;")}>
+        <div style={css("color:var(--text-faint);font-size:12px;padding-bottom:var(--space-2);border-bottom:1px solid var(--border-faint);margin-bottom:var(--space-2);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2);")}>
           <div>
-            Backend: <span style={css("color:#fff;font-weight:600;")}>{status?.backend || "none"}</span>
+            Backend: <span style={css("color:var(--text-primary);font-weight:600;")}>{status?.backend || "none"}</span>
             {" \u00b7 "}
-            Target: <span style={css("color:#00ffff;font-weight:600;")}>{status?.ssh_host || "not selected"}</span>
+            Target: <span style={css("color:var(--status-info);font-weight:600;")}>{status?.ssh_host || "not selected"}</span>
             {" \u00b7 "}
-            Status: <span style={css(`color:${status?.provisioned ? "#50fa7b" : H_WARN};font-weight:600;`)}>
+            Status: <span style={css(`color:${status?.provisioned ? "var(--status-ok)" : H_WARN};font-weight:600;`)}>
               {status?.provisioned ? "READY" : "NOT PROVISIONED"}
             </span>
           </div>
@@ -237,15 +237,15 @@ export function InteractiveSandboxTerminal({
         {entries.map((entry) => {
           if (entry.kind === "system") {
             return (
-              <div key={entry.id} style={css("color:#50fa7b;font-weight:700;padding-bottom:2px;")}>
+              <div key={entry.id} style={css("color:var(--status-ok);font-weight:700;padding-bottom:calc(var(--space-1) / 2);")}>
                 {entry.text}
               </div>
             );
           }
           if (entry.kind === "input") {
             return (
-              <div key={entry.id} style={css("padding:6px 0 2px;color:#f8f8f2;display:flex;gap:6px;")}>
-                <span style={css("color:#00ffff;font-weight:700;")}>$</span>
+              <div key={entry.id} style={css("padding:calc(var(--space-1) * 1.5) 0 calc(var(--space-1) / 2);color:var(--text-primary);display:flex;gap:calc(var(--space-1) * 1.5);")}>
+                <span style={css("color:var(--status-info);font-weight:700;")}>$</span>
                 <span style={css("font-weight:600;word-break:break-all;")}>{entry.text}</span>
               </div>
             );
@@ -259,7 +259,7 @@ export function InteractiveSandboxTerminal({
                   padding: 0,
                   fontFamily: "inherit",
                   fontSize: "inherit",
-                  color: "#d4d4d4",
+                  color: "var(--text-primary)",
                   whiteSpace: "pre-wrap",
                   wordBreak: "break-word",
                 }}
@@ -270,14 +270,14 @@ export function InteractiveSandboxTerminal({
           }
           if (entry.kind === "stderr") {
             return (
-              <div key={entry.id} style={css("display:flex;flex-direction:column;gap:6px;")}>
+              <div key={entry.id} style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);")}>
                 <pre
                   style={{
                     margin: 0,
                     padding: 0,
                     fontFamily: "inherit",
                     fontSize: "inherit",
-                    color: "#ff5555",
+                    color: "var(--status-err)",
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
                   }}
@@ -285,7 +285,7 @@ export function InteractiveSandboxTerminal({
                   {entry.text}
                 </pre>
                 {entry.showInstallButton ? (
-                  <div style={css("padding:4px 0 6px;")}>
+                  <div style={css("padding:var(--space-1) 0 calc(var(--space-1) * 1.5);")}>
                     <button
                       type="button"
                       onClick={() => void onInstallTooling?.()}
@@ -305,7 +305,7 @@ export function InteractiveSandboxTerminal({
             <div
               key={entry.id}
               style={css(
-                `color:${entry.exitCode === 0 ? "#50fa7b" : entry.exitCode !== undefined ? "#ff5555" : "#666"};font-size:13px;padding:2px 0 6px;`,
+                `color:${entry.exitCode === 0 ? "var(--status-ok)" : entry.exitCode !== undefined ? "var(--status-err)" : "var(--text-faint)"};font-size:13px;padding:calc(var(--space-1) / 2) 0 calc(var(--space-1) * 1.5);`,
               )}
             >
               {entry.text}
@@ -318,7 +318,7 @@ export function InteractiveSandboxTerminal({
       <form
         onSubmit={handleFormSubmit}
         style={css(
-          "flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 12px;background:#0d0d0d;border-top:1px solid #1a1a1a;",
+          "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--surface-chrome);border-top:1px solid var(--border-faint);",
         )}
       >
         <span style={css("font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--accent);")}>

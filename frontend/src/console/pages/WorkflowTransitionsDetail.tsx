@@ -68,10 +68,10 @@ function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: b
     <div
       onClick={onSelect ? () => onSelect(t) : undefined}
       style={css(
-        `border:1px solid ${selected ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;padding:6px 8px;display:flex;flex-direction:column;gap:3px;min-width:0;${onSelect ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : ""}`,
+        `border:1px solid ${selected ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;padding:var(--space-2) var(--space-2);display:flex;flex-direction:column;gap:var(--space-1);min-width:0;${onSelect ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : ""}`,
       )}
     >
-      <div style={css("display:flex;align-items:baseline;gap:8px;min-width:0;")}>
+      <div style={css("display:flex;align-items:baseline;gap:var(--space-2);min-width:0;")}>
         <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
         <span style={css(MONO + "font-size:13px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
           {t.from_state ?? "\u2205"} {"\u2192"} {t.to_state}
@@ -79,7 +79,7 @@ function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: b
         <span style={css("flex:1;")} />
         <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>{t.happened_at}</span>
       </div>
-      <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px;")}>
+      <div style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;font-size:13px;")}>
         <span style={css(FAINT)}>event</span>
         <span style={css(MONO + "color:var(--text-muted);")}>{t.event}</span>
         {t.duration_ms != null ? (
@@ -93,7 +93,7 @@ function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: b
         ) : null}
       </div>
       {t.error_message ? (
-        <div style={css(MONO + "font-size:13px;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
+        <div style={css(MONO + "font-size:13px;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;border-radius:2px;padding:var(--space-1) var(--space-2);background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
           {t.error_message}
         </div>
       ) : null}
@@ -110,12 +110,12 @@ function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq:
   const first = seg.items[0];
   const last = seg.items[seg.items.length - 1];
   return (
-    <div style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;")}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        style={css("text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:6px 8px;background:transparent;cursor:pointer;display:flex;align-items:baseline;gap:8px;min-width:0;")}
+        style={css("text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:var(--space-2) var(--space-2);background:transparent;cursor:pointer;display:flex;align-items:baseline;gap:var(--space-2);min-width:0;")}
       >
         <span style={css(MONO + "font-size:12px;flex:0 0 auto;" + FAINT)}>
           {open ? "\u25be" : "\u25b8"} #{first.seq}{"\u2013"}{last.seq}
@@ -127,7 +127,7 @@ function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq:
         <span style={css(MONO + "font-size:13px;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
       </button>
       {open ? (
-        <div style={css("display:flex;flex-direction:column;gap:4px;padding-left:10px;margin-left:4px;border-left:1px solid var(--border-soft);")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-1);padding-left:var(--space-3);margin-left:var(--space-1);border-left:1px solid var(--border-soft);")}>
           {seg.items.map((t) => (
             <TransitionCard key={`${t.run_id}:${t.seq}`} t={t} selected={t.seq === selectedSeq} onSelect={onSelect} />
           ))}
@@ -287,7 +287,7 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
     body = <div style={css(FAINT + MONO + "font-size:13px;")}>no transitions recorded</div>;
   } else {
     body = (
-      <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+      <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
         {collapse(rows).map((s) => (
           <SegmentRow key={s.key} seg={s} selectedSeq={selectedSeq} onSelect={onSelect} />
         ))}
@@ -298,8 +298,8 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
   const selected = seqQ.data ?? null;
 
   return (
-    <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
+    <div style={css(SPAN + "display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;align-items:center;")}>
         <span style={css(FAINT)}>run</span>
         <span style={css("color:var(--text-primary);word-break:break-all;" + MONO)}>{runId || "\u2014"}</span>
         <span style={css(FAINT)}>state</span>
@@ -313,14 +313,14 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
         <span style={css(FAINT)}>updated</span>
         <span style={css("color:var(--text-primary);" + MONO)}>{String(row["updated_at"] ?? "\u2014")}</span>
       </div>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+      <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
         <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
           transitions{rows.length > 0 ? ` (${rows.length})` : ""}
         </div>
         {body}
       </div>
       {selectedSeq !== null ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
             transition #{selectedSeq}
           </div>
@@ -331,7 +331,7 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
               could not load transition {"\u2014"} {(seqQ.error as Error).message}
             </div>
           ) : selected ? (
-            <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:baseline;")}>
+            <div style={css("display:grid;grid-template-columns:110px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;align-items:baseline;")}>
               <span style={css(FAINT)}>from</span>
               <span style={css("color:var(--text-primary);" + MONO)}>{selected.from_state ?? "\u2205"}</span>
               <span style={css(FAINT)}>to</span>
@@ -361,7 +361,7 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
         </div>
       ) : null}
       {rows.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <div style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>state machine</div>
           <StateMachineDiagram rows={rows} />
         </div>

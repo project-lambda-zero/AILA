@@ -831,6 +831,7 @@ class TestPersistCostRecord:
                     prompt_tokens=100,
                     completion_tokens=50,
                     cost_usd=0.001,
+                    pricing_configured=True,
                 )
         # Reaching here means no exception was raised
 
@@ -857,10 +858,12 @@ class TestPersistCostRecord:
                 prompt_tokens=10,
                 completion_tokens=5,
                 cost_usd=0.0,
+                pricing_configured=False,
             )
 
         assert len(added_records) == 1
         assert added_records[0].run_id == "_no_run"
+        assert added_records[0].pricing_status == "unpriced"
 
     @pytest.mark.asyncio
     async def test_persist_cost_record_sets_all_fields(self) -> None:
@@ -885,6 +888,7 @@ class TestPersistCostRecord:
                 prompt_tokens=200,
                 completion_tokens=100,
                 cost_usd=0.0042,
+                pricing_configured=True,
             )
 
         assert len(added_records) == 1
@@ -896,6 +900,34 @@ class TestPersistCostRecord:
         assert rec.prompt_tokens == 200
         assert rec.completion_tokens == 100
         assert rec.cost_usd == 0.0042
+        assert rec.pricing_status == "configured"
+
+    @pytest.mark.asyncio
+    async def test_persist_cost_record_preserves_unknown_pricing(self) -> None:
+        """A failed pricing calculation remains unknown and stores no spend."""
+        added_records: list = []
+        mock_session = AsyncMock()
+        mock_session.add = MagicMock(side_effect=lambda record: added_records.append(record))
+        mock_session.commit = AsyncMock()
+        mock_cm = AsyncMock()
+        mock_cm.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_cm.__aexit__ = AsyncMock(return_value=False)
+
+        with patch("aila.storage.database.async_session_scope", return_value=mock_cm):
+            await persist_cost_record(
+                run_id="run-unknown-pricing",
+                model_id="gpt-4o",
+                task_type="analysis",
+                team_id=None,
+                prompt_tokens=200,
+                completion_tokens=100,
+                cost_usd=9.99,
+                pricing_configured=None,
+            )
+
+        assert len(added_records) == 1
+        assert added_records[0].pricing_status is None
+        assert added_records[0].cost_usd == 0.0
 
 
 # ---------------------------------------------------------------------------

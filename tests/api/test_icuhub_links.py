@@ -378,6 +378,23 @@ async def test_get_link_exposes_service_url_only_when_configured() -> None:
 
 
 @pytest.mark.asyncio
+async def test_resync_link_preserves_the_configured_service_url() -> None:
+    snapshot = SimpleNamespace(configured=True, link=None, connections=[])
+
+    class Service:
+        async def resync(self, _user):
+            return snapshot
+
+        async def settings(self, *, require_configured=False):
+            assert require_configured is False
+            return _settings()
+
+    result = await icuhub_router.resync_link(SimpleNamespace(), Service())  # type: ignore[arg-type]
+
+    assert result.data.service_url == "https://icuhub.example.test"
+
+
+@pytest.mark.asyncio
 async def test_browser_token_response_is_no_store_and_not_persisted(test_db, monkeypatch) -> None:
     user = await _user()
     client = _Client()

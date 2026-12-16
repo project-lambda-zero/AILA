@@ -104,6 +104,25 @@ async def test_update_cross_team_returns_404_not_403() -> None:
 
 
 @pytest.mark.usefixtures("test_db")
+async def test_update_rejects_out_of_range_cron_without_mutating_schedule() -> None:
+    schedule_id = await _insert_schedule(team_id="team-a")
+
+    with pytest.raises(HTTPException) as excinfo:
+        await update_schedule(
+            request=_fake_request(),
+            schedule_id=schedule_id,
+            body=AutomationScheduleUpdate(cron_expression="*/61 * * * *"),
+            auth=_auth("team-a"),
+        )
+    assert excinfo.value.status_code == 422
+
+    async with async_session_scope() as session:
+        stored = await session.get(AutomationScheduleRecord, schedule_id)
+        assert stored is not None
+        assert stored.cron_expression == "* * * * *"
+
+
+@pytest.mark.usefixtures("test_db")
 async def test_delete_cross_team_returns_404_not_403() -> None:
     schedule_id = await _insert_schedule(team_id="team-a")
     with pytest.raises(HTTPException) as excinfo:

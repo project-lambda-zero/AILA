@@ -38,13 +38,13 @@ export function ReportReview({
       ? Object.entries(typedOptions).map(([k, v]) => [k, String(v)] as [string, string])
       : Object.entries(kvObjectFromRows(kvRows)).map(([k, v]) => [k, String(v)] as [string, string]);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
       <p style={helpText}>
         {"review the report below; step 5 submits `POST /scheduled-reports`. the server re-validates the cron and stores the recipient + config payloads as serialized JSON."}
       </p>
       <div
         style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:13px;",
+          "padding:calc(var(--space-1) * 2.5) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:calc(var(--space-1) * 1.5) var(--space-3);font-size:13px;",
         )}
       >
         <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>
@@ -61,18 +61,18 @@ export function ReportReview({
           )}
         </span>
         <span style={css("color:var(--text-faint);font-size:12px;")}>options</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:13px;")}>
+        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:calc(var(--space-1) / 2);font-family:var(--font-mono);font-size:13px;")}>
           {optionLines.length > 0
             ? optionLines.map(([k, v]) => <span key={k}>{`${k} = ${v}`}</span>)
             : <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{"(none)"}</span>}
         </span>
         <span style={css("color:var(--text-faint);font-size:12px;")}>recipients</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-wrap:wrap;gap:4px;")}>
+        <span style={css("color:var(--text-primary);display:flex;flex-wrap:wrap;gap:var(--space-1);")}>
           {recipients.map((r) => (
             <span
               key={r}
               style={css(
-                "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
+                "display:inline-block;padding:calc(var(--space-1) / 4) calc(var(--space-1) * 1.5);border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
               )}
             >
               {r}
@@ -84,13 +84,13 @@ export function ReportReview({
         <span style={css("color:var(--text-faint);font-size:12px;")}>plain english</span>
         <span style={css("color:var(--text-primary);")}>{humanCron}</span>
         <span style={css("color:var(--text-faint);font-size:12px;")}>next runs</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
+        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:calc(var(--space-1) / 2);")}>
           {cronRuns.length > 0
             ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
             : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
         </span>
         <span style={css("color:var(--text-faint);font-size:12px;")}>active</span>
-        <label style={css("display:flex;align-items:center;gap:7px;min-height:var(--control-h);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
+        <label style={css("display:flex;align-items:center;gap:calc(var(--space-1) * 1.75);min-height:var(--control-h);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
           <input
             type="checkbox"
             checked={isActive}
@@ -108,13 +108,13 @@ export function CreatedPanel({ created, recipients }: { created: ScheduledReport
   return (
     <div
       style={css(
-        "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
+        "display:flex;flex-direction:column;gap:var(--space-3);padding:calc(var(--space-1) * 3.5);border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
       )}
     >
       <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
         {"report created"}
       </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
+      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:calc(var(--space-1) * 1.25) var(--space-3);font-size:13px;")}>
         <span style={css("color:var(--text-faint);font-size:12px;")}>id</span>
         <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
         <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>

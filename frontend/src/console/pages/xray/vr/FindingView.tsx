@@ -62,9 +62,9 @@ export function FindingView({
     <div style={grid2}>
       <Panel {...pv("finding")} title="finding" tag="F" signature="the artifact">
         {hasFinding ? (
-          <div style={css("padding:13px;display:flex;flex-direction:column;gap:9px;")}>
-            <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-              <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{(d?.primary_outcome_kind ?? "direct_finding").replace(/_/g, " ")}</span>
+          <div style={css("padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
+            <div style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}>
+              <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>{(d?.primary_outcome_kind ?? "direct_finding").replace(/_/g, " ")}</span>
               {d?.primary_outcome_confidence ? (
                 <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{d.primary_outcome_confidence}</span>
               ) : (
@@ -83,14 +83,14 @@ export function FindingView({
               <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);")}>{topHyp.why_plausible}</div>
             ) : null}
             {reasoning ? (
-              <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:8px;")}>{reasoning}</div>
+              <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-2);")}>{reasoning}</div>
             ) : null}
-            <div style={css("margin-top:4px;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "draft \u00b7 awaiting quorum"}</div>
+            <div style={css("margin-top:var(--space-1);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "draft \u00b7 awaiting quorum"}</div>
           </div>
         ) : (
           <div style={emptyNote}>no finding drafted yet.</div>
         )}
-        <div style={css("padding:0 13px 13px;")}>
+        <div style={css("padding:0 var(--space-3) var(--space-3);")}>
           <OutcomeReviews invId={invId} branches={branchList} />
         </div>
       </Panel>
@@ -101,7 +101,7 @@ export function FindingView({
           taintMsgs.map((m) => {
             const p = m.payload ?? {};
             return (
-              <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:9px;")}>
+              <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:var(--space-2);")}>
                 <span style={css(`width:7px;height:7px;border-radius:50%;background:${H.amber};`)} />
                 <span style={css("font-size:13px;color:var(--text-primary);")}>{readStr(p, "source") ?? "?"}</span>
                 <span style={css("color:var(--text-faint);")}>{"\u2192"}</span>
@@ -116,7 +116,7 @@ export function FindingView({
       </Panel>
       <Panel {...pv("crash")} title="crash" tag="C" signature="sanitizer output">
         {crashMsg ? (
-          <pre style={css("margin:0;padding:12px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
+          <pre style={css("margin:0;padding:var(--space-3);font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
             {turnProse(crashMsg)}
           </pre>
         ) : (

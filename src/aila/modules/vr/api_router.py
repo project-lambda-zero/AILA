@@ -167,7 +167,7 @@ async def _root_icuhub_grant(
     grant_id: str | None = None,
     required: bool = False,
 ) -> str | None:
-    from aila.platform.services.icuhub import IcuHubPrincipalError
+    from aila.platform.services.icuhub import IcuHubGrantNotFoundError, IcuHubPrincipalError
     from aila.platform.tasks.queue import resolve_root_icuhub_grant
 
     try:
@@ -178,6 +178,8 @@ async def _root_icuhub_grant(
             grant_id=grant_id,
             required=required,
         )
+    except IcuHubGrantNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except IcuHubPrincipalError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 

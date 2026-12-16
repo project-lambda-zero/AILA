@@ -33,11 +33,11 @@ export function RecipientsEditor({
   };
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.5);")}>
       <p style={helpText}>
         {"recipients receive the generated report on every fire. each address must be a valid email; invalid entries stay in the input."}
       </p>
-      <div style={css("display:flex;gap:6px;align-items:center;")}>
+      <div style={css("display:flex;gap:calc(var(--space-1) * 1.5);align-items:center;")}>
         <input
           ref={inputRef}
           style={css(inputStyleRaw + "flex:1;min-width:0;")}
@@ -58,7 +58,7 @@ export function RecipientsEditor({
           type="button"
           onClick={add}
           style={css(
-            "padding:0 12px;min-height:var(--control-h);border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+            "padding:0 var(--space-3);min-height:var(--control-h);border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
           )}
         >
           add
@@ -68,12 +68,12 @@ export function RecipientsEditor({
         <span style={css("font-size:13px;color:var(--status-warn);")}>{"not a valid email"}</span>
       ) : null}
       {recipients.length > 0 ? (
-        <div style={css("display:flex;flex-wrap:wrap;gap:6px;")}>
+        <div style={css("display:flex;flex-wrap:wrap;gap:calc(var(--space-1) * 1.5);")}>
           {recipients.map((r) => (
             <span
               key={r}
               style={css(
-                "display:inline-flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);background:var(--surface-sunk);",
+                "display:inline-flex;align-items:center;gap:calc(var(--space-1) * 1.5);padding:calc(var(--space-1) / 2) var(--space-1) calc(var(--space-1) / 2) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);background:var(--surface-sunk);",
               )}
             >
               {r}

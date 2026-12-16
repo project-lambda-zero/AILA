@@ -388,6 +388,7 @@ async def persist_cost_record(
     prompt_tokens: int,
     completion_tokens: int,
     cost_usd: float,
+    pricing_configured: bool | None,
     registry: ConfigRegistry | None = None,
     prompt_preview: str | None = None,
     response_preview: str | None = None,
@@ -420,7 +421,12 @@ async def persist_cost_record(
         team_id: Team identifier for RLS scoping; may be None for admin calls.
         prompt_tokens: Prompt token count from LLM response usage.
         completion_tokens: Completion token count from LLM response usage.
-        cost_usd: Dollar cost computed by calculate_cost_usd (0.0 if unconfigured).
+        cost_usd: Dollar cost computed by calculate_cost_usd. It is stored only
+            when pricing_configured is True; unpriced and unknown calls store
+            zero and are projected as null by the admin interaction log.
+        pricing_configured: Pricing truth returned by calculate_cost_usd. True
+            includes explicitly configured zero prices, False means unpriced,
+            and None means calculation failed so the status is unknown.
         registry: Optional ConfigRegistry for monthly budget ceiling lookups.
             When provided and team_id is not None, triggers check_monthly_budget
             after the cost record is committed.
@@ -454,7 +460,12 @@ async def persist_cost_record(
             module_id=current_module_id(),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            cost_usd=cost_usd,
+            cost_usd=cost_usd if pricing_configured is True else 0.0,
+            pricing_status=(
+                "configured" if pricing_configured is True
+                else "unpriced" if pricing_configured is False
+                else None
+            ),
             prompt_preview=_make_preview(prompt_preview),
             response_preview=_make_preview(response_preview),
             duration_ms=duration_ms,
@@ -475,7 +486,7 @@ async def persist_cost_record(
             from aila.platform.services.investigation_cost import (
                 accrue_investigation_cost,
             )
-            await accrue_investigation_cost(session, record.run_id, cost_usd)
+            await accrue_investigation_cost(session, record.run_id, record.cost_usd)
             await session.commit()
     except sqlalchemy.exc.SQLAlchemyError:
         _log.warning(

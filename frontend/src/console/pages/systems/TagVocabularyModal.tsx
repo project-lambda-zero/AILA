@@ -21,6 +21,7 @@ import {
   useDeleteVocabEntry,
   useTagVocabulary,
 } from "../../../api/systems";
+import { toast } from "../../toast";
 import { useDialogFocus } from "../../useDialogFocus";
 import { WizardShell, type WizardFieldIssue } from "../../wizards";
 import { StatusBadge } from "../badges";
@@ -55,7 +56,8 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
     create.mutate(
       { tag_key: tagKey.trim(), description: description.trim() },
       {
-        onSuccess: () => {
+        onSuccess: (_entry, body) => {
+          toast.success(`tag key ${body.tag_key} created`);
           setTagKey("");
           setDescription("");
         },
@@ -64,6 +66,9 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
   };
 
   const busy = create.isPending || del.isPending;
+  const doRemove = (key: string): void => {
+    del.mutate(key, { onSuccess: () => toast.success(`tag key ${key} deleted`) });
+  };
   const closeRef = useRef<HTMLButtonElement>(null);
   const requestClose = (): void => {
     if (!busy) props.onClose();
@@ -112,6 +117,7 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
             finishLabel="add tag key"
             busy={busy}
             error={create.isError ? "server: " + apiErrDetail(create.error) : null}
+            onRetry={create.isError && issues.length === 0 ? doAdd : undefined}
           >
             <div className="systems-vocab">
               <h3 className="systems-vocab__title">vocabulary {entries.length ? "(" + entries.length + ")" : ""}</h3>
@@ -120,7 +126,10 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
                   <div className="systems-state" role="status">loading {"\u2026"}</div>
                 ) : vocabQ.isError ? (
                   <div className="systems-state systems-state--error" role="alert">
-                    could not load vocabulary {"\u2014"} {apiErrDetail(vocabQ.error)}
+                    <span>could not load vocabulary {"\u2014"} {apiErrDetail(vocabQ.error)}</span>
+                    <button type="button" className="button-ghost" disabled={vocabQ.isFetching} onClick={() => void vocabQ.refetch()}>
+                      Retry vocabulary query
+                    </button>
                   </div>
                 ) : entries.length === 0 ? (
                   <div className="systems-state systems-state--empty">no tag keys yet {"\u2014"} add one below.</div>
@@ -135,7 +144,7 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => del.mutate(v.tag_key)}
+                        onClick={() => doRemove(v.tag_key)}
                         disabled={busy}
                         className="button-danger"
                       >
@@ -146,7 +155,17 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
                 ))}
               </div>
               {del.isError ? (
-                <div className="systems-error" role="alert">remove failed {"\u2014"} {apiErrDetail(del.error)}</div>
+                <div className="systems-error" role="alert">
+                  <span>remove failed {"\u2014"} {apiErrDetail(del.error)}</span>
+                  <button
+                    type="button"
+                    className="button-ghost"
+                    disabled={!del.variables || busy}
+                    onClick={() => { if (del.variables) doRemove(del.variables); }}
+                  >
+                    Retry remove
+                  </button>
+                </div>
               ) : null}
             </div>
 

@@ -84,9 +84,9 @@ export function turnDetail(m: Message): ReactNode {
     return null;
   }
   return (
-    <div style={css("margin-top:7px;padding-top:7px;border-top:1px solid var(--border-faint);display:flex;flex-direction:column;gap:6px;")}>
+    <div style={css("margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--border-faint);display:flex;flex-direction:column;gap:var(--space-2);")}>
       {toolName ? (
-        <div style={css("display:flex;align-items:center;gap:7px;padding:3px 7px;background:color-mix(in srgb,var(--status-ok) 9%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 26%,transparent);")}>
+        <div style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:color-mix(in srgb,var(--status-ok) 9%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 26%,transparent);")}>
           <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;")} />
           <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{toolName}</span>
         </div>

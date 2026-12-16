@@ -555,18 +555,54 @@ async def test_scheduled_report_crud(async_client, admin_token, test_db):
 
 
 @pytest.mark.asyncio
-async def test_scheduled_report_invalid_cron(async_client, admin_token, test_db):
+@pytest.mark.parametrize("expression", ["not-a-cron", "*/61 * * * *"])
+async def test_scheduled_report_invalid_cron(async_client, admin_token, test_db, expression: str):
     """POST /scheduled-reports with invalid cron returns 422."""
     resp = await async_client.post(
         "/scheduled-reports",
         json={
             "name": "Bad cron",
             "report_type": "custom",
-            "cron_expression": "not-a-cron",
+            "cron_expression": expression,
         },
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_scheduled_report_invalid_cron_update_preserves_stored_expression(
+    async_client,
+    admin_token,
+    test_db,
+):
+    original = "0 9 * * MON"
+    resp = await async_client.post(
+        "/scheduled-reports",
+        json={
+            "name": "Unchanged schedule",
+            "report_type": "custom",
+            "cron_expression": original,
+        },
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 201, resp.text
+    report_id = resp.json()["data"]["id"]
+
+    resp = await async_client.patch(
+        f"/scheduled-reports/{report_id}",
+        json={"cron_expression": "*/61 * * * *"},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 422
+
+    resp = await async_client.get(
+        "/scheduled-reports",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200
+    stored = next(item for item in resp.json()["data"] if item["id"] == report_id)
+    assert stored["cron_expression"] == original
 
 
 @pytest.mark.asyncio
@@ -647,6 +683,24 @@ async def seeded_notifications(test_db, admin_key_record):
         for r in records:
             await session.refresh(r)
     return records
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/notifications", "/scheduled-reports", "/tags/vocabulary"])
+@pytest.mark.parametrize("params", [{"limit": -1}, {"limit": 0}, {"limit": 501}, {"offset": -1}])
+async def test_public_offset_limit_pagination_is_bounded(
+    async_client,
+    admin_token,
+    test_db,
+    path: str,
+    params: dict[str, int],
+):
+    resp = await async_client.get(
+        path,
+        params=params,
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 422, resp.text
 
 
 @pytest.mark.asyncio

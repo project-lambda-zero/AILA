@@ -117,12 +117,14 @@ describe("NotificationsCenter status and sizing", () => {
     const trigger = screen.getByRole("button", { name: "notifications, 1 unread" });
     fireEvent.click(trigger);
 
-    expect((screen.getByText("critical") as HTMLElement).style.color).toBe("var(--status-err)");
+    expect((screen.getByText("critical") as HTMLElement).style.color).toBe("var(--status-err-text)");
     expect((screen.getByText(criticalNotification.title) as HTMLElement).style.fontSize).toBe("13px");
     const body = screen.getByText(criticalNotification.body) as HTMLElement;
     expect(body.style.fontSize).toBe("13px");
     expect(body.style.lineHeight).toBe("1.4");
-    expect((screen.getByText("vr") as HTMLElement).style.fontSize).toBe("12px");
+    expect((screen.getByText("vulnerability research") as HTMLElement).style.fontSize).toBe("12px");
+    expect(screen.queryByText("vr")).toBeNull();
+    expect(screen.getByText("investigation-1")).toBeTruthy();
     expect(trigger.style.minHeight).toBe("var(--control-h)");
 
     const dialog = screen.getByRole("dialog", { name: "notifications center" });
@@ -142,7 +144,7 @@ describe("NotificationsCenter status and sizing", () => {
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
 
     const message = screen.getByText("could not load notifications.") as HTMLElement;
-    expect(message.style.color).toBe("var(--status-err)");
+    expect(message.style.color).toBe("var(--status-err-text)");
     expect(message.style.fontSize).toBe("13px");
   });
 
@@ -152,7 +154,7 @@ describe("NotificationsCenter status and sizing", () => {
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
 
-    expect((screen.getByText("info") as HTMLElement).style.color).toBe("var(--status-info)");
+    expect((screen.getByText("info") as HTMLElement).style.color).toBe("var(--status-info-text)");
   });
 
   it("keeps read rows and their metadata fully opaque with subdued text tokens", () => {
@@ -166,7 +168,7 @@ describe("NotificationsCenter status and sizing", () => {
     expect(row.style.opacity).toBe("");
     expect(title.style.color).toBe("var(--text-muted)");
     expect((screen.getByText(read.body) as HTMLElement).style.color).toBe("var(--text-muted)");
-    expect((screen.getByText("vr") as HTMLElement).style.color).toBe("var(--text-faint)");
+    expect((screen.getByText("vulnerability research") as HTMLElement).style.color).toBe("var(--text-faint)");
     expect((screen.getByRole("button", { name: `Delete notification: ${read.title}` }) as HTMLButtonElement).classList.contains("button-danger")).toBe(true);
   });
 });

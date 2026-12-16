@@ -28,26 +28,26 @@ export function usePromptBody(key: string | null) {
 }
 
 const wrapStyle = css(
-  "display:flex;flex-direction:column;gap:12px;padding:16px;height:100%;min-height:0;box-sizing:border-box;font-family:var(--font-mono);color:var(--text-primary);"
+  "display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-4);height:100%;min-height:0;box-sizing:border-box;font-family:var(--font-mono);color:var(--text-primary);"
 );
 
 const chipStrip = css(
-  "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:13px;"
+  "display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding:var(--space-2) var(--space-3);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:13px;"
 );
 
 const chip = css(
-  "display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:var(--surface-subtle);border:1px solid var(--border-soft);border-radius:2px;"
+  "display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;"
 );
 
 const labelText = css("color:var(--text-faint);text-transform:uppercase;font-size:12px;letter-spacing:0.06em;");
 const valueText = css("color:var(--text-primary);font-weight:500;");
 
 const btnStyle = css(
-  "padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
+  "padding:var(--space-1) 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
 );
 
 const bodyBox = css(
-  "flex:1;min-height:0;overflow:auto;margin:0;padding:12px 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
+  "flex:1;min-height:0;overflow:auto;margin:0;padding:var(--space-3) 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
 );
 
 function Chip({ label, value }: { label: string; value: ReactNode }): JSX.Element {
@@ -108,16 +108,16 @@ export function AgentPromptViewer({
       </div>
 
       {isLoading ? (
-        <div style={css("padding:24px;text-align:center;color:var(--text-muted);font-size:13px;")}>
+        <div style={css("padding:var(--space-6);text-align:center;color:var(--text-muted);font-size:13px;")}>
           loading prompt body from store...
         </div>
       ) : isError ? (
-        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <div style={css("padding:8px 12px;background:color-mix(in srgb,#d64545 10%,transparent);border:1px solid #d6454566;border-radius:2px;color:#d64545;font-size:13px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
+          <div style={css("padding:var(--space-2) var(--space-3);background:color-mix(in srgb,var(--status-err) 10%,transparent);border:1px solid color-mix(in srgb,var(--status-err) 40%,transparent);border-radius:2px;color:var(--status-err);font-size:13px;")}>
             {error instanceof Error ? error.message : "prompt body not found in version store"}
           </div>
           {description ? (
-            <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+            <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
               <span style={labelText}>fallback agent instruction description:</span>
               <pre style={bodyBox}>{description}</pre>
             </div>
@@ -171,7 +171,7 @@ export function PromptBodyDetail({ body }: { body: string }): JSX.Element {
       <div style={css("display:flex;justify-content:flex-end;")}>
         <CopyButton text={body} />
       </div>
-      <pre style={css("margin:0;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
+      <pre style={css("margin:0;padding:var(--space-2) var(--space-3);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
         {body}
       </pre>
     </div>

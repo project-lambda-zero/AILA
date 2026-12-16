@@ -32,9 +32,9 @@ export function nodeStateOf(
 // Colour key under a phase graph.
 export function PhaseLegend(): JSX.Element {
   return (
-    <div style={css("flex:0 0 auto;display:flex;gap:16px;padding:8px 12px;border-top:1px solid var(--border-soft);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
+    <div style={css("flex:0 0 auto;display:flex;gap:var(--space-4);padding:var(--space-2) var(--space-3);border-top:1px solid var(--border-soft);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
       {([["active", H.mint], ["done", H.cream], ["eligible", "var(--status-muted)"], ["gated", H.amber], ["blocked", H.err]] as const).map(([lbl, c]) => (
-        <span key={lbl} style={css("display:flex;align-items:center;gap:5px;")}>
+        <span key={lbl} style={css("display:flex;align-items:center;gap:var(--space-1);")}>
           <span style={css(`width:7px;height:7px;background:${c};border-radius:1px;`)} />{lbl}
         </span>
       ))}
@@ -57,13 +57,13 @@ export function DispatchHubState({
       <div style={kv}>
         <span style={kLabel}>active phase</span><span style={kVal}>{activePhase ?? "\u2014"}</span>
       </div>
-      <div style={css("padding:0 13px 8px;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>gate evaluation</div>
+      <div style={css("padding:0 var(--space-3) var(--space-2);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>gate evaluation</div>
       {dispatchState && dispatchState.phases.length > 0 ? (
         dispatchState.phases.map((p) => {
           const st = nodeState(p.id);
           const col = st === "active" ? H.mint : st === "done" ? H.cream : "var(--status-muted)";
           return (
-            <div key={p.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:9px;padding:4px 13px;font-size:13px;")}>
+            <div key={p.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-3);font-size:13px;")}>
               <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${col};`)} />
               <span style={css("color:var(--text-primary);")}>{p.id}</span>
               {p.capability ? <span style={css("font-size:12px;color:var(--text-faint);")}>{p.capability}</span> : null}
@@ -78,7 +78,7 @@ export function DispatchHubState({
       )}
       {dispatchState ? (
         <>
-          <div style={css("padding:8px 13px 6px;margin-top:4px;border-top:1px solid var(--border-faint);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>hub state</div>
+          <div style={css("padding:var(--space-2) var(--space-3) var(--space-2);margin-top:var(--space-1);border-top:1px solid var(--border-faint);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}>hub state</div>
           <div style={kv}>
             <span style={kLabel}>visited</span><span style={kVal}>{dispatchState.visited.length ? dispatchState.visited.join(", ") : "\u2014"}</span>
             <span style={kLabel}>last</span><span style={kVal}>{dispatchState.last ?? "\u2014"}</span>

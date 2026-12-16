@@ -53,7 +53,7 @@ const SOURCE_LABEL = {
 } satisfies Record<OnboardingEntry["effectiveSource"], string>;
 
 const cardStyle = css(
-  "border:1px solid var(--border-soft);background:var(--surface-card);border-radius:3px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;",
+  "border:1px solid var(--border-soft);background:var(--surface-card);border-radius:3px;padding:var(--space-3) calc(var(--space-1) * 3.5);display:flex;flex-direction:column;gap:var(--space-2);",
 );
 const keyStyle = css("font-size:12px;color:var(--text-primary);letter-spacing:0.02em;");
 const metaStyle = css("font-size:12px;color:var(--text-muted);letter-spacing:0.02em;");
@@ -61,22 +61,22 @@ const descStyle = css("font-size:13px;color:var(--text-faint);line-height:1.45;w
 const linkBtnStyle = css(
   "align-self:flex-start;min-height:var(--control-h);padding:0;font-family:var(--font-mono);font-size:13px;color:var(--accent);background:transparent;border:0;cursor:pointer;",
 );
-const controlRowStyle = css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;");
+const controlRowStyle = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
 const inputStyle = css(
-  "min-height:var(--control-h);min-width:220px;padding:0 9px;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
+  "min-height:var(--control-h);min-width:220px;padding:0 calc(var(--space-1) * 2.25);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
 );
 
 function buttonStyle(enabled: boolean, tone: "accent" | "muted"): CSSProperties {
   const color = tone === "accent" ? "var(--accent)" : "var(--text-muted)";
   return css(
-    `min-height:var(--control-h);padding:0 12px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;background:transparent;border:1px solid ${enabled ? color : "var(--border-soft)"};color:${enabled ? color : "var(--text-faint)"};border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};`,
+    `min-height:var(--control-h);padding:0 var(--space-3);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;background:transparent;border:1px solid ${enabled ? color : "var(--border-soft)"};color:${enabled ? color : "var(--text-faint)"};border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};`,
   );
 }
 
 function notice(tone: "ok" | "warn"): CSSProperties {
   const color = tone === "ok" ? "var(--status-ok)" : "var(--status-warn)";
   return css(
-    `font-size:13px;line-height:1.4;padding:7px 9px;border-left:2px solid ${color};background:color-mix(in srgb,${color} 8%,transparent);color:var(--text-primary);text-transform:none;`,
+    `font-size:13px;line-height:1.4;padding:calc(var(--space-1) * 1.75) calc(var(--space-1) * 2.25);border-left:2px solid ${color};background:color-mix(in srgb,${color} 8%,transparent);color:var(--text-primary);text-transform:none;`,
   );
 }
 
@@ -217,7 +217,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
 
   return (
     <div style={cardStyle}>
-      <div style={css("display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;")}>
+      <div style={css("display:flex;align-items:baseline;gap:calc(var(--space-1) * 2.5);flex-wrap:wrap;")}>
         <span style={keyStyle}>{entry.key}</span>
         <span style={css(`font-size:12px;color:${enabled ? "var(--status-ok)" : "var(--text-muted)"};`)}>{valueText}</span>
         <span style={metaStyle}>
@@ -297,7 +297,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
         (e) => !e.readOnly && e.valueType === "bool" && isTruthyConfig(e.effectiveValue),
       ).length;
       body = (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.5);")}>
           <span style={metaStyle}>
             {`${enabledCount} opt-in switch${enabledCount === 1 ? " is" : "es are"} on. Finishing records onboarding as complete; reopen this wizard any time from settings or the admin platform menu.`}
           </span>
@@ -307,7 +307,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
     } else {
       const entries = schemaQ.data.entries.filter((e) => e.category === category);
       body = (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.5);")}>
           {entries.map((entry) => (
             <EntryCard
               key={entry.key}

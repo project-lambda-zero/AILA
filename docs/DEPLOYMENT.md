@@ -35,12 +35,13 @@ How to deploy AILA in production with FastAPI, ARQ worker, and Redis.
 Three process classes:
 1. **FastAPI server** -- serves REST API, submits tasks to Redis. One or more replicas.
 2. **ARQ workers** -- execute background tasks (`platform.handle`, scans, VR investigations). One worker per queue; concurrency scales by spawning N workers per queue (see `WORKER_COUNT_<QUEUE>`).
-3. **Redis / Memurai** -- ARQ broker, idempotency cache, SSE progress streams. Redis 6+ on Linux; Memurai 3+ on Windows.
+3. **Redis / Memurai** -- ARQ broker, idempotency cache, SSE progress streams, and JWT `jti` revocation checks. Redis 6+ on Linux; Memurai 3+ on Windows. Protected requests fail closed with 503 when the revocation check cannot reach Redis.
 
 The compose files in `infra/utilities/` cover the deployment shapes:
 - `docker-compose.yml` -- dev infra only: PostgreSQL (with pgvector) + Redis. Used by `make dev-up` for local development where the operator runs the API, workers, and frontend on the host.
 - `docker-compose.full.yml` -- base full stack: PostgreSQL + Redis + API + one worker container per queue + frontend (Vite dev server). It publishes no host ports; the API and frontend are `expose`d for a reverse proxy or load balancer.
 - `docker-compose.full.dev.yml` -- development override that adds localhost publications (API `8000`, frontend `3000`, PostgreSQL `127.0.0.1:5432`, Redis `127.0.0.1:6379`) to the base file.
+- `docker-compose.console.yml` -- opt-in TLS console/API proxy. Nginx serves the built SPA on `https://<host>:3080` and proxies the API and SSE on `https://<host>:8000`.
 
 Run Compose from `infra/utilities/` and pass the repo-root `.env` with `--env-file`. That file supplies both container environment and Compose `${...}` interpolation:
 
@@ -491,30 +492,41 @@ The raw key is displayed once and never stored. Save it securely.
 
 ## 8. Reverse Proxy
 
-### nginx
+### Console and API over TLS
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name aila.example.com;
+The console overlay uses the versioned Nginx serving configuration rather than
+relying on CSP `<meta>` tags. Build the SPA, provide the PEM certificate chain
+and private key, then start the overlay while disabling the Vite development
+server:
 
-    ssl_certificate     /etc/ssl/aila.crt;
-    ssl_certificate_key /etc/ssl/aila.key;
+```bash
+corepack enable
+pnpm install --frozen-lockfile
+pnpm --filter @aila/shell run build
 
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # SSE support
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-    }
-}
+export AILA_TLS_CERT_FILE=/secure/path/aila.crt
+export AILA_TLS_KEY_FILE=/secure/path/aila.key
+cd infra/utilities
+docker compose --env-file ../../.env \
+  -f docker-compose.full.yml -f docker-compose.console.yml \
+  up -d --scale frontend=0
 ```
+
+The console is `https://<host>:3080`; the API and SSE remain on
+`https://<host>:8000`, matching the browser client's port-specific API origin.
+Set `AILA_CORS_ORIGINS` to the exact console origin, for example
+`https://console.example.com:3080`. The TLS certificate must be valid for that
+hostname.
+
+`nginx/console.conf` emits `Content-Security-Policy` (including
+`frame-ancestors 'none'`), `X-Frame-Options: DENY`, and HSTS on console
+responses, including errors. Its CSP `connect-src 'self' https: wss:` preserves
+the API and secure streaming connections. The API listener forwards all routes
+to `api:8000` with `proxy_buffering off`, caching disabled, and a 3600-second
+read/send timeout so SSE is not buffered or recycled by the proxy.
+
+For a custom load balancer, retain the same two origins and security headers.
+Do not expose the backend's plaintext port 8000 alongside the TLS listener.
 
 Key SSE settings:
 - `proxy_buffering off` -- prevents nginx from buffering SSE events
@@ -670,4 +682,4 @@ Production checklist additions:
 
 ---
 
-*Last updated: 2026-12-14. Current Alembic head: `181_session_operations`.*
+*Last updated: 2026-12-16. Current Alembic head: `182_llm_pricing_status`.*

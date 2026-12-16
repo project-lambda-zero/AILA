@@ -78,10 +78,12 @@ def _get_audit_events(action: str | None = None) -> list[dict]:
 async def audit_client(test_db, admin_key_record) -> AsyncClient:
     """Async client with a stub platform that supports task submission and tool invoke."""
     from aila.api.app import create_app
+    from aila.platform.config import PlatformConfigSchema
     from aila.platform.runtime.tools import ToolRegistry
     from aila.storage.registry import ConfigRegistry
 
     config_registry = ConfigRegistry()
+    await config_registry.register("platform", PlatformConfigSchema)
     tool_registry = ToolRegistry()
 
     # Register a dummy tool for POST /tools/{key}
@@ -97,6 +99,12 @@ async def audit_client(test_db, admin_key_record) -> AsyncClient:
     stub_runtime = MagicMock()
     stub_runtime.config_registry = config_registry
     stub_runtime.tool_registry = tool_registry
+    stub_runtime.module_registry.task_control_policy_for.return_value = None
+    scan_module = MagicMock()
+    scan_module.scan_submission_track.return_value = "vulnerability"
+    stub_runtime.module_registry.all_with.side_effect = (
+        lambda capability: [scan_module] if capability == "scan_submission_track" else []
+    )
 
     stub_platform = MagicMock()
     stub_platform.runtime = stub_runtime
@@ -221,7 +229,7 @@ async def test_session_message_produces_audit(audit_client, admin_token, admin_k
         json={"title": "Message audit test"},
         headers=_auth_header(admin_token),
     )
-    session_id = create_resp.json()["session_id"]
+    session_id = create_resp.json()["data"]["session_id"]
 
     resp = await audit_client.post(
         f"/sessions/{session_id}/messages",
@@ -320,10 +328,24 @@ async def test_system_delete_produces_audit(audit_client, operator_token, operat
 
 
 @pytest.mark.asyncio
-async def test_task_cancel_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_task_cancel_produces_audit(
+    audit_client, operator_token, operator_key_record, monkeypatch
+):
     """POST /tasks/{id}/cancel records a task_cancel audit event when cancel succeeds."""
     from aila.platform.tasks.models import TaskRecord, TaskStatus
     from aila.storage.database import session_scope
+
+    async def _successful_drop(_task_id: str, _redis_url: str) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://cancel-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._drop_arq_in_progress_key",
+        _successful_drop,
+    )
 
     # Seed a QUEUED task that can be cancelled
     task_record = TaskRecord(
@@ -354,10 +376,24 @@ async def test_task_cancel_produces_audit(audit_client, operator_token, operator
 
 
 @pytest.mark.asyncio
-async def test_task_resume_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_task_resume_produces_audit(
+    audit_client, operator_token, operator_key_record, monkeypatch
+):
     """POST /tasks/{id}/resume records a task_resume audit event when resume succeeds."""
     from aila.platform.tasks.models import TaskRecord, TaskStatus
     from aila.storage.database import session_scope
+
+    async def _successful_enqueue(**_broker_options: object) -> bool:
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://resume-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._enqueue_arq_job",
+        _successful_enqueue,
+    )
 
     # Seed a PAUSED task that can be resumed
     task_record = TaskRecord(
@@ -427,7 +463,7 @@ async def test_tool_invoke_async_error_produces_audit(audit_client, operator_tok
         headers=_auth_header(operator_token),
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] is None
     assert data["error"] == "async audit failure"
 
@@ -443,51 +479,13 @@ async def test_tool_invoke_async_error_produces_audit(audit_client, operator_tok
 
 
 @pytest.mark.asyncio
-async def test_config_update_produces_audit(test_db, admin_key_record, admin_token):
+async def test_config_update_produces_audit(audit_client, admin_key_record, admin_token):
     """PUT /config/{ns}/{key} records a config_update audit event."""
-    from aila.api.app import create_app
-    from aila.platform.config import PlatformConfigSchema
-    from aila.platform.contracts._common import utc_now
-    from aila.storage.database import session_scope
-    from aila.storage.db_models import ConfigEntryRecord
-    from aila.storage.registry import ConfigRegistry
-
-    # Seed a real platform config entry that PlatformConfigSchema recognizes
-    with session_scope() as session:
-        session.add(
-            ConfigEntryRecord(
-                namespace="platform",
-                key="user_agent",
-                value="AILA/test",
-                value_type="str",
-                updated_at=utc_now(),
-            )
-        )
-        session.commit()
-
-    config_registry = ConfigRegistry()
-    config_registry.register("platform", PlatformConfigSchema)
-
-    stub_runtime = MagicMock()
-    stub_runtime.config_registry = config_registry
-    stub_runtime.tool_registry = MagicMock()
-    stub_platform = MagicMock()
-    stub_platform.runtime = stub_runtime
-
-    test_app = create_app()
-    test_app.state.platform = stub_platform
-    test_app.state.start_time = time.monotonic()
-
-    async with AsyncClient(
-        transport=ASGITransport(app=test_app),
-        base_url="http://testserver",
-    ) as client:
-        resp = await client.put(
-            "/config/platform/user_agent",
-            json={"value": "AILA/audit-test"},
-            headers=_auth_header(admin_token),
-        )
-
+    resp = await audit_client.put(
+        "/config/platform/user_agent",
+        json={"value": "AILA/audit-test"},
+        headers=_auth_header(admin_token),
+    )
     assert resp.status_code == 200, f"Config update failed: {resp.text}"
 
     events = _get_audit_events(AUDIT_ACTION_CONFIG_UPDATE)
@@ -507,7 +505,7 @@ async def test_scan_submit_produces_audit(audit_client, operator_token, operator
     with patch("aila.platform.tasks.queue.TaskQueue") as mock_tq_cls:
         mock_handle = MagicMock()
         mock_handle.task_id = "scan-audit-task-001"
-        mock_tq_cls.return_value.submit.return_value = mock_handle
+        mock_tq_cls.return_value.submit = AsyncMock(return_value=mock_handle)
 
         resp = await audit_client.post(
             "/analyze",

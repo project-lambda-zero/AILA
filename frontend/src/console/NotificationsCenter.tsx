@@ -10,6 +10,7 @@ import {
   type Notification,
 } from "../api/notifications";
 import { useDialogFocus } from "./useDialogFocus";
+import { moduleLabel } from "./nav";
 
 // First-class alerts center for the console shell. A bell affordance in the
 // menu bar carries an unread badge; clicking it opens a panel that reads,
@@ -30,13 +31,13 @@ interface Kind {
 // source_entity_id. Tone drives the left rule + kind chip color.
 function classify(n: Notification): Kind {
   if (n.source_entity_id && n.source_entity_id.startsWith("pricing_missing:")) {
-    return { label: "config", tone: "var(--status-info)" };
+    return { label: "config", tone: "var(--status-info-text)" };
   }
   const c = n.category.toLowerCase();
-  if (c === "warning") return { label: "budget", tone: "var(--status-warn)" };
-  if (c === "error" || c === "critical") return { label: c, tone: "var(--status-err)" };
-  if (c === "success") return { label: c, tone: "var(--status-ok)" };
-  return { label: c || "info", tone: "var(--status-info)" };
+  if (c === "warning") return { label: "budget", tone: "var(--status-warn-text)" };
+  if (c === "error" || c === "critical") return { label: c, tone: "var(--status-err-text)" };
+  if (c === "success") return { label: c, tone: "var(--status-ok-text)" };
+  return { label: c || "info", tone: "var(--status-info-text)" };
 }
 
 // Compact relative age ("3m" / "2h" / "5d"), with an absolute date past a
@@ -64,7 +65,7 @@ const rowActBtn: CSSProperties = {
   fontSize: 13,
   letterSpacing: "0.06em",
   textTransform: "uppercase",
-  padding: "2px 6px",
+  padding: "calc(var(--space-1) / 2) calc(var(--space-1) * 1.5)",
   minHeight: "var(--control-h)",
   cursor: "pointer",
   flex: "0 0 auto",
@@ -85,7 +86,7 @@ const rowDelBtn: CSSProperties = {
 
 function CenterMessage({ text, tone }: { text: string; tone?: string }) {
   return (
-    <div style={{ padding: "26px 14px", textAlign: "center", fontSize: 13, lineHeight: 1.4, color: tone ?? "var(--text-faint)" }}>{text}</div>
+    <div style={{ padding: "calc(var(--space-1) * 6.5) calc(var(--space-1) * 3.5)", textAlign: "center", fontSize: 13, lineHeight: 1.4, color: tone ?? "var(--text-faint)" }}>{text}</div>
   );
 }
 
@@ -101,18 +102,18 @@ function NotificationRow({ n, onRead, onDelete }: { n: Notification; onRead: (id
       }}
     >
       <span aria-hidden="true" style={{ flex: "0 0 3px", background: k.tone }} />
-      <div style={{ flex: 1, minWidth: 0, padding: "8px 10px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <div style={{ flex: 1, minWidth: 0, padding: "var(--space-2) calc(var(--space-1) * 2.5)" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
           <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", color: k.tone }}>{k.label}</span>
           <div style={{ flex: 1 }} />
           <span style={{ fontSize: 12, color: "var(--text-faint)" }} title={n.created_at}>{relAge(n.created_at)}</span>
         </div>
-        <div style={{ fontSize: 13, lineHeight: 1.4, fontWeight: 600, marginTop: 3, wordBreak: "break-word", color: n.is_read ? "var(--text-muted)" : "var(--text-primary)" }}>{n.title}</div>
+        <div style={{ fontSize: 13, lineHeight: 1.4, fontWeight: 600, marginTop: "calc(var(--space-1) * 0.75)", wordBreak: "break-word", color: n.is_read ? "var(--text-muted)" : "var(--text-primary)" }}>{n.title}</div>
         {n.body ? (
-          <div style={{ fontSize: 13, lineHeight: 1.4, color: "var(--text-muted)", marginTop: 2, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{n.body}</div>
+          <div style={{ fontSize: 13, lineHeight: 1.4, color: "var(--text-muted)", marginTop: "calc(var(--space-1) / 2)", wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{n.body}</div>
         ) : null}
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 5 }}>
-          {n.source_module ? <span style={{ fontSize: 12, color: "var(--text-faint)" }}>{n.source_module}</span> : null}
+        <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", marginTop: "calc(var(--space-1) * 1.25)" }}>
+          {n.source_module ? <span style={{ fontSize: 12, color: "var(--text-faint)" }}>{moduleLabel(n.source_module)}</span> : null}
           {n.source_entity_id ? (
             <span style={{ fontSize: 12, color: "var(--text-faint)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 180 }} title={n.source_entity_id}>
               {n.source_entity_id}
@@ -257,7 +258,7 @@ export default function NotificationsCenter() {
           position: "relative",
           display: "flex",
           alignItems: "center",
-          padding: "0 12px",
+          padding: "0 var(--space-3)",
           minHeight: "var(--control-h)",
           minWidth: "var(--control-h)",
           background: open ? "var(--accent)" : "transparent",
@@ -279,7 +280,7 @@ export default function NotificationsCenter() {
               right: 4,
               minWidth: 14,
               height: 14,
-              padding: "0 3px",
+              padding: "0 calc(var(--space-1) * 0.75)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -318,14 +319,14 @@ export default function NotificationsCenter() {
               background: "var(--surface-card)",
               border: "1px solid var(--border)",
               borderTop: "2px solid var(--accent)",
-              boxShadow: "0 18px 50px rgba(0,0,0,0.55)",
+              boxShadow: "0 18px 50px color-mix(in srgb, var(--surface-page) 55%, transparent)",
               fontFamily: "var(--font-mono)",
               color: "var(--text-primary)",
               textTransform: "none",
               letterSpacing: "normal",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 11px", borderBottom: "1px solid var(--border-soft)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)", padding: "calc(var(--space-1) * 2.25) calc(var(--space-1) * 2.75)", borderBottom: "1px solid var(--border-soft)" }}>
               <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" }}>notifications</span>
               <div style={{ flex: 1 }} />
               <button
@@ -341,7 +342,7 @@ export default function NotificationsCenter() {
                   fontSize: 13,
                   letterSpacing: "0.06em",
                   textTransform: "uppercase",
-                  padding: "3px 7px",
+                  padding: "calc(var(--space-1) * 0.75) calc(var(--space-1) * 1.75)",
                   minHeight: "var(--control-h)",
                   cursor: unreadCount === 0 ? "default" : "pointer",
                 }}
@@ -381,7 +382,7 @@ export default function NotificationsCenter() {
                   aria-pressed={tab === t}
                   style={{
                     flex: 1,
-                    padding: "6px 0",
+                    padding: "calc(var(--space-1) * 1.5) 0",
                     background: tab === t ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "transparent",
                     color: tab === t ? "var(--text-primary)" : "var(--text-muted)",
                     border: 0,
@@ -403,7 +404,7 @@ export default function NotificationsCenter() {
               {list.isLoading ? (
                 <CenterMessage text="loading notifications..." />
               ) : list.isError ? (
-                <CenterMessage text="could not load notifications." tone="var(--status-err)" />
+                <CenterMessage text="could not load notifications." tone="var(--status-err-text)" />
               ) : rows.length === 0 ? (
                 <CenterMessage text={tab === "unread" ? "no unread notifications." : "no notifications yet."} />
               ) : (

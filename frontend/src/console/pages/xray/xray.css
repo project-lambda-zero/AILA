@@ -13,7 +13,7 @@
 .xray-record-button {
   box-sizing: border-box;
   min-height: 40px;
-  padding: 6px 11px;
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-faint);
   color: var(--text-primary);
   font-family: var(--font-mono);
@@ -81,9 +81,9 @@
 .xray-run-status {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-2);
   min-height: 32px;
-  padding: 0 12px;
+  padding: 0 var(--space-3);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -129,7 +129,7 @@
   flex: 0 0 auto;
   min-height: 32px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 var(--space-3);
   border: 1px solid var(--xray-action-border);
   border-radius: var(--radius-sm);
   background: transparent;
@@ -190,7 +190,7 @@
   min-width: 0;
   min-height: 32px;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-sm);
   background: var(--surface-sunk);
@@ -255,8 +255,8 @@
 .xray-palette-head {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 6px 12px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
   background: var(--surface-chrome);
 }
@@ -289,10 +289,10 @@
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   width: 100%;
   min-height: 40px;
-  padding: 6px 12px;
+  padding: var(--space-2) var(--space-3);
   border: 0;
   border-bottom: 1px solid var(--border-faint);
   border-radius: 0;
@@ -342,7 +342,7 @@
 
 .xray-palette-hint {
   flex: 0 0 auto;
-  padding: 1px 5px;
+  padding: var(--space-1) var(--space-1);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-sm);
   color: var(--text-faint);
@@ -354,9 +354,9 @@
 .xray-keymap-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-3);
   min-height: 40px;
-  padding: 4px 13px;
+  padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--border);
   background: var(--surface-chrome);
   color: var(--text-primary);
@@ -368,14 +368,14 @@
 .xray-keymap-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px;
+  gap: var(--space-2);
+  padding: var(--space-4);
 }
 
 .xray-keymap-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   min-height: 32px;
   color: var(--text-muted);
   font-size: 13px;
@@ -384,7 +384,7 @@
 
 .xray-keymap-key {
   flex: 0 0 76px;
-  padding: 2px 6px;
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border);
   color: var(--accent-interactive);
   font-family: var(--font-mono);

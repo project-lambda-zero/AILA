@@ -36,7 +36,7 @@ export interface WorkspaceTargetsProps {
 
 function targetRowCss(active: boolean): CSSProperties {
   return css(
-    `display:flex;align-items:center;gap:8px;padding:6px 9px;border:0;border-bottom:1px solid var(--border-faint);background:${active ? "var(--surface-hover)" : "transparent"};color:var(--text-primary);font-family:var(--font-mono);font-size:13px;text-align:left;cursor:pointer;width:100%;`,
+    `display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-2);border:0;border-bottom:1px solid var(--border-faint);background:${active ? "var(--surface-hover)" : "transparent"};color:var(--text-primary);font-family:var(--font-mono);font-size:13px;text-align:left;cursor:pointer;width:100%;`,
   );
 }
 
@@ -73,8 +73,8 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
   }
 
   return (
-    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:2px;min-width:0;")}>
-      <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:2px;")}>
+    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-1);min-width:0;")}>
+      <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:var(--space-1);")}>
         targets ({targets.length})
       </div>
       {targets.map((t) => {
@@ -96,7 +96,7 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
               <span style={css("flex:0 0 auto;font-size:13px;color:var(--text-muted);")}>{active ? "\u25be" : "\u25b8"}</span>
             </button>
             {active ? (
-              <div style={css("display:grid;padding:4px 0 6px 15px;")}>
+              <div style={css("display:grid;padding:var(--space-1) 0 var(--space-2) var(--space-4);")}>
                 <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
               </div>
             ) : null}

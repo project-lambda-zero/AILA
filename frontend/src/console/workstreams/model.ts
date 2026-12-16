@@ -52,6 +52,7 @@ export type WorkstreamAction =
   | { type: "workstream/select"; workstreamId: string }
   | { type: "workstream/selectLatest"; moduleId: string }
   | { type: "workstream/close"; workstreamId: string }
+  | { type: "workstream/rename"; workstreamId: string; title: string; now: string }
   | { type: "workstream/session"; workstreamId: string; sessionId: string | null; title?: string; now: string }
   | { type: "workstream/bound"; workstreamId: string; bound: BoundInvestigation | null; now: string }
   | { type: "workstream/draft"; workstreamId: string; draft: string; expectedDraft?: string; now: string }
@@ -152,6 +153,18 @@ export function closeWorkstream(state: WorkstreamState, workstreamId: string): W
     ? workstreams[index]?.id ?? workstreams[index - 1]?.id ?? null
     : state.activeWorkstreamId;
   return { ...state, workstreams, activeWorkstreamId };
+}
+
+export function renameWorkstream(
+  state: WorkstreamState,
+  workstreamId: string,
+  title: string,
+  now: string,
+): WorkstreamState {
+  const workstream = getWorkstream(state, workstreamId);
+  const nextTitle = title.trim();
+  if (!workstream || !nextTitle || workstream.title === nextTitle) return state;
+  return replaceWorkstream(state, { ...touch(workstream, now), title: nextTitle });
 }
 
 export function updateWorkstreamSession(
@@ -290,6 +303,7 @@ export function workstreamReducer(state: WorkstreamState, action: WorkstreamActi
     case "workstream/select": return selectWorkstream(state, action.workstreamId);
     case "workstream/selectLatest": return selectLatestModuleWorkstream(state, action.moduleId);
     case "workstream/close": return closeWorkstream(state, action.workstreamId);
+    case "workstream/rename": return renameWorkstream(state, action.workstreamId, action.title, action.now);
     case "workstream/session":
       return updateWorkstreamSession(state, action.workstreamId, action.sessionId, action.now, action.title);
     case "workstream/bound":

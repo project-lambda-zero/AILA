@@ -65,7 +65,7 @@ export const TurnRow = memo(function TurnRow({
     <div
       onClick={() => onToggle(turnKey)}
       style={css(
-        `display:flex;flex-direction:column;gap:5px;padding:11px 13px;border-left:${attention ? "3px" : "2px"} solid ${signal};border-bottom:1px solid var(--border-faint);cursor:pointer;${
+        `display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-3);border-left:${attention ? "3px" : "2px"} solid ${signal};border-bottom:1px solid var(--border-faint);cursor:pointer;${
           attention
             ? `background:color-mix(in srgb,${signal} 8%,transparent);`
             : open
@@ -74,7 +74,7 @@ export const TurnRow = memo(function TurnRow({
         }`,
       )}
     >
-      <div style={css("display:flex;align-items:center;gap:8px;")}>
+      <div style={css("display:flex;align-items:center;gap:var(--space-2);")}>
         <span style={css(`width:16px;height:16px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:2px;font-size:12px;font-weight:700;color:var(--surface-page);background:${cardTone};`)}>
           {name.charAt(0)}
         </span>
@@ -88,7 +88,7 @@ export const TurnRow = memo(function TurnRow({
         ) : null}
         {headerAction ? <div style={css("display:flex;align-items:center;")} onClick={stopClick}>{headerAction(group)}</div> : null}
         <span style={css("font-size:12px;color:var(--text-faint);letter-spacing:0.06em;")}>{turnNo}</span>
-        <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border:1px solid color-mix(in srgb,${badge} 40%,transparent);color:${badge};background:color-mix(in srgb,${badge} 8%,transparent);border-radius:2px;`)}>{type}</span>
+        <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,${badge} 40%,transparent);color:${badge};background:color-mix(in srgb,${badge} 8%,transparent);border-radius:2px;`)}>{type}</span>
         <button
           type="button"
           className="xray-icon-button"
@@ -110,8 +110,8 @@ export const TurnRow = memo(function TurnRow({
                 <Section label="reasoning" color={H.lav}>
                   <div style={sectionProse}>{view.reasoning}</div>
                   {view.expects.trim() ? (
-                    <div style={css("margin-top:6px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
-                      <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-right:6px;")}>expecting</span>
+                    <div style={css("margin-top:var(--space-2);font-size:13px;line-height:1.5;color:var(--text-muted);")}>
+                      <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-right:var(--space-2);")}>expecting</span>
                       {view.expects}
                     </div>
                   ) : null}
@@ -119,13 +119,13 @@ export const TurnRow = memo(function TurnRow({
               ) : null}
               <Section label={view.tool ? "tool" : "action"} color={H.mint}>
                 {view.tool ? (
-                  <div style={css("display:inline-flex;align-items:center;gap:7px;padding:3px 9px;background:color-mix(in srgb,var(--status-ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 32%,transparent);border-radius:2px;")}>
+                  <div style={css("display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:color-mix(in srgb,var(--status-ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 32%,transparent);border-radius:2px;")}>
                     <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;border-radius:1px;")} />
                     <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{view.tool}</span>
                   </div>
                 ) : null}
                 {view.args.length ? (
-                  <div style={css("margin-top:6px;display:flex;flex-direction:column;gap:3px;")}>
+                  <div style={css("margin-top:var(--space-2);display:flex;flex-direction:column;gap:var(--space-1);")}>
                     {view.args.map(([k, v]) => (
                       <div key={k} style={argRowStyle}>
                         <span style={css("color:var(--text-muted);font-family:var(--font-mono);")}>{k}</span>
@@ -135,7 +135,7 @@ export const TurnRow = memo(function TurnRow({
                   </div>
                 ) : null}
                 {view.script.trim() ? (
-                  <div style={css("margin-top:6px;border:1px solid var(--border-soft);overflow:hidden;")}>
+                  <div style={css("margin-top:var(--space-2);border:1px solid var(--border-soft);overflow:hidden;")}>
                     <Suspense fallback={<pre style={codePreStyle}>{view.script}</pre>}>
                       <LazyCodeBlock code={view.script} language="python" />
                     </Suspense>
@@ -147,9 +147,9 @@ export const TurnRow = memo(function TurnRow({
                   {results.map((m) => {
                     const outText = readStr(m.payload ?? {}, "text") ?? "";
                     return (
-                      <div key={m.id} style={css("margin-bottom:7px;")}>
+                      <div key={m.id} style={css("margin-bottom:var(--space-2);")}>
                         {outText.trim() ? (
-                          <pre style={css("margin:0 0 6px 0;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-width:80ch;")}>{outText}</pre>
+                          <pre style={css("margin:0 0 var(--space-2) 0;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-width:80ch;")}>{outText}</pre>
                         ) : null}
                         {turnDetail(m)}
                       </div>

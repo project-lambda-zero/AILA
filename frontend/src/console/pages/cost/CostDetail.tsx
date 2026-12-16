@@ -34,6 +34,7 @@ import {
   EMPTY_DETAIL_FILTERS,
   fmtInt,
   fmtUsd,
+  formatPricingExclusions,
   inputStyle,
   label,
   moduleOf,
@@ -53,10 +54,10 @@ const rootRow = css(
   "display:flex;gap:12px;min-height:0;flex:1;align-items:stretch;",
 );
 const filterGrid = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px 12px;",
+  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:var(--space-2) var(--space-3);",
 );
 const filterFoot = css(
-  "display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding-top:10px;",
+  "display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;padding-top:var(--space-3);",
 );
 const filterNote = css(
   "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
@@ -77,10 +78,10 @@ const sideKVKey = css(
   "color:var(--text-faint);text-transform:uppercase;letter-spacing:0.08em;font-size:12px;",
 );
 const modelList = css(
-  "display:flex;flex-direction:column;gap:6px;margin-top:10px;",
+  "display:flex;flex-direction:column;gap:var(--space-2);margin-top:var(--space-3);",
 );
 const modelRow = css(
-  "display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:5px 7px;border:1px solid var(--border-faint);border-radius:2px;",
+  "display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:var(--space-1) var(--space-2);border:1px solid var(--border-faint);border-radius:2px;",
 );
 const modelName = css(
   "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
@@ -89,7 +90,7 @@ const modelMeta = css(
   "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);white-space:nowrap;",
 );
 const closeBtn = css(
-  "padding:3px 8px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 
 interface ModuleDiscovery {
@@ -163,6 +164,17 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
   const total = log.data?.total ?? 0;
   const items: LlmLogEntry[] = log.data?.items ?? [];
   const totalCost = log.data?.total_cost_usd ?? 0;
+  const knownLegacyCost = log.data?.known_legacy_cost_usd ?? 0;
+  const knownCost = log.data?.known_cost_usd ?? 0;
+  const unpricedCount = log.data?.unpriced_count ?? 0;
+  const unknownPricingCount = log.data?.unknown_pricing_count ?? 0;
+  const unpricedTotalText = unpricedCount > 0 ? ` · ${fmtInt(unpricedCount)} unpriced` : "";
+  const unknownPricingTotalText = unknownPricingCount > 0 ? ` · ${fmtInt(unknownPricingCount)} unknown pricing` : "";
+  const legacyTotalText = knownLegacyCost > 0 ? ` · recorded legacy ${fmtUsd(knownLegacyCost)}` : "";
+  const runPricingExclusions = formatPricingExclusions(
+    breakdown.data?.unpriced_count ?? 0,
+    breakdown.data?.unknown_pricing_count ?? 0,
+  );
 
   return (
     <div style={{ ...stack, flex: 1, minHeight: 0 }}>
@@ -407,7 +419,7 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                 pageSizes={[PAGE_LIMIT]}
                 totalItems={total}
                 itemsPerPageText="Calls per page"
-                itemRangeText={(min, max, count) => `${min}–${max} of ${fmtInt(count)} · ${fmtUsd(totalCost)}`}
+                itemRangeText={(min, max, count) => `${min}–${max} of ${fmtInt(count)} · known ${fmtUsd(knownCost)} · configured ${fmtUsd(totalCost)}${legacyTotalText}${unpricedTotalText}${unknownPricingTotalText}`}
                 onChange={({ page }) => setOffset((page - 1) * PAGE_LIMIT)}
               />
             </>
@@ -450,11 +462,27 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
             ) : (
               <div style={{ ...scroll, ...pad }}>
                 <div style={sideKV}>
-                  <span style={sideKVKey}>total cost</span>
-                  <span>{fmtUsd(breakdown.data.total_cost_usd)}</span>
+                  <span style={sideKVKey}>known cost</span>
+                  <span>{fmtUsd(breakdown.data.known_cost_usd)}</span>
                 </div>
                 <div style={sideKV}>
-                  <span style={sideKVKey}>total tokens</span>
+                  <span style={sideKVKey}>configured cost</span>
+                  <span>{fmtUsd(breakdown.data.total_cost_usd)}</span>
+                </div>
+                {breakdown.data.known_legacy_cost_usd > 0 ? (
+                  <div style={sideKV}>
+                    <span style={sideKVKey}>recorded legacy</span>
+                    <span>{fmtUsd(breakdown.data.known_legacy_cost_usd)}</span>
+                  </div>
+                ) : null}
+                {runPricingExclusions ? (
+                  <div style={sideKV}>
+                    <span style={sideKVKey}>excluded</span>
+                    <span>{runPricingExclusions}</span>
+                  </div>
+                ) : null}
+                <div style={sideKV}>
+                  <span style={sideKVKey}>configured tokens</span>
                   <span>{fmtInt(breakdown.data.total_tokens)}</span>
                 </div>
                 <div style={sideKV}>
@@ -476,7 +504,7 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                     kind="info"
                     lowContrast
                     hideCloseButton
-                    title="No per-model rows for this run"
+                    title="No recorded-cost per-model rows for this run"
                   />
                 ) : (
                   <div style={modelList}>
@@ -485,13 +513,18 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                         <span style={modelName} title={m.model_id}>
                           {m.model_id}
                         </span>
-                        <span style={modelMeta}>{fmtUsd(m.cost_usd)}</span>
+                        <span style={modelMeta}>{fmtUsd(m.known_cost_usd)}</span>
                         <span style={modelMeta}>
-                          {fmtInt(m.call_count)} call{m.call_count === 1 ? "" : "s"}
+                          {fmtInt(m.call_count)} configured call{m.call_count === 1 ? "" : "s"}
                         </span>
                         <span style={modelMeta}>
-                          {fmtInt(m.total_tokens)} tok
+                          {fmtInt(m.total_tokens)} configured tok
                         </span>
+                        {m.known_legacy_cost_usd > 0 ? (
+                          <span style={modelMeta}>
+                            configured {fmtUsd(m.cost_usd)} + recorded legacy {fmtUsd(m.known_legacy_cost_usd)}
+                          </span>
+                        ) : null}
                       </div>
                     ))}
                   </div>

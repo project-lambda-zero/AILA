@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -110,8 +111,10 @@ class ModuleRouter:
                         self._candidates_from_payload(cached.payload),
                         cached.source,
                     )
-                except Exception:
-                    pass
+                except (RuntimeError, TypeError, ValueError) as exc:
+                    logging.getLogger(__name__).warning(
+                        "Ignoring invalid cached routing decision: %s", exc,
+                    )
         selection, candidates = await self._route_with_model(query, profiles)
         if self.decision_cache is not None:
             await self.decision_cache.store(

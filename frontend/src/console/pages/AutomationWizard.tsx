@@ -307,7 +307,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           background: "var(--accent)",
           color: "var(--text-on-accent)",
           fontWeight: 700,
@@ -320,7 +320,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           textTransform: "none",
           letterSpacing: "0.03em",
           color: "var(--text-muted)",
@@ -352,9 +352,9 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
             minHeight: 0,
             display: "flex",
             flexDirection: "column",
-            gap: 14,
+            gap: "var(--space-4)",
             overflow: "auto",
-            padding: 18,
+            padding: "var(--space-5)",
           }}
         >
           <CreatedSchedulePanel created={created} />
@@ -363,7 +363,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
               type="button"
               onClick={onBack}
               style={css(
-                "padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
+                "padding:0 var(--space-4);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
               )}
             >
               close

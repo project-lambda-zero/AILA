@@ -143,7 +143,7 @@ async def test_json_content_negotiation_returns_json(
         },
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert "message_id" in data
     assert data["role"] == "assistant"
     assert "content" in data
@@ -181,7 +181,7 @@ async def test_sse_accept_header_variations(
         },
     )
     assert resp_json.status_code == 200
-    assert "message_id" in resp_json.json()
+    assert "message_id" in resp_json.json()["data"]
 
     # Missing Accept header -> JSON path
     _seed_session(user_id=admin_key_record.id, session_id="sess-var-003")
@@ -191,7 +191,7 @@ async def test_sse_accept_header_variations(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_no_accept.status_code == 200
-    assert "message_id" in resp_no_accept.json()
+    assert "message_id" in resp_no_accept.json()["data"]
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +226,7 @@ async def test_sse_persists_assistant_message(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_get.status_code == 200
-    data = resp_get.json()
+    data = resp_get.json()["data"]
     assert data["total"] == 2
     roles = [item["role"] for item in data["items"]]
     assert "user" in roles
@@ -263,7 +263,7 @@ async def test_json_path_persists_both_messages(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_get.status_code == 200
-    data = resp_get.json()
+    data = resp_get.json()["data"]
     assert data["total"] == 2
     roles = [item["role"] for item in data["items"]]
     assert roles == ["user", "assistant"]

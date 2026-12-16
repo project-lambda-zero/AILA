@@ -149,7 +149,7 @@ async def _create_proposal(
         headers=headers,
     )
     assert response.status_code == 200, response.text
-    payload = response.json()
+    payload = response.json()["data"]
     assert payload["action"]["status"] == "pending"
     return payload
 
@@ -170,7 +170,7 @@ async def test_safe_read_returns_and_persists_truthful_result_without_action(
             headers=_headers(reader_token),
         )
     assert response.status_code == 200
-    payload = response.json()
+    payload = response.json()["data"]
     assert payload["action"] is None
     assert payload["result"] == {
         "status": "ready",
@@ -220,7 +220,7 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
             headers=_headers(reader_token),
         )
         assert confirmed.status_code == 200, confirmed.text
-        completed = confirmed.json()
+        completed = confirmed.json()["data"]
         assert completed["action"]["status"] == "completed"
         assert completed["result"]["data"] == {"durable": True}
         assert completed["result"]["proposal"] is None
@@ -232,8 +232,8 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
             headers=_headers(reader_token),
         )
         assert replay.status_code == 200
-        assert replay.json()["action"]["status"] == "completed"
-        assert replay.json()["message"] is None
+        assert replay.json()["data"]["action"]["status"] == "completed"
+        assert replay.json()["data"]["message"] is None
 
     confirmed_calls = [call for call in service.calls if call["kwargs"]["confirmed"]]
     assert len(confirmed_calls) == 1
@@ -270,12 +270,12 @@ async def test_concurrent_confirm_claims_once_after_claim_transaction_closes(
             headers=_headers(reader_token),
         )
         assert second.status_code == 200
-        assert second.json()["action"]["status"] == "running"
-        assert second.json()["result"]["status"] == "running"
+        assert second.json()["data"]["action"]["status"] == "running"
+        assert second.json()["data"]["result"]["status"] == "running"
         service.release.set()
         first_response = await first
         assert first_response.status_code == 200
-        assert first_response.json()["action"]["status"] == "completed"
+        assert first_response.json()["data"]["action"]["status"] == "completed"
     assert len([call for call in service.calls if call["kwargs"]["confirmed"]]) == 1
 
 
@@ -296,15 +296,15 @@ async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
             headers=_headers(reader_token),
         )
         assert unknown.status_code == 200
-        assert unknown.json()["action"]["status"] == "unknown"
-        assert unknown.json()["result"]["error"]["kind"] == "outcome_unknown"
+        assert unknown.json()["data"]["action"]["status"] == "unknown"
+        assert unknown.json()["data"]["result"]["error"]["kind"] == "outcome_unknown"
         replay = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
             headers=_headers(reader_token),
         )
-        assert replay.json()["action"]["status"] == "unknown"
-        assert replay.json()["message"] is None
+        assert replay.json()["data"]["action"]["status"] == "unknown"
+        assert replay.json()["data"]["message"] is None
         assert len([call for call in service.calls if call["kwargs"]["confirmed"]]) == 1
 
     # A separate proposal exercises the trusted UI handoff without claiming
@@ -329,7 +329,7 @@ async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
             headers=_headers(reader_token),
         )
         assert handoff.status_code == 200
-        payload = handoff.json()
+        payload = handoff.json()["data"]
         assert payload["action"]["status"] == "requires_ui"
         assert payload["action"]["completed_at"] is None
         assert payload["result"]["status"] == "requires_ui"
@@ -354,16 +354,16 @@ async def test_reject_cancels_pending_proposal_without_execution(
             headers=_headers(reader_token),
         )
         assert rejected.status_code == 200
-        assert rejected.json()["action"]["status"] == "cancelled"
-        assert rejected.json()["result"]["status"] == "cancelled"
+        assert rejected.json()["data"]["action"]["status"] == "cancelled"
+        assert rejected.json()["data"]["result"]["status"] == "cancelled"
         confirm = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
             headers=_headers(reader_token),
         )
         assert confirm.status_code == 200
-        assert confirm.json()["action"]["status"] == "cancelled"
-        assert confirm.json()["message"] is None
+        assert confirm.json()["data"]["action"]["status"] == "cancelled"
+        assert confirm.json()["data"]["message"] is None
     assert [call for call in service.calls if call["kwargs"]["confirmed"]] == []
 
 
@@ -392,15 +392,15 @@ async def test_schema_conflict_is_durable_and_does_not_replay(
             headers=_headers(reader_token),
         )
         assert conflict.status_code == 409
-        assert conflict.json()["action"]["status"] == "conflict"
-        assert conflict.json()["result"]["error"]["kind"] == "fingerprint_mismatch"
+        assert conflict.json()["data"]["action"]["status"] == "conflict"
+        assert conflict.json()["data"]["result"]["error"]["kind"] == "fingerprint_mismatch"
         replay = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
             headers=_headers(reader_token),
         )
         assert replay.status_code == 409
-        assert replay.json()["message"] is None
+        assert replay.json()["data"]["message"] is None
     assert len([call for call in service.calls if call["kwargs"]["confirmed"]]) == 1
 
 
@@ -432,8 +432,8 @@ async def test_operator_proposal_retry_reuses_action_and_rejects_payload_drift(
             headers={**_headers(reader_token), "Idempotency-Key": "operator-retry-1"},
         )
         assert changed.status_code == 409
-        assert changed.json()["result"]["error"]["kind"] == "idempotency_conflict"
-        assert changed.json()["action"]["id"] == first["action"]["id"]
+        assert changed.json()["data"]["result"]["error"]["kind"] == "idempotency_conflict"
+        assert changed.json()["data"]["action"]["id"] == first["action"]["id"]
 
         fresh = await _create_proposal(
             client,
@@ -511,8 +511,8 @@ async def test_secure_same_key_retry_uses_pre_seal_identity_without_outer_cache(
             },
         )
         assert changed.status_code == 409
-        assert changed.json()["result"]["error"]["kind"] == "idempotency_conflict"
-        assert changed.json()["action"]["id"] == first["action"]["id"]
+        assert changed.json()["data"]["result"]["error"]["kind"] == "idempotency_conflict"
+        assert changed.json()["data"]["action"]["id"] == first["action"]["id"]
         assert changed_plaintext not in changed.text
 
     with session_scope() as session:

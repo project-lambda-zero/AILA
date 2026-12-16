@@ -33,6 +33,7 @@ from aila.api.constants import (
     ROLE_OPERATOR,
 )
 from aila.api.limiter import limiter
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.findings import FindingResponse, FindingsListResponse
 from aila.api.schemas.systems import (
     ConnectivityStatusResponse,
@@ -238,7 +239,7 @@ async def _build_fleet_severity_map(platform: object, system_ids: list[int], ses
     return merged
 
 
-@router.get("", response_model=SystemListResponse, summary="List registered systems")
+@router.get("", response_model=DataEnvelope[SystemListResponse], summary="List registered systems")
 @limiter.limit("120/minute")
 async def list_systems(
     request: Request,
@@ -247,7 +248,7 @@ async def list_systems(
     role: str | None = Query(default=None, description="Exact-match filter on the role/kind column"),
     probe: bool = Query(default=False, description="When true, run bounded concurrent live SSH heartbeats for the returned page (reuses the 30 s cache)"),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SystemListResponse:
+) -> DataEnvelope[SystemListResponse]:
     """Return a paginated list of all registered SSH systems with enrichment data.
 
     Each item includes connectivity_status, tags, last_scan_at, last_scan_status,
@@ -376,13 +377,14 @@ async def list_systems(
             )
         )
 
-    return SystemListResponse(
+    response = SystemListResponse(
         total=total,
         page=page,
         page_size=page_size,
         pages=math.ceil(total / page_size) if total > 0 else 0,
         items=items,
     )
+    return DataEnvelope(data=response)
 
 
 async def _collect_module_summaries(platform: object, system_id: int, session: object) -> dict[str, dict[str, object]]:

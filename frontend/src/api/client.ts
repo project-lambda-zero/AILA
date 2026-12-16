@@ -28,6 +28,7 @@ export class ApiError extends Error {
 
 let tokenGetter: () => string | null = () => null;
 let sessionRenewer: () => Promise<string | null> = async () => null;
+let sessionExpirationHandler: () => void = () => {};
 let renewal: Promise<string | null> | null = null;
 let observedToken: string | null | undefined;
 let sessionGeneration = 0;
@@ -79,9 +80,12 @@ export function configureApi(opts: {
   /** Exchange the refresh cookie for a new access token and store it; resolves
    * null (after signing out) when the session cannot be renewed. */
   renewSession: () => Promise<string | null>;
+  /** Lock the local console and notify peer tabs after a terminal 401. */
+  onSessionExpired?: () => void;
 }): void {
   tokenGetter = opts.getToken;
   sessionRenewer = opts.renewSession;
+  sessionExpirationHandler = opts.onSessionExpired ?? (() => {});
   observedToken = tokenGetter();
   sessionGeneration += 1;
 }
@@ -102,8 +106,8 @@ export function renewAccessToken(): Promise<string | null> {
  * renews the token once and retries the request with it; when another request
  * already renewed the token, the retry uses that token without a second
  * refresh. A guarded request instead fails rather than crossing its captured
- * auth generation. If renewal fails the store has signed out and the original
- * 401 response is returned. */
+ * auth generation. If renewal fails or the retried request is still 401, the
+ * configured expiration handler locks every tab and the 401 response is returned. */
 export async function authorizedFetch(path: string, init: AuthorizedRequestInit = {}): Promise<Response> {
   const { authSession, ...requestInit } = init;
   if (authSession) assertApiSessionCurrent(authSession);
@@ -119,12 +123,22 @@ export async function authorizedFetch(path: string, init: AuthorizedRequestInit 
   const res = await send(sent);
   if (authSession) assertApiSessionCurrent(authSession);
 
-  if (res.status !== 401 || authSession) return res;
+  if (res.status !== 401) return res;
+  if (authSession) {
+    sessionExpirationHandler();
+    return res;
+  }
 
   const current = tokenGetter();
   const token = current !== null && current !== sent ? current : await renewAccessToken();
+  if (token === null) {
+    sessionExpirationHandler();
+    return res;
+  }
 
-  return token === null ? res : send(token);
+  const retry = await send(token);
+  if (retry.status === 401) sessionExpirationHandler();
+  return retry;
 }
 
 function readCookie(name: string): string | null {
@@ -191,13 +205,16 @@ async function requestJson(path: string, opts: AuthorizedRequestInit): Promise<u
 }
 
 /** POST to an auth session route (login, refresh, logout). Sends the refresh
- * and CSRF cookies plus the CSRF header, never a Bearer token, and never
- * renews on 401: the caller owns the failure. Unwraps the data envelope. */
-export async function sessionRequest<T>(path: string, body?: unknown): Promise<T> {
+ * and CSRF cookies plus the CSRF header and never renews on 401: the caller
+ * owns the failure. Logout also supplies its current Bearer access token so
+ * the server can revoke its jti; login and refresh never send one. Unwraps the
+ * data envelope. */
+export async function sessionRequest<T>(path: string, body?: unknown, accessToken?: string): Promise<T> {
   const headers = new Headers();
   const csrf = readCookie(CSRF_COOKIE);
 
   if (csrf) headers.set(CSRF_HEADER, csrf);
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
 
   if (body !== undefined) headers.set("Content-Type", "application/json");
 

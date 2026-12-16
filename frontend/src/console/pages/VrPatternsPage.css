@@ -102,7 +102,7 @@
   width: 100%;
   min-width: 0;
   min-height: var(--control-h);
-  padding: 4px 8px;
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-xs);
   background: var(--surface-sunk);
@@ -133,7 +133,7 @@
 
 .vr-patterns-preview__run {
   min-width: 96px;
-  padding: 4px 12px;
+  padding: var(--space-1) var(--space-3);
 }
 
 .vr-patterns-preview__run:disabled {
@@ -220,7 +220,7 @@
 
 .vr-patterns-toolbar-preview {
   min-width: 160px;
-  padding: 4px 10px;
+  padding: var(--space-1) 10px;
 }
 
 .vr-patterns-preview__close:focus-visible,

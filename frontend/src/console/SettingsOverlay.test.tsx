@@ -49,6 +49,7 @@ describe("SettingsOverlay dialog behavior", () => {
     const dialog = screen.getByRole("dialog", { name: "User settings" });
     const close = screen.getByRole("button", { name: "Close settings" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(close.style.position).toBe("fixed");
     expect(document.activeElement).toBe(close);
     expect(opener.inert).toBe(true);
 

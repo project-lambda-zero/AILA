@@ -1,5 +1,5 @@
 import {
-  useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -19,6 +19,7 @@ import {
 } from "../../api/operations";
 import type { OperationInvocationResponse } from "../../api/sessions";
 import { QueryState } from "../pages/admin/kit";
+import { moduleLabel } from "../nav";
 import OperationDialogShell from "./OperationDialogShell";
 import {
   serializeOperationBinaries,
@@ -39,11 +40,13 @@ const ORIGINS: OperationOrigin[] = ["module_action", "http", "tool", "mcp"];
 
 function OperationInvoker({
   sessionId,
+  ensureSession,
   operationId,
   onBack,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   operationId: string;
   onBack: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
@@ -54,6 +57,9 @@ function OperationInvoker({
       <div className="operation-catalog__detail">
         <button type="button" className="operation-link-button" onClick={onBack}>back to operations</button>
         <QueryState loading={descriptorQ.isLoading} error={descriptorQ.error} empty={false} emptyText="" />
+        {descriptorQ.isError ? (
+          <button type="button" className="operation-link-button" onClick={() => void descriptorQ.refetch()}>retry operation descriptor</button>
+        ) : null}
       </div>
     );
   }
@@ -61,6 +67,7 @@ function OperationInvoker({
     <OperationArgumentForm
       key={descriptorQ.data.fingerprint}
       sessionId={sessionId}
+      ensureSession={ensureSession}
       descriptor={descriptorQ.data}
       onBack={onBack}
       onOpenAction={onOpenAction}
@@ -70,11 +77,13 @@ function OperationInvoker({
 
 function OperationArgumentForm({
   sessionId,
+  ensureSession,
   descriptor,
   onBack,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   descriptor: OperationDescriptor;
   onBack: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
@@ -84,18 +93,38 @@ function OperationArgumentForm({
   );
   const [showErrors, setShowErrors] = useState(false);
   const [response, setResponse] = useState<OperationInvocationResponse | null>(null);
+  const [preparingSession, setPreparingSession] = useState(false);
+  const [sessionError, setSessionError] = useState<unknown>(null);
   const invoke = useInvokeOperation(sessionId, descriptor.operation_id);
+  const busy = invoke.isPending || preparingSession;
 
-  const submit = (event: FormEvent): void => {
+  const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     const errors = validateOperationArguments(descriptor.input_schema, argumentsValue);
     setShowErrors(true);
-    if (errors.length > 0 || invoke.isPending) return;
+    if (errors.length > 0 || busy) return;
     setResponse(null);
+    setSessionError(null);
     const secrets = collectOperationSecrets(descriptor.input_schema, argumentsValue);
     const serialized = serializeOperationBinaries(argumentsValue);
+    let targetSessionId = sessionId;
+    if (targetSessionId === null) {
+      if (!ensureSession) {
+        setSessionError(new Error("An operation session cannot be created by this surface."));
+        return;
+      }
+      setPreparingSession(true);
+      try {
+        targetSessionId = await ensureSession();
+      } catch (error) {
+        setSessionError(error);
+        return;
+      } finally {
+        setPreparingSession(false);
+      }
+    }
     invoke.mutate(
-      { arguments: serialized.arguments },
+      { arguments: serialized.arguments, sessionId: targetSessionId },
       {
         onSuccess: (next) => {
           if (next.action) {
@@ -132,10 +161,12 @@ function OperationArgumentForm({
           onChange={(next) => {
             setArgumentsValue(next);
             setResponse(null);
+            setSessionError(null);
           }}
-          disabled={invoke.isPending}
+          disabled={busy}
           showErrors={showErrors}
         />
+        {sessionError !== null ? <div className="operation-error" role="alert">{apiErrDetail(sessionError)}</div> : null}
         {invoke.isError ? (
           invoke.error instanceof ApiError && invoke.error.status === 409 ? (
             <OperationErrorView error={{
@@ -146,8 +177,8 @@ function OperationArgumentForm({
           ) : <div className="operation-error" role="alert">{apiErrDetail(invoke.error)}</div>
         ) : null}
         <div className="operation-dialog__actions">
-          <button type="submit" className="chat-message__action chat-message__action--confirm" disabled={invoke.isPending}>
-            {invoke.isPending ? "preparing…" : descriptor.risk === "read" && descriptor.delivery === "json" ? "run read operation" : "prepare operation"}
+          <button type="submit" className="chat-message__action chat-message__action--confirm" disabled={busy}>
+            {preparingSession ? "creating session…" : invoke.isPending ? "preparing…" : descriptor.risk === "read" && descriptor.delivery === "json" ? "run read operation" : "prepare operation"}
           </button>
         </div>
       </form>
@@ -164,26 +195,37 @@ function OperationArgumentForm({
 
 export default function OperationCatalog({
   sessionId,
+  ensureSession,
   onClose,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   onClose: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
 }): JSX.Element {
   const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search);
+  const [settledSearch, setSettledSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSettledSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const [moduleId, setModuleId] = useState("");
   const [origin, setOrigin] = useState<OperationOrigin | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const operationsQ = useOperations({ query: deferredSearch, moduleId, origin, limit: 100 });
-  const moduleCatalogQ = useOperations({ query: deferredSearch, origin, limit: 1 });
+  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, limit: 100 });
   const data = operationsQ.data;
   const moduleCounts = useMemo(
-    () => Object.entries(moduleCatalogQ.data?.module_counts ?? data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    [moduleCatalogQ.data?.module_counts, data?.module_counts],
+    () => Object.entries(data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    [data?.module_counts],
   );
+  const initialDiscovery = search === "" && settledSearch === "" && moduleId === "" && origin === "";
+  const searchStatus = operationsQ.isFetching
+    ? initialDiscovery ? "discovering operations" : "searching operations"
+    : data
+      ? `${data.items.length} shown · ${data.total} matching operations`
+      : operationsQ.isError ? "operation catalog unavailable" : "discovering operations";
 
   return (
     <OperationDialogShell
@@ -195,12 +237,13 @@ export default function OperationCatalog({
       {selectedId ? (
         <OperationInvoker
           sessionId={sessionId}
+          ensureSession={ensureSession}
           operationId={selectedId}
           onBack={() => setSelectedId(null)}
           onOpenAction={onOpenAction}
         />
       ) : (
-        <div className="operation-catalog">
+        <div className="operation-catalog" aria-busy={operationsQ.isFetching}>
           <div className="operation-catalog__filters">
             <label>
               <span>search operations</span>
@@ -216,7 +259,7 @@ export default function OperationCatalog({
               <span>module</span>
               <select value={moduleId} onChange={(event) => setModuleId(event.target.value)}>
                 <option value="">all modules</option>
-                {moduleCounts.map(([id, count]) => <option key={id} value={id}>{id} ({count})</option>)}
+                {moduleCounts.map(([id, count]) => <option key={id} value={id}>{moduleLabel(id)} ({count})</option>)}
               </select>
             </label>
             <label>
@@ -227,8 +270,8 @@ export default function OperationCatalog({
               </select>
             </label>
           </div>
-          <div className="operation-catalog__count" role="status">
-            {data ? `${data.items.length} shown · ${data.total} matching operations` : "discovering operations"}
+          <div className="operation-catalog__count" role="status" aria-live="polite" aria-atomic="true">
+            {searchStatus}
           </div>
           <QueryState
             loading={operationsQ.isLoading && !data}
@@ -236,6 +279,9 @@ export default function OperationCatalog({
             empty={Boolean(data && data.items.length === 0)}
             emptyText="No operations match these filters."
           />
+          {operationsQ.isError ? (
+            <button type="button" className="operation-link-button" onClick={() => void operationsQ.refetch()}>retry operation search</button>
+          ) : null}
           {data && data.items.length > 0 ? (
             <ul className="operation-catalog__list">
               {data.items.map((operation) => (
@@ -247,7 +293,7 @@ export default function OperationCatalog({
                     </span>
                     <span className="operation-catalog__item-description">{operation.description}</span>
                     <span className="operation-catalog__item-meta">
-                      <span>{operation.module_id ?? operation.server_id ?? "platform"}</span>
+                      <span>{operation.module_id ? moduleLabel(operation.module_id) : operation.server_id ?? "platform"}</span>
                       <span>{operation.origin}</span>
                       <span>{operation.delivery}</span>
                     </span>

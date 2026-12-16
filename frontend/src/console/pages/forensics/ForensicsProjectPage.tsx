@@ -42,7 +42,7 @@ import { InvestigationsTab } from "./tabs/investigations";
 import { LeadsTab } from "./tabs/leads";
 import { OccurrencesTab } from "./tabs/occurrences";
 import { OverviewTab } from "./tabs/overview";
-import { DownloadBtn } from "./tabs/shared";
+import { DownloadBtn, forensicsErrorMessage } from "./tabs/shared";
 import { SolidEvidenceTab } from "./tabs/solidEvidence";
 import { NetworkAnalysisTab, RegistryAnalysisTab } from "./tabs/structuredAnalysis";
 import { SuppressionsTab } from "./tabs/suppressions";
@@ -125,7 +125,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
     onError: (e: unknown) => {
       setReadinessResult(null);
       setReadinessOpen(true);
-      setNotice({ tone: "err", msg: `readiness-check failed: ${e instanceof Error ? e.message : "request failed"}` });
+      setNotice({ tone: "err", msg: `readiness-check failed: ${forensicsErrorMessage(e)}` });
     },
   });
 
@@ -137,12 +137,19 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       setNotice({ tone: "ok", msg: `full-analysis queued: task ${res.task_id} (${res.status}).` });
     },
     onError: (e: unknown) => {
-      setNotice({ tone: "err", msg: `full-analysis failed: ${e instanceof Error ? e.message : "request failed"}` });
+      setNotice({ tone: "err", msg: `full-analysis failed: ${forensicsErrorMessage(e)}` });
     },
   });
 
   const openInvestigation = (invId: string): void => onNavigate(`inv:${invId}`);
   const backToTabs = (): void => onNavigate(tab === "overview" || !tab ? "overview" : tab);
+  const projectData: ProjectSummary | undefined = project.data;
+  const loadedProject: ProjectSummary | null = projectData !== undefined && projectData.id === projectId ? projectData : null;
+  const projectState = {
+    error: project.isError ? project.error : null,
+    loading: project.isLoading,
+    retry: () => void project.refetch(),
+  };
 
   // BODY selector ----------------------------------------------------
   let body: JSX.Element;
@@ -152,6 +159,8 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
         {"no project selected. open one from the forensics \u00b7 projects list."}
       </div>
     );
+  } else if (loadedProject === null) {
+    body = <ProjectUnavailable state={projectState} />;
   } else if (invSubId) {
     body = (
       <InvestigationSubView
@@ -161,18 +170,14 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       />
     );
   } else {
-    body = renderTab(tab, projectId, project.data ?? null, openInvestigation, {
-      error: project.isError ? project.error : null,
-      loading: project.isLoading,
-      retry: () => void project.refetch(),
-    });
+    body = renderTab(tab, projectId, loadedProject, openInvestigation, projectState);
   }
 
   const activeTab = invSubId ? "investigations" : tab;
-  const title = project.data?.name ?? (projectId ? `project ${projectId.slice(0, 8)}` : "no project selected");
-  const kind = project.data?.project_kind ?? "";
+  const title = loadedProject?.name ?? (projectId ? `project ${projectId.slice(0, 8)}` : "no project selected");
+  const kind = loadedProject?.project_kind ?? "";
   const isDiskEvidence = kind === "disk_evidence";
-  const projectMissing = !projectId;
+  const projectUnavailable = loadedProject === null;
   const busy = readiness.isPending || fullAnalysis.isPending;
 
   const statusStrip = (
@@ -209,15 +214,15 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
         <div className="forensics-project-identity">
           <span className="forensics-project-mark" aria-hidden="true" />
           <span className="forensics-project-title">{title}</span>
-          {project.data ? <StatusBadge value={project.data.status} /> : null}
+          {loadedProject ? <StatusBadge value={loadedProject.status} /> : null}
           {kind ? <span className="forensics-project-kind">{kind}</span> : null}
         </div>
-        {project.data ? (
+        {loadedProject ? (
           <div className="forensics-project-counters">
-            <Counter label="evidence" n={project.data.evidence_count} />
-            <Counter label="artifacts" n={project.data.artifact_count} />
-            <Counter label="leads" n={project.data.lead_count} />
-            <Counter label="investigations" n={project.data.investigation_count} />
+            <Counter label="evidence" n={loadedProject.evidence_count} />
+            <Counter label="artifacts" n={loadedProject.artifact_count} />
+            <Counter label="leads" n={loadedProject.lead_count} />
+            <Counter label="investigations" n={loadedProject.investigation_count} />
           </div>
         ) : null}
       </div>
@@ -229,31 +234,31 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           buttonRef={readinessTriggerRef}
           tone="accent"
           onClick={() => readiness.mutate()}
-          disabled={projectMissing || busy}
+          disabled={projectUnavailable || busy}
         />
         <CtlBtn
           label={isDiskEvidence ? "full analysis" : "full analysis (disk_evidence only)"}
           tone={isDiskEvidence ? "accent" : "muted"}
           onClick={() => fullAnalysis.mutate()}
-          disabled={projectMissing || busy || !isDiskEvidence}
+          disabled={projectUnavailable || busy || !isDiskEvidence}
         />
         <CtlBtn
           label="+ new investigation"
           tone="accent"
           onClick={() => setInvestigateOpen(true)}
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/writeups.md`}
           filename={`writeups-${(projectId ?? "").slice(0, 8)}.md`}
           label="download writeups.md"
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/directives.md`}
           filename={`directives-${(projectId ?? "").slice(0, 8)}.md`}
           label="download directives.md"
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <span className="forensics-panel-spacer" />
         {fullAnalysisResult ? (
@@ -287,7 +292,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
               aria-pressed={on}
               className={`forensics-project-tab${on ? " is-active" : ""}`}
               onClick={() => onNavigate(t.id)}
-              disabled={projectMissing}
+              disabled={projectUnavailable}
             >
               {t.label}
             </button>
@@ -299,9 +304,9 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       <main className="forensics-project-main">{body}</main>
 
       {/* Investigation form modal (opened from toolbar) ------------ */}
-      {investigateOpen && projectId ? (
+      {investigateOpen && loadedProject ? (
         <InvestigateForm
-          projectId={projectId}
+          projectId={loadedProject.id}
           onClose={() => setInvestigateOpen(false)}
           onCreated={openInvestigation}
         />
@@ -322,6 +327,21 @@ function Counter({ label, n }: { label: string; n: number }): JSX.Element {
       <span className="forensics-counter-label">{label}</span>
       <span className="forensics-counter-value">{n}</span>
     </span>
+  );
+}
+
+function ProjectUnavailable({ state }: { state: ProjectViewState }): JSX.Element {
+  if (state.loading) {
+    return <div className="forensics-empty-note" role="status">{"loading project\u2026"}</div>;
+  }
+  const detail = state.error === null
+    ? "project identity could not be verified."
+    : forensicsErrorMessage(state.error);
+  return (
+    <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
+      <span className="forensics-query-error-message">could not load project: {detail}</span>
+      <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={state.retry} />
+    </div>
   );
 }
 

@@ -79,7 +79,7 @@ describe("compact primary navigation", () => {
     render(<App />);
     expect(document.querySelectorAll(".shell-topbar")).toHaveLength(1);
     expect(document.querySelector(".shell-workstream-bar")).toBeNull();
-    expect(screen.getByRole("tab", { name: "New · VR" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "New · vulnerability research" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));

@@ -78,6 +78,7 @@ class TestPersistCostRecordBudgetWiring:
                     prompt_tokens=100,
                     completion_tokens=50,
                     cost_usd=0.005,
+                    pricing_configured=True,
                     registry=registry,
                 )
 
@@ -106,6 +107,7 @@ class TestPersistCostRecordBudgetWiring:
                     prompt_tokens=100,
                     completion_tokens=50,
                     cost_usd=0.005,
+                    pricing_configured=True,
                     registry=None,  # No registry -- skip budget check
                 )
 
@@ -135,6 +137,7 @@ class TestPersistCostRecordBudgetWiring:
                     prompt_tokens=100,
                     completion_tokens=50,
                     cost_usd=0.005,
+                    pricing_configured=True,
                     registry=registry,
                 )
 
@@ -180,6 +183,7 @@ class TestPersistCostRecordBudgetWiring:
                     prompt_tokens=50,
                     completion_tokens=25,
                     cost_usd=0.002,
+                    pricing_configured=True,
                     registry=registry,
                 )
 

@@ -14,11 +14,13 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
+import { Button, InlineLoading, InlineNotification } from "@carbon/react";
 import type { CSSProperties, JSX } from "react";
 
 import { ApiError, apiFetchEnvelope } from "../../api/client";
 import type { WindowChromeProps } from "../contract";
 import { css } from "../css";
+import { moduleLabel } from "../nav";
 import { ConsoleWindow } from "../window";
 import StructuredValue from "./StructuredValue";
 
@@ -53,7 +55,7 @@ interface DashboardEnvelope {
 // status-signal / status-info). The bar segments and the legend swatches both
 // read this one map, so they agree by construction.
 const SEV: { key: keyof FleetStats; label: string; color: string }[] = [
-  { key: "critical_findings", label: "critical", color: "var(--status-err, #d64545)" },
+  { key: "critical_findings", label: "critical", color: "var(--status-err)" },
   { key: "high_findings", label: "high", color: "var(--status-warn)" },
   { key: "medium_findings", label: "medium", color: "var(--status-signal)" },
   { key: "low_findings", label: "low", color: "var(--status-info)" },
@@ -62,15 +64,15 @@ const SEV: { key: keyof FleetStats; label: string; color: string }[] = [
 /* ------------------------------- styles ---------------------------------- */
 
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:14px 16px;");
+const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:var(--space-4);");
 const sectionTitle: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
 );
 const cardGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;",
+  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:var(--space-3);",
 );
 const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
+  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
 );
 const cardLabel: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
@@ -82,37 +84,34 @@ const caption: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-faint);",
 );
 const panel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
+  "display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
 );
 const barTrack: CSSProperties = css(
   "display:flex;width:100%;height:18px;border:1px solid var(--border-soft);border-radius:2px;overflow:hidden;background:var(--surface-sunk);",
 );
-const legendRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:14px;");
+const legendRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-4);");
 const legendItem: CSSProperties = css(
-  "display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);",
+  "display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-mono);font-size:13px;color:var(--text-muted);",
 );
 const swatch: CSSProperties = css("width:9px;height:9px;border-radius:1px;flex:0 0 auto;");
 const legendCount: CSSProperties = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
 const moduleGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;",
+  "display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:var(--space-3);",
 );
 const moduleGroupTitle: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);",
 );
 const providerCardTitle: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;color:var(--text-faint);margin-bottom:6px;word-break:break-word;",
+  "font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;color:var(--text-faint);margin-bottom:var(--space-2);word-break:break-word;",
 );
 const emptyNote: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
 );
 const footerLine: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:10px;",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:var(--space-3);",
 );
 const refreshBtn: CSSProperties = css(
-  "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const stateNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:24px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 
 /* ------------------------------ helpers ---------------------------------- */
@@ -143,9 +142,9 @@ function fmtInt(n: number): string {
 // Band the 0-10 risk score into the same semantic hues the severity ramp uses.
 // This colors the computed score; it does not alter or invent it.
 function riskColor(score: number): string {
-  if (score >= 7) return "var(--status-err, #d64545)";
-  if (score >= 4) return "var(--status-warn)";
-  return "var(--status-ok)";
+  if (score >= 7) return "var(--status-err-text)";
+  if (score >= 4) return "var(--status-warn-text)";
+  return "var(--status-ok-text)";
 }
 
 /* ---------------------------- sub-renderers ------------------------------ */
@@ -207,11 +206,11 @@ function ModuleContributions({ moduleData }: { moduleData: Record<string, unknow
     groups.set(moduleId, list);
   }
   return (
-    <div style={css("display:flex;flex-direction:column;gap:14px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-4);")}>
       <span style={sectionTitle}>module contributions</span>
       {[...groups.entries()].map(([moduleId, providers]) => (
         <div key={moduleId} style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <span style={moduleGroupTitle}>{moduleId}</span>
+          <span style={moduleGroupTitle}>{moduleLabel(moduleId)}</span>
           <div style={moduleGrid}>
             {providers.map(({ provider, value }) => (
               <div key={provider} style={card}>
@@ -242,7 +241,7 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           background: "var(--status-ok)",
           color: "var(--text-on-accent)",
           fontWeight: 700,
@@ -255,7 +254,7 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           textTransform: "none",
           letterSpacing: "0.03em",
           color: "var(--text-muted)",
@@ -269,15 +268,25 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
 
   let content: JSX.Element;
   if (q.isLoading && q.data === undefined) {
-    content = <div style={stateNote}>loading /dashboard&#8230;</div>;
+    content = <InlineLoading status="active" description="Loading dashboard…" />;
   } else if (q.isError) {
     content = (
-      <div style={{ ...stateNote, color: "var(--status-warn)" }}>
-        could not load the dashboard &mdash; {apiErrMessage(q.error)}
+      <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+        <InlineNotification
+          kind="error"
+          role="alert"
+          lowContrast
+          hideCloseButton
+          title="Could not load the dashboard"
+          subtitle={apiErrMessage(q.error)}
+        />
+        <Button kind="ghost" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>
+          Retry dashboard query
+        </Button>
       </div>
     );
   } else if (!q.data) {
-    content = <div style={stateNote}>no dashboard data returned.</div>;
+    content = <InlineNotification kind="info" lowContrast hideCloseButton title="No dashboard data returned." />;
   } else {
     const data = q.data.data;
     const stats = data.fleet_stats;
@@ -352,8 +361,8 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
           flex: "0 0 auto",
           display: "flex",
           alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
+          gap: "var(--space-3)",
+          padding: "var(--space-2) var(--space-4)",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
           fontSize: 13,

@@ -5,7 +5,7 @@ XCUT-04: Scan SSE progress -- catchup before scan, live events, completion,
 XCUT-05: Chat SSE streaming -- token streaming, done sentinel, DB persistence,
          content negotiation.
 
-All tests use mocked Redis (ProgressStream) and mocked platform.handle() --
+All tests use mocked Redis (ProgressStream) and mocked platform.console_reply() --
 no real Redis or LLM required.
 """
 from __future__ import annotations
@@ -100,21 +100,21 @@ def _make_platform_stub_with_redis() -> MagicMock:
     return stub
 
 
-def _make_platform_stub_with_handle(tokens: list[str], run_id: str | None = None) -> MagicMock:
-    """Create a stub platform whose async handle() resolves to a summary result.
-
-    handle() is awaited by the router and exposes no token-level callback, so
-    the router streams the joined summary as a single token event.
-    """
+def _make_platform_stub_with_console_reply(tokens: list[str]) -> MagicMock:
+    """Return a console stub that emits real callback deltas before resolving."""
     stub = MagicMock()
 
-    def _handle(query: str, **kwargs):
+    def _console_reply(query: str, **kwargs):  # noqa: ARG001
+        on_delta = kwargs.get("on_delta")
+        if on_delta is not None:
+            for token in tokens:
+                on_delta(token)
         result = MagicMock()
-        result.summary = "".join(tokens)
-        result.run_id = run_id
+        result.text = "".join(tokens)
+        result.actions = []
         return result
 
-    stub.handle = AsyncMock(side_effect=_handle)
+    stub.console_reply = AsyncMock(side_effect=_console_reply)
     stub.runtime.config_registry.get.return_value = "redis://localhost:6379"
     return stub
 
@@ -144,7 +144,7 @@ async def chat_sse_client(test_db, admin_key_record):
 
     tokens = ["Hello", " there", ", how", " can", " I", " help?"]
     app = create_app()
-    app.state.platform = _make_platform_stub_with_handle(tokens, run_id="run-chat-001")
+    app.state.platform = _make_platform_stub_with_console_reply(tokens)
     app.state.start_time = time.monotonic()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
@@ -408,12 +408,12 @@ class TestScanSSEDisconnectCleanup:
 # ===========================================================================
 
 
-class TestChatSSESummaryStreaming:
-    """XCUT-05.1: Resolved summary streamed as a single SSE token event."""
+class TestChatSSEDeltaStreaming:
+    """XCUT-05.1: Provider deltas reach the consumer before durable completion."""
 
     @pytest.mark.asyncio
-    async def test_summary_streamed_as_single_token(self, chat_sse_client) -> None:
-        """POST with Accept: text/event-stream yields one token event with the summary."""
+    async def test_provider_deltas_stream_without_duplication(self, chat_sse_client) -> None:
+        """POST with Accept: text/event-stream preserves every model delta."""
         client, key = chat_sse_client
         token, _ = issue_jwt_token(key)
         _seed_session(key.id, "sess-tokens-001")
@@ -424,6 +424,7 @@ class TestChatSSESummaryStreaming:
             headers={
                 "Authorization": f"Bearer {token}",
                 "Accept": "text/event-stream",
+                "Idempotency-Key": "sess-tokens-001-message-1",
             },
         )
 
@@ -431,11 +432,12 @@ class TestChatSSESummaryStreaming:
         assert "text/event-stream" in resp.headers.get("content-type", "")
         events = _parse_sse_data_lines(resp.text)
 
-        # handle() exposes no token-level callback, so the joined summary is
-        # emitted as one token event ahead of the done sentinel.
+        expected = ["Hello", " there", ", how", " can", " I", " help?"]
         token_events = [e for e in events if e.get("type") == "token"]
-        assert len(token_events) == 1, f"Expected 1 token event, got {len(token_events)}: {token_events}"
-        assert token_events[0]["token"] == "Hello there, how can I help?"
+        assert [event["token"] for event in token_events] == expected
+        assert "".join(event["token"] for event in token_events) == "Hello there, how can I help?"
+        assert events[-1]["type"] == "done"
+        assert events[-1]["message"]["content"] == "Hello there, how can I help?"
 
 
 class TestChatSSEDoneSentinel:
@@ -464,7 +466,7 @@ class TestChatSSEDoneSentinel:
         done = done_events[0]
         assert done["type"] == "done"
         assert "run_id" in done
-        assert done["run_id"] == "run-chat-001"
+        assert done["run_id"] is None
 
         # Done must be the last event
         assert events[-1] == done
@@ -515,7 +517,7 @@ class TestChatSSEDBPersistence:
 
         assert asst_msg.role == "assistant"
         assert asst_msg.content == "Hello there, how can I help?"
-        assert asst_msg.run_id == "run-chat-001"
+        assert asst_msg.run_id is None
 
 
 class TestChatSSEContentNegotiation:
@@ -538,7 +540,7 @@ class TestChatSSEContentNegotiation:
         )
 
         assert resp.status_code == 200
-        data = resp.json()
+        data = resp.json()["data"]
         # JSON response has SessionMessageResponse shape
         assert "message_id" in data
         assert data["role"] == "assistant"

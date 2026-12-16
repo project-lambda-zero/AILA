@@ -11,6 +11,7 @@ import { useMutation } from "@tanstack/react-query";
 
 import { downloadForensicsFile, pathBaseName, retrieveImageFile } from "../../../../api/forensics";
 import type { EvidenceItem } from "../../../../api/forensics";
+import { ApiError } from "../../../../api/client";
 import { apiErrDetail, asRecord } from "../../../../api/parse";
 import { toast } from "../../../toast";
 import { Select } from "../formControls";
@@ -21,6 +22,17 @@ export interface TabProps {
   /** Sub-route callback shared with the page-level router (opens the
    *  Investigations drill-down via `section="inv:<id>"`). */
   onOpenInvestigation: (investigationId: string) => void;
+}
+
+/** Human-readable API detail without dumping an unparsed JSON error envelope. */
+export function forensicsErrorMessage(error: unknown): string {
+  const detail = apiErrDetail(error).trim();
+  try {
+    JSON.parse(detail);
+  } catch {
+    return detail;
+  }
+  return error instanceof ApiError ? `Request failed (HTTP ${error.status}).` : "Request failed.";
 }
 
 /** Loading / error / empty placeholder for a tab query, or `null` when the
@@ -34,7 +46,7 @@ export function queryState(
 ): JSX.Element | null {
   if (q.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
   if (q.isError) {
-    const msg = q.error instanceof Error ? q.error.message : "request failed";
+    const msg = forensicsErrorMessage(q.error);
     return (
       <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
         <span className="forensics-query-error-message">could not load {endpoint}: {msg}</span>

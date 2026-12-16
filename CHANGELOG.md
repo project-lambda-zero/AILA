@@ -5,6 +5,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.164] - 2026-12-16 -- Reliable state, truthful metrics, and reference workstreams
+
+### Added
+
+- Added durable specialist chats, streaming conversation deltas, idempotent message retries, and active-tab double-click/F2 renaming while keeping the objective composer chat-only and the reference header unchanged.
+- Added stable campaign SSE resume cursors, bounded notification/report/tag/vulnerability pagination, LLM pricing attribution, and least-privilege ICUHUB personal connection ownership.
+
+### Changed
+
+- Task lists now use `limit`/`offset` with scoped totals and durable output flags; every consumer uses the canonical task envelope.
+- Cost history, ROI, run, model, and LLM-log totals preserve configured pricing and recorded positive legacy spend separately, disclose pricing exclusions, and never render small spend as zero.
+- Normal links, accents, and status badges meet text contrast across all themes; UTC timestamps and readable module labels are used consistently.
+
+### Fixed
+
+- Scoped target health through campaign teams, separated dead-letter counts from worker health, prevented heartbeat keys from breaking queue probes, and contained cleanup failures after committed cancellation.
+- Rejected out-of-range cron steps on create and update, mapped only NVD 404 responses to local misses, and returned VR grant conflicts before enqueueing work.
+- Fixed N+1 database access, concurrent MCP probes, typed PostgreSQL binds, tenant-scoped logins, fail-closed token revocation, phantom-page actions, raw error envelopes, and auxiliary query states that previously masqueraded as zero or clean data.
+
+### Upgrade notes
+
+- Run `make migrate` before restarting the backend and workers so `182_llm_pricing_status` is applied. Historical LLM rows remain unknown rather than being inferred from token counts.
+- Rebuild the frontend and reload the console proxy so the CSP/frame-ancestors policy and updated assets are served.
+
 ## [0.6.163] - 2026-12-16 -- Chat send and composer correction
 
 ### Fixed

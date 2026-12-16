@@ -24,19 +24,19 @@ interface McpServerRow {
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;",
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:calc(var(--space-1) * 1.5);",
 );
 
 const LABEL = css(
   "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
+  "color:var(--text-faint);margin-bottom:var(--space-1);",
 );
 
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:calc(var(--space-1) * 1.5) 0;");
 
 const PILL = css(
-  "padding:1px 5px;border-radius:2px;font-size:12px;letter-spacing:0.08em;" +
+  "padding:calc(var(--space-1) / 4) calc(var(--space-1) * 1.25);border-radius:2px;font-size:12px;letter-spacing:0.08em;" +
   "text-transform:uppercase;border:1px solid currentColor;",
 );
 
@@ -96,13 +96,13 @@ export default function McpHealthWidget(_props: WidgetProps): JSX.Element {
             style={{
               display: "flex",
               flexDirection: "column",
-              gap: 2,
-              padding: "4px 0",
+              gap: "calc(var(--space-1) / 2)",
+              padding: "var(--space-1) 0",
               borderTop: "1px solid var(--border-faint)",
               fontSize: 13,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
               <span style={{ ...PILL, color: pillColor }}>{row.status}</span>
               <span style={{ color: "var(--text-primary)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                 {row.name}
@@ -111,7 +111,7 @@ export default function McpHealthWidget(_props: WidgetProps): JSX.Element {
                 {`${row.tool_count} tools`}
               </span>
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "var(--text-faint)", fontSize: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "var(--space-2)", color: "var(--text-faint)", fontSize: 12 }}>
               <span>{row.module_scope}</span>
               <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtWhen(row.last_probed_at)}</span>
             </div>

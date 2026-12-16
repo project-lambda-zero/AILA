@@ -1,0 +1,75 @@
+.workstream-tabs__rename {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 42px;
+}
+
+.workstream-tabs__rename-label,
+.workstream-tabs__instructions {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.workstream-tabs__rename input {
+  flex: 1 1 auto;
+  min-width: 80px;
+  height: 42px;
+  padding: 0 var(--space-3);
+  color: inherit;
+  font: inherit;
+  background: var(--surface-card);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+}
+
+.workstream-tabs__rename button {
+  flex: 0 0 auto;
+  height: 42px;
+  padding: 0 10px;
+  color: inherit;
+  font: 13px var(--font-sans);
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.workstream-tabs__rename input:focus-visible,
+.workstream-tabs__rename button:focus-visible {
+  outline: 2px solid var(--accent-interactive);
+  outline-offset: -2px;
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .shell-root .shell-topbar .workstream-tab,
+  .shell-root .shell-topbar .workstream-tab.is-active,
+  .shell-root .shell-topbar .workstream-tab.is-active:not(.has-activity) {
+    width: 128px;
+    min-width: 128px;
+    max-width: 128px;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__close {
+    top: 1px;
+    right: 2px;
+    width: 40px;
+    height: 40px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__select {
+    padding-right: 48px;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__activity {
+    display: none;
+  }
+}

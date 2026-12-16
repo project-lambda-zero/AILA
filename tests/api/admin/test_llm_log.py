@@ -107,6 +107,9 @@ async def seeded_llm_log(test_db):
         ),
     ]
 
+    for record in records:
+        record.pricing_status = "configured"
+
     async with async_session_scope() as session:
         for r in records:
             session.add(r)
@@ -149,7 +152,12 @@ async def test_happy_path_returns_all_with_total_cost(
     # Pagination defaults: limit=50, offset=0 -> all rows in one page
     assert len(body["data"]["items"]) == 5
     expected_total = round(0.05 + 0.01 + 0.75 + 0.002 + 0.003, 6)
-    assert body["data"]["total_cost_usd"] == expected_total
+    assert body["data"]["total_cost_usd"] == pytest.approx(expected_total)
+    assert body["data"]["known_legacy_cost_usd"] == 0.0
+    assert body["data"]["known_cost_usd"] == pytest.approx(expected_total)
+    assert body["data"]["unpriced_count"] == 0
+    assert body["data"]["unknown_pricing_count"] == 0
+    assert {item["pricing_status"] for item in body["data"]["items"]} == {"configured"}
 
 
 @pytest.mark.asyncio
@@ -277,7 +285,107 @@ async def test_total_cost_matches_all_rows_not_page(
     body = resp.json()
     assert len(body["data"]["items"]) == 1
     expected_total = round(0.05 + 0.01 + 0.75 + 0.002 + 0.003, 6)
-    assert body["data"]["total_cost_usd"] == expected_total
+    assert body["data"]["total_cost_usd"] == pytest.approx(expected_total)
+
+
+@pytest.mark.asyncio
+async def test_unpriced_and_legacy_costs_preserve_recorded_dollars(
+    async_client: AsyncClient, admin_token: str, test_db
+) -> None:
+    del test_db
+    now = _utc_now()
+    records = [
+        LLMCostRecord(
+            id="configured-zero",
+            run_id="run-pricing",
+            model_id="free-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0,
+            pricing_status="configured",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="configured-small",
+            run_id="run-pricing",
+            model_id="priced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.00000012345,
+            pricing_status="configured",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="unpriced-call",
+            run_id="run-pricing",
+            model_id="unpriced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0,
+            pricing_status="unpriced",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="unpriced-recorded",
+            run_id="run-pricing",
+            model_id="recorded-unpriced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.5,
+            pricing_status="unpriced",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="legacy-unknown",
+            run_id="run-pricing",
+            model_id="legacy-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.75,
+            pricing_status=None,
+            created_at=now,
+        ),
+    ]
+    async with async_session_scope() as session:
+        for record in records:
+            session.add(record)
+        await session.commit()
+
+    resp = await async_client.get(
+        "/admin/llm-log",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["total"] == 5
+    assert data["total_cost_usd"] == pytest.approx(0.00000012345)
+    assert data["known_legacy_cost_usd"] == pytest.approx(1.25)
+    assert data["known_cost_usd"] == pytest.approx(1.25000012345)
+    assert data["unpriced_count"] == 2
+    assert data["unknown_pricing_count"] == 1
+    by_id = {item["id"]: item for item in data["items"]}
+    assert by_id["configured-zero"]["cost_usd"] == 0.0
+    assert by_id["configured-zero"]["pricing_status"] == "configured"
+    assert by_id["configured-small"]["cost_usd"] == pytest.approx(0.00000012345)
+    assert by_id["unpriced-call"]["cost_usd"] is None
+    assert by_id["unpriced-call"]["pricing_status"] == "unpriced"
+    assert by_id["unpriced-recorded"]["cost_usd"] == pytest.approx(0.5)
+    assert by_id["unpriced-recorded"]["pricing_status"] == "unpriced"
+    assert by_id["legacy-unknown"]["cost_usd"] == pytest.approx(0.75)
+    assert by_id["legacy-unknown"]["pricing_status"] == "unknown"
+
+    free_only = await async_client.get(
+        "/admin/llm-log",
+        params={"cost_usd_max": 0},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert free_only.status_code == 200
+    assert [item["id"] for item in free_only.json()["data"]["items"]] == ["configured-zero"]
 
 
 @pytest.mark.asyncio

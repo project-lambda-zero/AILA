@@ -36,31 +36,31 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
   const pending = useMemo(() => collectPending(messagesQ.data?.items ?? []), [messagesQ.data?.items]);
 
   const rootStyle = css(
-    "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;padding:10px 12px;background:var(--surface-card);font-family:var(--font-mono);color:var(--text-primary);",
+    "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);font-family:var(--font-mono);color:var(--text-primary);",
   );
   const labelStyle = css(
-    "flex:0 0 auto;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);padding-bottom:8px;border-bottom:1px solid var(--border-faint);margin-bottom:8px;",
+    "flex:0 0 auto;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);padding-bottom:var(--space-2);border-bottom:1px solid var(--border-faint);margin-bottom:var(--space-2);",
   );
-  const messageStyle = css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;padding:6px 2px;");
-  const listStyle = css("display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;");
+  const messageStyle = css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;padding:calc(var(--space-1) * 1.5) calc(var(--space-1) / 2);");
+  const listStyle = css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);flex:1;min-height:0;");
   const rowStyle = css(
-    "display:flex;flex-direction:column;gap:4px;padding:7px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);",
+    "display:flex;flex-direction:column;gap:var(--space-1);padding:calc(var(--space-1) * 1.75) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);",
   );
-  const rowHeadStyle = css("display:flex;align-items:center;gap:8px;");
+  const rowHeadStyle = css("display:flex;align-items:center;gap:var(--space-2);");
   const labelTextStyle = css(
     "flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
   );
   const summaryStyle = css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.35;");
   const metaStyle = css("font-size:12px;color:var(--text-faint);overflow-wrap:anywhere;");
   const footerStyle = css(
-    "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);padding-top:8px;margin-top:8px;border-top:1px solid var(--border-faint);",
+    "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);padding-top:var(--space-2);margin-top:var(--space-2);border-top:1px solid var(--border-faint);",
   );
   const pillStyle = (risk: SessionOperationAction["risk"]) => {
     const tone = risk === "read" ? "var(--status-info)"
       : risk === "destructive" ? "var(--status-err)"
         : risk === "write" ? "var(--status-ok)" : "var(--status-warn)";
     return css(
-      `flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:2px 6px;border:1px solid ${tone};color:${tone};border-radius:2px;`,
+      `flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:calc(var(--space-1) / 2) calc(var(--space-1) * 1.5);border:1px solid ${tone};color:${tone};border-radius:2px;`,
     );
   };
 

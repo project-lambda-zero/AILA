@@ -46,7 +46,7 @@ export function TypedArgsForm({
   onChange: (name: string, value: unknown) => void;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
       <p style={helpText}>
         {"this action declares a typed argument set. required fields are marked; every value is sent verbatim to the runner."}
       </p>
@@ -75,7 +75,7 @@ export function TypedArgsForm({
           );
         } else if (spec.type === "boolean") {
           control = (
-            <label style={css("display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-muted);cursor:pointer;")}>
+            <label style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--text-muted);cursor:pointer;")}>
               <input
                 type="checkbox"
                 checked={Boolean(displayed)}
@@ -137,13 +137,13 @@ export function KeyvalEditor({
   onChange: (rows: KVRow[]) => void;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
       <p style={helpText}>
         {"this action does not declare typed arguments. any keys/values entered below are passed verbatim to the action at run time."}
       </p>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+      <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
         {rows.map((row, i) => (
-          <div key={i} style={css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;")}>
+          <div key={i} style={css("display:grid;grid-template-columns:1fr 1fr auto;gap:var(--space-2);")}>
             <input
               placeholder="key"
               value={row.key}
@@ -168,7 +168,7 @@ export function KeyvalEditor({
               type="button"
               onClick={(): void => onChange(rows.filter((_, j) => j !== i))}
               style={css(
-                "padding:0 10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:var(--control-h);display:inline-flex;align-items:center;border-radius:2px;",
+                "padding:0 var(--space-3);border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:var(--control-h);display:inline-flex;align-items:center;border-radius:2px;",
               )}
             >
               remove
@@ -180,7 +180,7 @@ export function KeyvalEditor({
         type="button"
         onClick={(): void => onChange([...rows, { key: "", value: "" }])}
         style={css(
-          "align-self:flex-start;min-height:var(--control-h);padding:0 10px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+          "align-self:flex-start;min-height:var(--control-h);padding:0 var(--space-3);border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
         )}
       >
         {"+ add pair"}

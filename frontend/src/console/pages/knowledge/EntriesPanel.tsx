@@ -105,8 +105,8 @@ export function EntriesPanel(): JSX.Element {
                 : `${pageStart}\u2013${pageEnd} of ${fmtInt(total)}`}
         </span>
       </div>
-      <div style={{ ...pad, display: "flex", flexDirection: "column", gap: 10, minHeight: 0, flex: 1 }}>
-        <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
+      <div style={{ ...pad, display: "flex", flexDirection: "column", gap: "calc(var(--space-1) * 2.5)", minHeight: 0, flex: 1 }}>
+        <div style={css("display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);flex-wrap:wrap;")}>
           <span style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
             operator notes
           </span>
@@ -133,7 +133,7 @@ export function EntriesPanel(): JSX.Element {
             );
           })}
         </div>
-        <form onSubmit={applyFilters} style={css("display:grid;grid-template-columns:1fr 1fr 2fr auto auto;gap:8px;align-items:end;")}>
+        <form onSubmit={applyFilters} style={css("display:grid;grid-template-columns:1fr 1fr 2fr auto auto;gap:var(--space-2);align-items:end;")}>
           <label style={labelStyle}>
             namespace
             <input
@@ -175,9 +175,10 @@ export function EntriesPanel(): JSX.Element {
             {q.isPending && !q.data ? (
               <InlineLoading status="active" description="Loading entries…" />
             ) : q.isError ? (
-              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
                 <InlineNotification
                   kind="error"
+                  role="alert"
                   lowContrast
                   hideCloseButton
                   title="Could not load knowledge entries"
@@ -269,7 +270,7 @@ function EntryDetail({ entry, onClose }: { entry: KnowledgeEntry; onClose: () =>
         <button
           type="button"
           onClick={onClose}
-          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-left:6px;")}
+          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-left:calc(var(--space-1) * 1.5);")}
           title="close detail"
         >
           {"\u2715"}

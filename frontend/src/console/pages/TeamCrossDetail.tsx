@@ -64,8 +64,8 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
   }
 
   return (
-    <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
+    <div style={css(SPAN + "display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
+      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px var(--space-3);font-size:13px;align-items:center;")}>
         <span style={css("color:var(--text-faint);")}>team</span>
         <span style={css("color:var(--text-primary);word-break:break-word;")}>{team.name}</span>
         <span style={css("color:var(--text-faint);")}>description</span>
@@ -81,12 +81,12 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
       </div>
       <div style={css("display:flex;flex-direction:column;gap:6px;")}>
         <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>members ({members.length})</div>
-        <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
           {members.length === 0 ? (
             <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>no members on this team</div>
           ) : (
             members.map((m) => (
-              <div key={m.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;align-items:center;gap:8px;min-width:0;")}>
+              <div key={m.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px var(--space-2);display:flex;align-items:center;gap:var(--space-2);min-width:0;")}>
                 <span style={css("flex:1;min-width:0;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.username}</span>
                 {m.email ? (
                   <span style={css("flex:0 1 auto;min-width:0;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.email}</span>

@@ -1,7 +1,7 @@
 /* Native 1400x880 reference: 22px inset, 1356x836 shell, 54px header, 70px rail. */
 body:has(.shell-root),
 #root:has(.shell-root) {
-  background: #0c0c0d;
+  background: var(--surface-sunk);
 }
 
 .shell-root {
@@ -9,9 +9,6 @@ body:has(.shell-root),
   --aila-header-height: 54px;
   --aila-chrome-height: calc(var(--aila-shell-inset) + var(--aila-header-height));
   --aila-nav-width: calc(var(--aila-shell-inset) + 70px);
-  --font-sans: "Segoe UI", sans-serif;
-  --font-display: "Segoe UI", sans-serif;
-  --font-mono: Consolas, monospace;
   position: fixed;
   inset: var(--aila-shell-inset);
   display: block;
@@ -19,10 +16,10 @@ body:has(.shell-root),
   height: auto;
   min-height: 0;
   overflow: hidden;
-  color: #fff1e0;
-  font-family: "Segoe UI", sans-serif;
-  background: #131314;
-  border: 1px solid #3a3a3a;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  background: var(--surface-page);
+  border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: none;
   isolation: isolate;
@@ -40,11 +37,11 @@ body:has(.shell-root),
   min-height: 54px;
   padding: 0;
   overflow: hidden;
-  color: #fff1e0;
-  font-family: "Segoe UI", sans-serif;
-  background: #131314;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  background: var(--surface-page);
   border: 0;
-  border-bottom: 1px solid #3a3a3a;
+  border-bottom: 1px solid var(--border);
   border-radius: 14px 14px 0 0;
   box-shadow: none;
 }
@@ -58,7 +55,7 @@ body:has(.shell-root),
   min-height: 54px;
   margin: 0;
   padding: 0 0 0 22px;
-  color: #d8c3a8;
+  color: var(--text-muted);
   text-align: left;
   background: transparent;
   border: 0;
@@ -69,7 +66,7 @@ body:has(.shell-root),
 .shell-menu-glyph {
   display: block;
   height: 40px;
-  font-family: "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 22px;
   font-weight: 400;
   line-height: 40px;
@@ -83,8 +80,8 @@ body:has(.shell-root),
   height: 54px;
   margin: 0;
   padding: 0 0 0 26px;
-  color: #ff5f87;
-  font-family: "Segoe UI", sans-serif;
+  color: var(--accent-interactive);
+  font-family: var(--font-display);
   font-size: 20px;
   font-weight: 700;
   letter-spacing: 0;
@@ -96,7 +93,7 @@ body:has(.shell-root),
 
 .shell-root .shell-brand > span {
   display: inline;
-  color: #ff5f87;
+  color: var(--accent-interactive);
 }
 
 .shell-root .shell-topbar .workstream-tabs {
@@ -132,8 +129,8 @@ body:has(.shell-root),
   width: 238px;
   height: 42px;
   overflow: hidden;
-  color: #d8c3a8;
-  background: #1b1b1e;
+  color: var(--text-muted);
+  background: var(--surface-card);
   border: 0;
   border-radius: 6px;
 }
@@ -142,9 +139,9 @@ body:has(.shell-root),
   width: max-content;
   min-width: 286px;
   max-width: 306px;
-  color: #ff5f87;
-  background: #2a1a20;
-  border: 1px solid #ad5454;
+  color: var(--accent-interactive);
+  background: var(--surface-accent);
+  border: 1px solid var(--border-soft);
 }
 
 .workstream-tab.is-active:not(.has-activity) {
@@ -160,7 +157,7 @@ body:has(.shell-root),
   padding: 0 44px 0 22px;
   overflow: hidden;
   color: inherit;
-  font-family: "Segoe UI", sans-serif;
+  font-family: var(--font-sans);
   font-size: 15px;
   font-weight: 400;
   line-height: 42px;
@@ -197,7 +194,7 @@ body:has(.shell-root),
   right: 20px;
   width: 8px;
   height: 8px;
-  background: #97dbbe;
+  background: var(--status-ok);
   border-radius: 50%;
   pointer-events: none;
 }
@@ -205,7 +202,7 @@ body:has(.shell-root),
 .workstream-tab.is-active .workstream-tab__activity {
   top: 15px;
   right: 21px;
-  background: #ff5f87;
+  background: var(--accent-interactive);
 }
 
 .workstream-tab__close {
@@ -217,12 +214,12 @@ body:has(.shell-root),
   width: 28px;
   height: 28px;
   padding: 0;
-  color: #fff1e0;
-  font-family: "Segoe UI", sans-serif;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
   font-size: 18px;
   line-height: 26px;
   text-align: center;
-  background: #2a1a20;
+  background: var(--surface-accent);
   border: 0;
   border-radius: 4px;
   opacity: 0;
@@ -251,8 +248,8 @@ body:has(.shell-root),
   min-height: 42px;
   margin: 0;
   padding: 0 0 0 24px;
-  color: #d8c3a8;
-  font-family: "Segoe UI", sans-serif;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
   font-size: 26px;
   font-weight: 400;
   line-height: 36px;
@@ -272,8 +269,8 @@ body:has(.shell-root),
   height: 54px;
   margin: 0;
   padding: 0;
-  color: #d8c3a8;
-  font-family: Consolas, monospace;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 400;
   line-height: 64px;
@@ -288,7 +285,7 @@ body:has(.shell-root),
 .shell-root .shell-menu-button:hover,
 .shell-root .shell-search:hover,
 .shell-root .shell-topbar .workstream-tabs__new:hover {
-  color: #fff1e0;
+  color: var(--text-primary);
   background: transparent;
 }
 
@@ -297,7 +294,7 @@ body:has(.shell-root),
 .shell-root .shell-topbar .workstream-tabs__new:focus-visible,
 .workstream-tab__select:focus-visible,
 .workstream-tab__close:focus-visible {
-  outline: 2px solid #ff5f87;
+  outline: 2px solid var(--accent-interactive);
   outline-offset: -2px;
 }
 
@@ -308,7 +305,7 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #131314;
+  background: var(--surface-page);
 }
 
 .shell-root .shell-rail.navigation-drawer {
@@ -322,8 +319,8 @@ body:has(.shell-root),
   width: 70px;
   min-height: 0;
   padding: 0;
-  color: #d8c3a8;
-  background: #131314;
+  color: var(--text-muted);
+  background: var(--surface-page);
   border: 0;
 }
 
@@ -334,7 +331,7 @@ body:has(.shell-root),
   bottom: 32px;
   width: 1px;
   content: "";
-  background: #3a3a3a;
+  background: var(--border);
   pointer-events: none;
 }
 
@@ -353,7 +350,7 @@ body:has(.shell-root),
   min-width: 70px;
   margin: 0;
   padding: 0;
-  color: #d8c3a8;
+  color: var(--text-muted);
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -386,13 +383,13 @@ body:has(.shell-root),
 
 .shell-rail-minimized__admin:hover,
 .shell-rail-minimized__user:hover {
-  color: #fff1e0;
+  color: var(--text-primary);
   background: transparent;
 }
 
 .shell-rail-minimized__admin:focus-visible,
 .shell-rail-minimized__user:focus-visible {
-  outline: 2px solid #ff5f87;
+  outline: 2px solid var(--accent-interactive);
   outline-offset: -2px;
 }
 
@@ -403,9 +400,9 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  color: #fff1e0;
-  font-family: "Segoe UI", sans-serif;
-  background: #131314;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  background: var(--surface-page);
 }
 
 .workstream-surface {
@@ -415,9 +412,9 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  color: #fff1e0;
-  font-family: "Segoe UI", sans-serif;
-  background: #131314;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  background: var(--surface-page);
 }
 
 .workstream-surface--empty {
@@ -434,20 +431,20 @@ body:has(.shell-root),
   display: flex;
   flex: 0 0 44px;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
-  padding: 0 8px;
-  color: #d8c3a8;
-  font-family: "Segoe UI", sans-serif;
-  background: #131314;
-  border-bottom: 1px solid #3a3a3a;
+  padding: 0 var(--space-2);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  background: var(--surface-page);
+  border-bottom: 1px solid var(--border);
 }
 
 .shell-drawer-utilities > button {
   min-height: 32px;
-  padding: 0 8px;
-  color: #d8c3a8;
-  font: 13px "Segoe UI", sans-serif;
+  padding: 0 var(--space-2);
+  color: var(--text-muted);
+  font: 13px var(--font-sans);
   background: transparent;
   border: 0;
   border-radius: 4px;
@@ -455,12 +452,12 @@ body:has(.shell-root),
 }
 
 .shell-drawer-utilities > button:hover {
-  color: #fff1e0;
-  background: #1b1b1e;
+  color: var(--text-primary);
+  background: var(--surface-card);
 }
 
 .shell-drawer-utilities > button:focus-visible {
-  outline: 2px solid #ff5f87;
+  outline: 2px solid var(--accent-interactive);
   outline-offset: -2px;
 }
 
@@ -469,9 +466,9 @@ body:has(.shell-root),
   align-items: center;
   justify-content: center;
   height: 100%;
-  padding: 24px;
-  color: #a89176;
-  font-family: Consolas, monospace;
+  padding: var(--space-6);
+  color: var(--text-faint);
+  font-family: var(--font-mono);
   font-size: 12px;
   text-align: center;
 }
@@ -487,10 +484,10 @@ body:has(.shell-root),
 .workstream-empty__new {
   min-height: 42px;
   padding: 0 22px;
-  color: #ff5f87;
-  font: 15px "Segoe UI", sans-serif;
-  background: #2a1a20;
-  border: 1px solid #ad5454;
+  color: var(--accent-interactive);
+  font: 15px var(--font-sans);
+  background: var(--surface-accent);
+  border: 1px solid var(--border-soft);
   border-radius: 6px;
   cursor: pointer;
 }
@@ -520,6 +517,6 @@ body:has(.shell-root),
   }
 
   .workstream-surface--empty {
-    padding: 12px;
+    padding: var(--space-3);
   }
 }

@@ -10,7 +10,7 @@ import {
 import type { Artifact, InvestigationSummary, Lead, ProjectSummary } from "../../../../api/forensics";
 import { CtlBtn, DataTable, KV, Panel, StatusBadge, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
-import { queryState } from "./shared";
+import { forensicsErrorMessage, queryState } from "./shared";
 
 const LEAD_COLS: TableColumn<Lead>[] = [
   { field: "score", label: "score", width: 64, numeric: true, render: (r) => r.score.toFixed(1) },
@@ -100,7 +100,7 @@ export function OverviewTab({
         ) : projectError ? (
           <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
             <span className="forensics-query-error-message">
-              could not load project: {projectError instanceof Error ? projectError.message : "request failed"}
+              could not load project: {forensicsErrorMessage(projectError)}
             </span>
             {onRetryProject ? <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={onRetryProject} /> : null}
           </div>

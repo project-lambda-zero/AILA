@@ -76,7 +76,7 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
   const list = outcomes.data ?? [];
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border-faint);padding-top:9px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-2);border-top:1px solid var(--border-faint);padding-top:var(--space-2);")}>
       <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>outcomes · sibling review ({list.length})</div>
       {outcomes.isLoading ? <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>loading outcomes…</div> : null}
       {outcomes.isError ? <div role="alert" style={css("font-size:13px;line-height:1.45;color:var(--status-err);")}>outcomes unavailable</div> : null}
@@ -93,7 +93,7 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
               onClick={() => setOpenId(open ? null : o.id)}
               aria-expanded={open}
               className="xray-record-button"
-              style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}
+              style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}
             >
               <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${H.acc};`)}>{o.outcome_kind.replace(/_/g, " ")}</span>
               <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${tone};`)}>{o.state}</span>
@@ -104,7 +104,7 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
               <span style={css("color:var(--text-faint);")}>{clockTime(o.created_at)}</span>
             </button>
             {open ? (
-              <div style={css("padding:6px 9px 9px;border-top:1px solid var(--border-faint);")}>
+              <div style={css("padding:var(--space-2) var(--space-2) var(--space-2);border-top:1px solid var(--border-faint);")}>
                 <OutcomeThread invId={invId} outcome={o} branches={branches} />
               </div>
             ) : null}

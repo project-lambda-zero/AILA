@@ -32,7 +32,7 @@ export function ScheduleReview({
     <div style={css("display:flex;flex-direction:column;gap:12px;")}>
       <div
         style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:13px;",
+          "padding:var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:130px 1fr;gap:var(--space-2) var(--space-3);font-size:13px;",
         )}
       >
         <span style={css("color:var(--text-faint);")}>action</span>
@@ -52,7 +52,7 @@ export function ScheduleReview({
         <span style={css("color:var(--text-faint);")}>plain english</span>
         <span style={css("color:var(--text-primary);")}>{humanCron}</span>
         <span style={css("color:var(--text-faint);")}>next runs</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
+        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:var(--space-1);")}>
           {cronRuns.length > 0
             ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
             : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
@@ -70,7 +70,7 @@ export function ScheduleReview({
           </>
         ) : null}
         <span style={css("color:var(--text-faint);")}>enabled</span>
-        <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
+        <label style={css("display:flex;align-items:center;gap:var(--space-2);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
           <input
             type="checkbox"
             checked={enabled}
@@ -88,13 +88,13 @@ export function CreatedSchedulePanel({ created }: { created: AutomationSchedule 
   return (
     <div
       style={css(
-        "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
+        "display:flex;flex-direction:column;gap:12px;padding:var(--space-4);border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
       )}
     >
       <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
         {"schedule created"}
       </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
+      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;")}>
         <span style={css("color:var(--text-faint);")}>id</span>
         <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
         <span style={css("color:var(--text-faint);")}>action</span>

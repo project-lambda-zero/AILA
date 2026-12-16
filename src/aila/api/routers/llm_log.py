@@ -16,8 +16,10 @@ Design notes:
 
 * Explicit team_id filter for non-admin callers to match the defense-in-depth
   pattern used by the cost router (T-175-08 / T-175-09).
-* ``total_cost_usd`` is summed across all matching rows, not just the page,
-  so the UI can show a real total without paging through the result set.
+* ``total_cost_usd`` is the configured sum across matching rows.
+  ``known_legacy_cost_usd`` preserves positive recorded dollars on unpriced or
+  legacy-unknown rows, and ``known_cost_usd`` is their total. Zero unpriced and
+  zero legacy-unknown rows have null costs and explicit counts.
 * ``model``/``task_type``/``status`` accept the console filter primitive's
   wire encoding: repeated params (``?model=a&model=b``) OR a comma-joined
   value (``?model=a,b``). Both forms flatten identically (AND across
@@ -31,10 +33,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import select
 
 from aila.api.auth import AuthContext, require_role
@@ -134,6 +136,8 @@ async def list_llm_log(
         filters.append(LLMCostRecord.created_at >= timestamp_since)
     if timestamp_until is not None:
         filters.append(LLMCostRecord.created_at <= timestamp_until)
+    if cost_usd_min is not None or cost_usd_max is not None:
+        filters.append(LLMCostRecord.pricing_status == "configured")
     if cost_usd_min is not None:
         filters.append(LLMCostRecord.cost_usd >= cost_usd_min)
     if cost_usd_max is not None:
@@ -154,13 +158,38 @@ async def list_llm_log(
         filters.append(LLMCostRecord.user_id == user_id)
 
     async with async_session_scope() as session:
+        configured_cost = case(
+            (LLMCostRecord.pricing_status == "configured", LLMCostRecord.cost_usd),
+            else_=0.0,
+        )
+        known_legacy_cost = case(
+            (LLMCostRecord.pricing_status == "configured", 0.0),
+            (LLMCostRecord.cost_usd > 0.0, LLMCostRecord.cost_usd),
+            else_=0.0,
+        )
+        unpriced_row = case(
+            (LLMCostRecord.pricing_status == "unpriced", 1),
+            else_=0,
+        )
+        unknown_pricing_row = case(
+            (LLMCostRecord.pricing_status == "configured", 0),
+            (LLMCostRecord.pricing_status == "unpriced", 0),
+            else_=1,
+        )
         aggregate_stmt = select(
             func.count(LLMCostRecord.id).label("total"),
-            func.coalesce(func.sum(LLMCostRecord.cost_usd), 0.0).label("total_cost"),
+            func.coalesce(func.sum(configured_cost), 0.0).label("total_cost"),
+            func.coalesce(func.sum(known_legacy_cost), 0.0).label("known_legacy_cost"),
+            func.coalesce(func.sum(unpriced_row), 0).label("unpriced_count"),
+            func.coalesce(func.sum(unknown_pricing_row), 0).label("unknown_pricing_count"),
         ).where(*filters)
         aggregate = (await session.exec(aggregate_stmt)).one()
         total = int(aggregate.total or 0)
-        total_cost = round(float(aggregate.total_cost or 0.0), 6)
+        total_cost = float(aggregate.total_cost or 0.0)
+        known_legacy_cost_usd = float(aggregate.known_legacy_cost or 0.0)
+        known_cost_usd = total_cost + known_legacy_cost_usd
+        unpriced_count = int(aggregate.unpriced_count or 0)
+        unknown_pricing_count = int(aggregate.unknown_pricing_count or 0)
 
         page_stmt = (
             select(LLMCostRecord)
@@ -185,6 +214,11 @@ async def list_llm_log(
     items: list[LLMLogEntry] = []
     for rec in page_rows:
         run = run_map.get(rec.run_id)
+        pricing_status: Literal["configured", "unpriced", "unknown"] = (
+            "configured" if rec.pricing_status == "configured"
+            else "unpriced" if rec.pricing_status == "unpriced"
+            else "unknown"
+        )
         items.append(
             LLMLogEntry(
                 id=rec.id,
@@ -193,7 +227,12 @@ async def list_llm_log(
                 task_type=rec.task_type or (run.action_id if run else ""),
                 input_tokens=rec.prompt_tokens,
                 output_tokens=rec.completion_tokens,
-                cost_usd=round(rec.cost_usd, 6),
+                cost_usd=(
+                    rec.cost_usd
+                    if pricing_status == "configured" or rec.cost_usd > 0.0
+                    else None
+                ),
+                pricing_status=pricing_status,
                 duration_ms=rec.duration_ms,
                 status=rec.status,
                 run_id=rec.run_id,
@@ -212,6 +251,10 @@ async def list_llm_log(
             limit=limit,
             offset=offset,
             total_cost_usd=total_cost,
+            known_legacy_cost_usd=known_legacy_cost_usd,
+            known_cost_usd=known_cost_usd,
+            unpriced_count=unpriced_count,
+            unknown_pricing_count=unknown_pricing_count,
         ),
         meta=meta,
     )

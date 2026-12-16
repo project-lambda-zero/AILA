@@ -76,7 +76,7 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           background: "var(--status-ok)",
           color: "var(--text-on-accent)",
           fontWeight: 700,
@@ -89,7 +89,7 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           textTransform: "none",
           letterSpacing: "0.03em",
           color: "var(--text-muted)",
@@ -119,8 +119,8 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
           flex: "0 0 auto",
           display: "flex",
           alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
+          gap: "var(--space-3)",
+          padding: "var(--space-2) var(--space-4)",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
           fontSize: 13,
@@ -152,7 +152,7 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
           flex: "0 0 auto",
           display: "flex",
           gap: 8,
-          padding: "9px 14px",
+          padding: "var(--space-2) var(--space-4)",
           borderBottom: "1px solid var(--border)",
           background: "color-mix(in srgb,var(--surface-chrome) 60%,transparent)",
         }}

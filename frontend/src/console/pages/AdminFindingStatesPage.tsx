@@ -53,7 +53,7 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
       isFullscreen={props.isFullscreen}
       onToggleFullscreen={props.onToggleFullscreen}
     >
-      <div style={css("position:absolute;inset:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>
+      <div style={css("position:absolute;inset:0;overflow:auto;padding:16px var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);")}>
         <div>
           <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
             {"finding workflow \u00b7 read-only overview"}
@@ -67,13 +67,13 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
             failed to load finding workflow states.
           </div>
         ) : (
-          <div style={css("display:flex;flex-direction:column;gap:14px;")}>
+          <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
             {moduleKeys.map((mod) => (
               <section
                 key={mod}
-                style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;")}
+                style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px var(--space-3);")}
               >
-                <header style={css("display:flex;align-items:center;gap:9px;margin-bottom:10px;")}>
+                <header style={css("display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);")}>
                   <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
                   <span style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
                     {mod === "base" ? "platform base states" : mod + " module extensions"}
@@ -87,17 +87,17 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
                     return (
                       <div
                         key={state}
-                        style={css("display:grid;grid-template-columns:220px 1fr;gap:12px;padding:8px 10px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}
+                        style={css("display:grid;grid-template-columns:220px 1fr;gap:12px;padding:8px var(--space-2);border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}
                       >
                         <div style={css("display:flex;align-items:center;")}>
                           <WorkflowStateBadge value={state} />
                         </div>
-                        <div style={css("display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:13px;color:var(--text-muted);")}>
+                        <div style={css("display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);font-size:13px;color:var(--text-muted);")}>
                           {outs.length === 0 ? (
                             <span style={css("color:var(--text-faint);font-style:italic;")}>terminal (no outbound transitions)</span>
                           ) : (
                             <>
-                              <span style={css("color:var(--text-faint);letter-spacing:0.08em;text-transform:uppercase;font-size:13px;margin-right:2px;")}>
+                              <span style={css("color:var(--text-faint);letter-spacing:0.08em;text-transform:uppercase;font-size:13px;margin-right:var(--space-1);")}>
                                 {"\u2192"}
                               </span>
                               {outs.map((t) => (

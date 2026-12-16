@@ -38,7 +38,7 @@ async def test_get_messages_wrong_user(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_create.status_code == 201
-    session_id = resp_create.json()["session_id"]
+    session_id = resp_create.json()["data"]["session_id"]
 
     # Reader tries to read messages from admin's session -> 404
     resp = await async_client.get(
@@ -84,7 +84,7 @@ async def test_post_message_no_platform(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_create.status_code == 201
-    session_id = resp_create.json()["session_id"]
+    session_id = resp_create.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",

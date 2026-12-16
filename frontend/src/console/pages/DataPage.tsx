@@ -13,7 +13,7 @@ import { Button, DataTableSkeleton, InlineLoading, InlineNotification, Tile } fr
 import { useAuth } from "../../api/auth";
 import { apiFetch, API_BASE } from "../../api/client";
 import { withOptionalIcuHubGrant } from "../../api/icuhubGrant";
-import { asRecord } from "../../api/parse";
+import { apiErrDetail, asRecord } from "../../api/parse";
 import type { EntityBindingProps, WindowChromeProps, PageOpenerProps } from "../contract";
 import { errorText } from "../toast";
 import { useDialogFocus } from "../useDialogFocus";
@@ -448,19 +448,19 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   // indicator and aria-busy announce the update without replacing live data.
   const retainingRows = rows.length > 0 && isFetching && isPlaceholderData;
   const loadError = (
-    <InlineNotification
-      className="data-query-error"
-      kind="error"
-      lowContrast
-      hideCloseButton
-      role="alert"
-      title={`Could not load ${config.title}.`}
-      subtitle={error instanceof Error ? error.message : "Request failed."}
-    >
+    <div className="data-query-error">
+      <InlineNotification
+        kind="error"
+        lowContrast
+        hideCloseButton
+        role="alert"
+        title={`Could not load ${config.title}.`}
+        subtitle={apiErrDetail(error)}
+      />
       <Button type="button" kind="ghost" size="sm" onClick={invalidateList}>
         Retry
       </Button>
-    </InlineNotification>
+    </div>
   );
   const listInner: JSX.Element = isLoading && rows.length === 0 ? (
     <div className="data-state" role="status" aria-live="polite">
@@ -542,7 +542,9 @@ export default function DataPage(props: DataPageProps): JSX.Element {
               + new
             </button>
           ) : null}
-          <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
+          {config.showRecordCount !== false ? (
+            <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
+          ) : null}
           {retainingRows ? (
             <InlineLoading className="data-updating-indicator" status="active" description="Updating…" />
           ) : null}
@@ -643,7 +645,9 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   const statusStrip = (
     <>
       <span className="data-panel-heading">{config.title}</span>
-      <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
+      {config.showRecordCount !== false ? (
+        <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
+      ) : null}
     </>
   );
 

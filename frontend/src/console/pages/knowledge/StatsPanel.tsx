@@ -3,6 +3,7 @@
 
 import { useMemo } from "react";
 import type { JSX } from "react";
+import { Button, InlineNotification } from "@carbon/react";
 
 import { useKnowledgeStats } from "../../../api/knowledge";
 import type { KnowledgeBucket } from "../../../api/knowledge";
@@ -15,7 +16,6 @@ import {
   bucketRow,
   dot,
   emptyNote,
-  H_WARN,
   pad,
   panelBox,
   panelTitle,
@@ -39,15 +39,24 @@ export function StatsPanel(): JSX.Element {
         {stats.isLoading ? (
           <div style={emptyNote}>loading corpus stats&#8230;</div>
         ) : stats.isError ? (
-          <div style={{ ...emptyNote, color: H_WARN }}>
-            could not load /platform/knowledge/stats &mdash;{" "}
-            {stats.error instanceof Error ? stats.error.message : "request failed"}
+          <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
+            <InlineNotification
+              kind="error"
+              role="alert"
+              lowContrast
+              hideCloseButton
+              title="Could not load knowledge stats"
+              subtitle={stats.error instanceof Error ? stats.error.message : "request failed"}
+            />
+            <Button kind="ghost" size="sm" disabled={stats.isFetching} onClick={() => void stats.refetch()}>
+              Retry stats query
+            </Button>
           </div>
         ) : !stats.data ? (
           <div style={emptyNote}>no stats returned.</div>
         ) : (
-          <div style={css("display:flex;flex-direction:column;gap:14px;min-width:0;")}>
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:10px;")}>
+          <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 3.5);min-width:0;")}>
+            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--space-1) * 2.5);")}>
               <div style={statFigure}>
                 <span style={statValue}>{fmtInt(stats.data.total_entries)}</span>
                 <span style={statLabel}>total entries</span>
@@ -70,7 +79,7 @@ export function StatsPanel(): JSX.Element {
 function BucketPanel({ label, buckets }: { label: string; buckets: KnowledgeBucket[] }): JSX.Element {
   const max = useMemo(() => buckets.reduce((m, b) => (b.count > m ? b.count : m), 0), [buckets]);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:5px;min-width:0;")}>
+    <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.25);min-width:0;")}>
       <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
         {label}
       </div>

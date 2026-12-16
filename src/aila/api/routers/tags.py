@@ -8,7 +8,7 @@ Per D-31: slowapi rate limiting.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
@@ -56,8 +56,8 @@ def _require_operator(auth: AuthContext = Depends(require_user_or_api_key)) -> A
 @limiter.limit("120/minute")
 async def list_vocabulary(
     request: Request,
-    limit: int = 100,
-    offset: int = 0,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     auth: AuthContext = Depends(_require_admin),
 ) -> DataEnvelope[list[TagVocabResponse]]:
     """List all admin-managed tag key vocabulary entries."""

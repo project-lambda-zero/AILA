@@ -34,7 +34,7 @@ from tests.api.routers.test_cost import (  # noqa: F401 -- fixture re-export
 async def _seed(records: list[dict]) -> None:
     async with async_session_scope() as session:
         for r in records:
-            session.add(LLMCostRecord(**r))
+            session.add(LLMCostRecord(**{"pricing_status": "configured", **r}))
         await session.commit()
 
 
@@ -125,6 +125,8 @@ async def test_history_aggregation_produces_correct_month_and_model_sums(
     assert aug_bucket["total_tokens"] == 450 + 500  # gpt-4 + gpt-4o-mini
     assert jul_bucket["total_cost_usd"] == pytest.approx(0.03, abs=1e-9)
     assert jul_bucket["total_tokens"] == 400
+    assert data["known_legacy_cost_usd"] == 0.0
+    assert data["known_cost_usd"] == pytest.approx(data["grand_total_usd"])
 
     # Grand total excludes the cost_estimation 5.00 row.
     assert data["grand_total_usd"] == pytest.approx(0.065, abs=1e-9)

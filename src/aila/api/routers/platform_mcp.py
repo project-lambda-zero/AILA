@@ -22,6 +22,7 @@ Auth:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -174,14 +175,24 @@ async def list_mcp_servers(
     """
     del request, ctx
     wanted = _flatten([module_scope] if module_scope else None)
-    rows: list[dict[str, Any]] = []
-    for decl in default_capability_registry().declarations():
-        if wanted is not None and decl.module_scope not in wanted:
-            continue
+    declarations = [
+        decl
+        for decl in default_capability_registry().declarations()
+        if wanted is None or decl.module_scope in wanted
+    ]
+
+    async def _probe_declaration(
+        decl: ModuleDescriptorDeclaration,
+    ) -> dict[str, Any]:
         spec = _spec_from_descriptor(decl)
-        svc = _svc_for(decl.module_scope, spec)
-        probed = await svc._probe(spec)
-        rows.append(_decorate_row(probed, module_scope=decl.module_scope))
+        probed = await _svc_for(decl.module_scope, spec)._probe(spec)
+        return _decorate_row(probed, module_scope=decl.module_scope)
+
+    # Health checks are independent network/process operations. Gathering them
+    # preserves declaration order while avoiding one probe's latency per row.
+    rows = list(await asyncio.gather(*(
+        _probe_declaration(decl) for decl in declarations
+    )))
     return DataEnvelope(data=rows)
 
 

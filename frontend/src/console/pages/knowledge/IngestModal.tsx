@@ -98,7 +98,7 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
             <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);line-height:1.55;")}>
               agents in this scope recall it on their next turn.
             </div>
-            <div style={css("display:flex;gap:8px;")}>
+            <div style={css("display:flex;gap:var(--space-2);")}>
               <button type="button" style={btnPrimary} onClick={() => ingest.reset()}>
                 add another
               </button>
@@ -109,7 +109,7 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
           </div>
         ) : (
           <form onSubmit={submit} style={{ ...pad, ...stack, overflow: "auto" }}>
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:10px;")}>
+            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--space-1) * 2.5);")}>
               <label style={labelStyle}>
                 module
                 <select
@@ -204,12 +204,12 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
             </label>
 
             {ingest.isError ? (
-              <div style={css("font-family:var(--font-mono);font-size:13px;color:#ffb85f;line-height:1.5;")}>
+              <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);line-height:1.5;")}>
                 {ingest.error instanceof Error ? ingest.error.message : "ingest failed"}
               </div>
             ) : null}
 
-            <div style={css("display:flex;gap:8px;align-items:center;")}>
+            <div style={css("display:flex;gap:var(--space-2);align-items:center;")}>
               <button type="submit" style={canSubmit ? btnPrimary : btnGhostDisabled} disabled={!canSubmit}>
                 {ingest.isPending ? "storing\u2026" : "store note"}
               </button>

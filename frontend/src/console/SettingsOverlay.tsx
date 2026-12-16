@@ -49,6 +49,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
         title="Close settings"
         onClick={onClose}
         className="settings-overlay__close"
+        style={{ position: "fixed" }}
       >
         Close settings
       </Button>

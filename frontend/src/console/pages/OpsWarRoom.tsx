@@ -1,9 +1,10 @@
 /**
  * Ops War Room (#212) -- one admin view of what the platform is doing now.
  *
- *   - vitals: task queue depth by status (GET /tasks/queue-depth), the
- *     dead-letter count (GET /admin/tasks/dead-letter), and the state of the
- *     shell's /events/stream connection;
+ *   - vitals: authoritative task queue depth by status (GET
+ *     /tasks/queue-depth), including dead_letter TaskRecords, and the state of
+ *     the shell's /events/stream connection; dead-letter entry rows remain
+ *     isolated in their own table page;
  *   - active runs: running tasks (GET /tasks?status=running) and running VR /
  *     malware investigations (list endpoints filtered by status=running); a
  *     row opens the existing task queue or X-Ray window;
@@ -22,7 +23,7 @@ import { useMemo, useState } from "react";
 import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
-import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
+import { asRecord, readNum, readStr } from "../../api/parse";
 import type { SseConnectionState } from "../../api/sse";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
@@ -47,11 +48,11 @@ interface RunningInvestigation {
 }
 
 function parseRunningTasks(raw: unknown): RunningTask[] {
-  const o = asRecord(raw);
-  if (!o) throw new Error("Unexpected /tasks response shape");
-  return readRecordArray(o, "tasks").flatMap((t) => {
-    const taskId = readStr(t, "task_id");
-    if (taskId === null) return [];
+  if (!Array.isArray(raw)) throw new Error("Unexpected /tasks response shape");
+  return raw.flatMap((value) => {
+    const t = asRecord(value);
+    const taskId = t ? readStr(t, "task_id") : null;
+    if (!t || taskId === null) return [];
     return [{
       taskId,
       track: readStr(t, "track") ?? "",
@@ -197,15 +198,6 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
     queryFn: async () => parseQueueDepth(await apiFetch<unknown>("/tasks/queue-depth")),
     refetchInterval: POLL_MS,
   });
-  const deadLetter = useQuery({
-    queryKey: ["ops-war-room", "dead-letter-count"],
-    queryFn: async () => {
-      const rows = await apiFetch<unknown>("/admin/tasks/dead-letter");
-      if (!Array.isArray(rows)) throw new Error("Unexpected dead-letter response shape");
-      return rows.length;
-    },
-    refetchInterval: POLL_MS,
-  });
   const tasks = useQuery({
     queryKey: ["ops-war-room", "running-tasks"],
     queryFn: async () => parseRunningTasks(await apiFetch<unknown>("/tasks?status=running&limit=100")),
@@ -224,23 +216,24 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
             {live.reconnects > 0 ? <span style={mutedCss}>{` \u00b7 ${live.reconnects} reconnects`}</span> : null}
             {live.error ? <span style={{ ...bodyMutedCss, color: "var(--status-signal)" }}>{` \u00b7 ${live.error}`}</span> : null}
           </Vital>
-          <Vital label="dead letter">
-            {deadLetter.isPending ? "\u2026" : deadLetter.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(deadLetter.error)}</span> : (
-              <button
-                type="button"
-                onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
-                style={{ ...chipCss(deadLetter.data > 0), color: deadLetter.data > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
-              >
-                {deadLetter.data}
-              </button>
-            )}
-          </Vital>
           <Vital label="queue depth">
-            {queueDepth.isPending ? "\u2026" : queueDepth.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(queueDepth.error)}</span> : (
+            {queueDepth.isPending ? "…" : queueDepth.isError ? (
+              <VitalError label="queue depth" error={queueDepth.error} onRetry={() => void queueDepth.refetch()} />
+            ) : (
               <span style={{ display: "inline-flex", gap: 10, flexWrap: "wrap" }}>
                 {queueDepth.data.map(([status, n]) => (
                   <span key={status}>
-                    <span style={mutedCss}>{status}</span> {n}
+                    <span style={mutedCss}>{status}</span>{" "}
+                    {status === "dead_letter" ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
+                        style={{ ...chipCss(n > 0), color: n > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
+                        title="Open the dead-letter entry table"
+                      >
+                        {n}
+                      </button>
+                    ) : n}
                   </span>
                 ))}
               </span>
@@ -290,6 +283,17 @@ function Vital({ label, children }: { label: string; children: JSX.Element | (JS
       <span style={mutedCss}>{label}</span>
       <span>{children}</span>
     </div>
+  );
+}
+
+function VitalError({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }): JSX.Element {
+  return (
+    <span role="alert" style={{ display: "inline-flex", alignItems: "center", gap: 8, color: "var(--status-signal)" }}>
+      <span>{errorLine(error)}</span>
+      <button type="button" style={chipCss(false)} aria-label={`Retry ${label}`} onClick={onRetry}>
+        Retry
+      </button>
+    </span>
   );
 }
 

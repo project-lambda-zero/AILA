@@ -37,6 +37,7 @@ import {
   useTagVocabulary,
   type SystemEnriched,
 } from "../../../api/systems";
+import { toast } from "../../toast";
 import { SeverityBadge, StatusBadge } from "../badges";
 
 import SystemForm from "./SystemForm";
@@ -152,7 +153,10 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
                 <div className="systems-state" role="status">loading {"\u2026"}</div>
               ) : systemsQ.isError ? (
                 <div className="systems-state systems-state--error" role="alert">
-                  failed to load systems {"\u2014"} {apiErrDetail(systemsQ.error)}
+                  <span>failed to load systems {"\u2014"} {apiErrDetail(systemsQ.error)}</span>
+                  <button type="button" className="button-ghost" disabled={systemsQ.isFetching} onClick={() => void systemsQ.refetch()}>
+                    Retry systems query
+                  </button>
                 </div>
               ) : items.length === 0 ? (
                 <div className="systems-state systems-state--empty">
@@ -321,7 +325,11 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
     assign.mutate(
       { tag_key: key, tag_value: newValue.trim() },
       {
-        onSuccess: () => { setNewKey(""); setNewValue(""); },
+        onSuccess: (_tag, body) => {
+          toast.success(`tag ${body.tag_key} assigned`);
+          setNewKey("");
+          setNewValue("");
+        },
         onError: (e) => {
           setAssignError(apiErrDetail(e));
           setAssign422(e instanceof ApiError && e.status === 422);
@@ -392,7 +400,9 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
                 <button
                   type="button"
                   title="remove tag"
-                  onClick={() => delTag.mutate(t.id)}
+                  onClick={() => delTag.mutate(t.id, {
+                    onSuccess: () => toast.success(`tag ${t.tag_key} deleted`),
+                  })}
                   disabled={delTag.isPending}
                   className="button-ghost systems-tag__remove"
                   aria-label={`remove tag ${t.tag_key}`}

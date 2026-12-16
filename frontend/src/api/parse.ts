@@ -19,15 +19,17 @@
 import { ApiError } from "./client";
 
 /** Surface a backend rejection as clean text. FastAPI's HTTPException body is
- * `{"detail": "..."}` which `apiFetch` throws verbatim as the ApiError message;
- * parse it out so the operator sees the sentence, not the JSON wrapper. Falls
- * back to the raw message / status for non-JSON bodies and non-ApiError values. */
+ * `{"detail": "..."}` and some transports retain the response envelope as
+ * `{"data": {"detail": "..."}}`; `apiFetch` throws either verbatim as the
+ * ApiError message. Parse out the sentence, not the JSON wrapper. Falls back
+ * to the raw message / status for non-JSON bodies and non-ApiError values. */
 export function apiErrDetail(err: unknown): string {
   if (err instanceof ApiError) {
     try {
       const parsed: unknown = JSON.parse(err.message);
       const obj = asRecord(parsed);
-      const detail = obj ? obj.detail : null;
+      const envelope = obj ? asRecord(obj.data) : null;
+      const detail = obj?.detail ?? envelope?.detail;
       if (typeof detail === "string" && detail.trim() !== "") return detail;
     } catch {
       // Body was not JSON -- fall through to the raw message.

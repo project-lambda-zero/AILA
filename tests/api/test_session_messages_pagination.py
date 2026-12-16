@@ -63,7 +63,7 @@ async def test_get_messages_counts_and_pages_in_sql(
         event.remove(_session_async_engine.sync_engine, "before_cursor_execute", _capture)
 
     assert response.status_code == 200, response.text
-    body = response.json()
+    body = response.json()["data"]
     assert set(body) == {"total", "page", "page_size", "pages", "items"}
     assert body["total"] == 125
     assert body["page"] == 2
@@ -107,11 +107,15 @@ async def test_get_messages_out_of_range_preserves_metadata(
 
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "total": 3,
-        "page": 4,
-        "page_size": 2,
-        "pages": 2,
-        "items": [],
+        "data": {
+            "total": 3,
+            "page": 4,
+            "page_size": 2,
+            "pages": 2,
+            "items": [],
+        },
+        "error": None,
+        "meta": {},
     }
 
 

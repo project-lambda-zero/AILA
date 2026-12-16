@@ -45,7 +45,7 @@ export function SpawnBranchForm({
     );
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;padding:9px 11px;border:1px dashed var(--border-soft);border-radius:3px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2) var(--space-3);border:1px dashed var(--border-soft);border-radius:3px;")}>
       <div style={css("font-size:12px;line-height:1.35;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>spawn strategy branch</div>
       <div style={actionRow}>
         <input value={family} onChange={(e) => setFamily(e.target.value)} list={listId} maxLength={128} placeholder="strategy family" aria-label="strategy family" className="xray-field" style={{ flex: "1 1 200px" }} />

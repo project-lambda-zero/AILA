@@ -79,7 +79,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
         <Section title={`actions (${report.actions.length})`}>
           <div style={css("display:flex;flex-direction:column;gap:4px;")}>
             {report.actions.map((a, idx) => (
-              <div key={idx} style={css("display:flex;gap:10px;align-items:baseline;font-size:13px;border-bottom:1px solid var(--border-soft);padding:5px 0;")}>
+              <div key={idx} style={css("display:flex;gap:var(--space-3);align-items:baseline;font-size:13px;border-bottom:1px solid var(--border-soft);padding:var(--space-1) 0;")}>
                 <span style={css("font-family:var(--font-mono);color:var(--accent);flex:0 0 160px;")}>{a.kind}</span>
                 <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-word;")}>{a.reason}</span>
               </div>

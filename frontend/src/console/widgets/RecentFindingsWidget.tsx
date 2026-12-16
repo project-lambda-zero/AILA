@@ -85,32 +85,32 @@ function fmtWhen(iso: string | null): string {
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:4px;",
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:var(--space-1);",
 );
 
 const LABEL = css(
   "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
+  "color:var(--text-faint);margin-bottom:var(--space-1);",
 );
 
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:calc(var(--space-1) * 1.5) 0;");
 
 const ROW_BTN = css(
-  "display:flex;flex:0 0 auto;flex-direction:column;align-items:stretch;gap:4px;padding:6px;" +
+  "display:flex;flex:0 0 auto;flex-direction:column;align-items:stretch;gap:var(--space-1);padding:calc(var(--space-1) * 1.5);" +
   "background:transparent;border:0;border-radius:2px;cursor:pointer;" +
   "min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;" +
   "color:var(--text-primary);text-align:left;width:100%;",
 );
 
-const TITLE_LINE = css("display:flex;align-items:flex-start;gap:8px;min-width:0;");
+const TITLE_LINE = css("display:flex;align-items:flex-start;gap:var(--space-2);min-width:0;");
 
 const TITLE = css(
   "flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.3;",
 );
 
 const META = css(
-  "display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;" +
+  "display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-width:0;" +
   "font-size:12px;color:var(--text-faint);",
 );
 
@@ -235,7 +235,7 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
               <span
                 style={{
                   minWidth: 44,
-                  padding: "1px 4px",
+                  padding: "calc(var(--space-1) / 4) var(--space-1)",
                   borderRadius: 2,
                   fontSize: 12,
                   letterSpacing: "0.08em",
@@ -256,7 +256,7 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
         ))
       )}
       {failures.length > 0 ? (
-        <div style={{ ...EMPTY, color: "var(--text-faint)", marginTop: 4 }}>
+        <div style={{ ...EMPTY, color: "var(--text-faint)", marginTop: "var(--space-1)" }}>
           {`load failed: ${failures.join(", ")}`}
         </div>
       ) : null}

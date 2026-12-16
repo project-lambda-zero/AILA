@@ -41,7 +41,7 @@ const STATE_CSS: CSSProperties = css("font-family:var(--font-mono);font-size:13p
 
 const SEG_BTN_CSS = (active: boolean): CSSProperties =>
   css(
-    `min-height:var(--control-h);padding:0 10px;border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};background:${active ? "var(--surface-2)" : "var(--surface-0)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;`,
+    `min-height:var(--control-h);padding:0 10px;border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};background:${active ? "var(--surface-chrome)" : "var(--surface-sunk)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;`,
   );
 
 /** Resolve a theme custom property to a concrete color string for SVG. */

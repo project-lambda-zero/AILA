@@ -44,7 +44,7 @@ function stubMessagesRoute(count: () => number, status = 200) {
         actions: [],
       })),
     };
-    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ data: body, error: null, meta: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;

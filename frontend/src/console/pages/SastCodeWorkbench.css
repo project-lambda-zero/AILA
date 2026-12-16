@@ -164,7 +164,7 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  padding: 8px 10px;
+  padding: var(--space-2) 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -416,7 +416,7 @@
 .sast-workbench__problem-meta {
   display: block;
   margin-top: 3px;
-  margin-left: 16px;
+  margin-left: var(--space-4);
   color: var(--text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -450,7 +450,7 @@
 }
 
 .sast-workbench__related-link {
-  padding: 4px 0;
+  padding: var(--space-1) 0;
   color: var(--accent-interactive);
 }
 
@@ -468,7 +468,7 @@
   .sast-workbench__header {
     align-items: flex-start;
     gap: 6px;
-    padding: 6px 8px;
+    padding: 6px var(--space-2);
   }
 
   .sast-workbench__header-spacer {

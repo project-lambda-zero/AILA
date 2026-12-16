@@ -198,6 +198,10 @@ export interface PageListConfig {
   idField?: string;
   /** Empty-state copy. */
   empty?: string;
+  /** Render the aggregate record count. Defaults to true. Set false only for
+   * capped, unpaginated responses that do not report a real total; the table
+   * still renders every returned row without claiming it is the whole set. */
+  showRecordCount?: boolean;
   /** One-line description shown under the title. */
   blurb?: string;
   scopeFrom?: PageScope;

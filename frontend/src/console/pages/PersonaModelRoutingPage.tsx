@@ -35,56 +35,56 @@ import { ConsoleWindow } from "../window";
 
 /* ------------------------------ constants -------------------------------- */
 
-const H_WARN = "#ffb85f";
+const H_WARN = "var(--status-warn)";
 const GLOBAL_BUCKET = "__global__";
 type NestedMap = Record<string, Record<string, string>>;
 
 /* ------------------------------- styles ---------------------------------- */
 
 const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));",
+  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);",
 );
 const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-3);height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot: CSSProperties = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
 );
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const pad: CSSProperties = css("padding:12px 14px;");
+const pad: CSSProperties = css("padding:var(--space-3) var(--space-4);");
 const stack: CSSProperties = css("display:flex;flex-direction:column;gap:12px;");
 const prose: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-muted);",
 );
 const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;",
+  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:var(--space-2) var(--space-2);min-width:0;outline:none;width:100%;",
 );
 const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;cursor:not-allowed;",
+  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;padding:var(--space-2) var(--space-2);min-width:0;outline:none;width:100%;cursor:not-allowed;",
 );
 const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
+  "padding:var(--space-2) var(--space-4);border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
 );
 const btnGhost: CSSProperties = css(
-  "padding:5px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const chipOk: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
 );
 const chipFaint: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
 );
 const chipWarn: CSSProperties = css(
-  `display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
+  `display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
 );
 const emptyNote: CSSProperties = css(
   "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 const moduleHeader: CSSProperties = css(
-  "display:flex;align-items:baseline;gap:10px;padding:14px 0 6px 0;border-bottom:1px solid var(--border-soft);",
+  "display:flex;align-items:baseline;gap:var(--space-3);padding:var(--space-4) 0 var(--space-2) 0;border-bottom:1px solid var(--border-soft);",
 );
 const moduleTitle: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-primary);",
@@ -96,7 +96,7 @@ const moduleEmpty: CSSProperties = css(
   "padding:8px 0;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
 );
 const personaRow: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(150px,180px) 1fr;gap:10px 14px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);",
+  "display:grid;grid-template-columns:minmax(150px,180px) 1fr;gap:var(--space-3) var(--space-4);align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);",
 );
 const personaName: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;color:var(--text-primary);letter-spacing:0.04em;",
@@ -287,7 +287,7 @@ function RoutingEditor(): JSX.Element {
 
           <label
             style={css(
-              "display:inline-flex;align-items:center;gap:9px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);cursor:pointer;",
+              "display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-mono);font-size:12px;color:var(--text-primary);cursor:pointer;",
             )}
           >
             <input
@@ -326,7 +326,7 @@ function RoutingEditor(): JSX.Element {
                     const value = currentValue(drafts, mod.module_id, persona.voice, options);
                     return (
                       <div key={persona.voice} style={personaRow}>
-                        <div style={css("display:flex;flex-direction:column;gap:2px;")}>
+                        <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
                           <span style={personaName}>{persona.voice}</span>
                           <span style={roleTag}>{persona.role ?? "\u2014"}</span>
                         </div>
@@ -372,7 +372,7 @@ function RoutingEditor(): JSX.Element {
             </div>
           ) : null}
 
-          <div style={css("display:flex;gap:9px;align-items:center;")}>
+          <div style={css("display:flex;gap:var(--space-2);align-items:center;")}>
             <button
               type="button"
               onClick={save}
@@ -406,7 +406,7 @@ export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.E
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           background: "var(--status-ok)",
           color: "var(--text-on-accent)",
           fontWeight: 700,
@@ -419,7 +419,7 @@ export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.E
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           textTransform: "none",
           letterSpacing: "0.03em",
           color: "var(--text-muted)",
@@ -449,8 +449,8 @@ export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.E
           flex: "0 0 auto",
           display: "flex",
           alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
+          gap: "var(--space-3)",
+          padding: "var(--space-2) var(--space-4)",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
           fontSize: 13,

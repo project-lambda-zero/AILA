@@ -18,6 +18,7 @@ import type { ModulePageProps } from "../../contract";
 import { css } from "../../css";
 import { toast } from "../../toast";
 import { ActButton, actionRow, fieldStyle } from "../xray/actions";
+import { formatCost } from "../badges";
 import { AdminWindow, FAINT, Field, KvGrid, QueryState, Section, Table, fmtTime } from "./kit";
 
 const SUITE_SUGGESTIONS = ["cybench", "nyu_ctf", "htb_lite"] as const;
@@ -46,7 +47,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
       ),
     },
     { label: "solve rate", cell: (r: LeaderboardRow) => `${(r.solve_rate * 100).toFixed(1)}%` },
-    { label: "avg cost/task", cell: (r: LeaderboardRow) => `$${r.avg_cost_usd.toFixed(2)}` },
+    { label: "avg cost/task", cell: (r: LeaderboardRow) => formatCost(r.avg_cost_usd) },
     { label: "last run", cell: (r: LeaderboardRow) => fmtTime(r.last_run_at) },
   ] as const;
 
@@ -54,7 +55,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
     { label: "suite", cell: (r: SuiteRun) => r.suite },
     { label: "status", cell: (r: SuiteRun) => r.status },
     { label: "solved", cell: (r: SuiteRun) => `${r.solved_count}/${r.total_count}` },
-    { label: "cost", cell: (r: SuiteRun) => `$${r.total_cost_usd.toFixed(2)}` },
+    { label: "cost", cell: (r: SuiteRun) => formatCost(r.total_cost_usd) },
     { label: "created", cell: (r: SuiteRun) => fmtTime(r.created_at) },
   ] as const;
 
@@ -128,7 +129,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
               ["run id", opened.id],
               ["status", opened.status],
               ["solved", `${opened.solved_count}/${opened.total_count}`],
-              ["total cost", `$${opened.total_cost_usd.toFixed(2)}`],
+              ["total cost", formatCost(opened.total_cost_usd)],
               ["created", fmtTime(opened.created_at)],
               ["finished", fmtTime(opened.finished_at)],
             ]}
@@ -148,7 +149,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
                     </span>
                   ),
                 },
-                { label: "cost", cell: (r) => `$${r.cost_usd.toFixed(2)}` },
+                { label: "cost", cell: (r) => formatCost(r.cost_usd) },
                 { label: "polarity", cell: (r) => r.polarity ?? "—" },
               ]}
               rowKey={(r) => r.task_id}

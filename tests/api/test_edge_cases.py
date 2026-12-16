@@ -71,7 +71,7 @@ async def test_list_systems_empty_result(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["items"] == []
     assert data["total"] == 0
 
@@ -86,7 +86,7 @@ async def test_list_systems_page_very_large(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["items"] == []
 
 
@@ -150,7 +150,7 @@ async def test_session_message_empty_content(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_create.status_code == 201
-    session_id = resp_create.json()["session_id"]
+    session_id = resp_create.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
@@ -217,7 +217,7 @@ async def test_session_unicode_message(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_create.status_code == 201
-    session_id = resp_create.json()["session_id"]
+    session_id = resp_create.json()["data"]["session_id"]
 
     # platform=None means 503 after session check, but the point is:
     # unicode content reaches the server without causing 500
@@ -274,7 +274,7 @@ async def test_session_sqli_content(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp_create.status_code == 201
-    session_id = resp_create.json()["session_id"]
+    session_id = resp_create.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
@@ -297,7 +297,7 @@ async def test_audit_sqli_stage_filter(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["items"] == []
     assert data["total"] == 0
 

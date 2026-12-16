@@ -280,9 +280,9 @@ export interface UploadFormProps extends WindowChromeProps {
  * -------------------------------------------------------------------------- */
 
 const panelBox =
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
+  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);";
 const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
@@ -580,7 +580,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
                     type="button"
                     onClick={(): void => onPickKind(k.key)}
                     style={css(
-                      `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
+                      `padding:var(--space-2) 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
                         on ? "var(--accent)" : "var(--text-primary)"
                       };background:${
                         on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -606,7 +606,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
 
   const basicsBlock: ReactNode = (
     <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
+      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
           <span style={labelStyle}>workspace</span>
           <FieldHelp text="The workspace this target is filed under. Defaults to the first workspace on the account -- change it if a different team owns this target." />
@@ -637,7 +637,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           </select>
         )}
       </label>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
+      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
           <span style={labelStyle}>display name</span>
           <FieldHelp text="How this target appears in target lists. Human-readable, no ids." />
@@ -649,7 +649,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           style={inputStyle}
         />
       </label>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
+      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
         <span style={labelStyle}>tags (comma-separated, optional)</span>
         <input
           value={tagsRaw}
@@ -694,7 +694,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const descriptorBlock: ReactNode = spec.descriptor.length > 0 ? (
     <div style={css("display:flex;flex-direction:column;gap:9px;")}>
       {spec.descriptor.map((f) => (
-        <label key={f.name} style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <label key={f.name} style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
           <span style={labelStyle}>
             {f.label}
             {f.required ? " \u00b7 required" : ""}
@@ -738,7 +738,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
                 disabled={busy}
                 onClick={(): void => onPickSource(s)}
                 style={css(
-                  `min-height:var(--control-h);padding:0 12px;font-family:var(--font-mono);font-size:13px;color:${
+                  `min-height:var(--control-h);padding:0 var(--space-3);font-family:var(--font-mono);font-size:13px;color:${
                     on ? "var(--accent)" : "var(--text-primary)"
                   };background:${
                     on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -829,7 +829,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         onRetry={(): void => void onSubmit()}
         showPrimary={!created}
       >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: 12 }}>
+      <main style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: "var(--space-3)" }}>
         {/* LEFT: kind grid */}
         <div style={{ ...css(`flex:1 1 44%;${panelBox}`) }}>
           <div style={panelTitle}>
@@ -841,7 +841,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
               {module}
             </span>
           </div>
-          <div style={css("flex:1;min-height:0;overflow:auto;padding:12px 14px;")}>
+          <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-3) 14px;")}>
             {kindGrid}
           </div>
         </div>

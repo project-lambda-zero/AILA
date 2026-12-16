@@ -187,10 +187,10 @@ export function computeRects(
 }
 
 const chipStripStyle: CSSProperties = css(
-  "position:fixed;right:var(--space-3);top:calc(var(--aila-chrome-height, 48px) + var(--space-2));z-index:41;display:flex;flex-direction:column;gap:6px;max-height:calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4));overflow:auto;pointer-events:none;",
+  "position:fixed;right:var(--space-3);top:calc(var(--aila-chrome-height, 48px) + var(--space-2));z-index:41;display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);max-height:calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4));overflow:auto;pointer-events:none;",
 );
 const chipRowStyle: CSSProperties = css(
-  "pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-panel);",
+  "pointer-events:auto;display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);padding:calc(var(--space-1) * 0.75) calc(var(--space-1) * 1.5) calc(var(--space-1) * 0.75) calc(var(--space-1) * 2.25);background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-panel);",
 );
 const chipBtnStyle: CSSProperties = css(
   "background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;",

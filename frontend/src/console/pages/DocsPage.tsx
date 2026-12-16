@@ -28,39 +28,39 @@ import { ConsoleWindow } from "../window";
 /* ------------------------------- styles ---------------------------------- */
 
 const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
+  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
 );
 const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 const dot: CSSProperties = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
 );
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
 const emptyNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "flex:1;display:flex;align-items:center;justify-content:center;padding:var(--space-5);font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 const errNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--status-err,#ff6b6b);letter-spacing:0.04em;text-align:center;",
+  "flex:1;display:flex;align-items:center;justify-content:center;padding:var(--space-5);font-family:var(--font-mono);font-size:13px;color:var(--status-err);letter-spacing:0.04em;text-align:center;",
 );
 const monoBlock: CSSProperties = css(
-  "margin:0;padding:0 16px;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
+  "margin:0;padding:0 var(--space-4);font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
 );
-const docBody: CSSProperties = css("padding:12px 0;");
+const docBody: CSSProperties = css("padding:var(--space-3) 0;");
 const HEADING_SIZES = [0, 17, 15, 13.5, 12.5, 12, 13] as const;
 function docHeadingStyle(level: number): CSSProperties {
-  const top = level <= 2 ? 16 : 12;
+  const top = level <= 2 ? "var(--space-4)" : "var(--space-3)";
   return css(
-    `margin:${top}px 0 5px;padding:0 16px;font-family:var(--font-display);` +
+    `margin:${top} 0 5px;padding:0 var(--space-4);font-family:var(--font-display);` +
       `font-weight:600;font-size:${HEADING_SIZES[level]}px;` +
       `letter-spacing:0.02em;color:var(--text-primary);`,
   );
 }
 const topicBtnBase: CSSProperties = css(
-  "display:block;width:100%;text-align:left;padding:7px 12px;border:none;border-bottom:1px solid var(--border-faint);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
+  "display:block;width:100%;text-align:left;padding:7px var(--space-3);border:none;border-bottom:1px solid var(--border-faint);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
 );
 const topicBtnActive: CSSProperties = css(
-  "display:block;width:100%;text-align:left;padding:7px 12px;border:none;border-bottom:1px solid var(--border-faint);background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
+  "display:block;width:100%;text-align:left;padding:7px var(--space-3);border:none;border-bottom:1px solid var(--border-faint);background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
 );
 
 /* ------------------------------- helpers --------------------------------- */
@@ -155,6 +155,7 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
               <button
                 key={t.slug}
                 type="button"
+                aria-pressed={active}
                 style={active ? topicBtnActive : topicBtnBase}
                 onClick={() => setSelected(t.slug)}
               >
@@ -215,7 +216,7 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
           display: "flex",
           alignItems: "center",
           gap: 10,
-          padding: "8px 14px",
+          padding: "var(--space-2) 14px",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
           fontSize: 13,
@@ -253,7 +254,7 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
           minHeight: 0,
           display: "flex",
           gap: 10,
-          padding: 12,
+          padding: "var(--space-3)",
         }}
       >
         {rail}

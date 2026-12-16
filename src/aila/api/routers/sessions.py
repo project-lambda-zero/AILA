@@ -7,11 +7,13 @@ through OperationService, never through browser-directed module dispatch.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import math
 from collections.abc import AsyncGenerator, Mapping, Sequence
+from typing import Any
 from uuid import uuid4
 
 import sqlalchemy.exc
@@ -26,6 +28,7 @@ from aila.api.constants import (
     MEDIA_TYPE_SSE,
 )
 from aila.api.limiter import limiter
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.sessions import (
     OperationConfirmationRequest,
     OperationInvocationRequest,
@@ -342,12 +345,13 @@ def _current_action_result(record: SessionOperationRecord) -> OperationResult:
 
 def _invocation_http_response(
     payload: OperationInvocationResponse,
-) -> OperationInvocationResponse | JSONResponse:
+) -> DataEnvelope[OperationInvocationResponse] | JSONResponse:
+    envelope = DataEnvelope(data=payload)
     if payload.result.status != "conflict":
-        return payload
+        return envelope
     return JSONResponse(
         status_code=status.HTTP_409_CONFLICT,
-        content=payload.model_dump(mode="json"),
+        content=envelope.model_dump(mode="json"),
     )
 
 
@@ -386,14 +390,14 @@ async def _invoke_operation(
 
 @router.get(
     "",
-    response_model=SessionListResponse,
+    response_model=DataEnvelope[SessionListResponse],
     summary="List caller's conversation sessions",
 )
 async def list_sessions(
     auth: AuthContext = Depends(require_user_or_api_key),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=250),
-) -> SessionListResponse:
+) -> DataEnvelope[SessionListResponse]:
     """Return the caller's sessions, newest first, with last-message previews.
 
     Scoped by user_id (D-25). Readers can list their own sessions (D-23).
@@ -464,17 +468,17 @@ async def list_sessions(
             return total, summaries
 
     total, items = await _query()
-    return SessionListResponse(total=total, items=items)
+    return DataEnvelope(data=SessionListResponse(total=total, items=items))
 
 
 @limiter.limit("30/minute")
-@router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED,
+@router.post("", response_model=DataEnvelope[SessionResponse], status_code=status.HTTP_201_CREATED,
              summary="Create conversation session")
 async def create_session(
     request: Request,
     req: SessionCreateRequest,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SessionResponse:
+) -> DataEnvelope[SessionResponse]:
     """Create a new conversation session for the authenticated user (TASK-02).
 
     Sessions are scoped by user_id (D-25). Readers can chat (D-23).
@@ -504,20 +508,20 @@ async def create_session(
             return record
 
     record = await _create()
-    return _session_to_response(record)
+    return DataEnvelope(data=_session_to_response(record))
 
 
 @limiter.limit("60/minute")
 @router.post(
     "/{session_id}/messages",
-    response_model=SessionMessageResponse,
+    response_model=DataEnvelope[SessionMessageResponse],
     summary="Send message and get response (streaming if Accept: text/event-stream)",
     responses={
         200: {
-            "description": "Assistant response (JSON or SSE depending on Accept header)",
+            "description": "Assistant response (JSON envelope or SSE depending on Accept header)",
             "content": {
                 "application/json": {
-                    "schema": {"$ref": "#/components/schemas/SessionMessageResponse"},
+                    "schema": {"$ref": "#/components/schemas/DataEnvelope_SessionMessageResponse_"},
                 },
                 "text/event-stream": {
                     "schema": {
@@ -538,16 +542,16 @@ async def post_message(
     req: SessionMessageRequest,
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SessionMessageResponse | StreamingResponse:
+) -> DataEnvelope[SessionMessageResponse] | StreamingResponse:
     """Add a user message to a session and return the assistant response (TASK-03/TASK-04).
 
-    If the client sends Accept: text/event-stream, awaits the async platform
-    handle and streams the resolved summary as a single `token` event followed
-    by a `done` event carrying the run_id. The assistant message is persisted
-    after the response resolves (D-07).
+    If the client sends Accept: text/event-stream, Dante's provider deltas are
+    forwarded as `token` events while the turn is running, followed by a `done`
+    event carrying the durable assistant message. The assistant message is
+    persisted after the complete reply resolves (D-07).
 
     If Accept header is not text/event-stream, awaits the same handle and
-    returns a JSON SessionMessageResponse.
+    returns a DataEnvelope containing SessionMessageResponse.
 
     Returns 404 if session not found or belongs to another user (D-25).
     Returns 503 if platform not initialized.
@@ -558,7 +562,8 @@ async def post_message(
     execution_id = str(uuid4())
     if MEDIA_TYPE_SSE in accept:
         return await _stream_message(session_id, req, request, auth, execution_id=execution_id)
-    return await _sync_message(session_id, req, request, auth, execution_id=execution_id)
+    message = await _sync_message(session_id, req, request, auth, execution_id=execution_id)
+    return DataEnvelope(data=message)
 
 
 async def _sync_message(
@@ -738,14 +743,13 @@ async def _stream_message(
     execution_id = await _add_user_msg()
 
     async def _stream_generator() -> AsyncGenerator[str, None]:
-        # Await the generic-operation Dante turn, then emit the same durable
-        # action representations returned by the synchronous JSON path.
-        # #60: count this live stream against the global SSE ceiling.
-        # The try/finally guarantees .dec() runs on every exit path
-        # including client disconnect (generator cancelled -> finally).
+        # The producer forwards provider deltas into a queue while the consumer
+        # yields them immediately. The durable assistant row and done event are
+        # emitted only after the complete validated reply is available.
         ACTIVE_SSE.inc()
-        try:
-            proposals: list[OperationProposal] = []
+        events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+        async def _produce_reply() -> None:
             try:
                 reply = await platform.console_reply(
                     query=req.content,
@@ -759,28 +763,68 @@ async def _stream_message(
                         message_id=execution_id,
                         idempotency_key=f"dante:{session_id}:{execution_id}",
                     ),
+                    on_delta=lambda delta: events.put_nowait(("token", delta)),
                 )
-                full_text = (reply.text or "").strip()
-                proposals = list(reply.actions)
-            except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
-                _log.exception(
-                    "dante console_reply failed during SSE streaming for session %s: %s",
-                    session_id,
-                    exc,
-                )
-                full_text = "I encountered an error processing your request."
-                proposals = []
+            except BaseException as exc:
+                events.put_nowait(("error", exc))
+            else:
+                events.put_nowait(("reply", reply))
 
+        producer = asyncio.create_task(_produce_reply())
+        streamed_parts: list[str] = []
+        try:
+            proposals: list[OperationProposal] = []
+            while True:
+                kind, payload = await events.get()
+                if kind == "token":
+                    delta = str(payload)
+                    if not delta:
+                        continue
+                    streamed_parts.append(delta)
+                    yield f"data: {json.dumps({'token': delta, 'type': 'token'})}\n\n"
+                    continue
+                if kind == "error":
+                    if isinstance(payload, asyncio.CancelledError):
+                        raise payload
+                    if isinstance(payload, (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError)):
+                        _log.error(
+                            "dante console_reply failed during SSE streaming for session %s: %s",
+                            session_id,
+                            payload,
+                            exc_info=(type(payload), payload, payload.__traceback__),
+                        )
+                    else:
+                        raise payload
+                    full_text = "I encountered an error processing your request."
+                    break
+                full_text = (payload.text or "").strip()
+                proposals = list(payload.actions)
+                break
+
+            streamed_text = "".join(streamed_parts)
             if not full_text:
                 full_text = EMPTY_RESPONSE_TEXT
 
-            yield f"data: {json.dumps({'token': full_text, 'type': 'token'})}\n\n"
+            if streamed_text and full_text != streamed_text:
+                if full_text.startswith(streamed_text):
+                    suffix = full_text[len(streamed_text):]
+                    yield f"data: {json.dumps({'token': suffix, 'type': 'token'})}\n\n"
+                    streamed_text = full_text
+                else:
+                    # A post-stream failure, sanitization change, or parser
+                    # mismatch must not duplicate text or fabricate a durable
+                    # reply that differs from what the consumer already saw.
+                    yield f"data: {json.dumps({'type': 'error', 'error': 'The streamed reply did not match its durable final message.'})}\n\n"
+                    return
+            elif not streamed_text:
+                yield f"data: {json.dumps({'token': full_text, 'type': 'token'})}\n\n"
+                streamed_text = full_text
 
             assistant, action_records = await _persist_assistant_turn(
                 session_id=session_id,
                 execution_id=execution_id,
                 auth=auth,
-                content=full_text,
+                content=streamed_text,
                 proposals=proposals,
             )
             message = _message_to_response(assistant, action_records)
@@ -800,6 +844,9 @@ async def _stream_message(
                 + "\n\n"
             )
         finally:
+            if not producer.done():
+                producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
             ACTIVE_SSE.dec()
 
     return StreamingResponse(
@@ -809,14 +856,14 @@ async def _stream_message(
     )
 
 
-@router.get("/{session_id}/messages", response_model=SessionMessagesResponse,
+@router.get("/{session_id}/messages", response_model=DataEnvelope[SessionMessagesResponse],
             summary="Get session message history")
 async def get_messages(
     session_id: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=250),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SessionMessagesResponse:
+) -> DataEnvelope[SessionMessagesResponse]:
     """Return full message history for a session, ordered by created_at asc (TASK-05).
 
     Returns 404 if session not found or belongs to another user (D-25).
@@ -868,7 +915,7 @@ async def get_messages(
             detail=f"Session '{session_id}' not found or belongs to another user -- verify the session_id via POST /sessions",
         )
 
-    return SessionMessagesResponse(
+    messages = SessionMessagesResponse(
         total=total,
         page=page,
         page_size=page_size,
@@ -878,6 +925,7 @@ async def get_messages(
             for row in rows
         ],
     )
+    return DataEnvelope(data=messages)
 
 
 async def _require_owned_session(session_id: str, auth: AuthContext) -> None:
@@ -962,7 +1010,7 @@ async def _operation_replay_response(
 @limiter.limit("60/minute")
 @router.post(
     "/{session_id}/operations/{operation_id}/invoke",
-    response_model=OperationInvocationResponse,
+    response_model=DataEnvelope[OperationInvocationResponse],
     summary="Invoke a generic operation from an owned chat session",
 )
 async def invoke_session_operation(
@@ -971,7 +1019,7 @@ async def invoke_session_operation(
     req: OperationInvocationRequest,
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> OperationInvocationResponse | JSONResponse:
+) -> DataEnvelope[OperationInvocationResponse] | JSONResponse:
     """Execute safe reads or persist the exact proposal for operator approval."""
     await _require_owned_session(session_id, auth)
     if request.app.state.platform is None:
@@ -1095,22 +1143,22 @@ async def _load_owned_action(
 
 @router.get(
     "/{session_id}/actions/{action_id}",
-    response_model=SessionOperationAction,
+    response_model=DataEnvelope[SessionOperationAction],
     summary="Get durable chat operation state",
 )
 async def get_session_action(
     session_id: str,
     action_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SessionOperationAction:
+) -> DataEnvelope[SessionOperationAction]:
     record = await _load_owned_action(session_id, action_id, auth)
-    return _action_to_response(record)
+    return DataEnvelope(data=_action_to_response(record))
 
 
 @limiter.limit("60/minute")
 @router.post(
     "/{session_id}/actions/{action_id}/reject",
-    response_model=OperationInvocationResponse,
+    response_model=DataEnvelope[OperationInvocationResponse],
     summary="Reject a pending chat operation",
 )
 async def reject_session_action(
@@ -1118,7 +1166,7 @@ async def reject_session_action(
     action_id: str,
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> OperationInvocationResponse:
+) -> DataEnvelope[OperationInvocationResponse]:
     """Cancel an unclaimed proposal atomically; never cancel an executing call."""
     from sqlmodel import select
 
@@ -1142,11 +1190,11 @@ async def reject_session_action(
         _check_action_principal(record, auth)
         if record.status == "cancelled":
             result = _current_action_result(record)
-            return OperationInvocationResponse(
+            return DataEnvelope(data=OperationInvocationResponse(
                 action=_action_to_response(record),
                 result=result,
                 message=None,
-            )
+            ))
         if record.confirmed_at is not None or record.status not in ("pending", "pending_approval"):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1180,17 +1228,17 @@ async def reject_session_action(
             details={"action_id": action_id, "status": "cancelled", "message_id": assistant.id},
         )
         await db.commit()
-        return OperationInvocationResponse(
+        return DataEnvelope(data=OperationInvocationResponse(
             action=_action_to_response(record),
             result=result,
             message=_message_to_response(assistant),
-        )
+        ))
 
 
 @limiter.limit("60/minute")
 @router.post(
     "/{session_id}/actions/{action_id}/confirm",
-    response_model=OperationInvocationResponse,
+    response_model=DataEnvelope[OperationInvocationResponse],
     summary="Confirm and execute the exact stored chat operation",
 )
 async def confirm_session_action(
@@ -1199,7 +1247,7 @@ async def confirm_session_action(
     request: Request,
     req: OperationConfirmationRequest | None = None,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> OperationInvocationResponse | JSONResponse:
+) -> DataEnvelope[OperationInvocationResponse] | JSONResponse:
     """Claim once, close the DB transaction, then invoke the stored proposal."""
     from sqlmodel import select
 

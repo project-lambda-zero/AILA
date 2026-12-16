@@ -11,8 +11,8 @@ import type { WidgetProps } from "./types";
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;" +
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:calc(var(--space-1) * 1.5);" +
   "justify-content:center;",
 );
 

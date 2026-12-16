@@ -26,6 +26,7 @@ const entry: LlmLogEntry = {
   input_tokens: 10,
   output_tokens: 20,
   cost_usd: 0.25,
+  pricing_status: "configured",
   duration_ms: 100,
   status: "ok",
   run_id: "run-1234567890",
@@ -36,15 +37,19 @@ const entry: LlmLogEntry = {
 };
 
 beforeEach(() => {
-  const page = { items: [entry], total: 1, limit: 50, offset: 0, total_cost_usd: 0.25 };
+  const page = { items: [entry], total: 1, limit: 50, offset: 0, total_cost_usd: 0.25, known_legacy_cost_usd: 0, known_cost_usd: 0.25, unpriced_count: 0, unknown_pricing_count: 0 };
   states.discovery.current = { data: { ...page, limit: 200 }, isPending: false, isError: false, error: null, refetch: vi.fn() };
   states.log.current = { data: page, isPending: false, isError: false, error: null, refetch: vi.fn() };
   states.breakdown.current = {
     data: {
       run_id: entry.run_id,
       total_cost_usd: 0.25,
+      known_legacy_cost_usd: 0,
+      known_cost_usd: 0.25,
       total_tokens: 30,
       models: [],
+      unpriced_count: 0,
+      unknown_pricing_count: 0,
       cache_hit_rate: 0,
       cache_read_tokens: 0,
       cache_write_tokens: 0,
@@ -82,9 +87,174 @@ describe("CostDetail Carbon interaction table", () => {
     expect(row.getAttribute("aria-selected")).toBe("true");
 
     const costHeader = screen.getByRole("columnheader", { name: "Cost" });
-    const costCell = within(row).getByText("$0.2500").closest("td");
+    const costCell = within(row).getByText("$0.25").closest("td");
     expect(costHeader.style.textAlign).toBe("right");
     expect(costCell?.style.textAlign).toBe("right");
+  });
+
+  it("renders unpriced work without displaying a zero-dollar cost", () => {
+    const unpriced: LlmLogEntry = { ...entry, cost_usd: null, pricing_status: "unpriced" };
+    const legacy: LlmLogEntry = {
+      ...entry,
+      id: "call-legacy",
+      model: "model-legacy",
+      cost_usd: null,
+      pricing_status: "unknown",
+    };
+    states.log.current = {
+      data: {
+        items: [unpriced, legacy],
+        total: 2,
+        limit: 50,
+        offset: 0,
+        total_cost_usd: 0,
+        known_legacy_cost_usd: 0,
+        known_cost_usd: 0,
+        unpriced_count: 1,
+        unknown_pricing_count: 1,
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    renderDetail();
+    const row = screen.getByText("model-1").closest("tr");
+    if (!row) throw new Error("cost row not rendered");
+    expect(within(row).getByText("Unpriced")).toBeTruthy();
+    expect(within(row).queryByText("$0")).toBeNull();
+    expect(within(row).queryByText("$0.0000")).toBeNull();
+    expect(document.body.textContent).toContain("known $0 · configured $0 · 1 unpriced · 1 unknown pricing");
+  });
+
+  it("preserves positive unpriced and legacy rows in the known total", () => {
+    const recordedUnpriced: LlmLogEntry = {
+      ...entry,
+      id: "call-recorded-unpriced",
+      model: "model-recorded-unpriced",
+      cost_usd: 0.5,
+      pricing_status: "unpriced",
+    };
+    const recordedLegacy: LlmLogEntry = {
+      ...entry,
+      id: "call-recorded-legacy",
+      model: "model-recorded-legacy",
+      cost_usd: 0.75,
+      pricing_status: "unknown",
+    };
+    states.log.current = {
+      data: {
+        items: [recordedUnpriced, recordedLegacy],
+        total: 2,
+        limit: 50,
+        offset: 0,
+        total_cost_usd: 0,
+        known_legacy_cost_usd: 1.25,
+        known_cost_usd: 1.25,
+        unpriced_count: 1,
+        unknown_pricing_count: 1,
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    renderDetail();
+
+    const unpricedRow = screen.getByText("model-recorded-unpriced").closest("tr");
+    const legacyRow = screen.getByText("model-recorded-legacy").closest("tr");
+    if (!unpricedRow || !legacyRow) throw new Error("recorded cost rows not rendered");
+    expect(within(unpricedRow).getByText("$0.5")).toBeTruthy();
+    expect(within(legacyRow).getByText("$0.75")).toBeTruthy();
+    expect(document.body.textContent).toContain(
+      "known $1.25 · configured $0 · recorded legacy $1.25 · 1 unpriced · 1 unknown pricing",
+    );
+  });
+
+  it("preserves a configured zero total as a real zero", () => {
+    const freeCall: LlmLogEntry = { ...entry, cost_usd: 0, pricing_status: "configured" };
+    states.log.current = {
+      data: {
+        items: [freeCall],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        total_cost_usd: 0,
+        known_legacy_cost_usd: 0,
+        known_cost_usd: 0,
+        unpriced_count: 0,
+        unknown_pricing_count: 0,
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    renderDetail();
+    const row = screen.getByText("model-1").closest("tr");
+    if (!row) throw new Error("cost row not rendered");
+    expect(within(row).getByText("$0")).toBeTruthy();
+    expect(document.body.textContent).toContain("known $0 · configured $0");
+    expect(document.body.textContent).not.toContain("unpriced ·");
+    expect(document.body.textContent).not.toContain("unknown pricing");
+  });
+
+  it("discloses run exclusions and preserves zero and positive legacy models", () => {
+    states.breakdown.current = {
+      data: {
+        run_id: entry.run_id,
+        total_cost_usd: 0,
+        known_legacy_cost_usd: 50,
+        known_cost_usd: 50,
+        total_tokens: 15,
+        models: [{
+          model_id: "configured-free-run",
+          prompt_tokens: 10,
+          completion_tokens: 5,
+          total_tokens: 15,
+          cost_usd: 0,
+          known_legacy_cost_usd: 0,
+          known_cost_usd: 0,
+          call_count: 1,
+        }, {
+          model_id: "recorded-legacy-run",
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          total_tokens: 0,
+          cost_usd: 0,
+          known_legacy_cost_usd: 50,
+          known_cost_usd: 50,
+          call_count: 0,
+        }],
+        unpriced_count: 1,
+        unknown_pricing_count: 1,
+        cache_hit_rate: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    renderDetail();
+    const row = screen.getByText("model-1").closest("tr");
+    if (!row) throw new Error("cost row not rendered");
+    fireEvent.click(row);
+
+    expect(screen.getByText("known cost")).toBeTruthy();
+    expect(screen.getByText("configured cost")).toBeTruthy();
+    expect(screen.getByText("recorded legacy")).toBeTruthy();
+    expect(screen.getByText("1 unpriced · 1 unknown pricing")).toBeTruthy();
+    const modelRow = screen.getByText("configured-free-run").parentElement;
+    if (!modelRow) throw new Error("configured model row not rendered");
+    expect(within(modelRow).getByText("$0")).toBeTruthy();
+    expect(within(modelRow).getByText("1 configured call")).toBeTruthy();
+    const legacyRow = screen.getByText("recorded-legacy-run").parentElement;
+    if (!legacyRow) throw new Error("legacy model row not rendered");
+    expect(within(legacyRow).getByText("$50.00")).toBeTruthy();
+    expect(within(legacyRow).getByText("0 configured calls")).toBeTruthy();
+    expect(within(legacyRow).getByText("configured $0 + recorded legacy $50.00")).toBeTruthy();
   });
 
   it("separates pending, request error, and empty states and retries the log query", () => {
@@ -101,7 +271,7 @@ describe("CostDetail Carbon interaction table", () => {
     expect(refetch).toHaveBeenCalledOnce();
 
     states.log.current = {
-      data: { items: [], total: 0, limit: 50, offset: 0, total_cost_usd: 0 },
+      data: { items: [], total: 0, limit: 50, offset: 0, total_cost_usd: 0, known_legacy_cost_usd: 0, known_cost_usd: 0, unpriced_count: 0, unknown_pricing_count: 0 },
       isPending: false,
       isError: false,
       error: null,

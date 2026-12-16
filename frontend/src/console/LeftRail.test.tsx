@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { LeftRailProps } from "./contract";
 import LeftRail from "./LeftRail";
+
+const PRESENTATION_CSS = [
+  "src/styles/globals.css",
+  "src/styles/workstream-shell.css",
+  "src/console/workstreams/WorkstreamChat.css",
+  "src/console/workstreams/WorkstreamTabs.css",
+  "src/console/ChatConsole.css",
+].map((path) => readFileSync(path, "utf8")).join("\n");
 
 vi.mock("../api/auth", () => ({
   useAuth: (selector: (state: { user: { role: string; team_id: null } }) => unknown) =>
@@ -128,5 +138,77 @@ describe("LeftRail administration menus", () => {
     expect(props.onOpenPage).toHaveBeenCalledWith("admin", "systems", "systems");
     expect(screen.getByRole("button", { name: "admin settings" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "platform" }).getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("LeftRail canonical module labels", () => {
+  it("renders MODULES labels while preserving stable route ids", () => {
+    const props = railProps();
+    render(<LeftRail {...props} />);
+
+    const vr = screen.getByRole("button", { name: "vulnerability research" });
+    const pentest = screen.getByRole("button", { name: "Agent Endpoint Tests" });
+    expect(screen.queryByRole("button", { name: "vr" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "pentest" })).toBeNull();
+
+    fireEvent.click(vr);
+    expect(props.onSelectModule).toHaveBeenCalledWith("vr");
+    fireEvent.click(pentest);
+    expect(props.onSelectModule).toHaveBeenCalledWith("pentest");
+  });
+});
+
+describe("shell presentation token cascade", () => {
+  it("uses theme colors, shared fonts, and 12px micro labels", () => {
+    const style = document.createElement("style");
+    style.textContent = PRESENTATION_CSS;
+    document.head.append(style);
+    const previousTheme = document.documentElement.getAttribute("data-theme");
+    document.documentElement.setAttribute("data-theme", "frutiger-aero");
+
+    try {
+      render(
+        <>
+          <span
+            data-testid="text-token"
+            style={{ color: "var(--text-primary)", backgroundColor: "var(--surface-card)", fontFamily: "var(--font-sans)" }}
+          />
+          <span data-testid="mono-token" style={{ fontFamily: "var(--font-mono)" }} />
+          <span data-testid="micro-token" style={{ fontSize: "var(--micro-label-font-size)" }} />
+          <div className="workstream-chat" data-testid="chat-surface">
+            <button type="button" className="workstream-chat__xray">Open X-Ray</button>
+            <span className="workstream-chat__ai-badge">AI</span>
+            <span className="workstream-chat__operation-progress">64%</span>
+          </div>
+          <form className="workstream-tabs__rename">
+            <input aria-label="Workstream name" />
+          </form>
+          <div className="chat-console">
+            <span className="operation-field__hint">JSON value</span>
+          </div>
+        </>,
+      );
+
+      const textToken = window.getComputedStyle(screen.getByTestId("text-token"));
+      expect(textToken.color).toBe("rgb(16, 48, 58)");
+      const chatStyle = window.getComputedStyle(screen.getByTestId("chat-surface"));
+      expect(chatStyle.color).toBe(textToken.color);
+      expect(chatStyle.fontFamily).toBe(textToken.fontFamily);
+      expect(window.getComputedStyle(screen.getByRole("button", { name: "Open X-Ray" })).backgroundColor)
+        .toBe(textToken.backgroundColor);
+      expect(window.getComputedStyle(screen.getByRole("textbox", { name: "Workstream name" })).backgroundColor)
+        .toBe(textToken.backgroundColor);
+      expect(window.getComputedStyle(screen.getByText("64%")).fontFamily)
+        .toBe(window.getComputedStyle(screen.getByTestId("mono-token")).fontFamily);
+
+      const microSize = window.getComputedStyle(screen.getByTestId("micro-token")).fontSize;
+      expect(microSize).toBe("12px");
+      expect(window.getComputedStyle(screen.getByText("AI")).fontSize).toBe(microSize);
+      expect(window.getComputedStyle(screen.getByText("JSON value")).fontSize).toBe(microSize);
+    } finally {
+      style.remove();
+      if (previousTheme === null) document.documentElement.removeAttribute("data-theme");
+      else document.documentElement.setAttribute("data-theme", previousTheme);
+    }
   });
 });

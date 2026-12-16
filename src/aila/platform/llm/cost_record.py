@@ -1,12 +1,14 @@
 """LLMCostRecord -- durable per-call cost persistence (Phase 175 / D-01).
 
 One record is written per LLM call, linking the call to its run, model,
-task_type, and team.  Dollar amounts are derived from operator-configured
-pricing in ConfigRegistry.  When pricing is not configured, cost_usd is
-$0.00 and a one-time warning notification is emitted.
+task_type, and team. Dollar amounts are derived from operator-configured
+pricing in ConfigRegistry. ``pricing_status`` records whether that pricing was
+configured; unpriced calls retain a zero storage value but are projected as
+``cost_usd=null`` by the admin interaction log. Legacy rows have a null status
+and remain explicitly unknown rather than being guessed into free or unpriced work.
 
 human_cost_hours and human_cost_usd are populated by estimate_human_cost() in
-human_cost.py.  Both remain nullable for backward compatibility.
+human_cost.py. Both remain nullable for backward compatibility.
 """
 
 from __future__ import annotations
@@ -91,6 +93,9 @@ class LLMCostRecord(TeamScopedMixin, SQLModel, table=True):
     prompt_tokens: int = Field(default=0)
     completion_tokens: int = Field(default=0)
     cost_usd: float = Field(default=0.0)
+    # "configured" and "unpriced" are written for new calls. NULL is reserved
+    # for legacy rows and calculation failures whose pricing truth is unknown.
+    pricing_status: str | None = Field(default=None)
     # Populated by estimate_human_cost() (human_cost.py)
     human_cost_hours: float | None = Field(default=None)
     human_cost_usd: float | None = Field(default=None)

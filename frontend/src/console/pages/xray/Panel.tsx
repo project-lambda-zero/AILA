@@ -47,7 +47,7 @@ export function Panel({
       <div
         className="xray-panel-header"
         style={css(
-          "position:relative;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 12px 0 28px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+          "position:relative;flex:0 0 auto;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--space-3) 0 var(--space-7);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
         )}
       >
         <span aria-hidden="true" style={css("position:absolute;left:12px;top:50%;transform:translateY(-50%);width:8px;height:8px;border-radius:1px;background:var(--accent-interactive);box-shadow:0 0 6px var(--accent-interactive);")} />
@@ -60,7 +60,7 @@ export function Panel({
         ) : null}
         {right}
         {tag ? (
-          <span className="xray-panel-tag" style={css("flex:0 0 auto;letter-spacing:0.06em;color:var(--text-faint);border:1px solid var(--border-soft);padding:1px 6px;border-radius:2px;")}>{tag}</span>
+          <span className="xray-panel-tag" style={css("flex:0 0 auto;letter-spacing:0.06em;color:var(--text-faint);border:1px solid var(--border-soft);padding:var(--space-1) var(--space-2);border-radius:2px;")}>{tag}</span>
         ) : null}
       </div>
       <div style={css("flex:1;min-height:0;overflow:auto;")}>{children}</div>
@@ -68,7 +68,7 @@ export function Panel({
         <div
           className="xray-panel-status"
           style={css(
-            "flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 14px;height:var(--panel-status-h,25px);border-top:1px solid var(--border-soft);background:var(--surface-chrome);font-family:var(--font-mono);color:var(--text-faint);letter-spacing:0.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+            "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-3);padding:0 var(--space-4);height:var(--panel-status-h,25px);border-top:1px solid var(--border-soft);background:var(--surface-chrome);font-family:var(--font-mono);color:var(--text-faint);letter-spacing:0.06em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
           )}
         >
           {status}

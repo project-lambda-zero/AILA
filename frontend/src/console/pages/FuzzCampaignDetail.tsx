@@ -42,7 +42,7 @@ export interface FuzzCampaignDetailProps {
 type SectionKey = "telemetry" | "proposals" | "crashes";
 
 const HEADER_CSS: CSSProperties = css(
-  "display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;text-align:left;",
+  "display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid var(--border-faint);background:var(--surface-chrome);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;text-align:left;",
 );
 
 const CHEVRON_CSS: CSSProperties = css(
@@ -50,11 +50,11 @@ const CHEVRON_CSS: CSSProperties = css(
 );
 
 const SECTION_BODY_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:10px;padding:10px 12px;background:var(--surface-1);",
+  "display:flex;flex-direction:column;gap:10px;padding:10px 12px;background:var(--surface-card);",
 );
 
 const ROW_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-0);border-radius:2px;",
+  "display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-sunk);border-radius:2px;",
 );
 
 const META_LINE_CSS: CSSProperties = css(
@@ -70,11 +70,11 @@ const CODE_LABEL_CSS: CSSProperties = css(
 );
 
 const CODE_BLOCK_CSS: CSSProperties = css(
-  "max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;white-space:pre;",
+  "max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-chrome);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;white-space:pre;",
 );
 
 const HEX_BLOCK_CSS: CSSProperties = css(
-  "max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;word-break:break-all;",
+  "max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-chrome);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;word-break:break-all;",
 );
 
 const STATUS_LINE_CSS: CSSProperties = css(
@@ -96,7 +96,7 @@ function metaChip(label: string, value: string | number | null | undefined): JSX
 }
 
 const INPUT_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:4px 8px;border:1px solid var(--border-faint);background:var(--surface-0);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;min-width:0;",
+  "min-height:var(--control-h);padding:4px 8px;border:1px solid var(--border-faint);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;min-width:0;",
 );
 
 const FIELD_LABEL_CSS: CSSProperties = css(
@@ -108,19 +108,19 @@ const FORM_NOTE_CSS: CSSProperties = css(
 );
 
 const BTN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--border-soft);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--border-soft);background:var(--surface-chrome);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const BTN_PRIMARY_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--accent);background:var(--surface-2);color:var(--accent);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--accent);background:var(--surface-chrome);color:var(--accent);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const BTN_WARN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--status-warn);background:var(--surface-2);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
+  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--status-warn);background:var(--surface-chrome);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
 );
 
 const PANEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border-soft);background:var(--surface-1);border-radius:2px;",
+  "display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border-soft);background:var(--surface-card);border-radius:2px;",
 );
 
 const FORM_GRID_CSS: CSSProperties = css(
@@ -551,7 +551,7 @@ function Section({ sectionKey, label, count, expanded, onToggle, children }: Sec
     }
   };
   return (
-    <div style={css("display:flex;flex-direction:column;border:1px solid var(--border-faint);background:var(--surface-1);")}>
+    <div style={css("display:flex;flex-direction:column;border:1px solid var(--border-faint);background:var(--surface-card);")}>
       <button
         type="button"
         aria-expanded={expanded}

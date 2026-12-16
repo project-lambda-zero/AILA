@@ -31,7 +31,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, JSX } from "react";
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError, apiFetch, apiFetchEnvelope } from "../../api/client";
+import { ApiError, apiFetch } from "../../api/client";
+import { fetchTaskStatus } from "../../api/tasks";
 import type { WindowChromeProps } from "../contract";
 import { css } from "../css";
 import { MODULES } from "../nav";
@@ -65,11 +66,6 @@ interface CorpusExportResponse {
   lookback_days: number | null;
 }
 
-interface TaskStatusView {
-  status: string;
-  error: string | null;
-}
-
 // The four terminal TaskRecord states (mirrors TaskResponse.status literals).
 const TERMINAL: Record<string, true> = { done: true, failed: true, cancelled: true, dead_letter: true };
 const POLL_INTERVAL_MS = 2000;
@@ -77,7 +73,7 @@ const POLL_INTERVAL_MS = 2000;
 /* ------------------------------- styles ---------------------------------- */
 
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:14px 16px;");
+const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:var(--space-4);");
 const sectionTitle: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
 );
@@ -85,10 +81,10 @@ const prose: CSSProperties = css(
   "font-family:var(--font-sans);font-size:13px;line-height:1.6;color:var(--text-muted);max-width:78ch;",
 );
 const cardGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;",
+  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:var(--space-3);",
 );
 const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
+  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
 );
 const cardLabel: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
@@ -100,37 +96,37 @@ const caption: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-faint);",
 );
 const panel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
+  "display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
 );
 const wizardPanel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 92%,transparent);",
+  "display:flex;flex-direction:column;gap:12px;padding:var(--space-4);border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 92%,transparent);",
 );
 const kvGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:5px 14px;font-family:var(--font-mono);font-size:13px;align-content:start;",
+  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:var(--space-1) var(--space-4);font-family:var(--font-mono);font-size:13px;align-content:start;",
 );
 const kvLabel: CSSProperties = css("color:var(--text-faint);letter-spacing:0.04em;");
 const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;font-variant-numeric:tabular-nums;");
-const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:6px;");
+const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-2);");
 const chip: CSSProperties = css(
-  "display:inline-block;padding:2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
 );
 const chipBtn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
 );
 const chipBtnOn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
 );
 const textInput: CSSProperties = css(
-  "padding:5px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;min-width:180px;",
+  "padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;min-width:180px;",
 );
 const btnPrimary: CSSProperties = css(
-  "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const btnGhost: CSSProperties = css(
-  "padding:5px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const refreshBtn: CSSProperties = css(
-  "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 const detailNote: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-muted);",
@@ -144,10 +140,10 @@ const runningNote: CSSProperties = css(
 const stepLabel: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
-const rowBetween: CSSProperties = css("display:flex;align-items:center;justify-content:space-between;gap:10px;");
-const rowGap: CSSProperties = css("display:flex;align-items:center;gap:10px;flex-wrap:wrap;");
+const rowBetween: CSSProperties = css("display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);");
+const rowGap: CSSProperties = css("display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;");
 const footerLine: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:10px;",
+  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:var(--space-3);",
 );
 
 /* ------------------------------ helpers ---------------------------------- */
@@ -192,7 +188,7 @@ function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
         ))}
       </div>
       {stats.modules.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <span style={stepLabel}>modules in last export</span>
           <div style={chipRow}>
             {stats.modules.map((m) => (
@@ -319,7 +315,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
 
   const taskQ = useQuery({
     queryKey: ["task", taskId],
-    queryFn: () => apiFetchEnvelope<TaskStatusView>(`/tasks/${taskId ?? ""}`),
+    queryFn: () => fetchTaskStatus(taskId ?? ""),
     enabled: taskId !== null,
     // The task row can lag the enqueue by a beat; tolerate a few 404s.
     retry: (count, err) => err instanceof ApiError && err.status === 404 && count < 5,
@@ -352,7 +348,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           background: "var(--status-ok)",
           color: "var(--text-on-accent)",
           fontWeight: 700,
@@ -365,7 +361,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
         style={{
           display: "flex",
           alignItems: "center",
-          padding: "0 11px",
+          padding: "0 var(--space-3)",
           textTransform: "none",
           letterSpacing: "0.03em",
           color: "var(--text-muted)",
@@ -385,7 +381,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       </div>
 
       {step === 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
           <span style={stepLabel}>modules</span>
           <span style={caption}>
             select modules to export, or leave all off to use the configured platform.corpus_modules default.
@@ -428,7 +424,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       ) : null}
 
       {step === 1 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
           <span style={stepLabel}>lookback window</span>
           <label style={rowGap}>
             <input type="checkbox" checked={fullHistory} onChange={(e) => setFullHistory(e.target.checked)} />
@@ -454,7 +450,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       ) : null}
 
       {step === 2 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
           <span style={stepLabel}>review</span>
           <div style={kvGrid}>
             <span style={kvLabel}>modules</span>
@@ -597,8 +593,8 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           flex: "0 0 auto",
           display: "flex",
           alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
+          gap: "var(--space-3)",
+          padding: "var(--space-2) var(--space-4)",
           background: "var(--surface-chrome)",
           borderBottom: "1px solid var(--border)",
           fontSize: 13,

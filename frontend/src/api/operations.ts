@@ -176,7 +176,7 @@ export function useOperations(params: OperationSearchParams, enabled = true) {
   };
   return useQuery<OperationSearchResult>({
     queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.limit],
-    queryFn: () => apiFetch<OperationSearchResult>(`/operations?${operationQuery(normalized)}`),
+    queryFn: ({ signal }) => apiFetch<OperationSearchResult>(`/operations?${operationQuery(normalized)}`, { signal }),
     enabled,
     staleTime: 15_000,
   });
@@ -216,9 +216,9 @@ export function useSessionOperationAction(
   });
 }
 
-function useInvalidateInvocation(sessionId: string | null) {
+function useInvalidateInvocation() {
   const qc = useQueryClient();
-  return (response: OperationInvocationResponse): void => {
+  return (sessionId: string | null, response: OperationInvocationResponse): void => {
     if (sessionId) {
       if (response.action) {
         const key = actionQueryKey(sessionId, response.action.id);
@@ -232,21 +232,26 @@ function useInvalidateInvocation(sessionId: string | null) {
 }
 
 export function useInvokeOperation(sessionId: string | null, operationId: string | null) {
-  const invalidate = useInvalidateInvocation(sessionId);
-  return useMutation<OperationInvocationResponse, Error, { arguments: Record<string, unknown> }>({
-    mutationFn: ({ arguments: args }) => {
-      if (!sessionId || !operationId) throw new Error("A session and operation id are required.");
-      return apiFetch<OperationInvocationResponse>(`/sessions/${encodeURIComponent(sessionId)}/operations/${encodeURIComponent(operationId)}/invoke`, {
+  const invalidate = useInvalidateInvocation();
+  return useMutation<
+    OperationInvocationResponse,
+    Error,
+    { arguments: Record<string, unknown>; sessionId?: string }
+  >({
+    mutationFn: ({ arguments: args, sessionId: invocationSessionId }) => {
+      const targetSessionId = invocationSessionId ?? sessionId;
+      if (!targetSessionId || !operationId) throw new Error("A session and operation id are required.");
+      return apiFetch<OperationInvocationResponse>(`/sessions/${encodeURIComponent(targetSessionId)}/operations/${encodeURIComponent(operationId)}/invoke`, {
         method: "POST",
         body: JSON.stringify({ arguments: args }),
       });
     },
-    onSuccess: invalidate,
+    onSuccess: (response, input) => invalidate(input.sessionId ?? sessionId, response),
   });
 }
 
 export function useConfirmOperationAction(sessionId: string | null, actionId: string | null) {
-  const invalidate = useInvalidateInvocation(sessionId);
+  const invalidate = useInvalidateInvocation();
   return useMutation<OperationInvocationResponse, Error, { secrets: Record<string, string> }>({
     mutationFn: ({ secrets }) => {
       if (!sessionId || !actionId) throw new Error("A session and action id are required.");
@@ -255,12 +260,12 @@ export function useConfirmOperationAction(sessionId: string | null, actionId: st
         body: JSON.stringify({ secrets }),
       });
     },
-    onSuccess: invalidate,
+    onSuccess: (response) => invalidate(sessionId, response),
   });
 }
 
 export function useRejectOperationAction(sessionId: string | null, actionId: string | null) {
-  const invalidate = useInvalidateInvocation(sessionId);
+  const invalidate = useInvalidateInvocation();
   return useMutation<OperationInvocationResponse, Error, void>({
     mutationFn: () => {
       if (!sessionId || !actionId) throw new Error("A session and action id are required.");
@@ -269,6 +274,6 @@ export function useRejectOperationAction(sessionId: string | null, actionId: str
         body: "{}",
       });
     },
-    onSuccess: invalidate,
+    onSuccess: (response) => invalidate(sessionId, response),
   });
 }

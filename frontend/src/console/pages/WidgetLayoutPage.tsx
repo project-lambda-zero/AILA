@@ -19,7 +19,7 @@ const bodyStyle: CSSProperties = css(
   "position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface-page);font-family:var(--font-mono);color:var(--text-primary);overflow:hidden;",
 );
 const headerStyle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-4);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
 );
 const dotStyle: CSSProperties = css(
   "width:9px;height:9px;border-radius:1px;background:var(--accent);box-shadow:0 0 7px var(--accent);",
@@ -30,21 +30,21 @@ const titleStyle: CSSProperties = css(
 const subtitleStyle: CSSProperties = css(
   "color:var(--text-faint);text-transform:none;letter-spacing:0.04em;",
 );
-const scrollStyle: CSSProperties = css("flex:1;min-height:0;overflow:auto;padding:14px 16px;");
+const scrollStyle: CSSProperties = css("flex:1;min-height:0;overflow:auto;padding:var(--space-4);");
 const blurbStyle: CSSProperties = css(
-  "margin:0 0 14px 0;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);line-height:1.55;max-width:640px;",
+  "margin:0 0 var(--space-4) 0;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);line-height:1.55;max-width:640px;",
 );
 const listStyle: CSSProperties = css(
   "display:flex;flex-direction:column;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);max-width:720px;",
 );
 const rowStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--border-faint);font-family:var(--font-mono);font-size:13px;",
+  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);font-family:var(--font-mono);font-size:13px;",
 );
 const rowLastStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;font-family:var(--font-mono);font-size:13px;",
+  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:var(--space-2) var(--space-3);font-family:var(--font-mono);font-size:13px;",
 );
 const nameStyle: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:3px;min-width:0;",
+  "display:flex;flex-direction:column;gap:var(--space-1);min-width:0;",
 );
 const nameTitleStyle: CSSProperties = css(
   "color:var(--text-primary);font-size:13px;letter-spacing:0.04em;",
@@ -62,16 +62,16 @@ const arrowBtnDisabled: CSSProperties = css(
   "background:transparent;border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;cursor:not-allowed;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;",
 );
 const actionsRowStyle: CSSProperties = css(
-  "display:flex;align-items:center;gap:10px;margin-top:14px;max-width:720px;",
+  "display:flex;align-items:center;gap:var(--space-3);margin-top:var(--space-4);max-width:720px;",
 );
 const btnPrimary: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
 );
 const btnPrimaryDisabled: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:not-allowed;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:not-allowed;",
 );
 const btnGhost: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
 );
 const statusOk: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);",

@@ -27,6 +27,7 @@ import re
 import time as _time_mod
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy.exc
@@ -652,8 +653,10 @@ class _AsyncOpenAIPool:
 
 @dataclass(slots=True)
 class _CallState:
-    """Per-attempt tool outcomes and the guard that prohibits their replay.
+    """Per-attempt tool outcomes and partial-content retry guard.
 
+    Consumer-visible content also blocks retries: replaying an attempt would
+    prepend duplicate text to an already streaming response.
     An executor call counts as attempted immediately before dispatch, not
     after it returns. Timeouts and exceptions therefore block retries too:
     the remote operation may have mutated state even when its outcome is
@@ -667,6 +670,7 @@ class _CallState:
     tools_pending: int = 0
     tools_failed: int = 0
     tools_unknown: int = 0
+    content_started: bool = False
 
     def start_tool(self) -> None:
         self.tools_attempted += 1
@@ -774,6 +778,7 @@ class AilaLLMClient:
         team_id: str | None = None,
         max_output_tokens: int | None = None,
         max_tool_steps: int | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return text response.
 
@@ -837,6 +842,7 @@ class AilaLLMClient:
                 tool_executor=tool_executor,
                 run_id=run_id,
                 team_id=team_id,
+                on_content=on_content,
             )
             _annotate_llm_span(_span, response, routing.model_id)
             return response
@@ -853,6 +859,7 @@ class AilaLLMClient:
         team_id: str | None = None,
         max_output_tokens: int | None = None,
         max_tool_steps: int | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Send a chat request with JSON schema enforcement.
 
@@ -945,9 +952,10 @@ class AilaLLMClient:
                     tool_executor=tool_executor,
                     run_id=run_id,
                     team_id=team_id,
+                    on_content=on_content,
                 )
             except LLMError as exc:
-                if exc.tools_attempted > 0:
+                if exc.tools_attempted > 0 or getattr(exc, "content_started", False):
                     raise
                 if not (_schema_has_open_object(schema) and _is_strict_schema_rejection(exc)):
                     raise
@@ -979,6 +987,7 @@ class AilaLLMClient:
                     tool_executor=tool_executor,
                     run_id=run_id,
                     team_id=team_id,
+                    on_content=on_content,
                 )
             # Some upstream routers (OmniRoute via Anthropic Claude) wrap structured
             # output in Markdown code fences despite response_format=json_schema.
@@ -1256,6 +1265,7 @@ class AilaLLMClient:
         tool_executor: Callable[[str, dict[str, Any]], Awaitable[str]] | None,
         run_id: str | None = None,
         team_id: str | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Execute API call with retry for transient errors.
 
@@ -1339,6 +1349,7 @@ class AilaLLMClient:
                         "tool_executor": tool_executor,
                         "run_id": run_id,
                         "call_state": call_state,
+                        "on_content": on_content,
                     },
                     run_id=run_id or "",
                     team_id=team_id or "",
@@ -1536,20 +1547,20 @@ class AilaLLMClient:
         attempt: int,
         model_id: str,
     ) -> bool:
-        """Block retry after any executor dispatch, whatever its outcome.
+        """Block retry after tool dispatch or consumer-visible content.
 
         Replaying the outer call rewinds to the first LLM turn and can repeat
-        ready, pending, failed, timed-out, or otherwise unknown operations.
+        operations or prepend a second copy of text already sent to the client.
         Callers receive the full outcome counters on a non-retryable
         :class:`LLMError` so they can report partial progress accurately.
         """
-        if call_state.tools_attempted <= 0:
+        if call_state.tools_attempted <= 0 and not call_state.content_started:
             return False
         logger.warning(
-            "LLM idempotency guard: %d tool call(s) already attempted in "
-            "attempt %d (model=%s, error=%s) -- refusing to replay the tool "
-            "loop; failing fast",
+            "LLM idempotency guard: %d tool call(s), content_started=%s in "
+            "attempt %d (model=%s, error=%s) -- refusing replay",
             call_state.tools_attempted,
+            call_state.content_started,
             attempt + 1,
             model_id,
             type(exc).__name__,
@@ -1563,13 +1574,19 @@ class AilaLLMClient:
         """Preserve outcome counters while prohibiting a destructive replay."""
         from ..services.log_redact import redact_secrets
         safe_error = redact_icuhub_sensitive(redact_secrets(str(exc)))
-        return LLMError(
-            f"LLM call failed after {call_state.tools_attempted} tool call(s) "
-            f"were attempted; refusing to replay them: {type(exc).__name__}: "
-            f"{safe_error}",
+        reason = (
+            f"{call_state.tools_attempted} tool call(s) already committed"
+            if call_state.tools_attempted > 0
+            else "partial consumer-visible output"
+        )
+        error = LLMError(
+            f"LLM call failed after {reason}; refusing to replay: "
+            f"{type(exc).__name__}: {safe_error}",
             retryable=False,
             **call_state.error_kwargs(),
         )
+        error.content_started = call_state.content_started
+        return error
 
     async def _record_call_outcome(
         self,
@@ -1626,7 +1643,7 @@ class AilaLLMClient:
 
         # --- Durable cost recording (Phase 175 / D-05) ---
         cost_usd = 0.0
-        pricing_configured = False
+        pricing_configured: bool | None = None
         prompt_tokens = response.usage.get("prompt_tokens", 0)
         completion_tokens = response.usage.get("completion_tokens", 0)
         duration_s = _time_mod.perf_counter() - call_start
@@ -1688,6 +1705,7 @@ class AilaLLMClient:
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=cost_usd,
+                pricing_configured=pricing_configured,
                 registry=self._config._registry,  # LLMConfigProvider._registry is ConfigRegistry
                 prompt_preview=last_user_text,
                 response_preview=response_text,
@@ -1756,7 +1774,7 @@ class AilaLLMClient:
                 )
 
         # Step 3: Missing pricing warning (separate try/except)
-        if not pricing_configured:
+        if pricing_configured is False:
             try:
                 from aila.platform.llm.cost import emit_missing_pricing_notification
                 await emit_missing_pricing_notification(routing.model_id)
@@ -1767,7 +1785,8 @@ class AilaLLMClient:
         # Step 4: Prometheus counter (separate try/except)
         try:
             from aila.api.metrics import LLM_COST_TOTAL
-            LLM_COST_TOTAL.labels(model=routing.model_id).inc(cost_usd)
+            if pricing_configured is True:
+                LLM_COST_TOTAL.labels(model=routing.model_id).inc(cost_usd)
         except _COST_TELEMETRY_ERRORS as exc:
             # Prometheus counter is best-effort telemetry; never fail the LLM call
             # because metrics emission failed.
@@ -1899,6 +1918,7 @@ class AilaLLMClient:
         tool_executor: Callable[[str, dict[str, Any]], Awaitable[str]] | None,
         run_id: str | None = None,
         call_state: _CallState | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Execute a single API call, with optional tool loop.
 
@@ -1935,7 +1955,16 @@ class AilaLLMClient:
 
         _metrics_start = _time_mod.perf_counter()
         try:
-            completion = await client.chat.completions.create(**kwargs)
+            completion = await _create_completion(
+                client,
+                kwargs,
+                # A content delta preceding tool_calls is an intermediate-round
+                # preamble, not part of the durable reply. Tool-capable calls
+                # defer deltas until a round finishes without tool calls.
+                on_content=None if tools and tool_executor else on_content,
+                stream=on_content is not None,
+                call_state=call_state,
+            )
         except Exception:
             _metrics_duration = _time_mod.perf_counter() - _metrics_start
             LLM_CALL_TOTAL.labels(model=routing.model_id, method="chat", status="error").inc()
@@ -1979,6 +2008,7 @@ class AilaLLMClient:
                 initial_usage=_extract_usage(completion),
                 run_id=run_id,
                 call_state=call_state,
+                on_content=on_content,
             )
 
         content = choice.message.content or ""
@@ -1992,6 +2022,9 @@ class AilaLLMClient:
         # Pydantic fallback validation (LLM-06 / D-10)
         if response_format is not None and content:
             content = self._validate_json_or_fallback(content)
+
+        if on_content is not None and tools and tool_executor and content:
+            on_content(content)
 
         return LLMResponse(
             content=content,
@@ -2014,6 +2047,7 @@ class AilaLLMClient:
         initial_usage: dict[str, int],
         run_id: str | None = None,
         call_state: _CallState | None = None,
+        on_content: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Run the tool-calling loop until the model stops calling tools.
 
@@ -2189,7 +2223,13 @@ class AilaLLMClient:
 
             _tl_start = _time_mod.perf_counter()
             try:
-                completion = await client.chat.completions.create(**kwargs)
+                completion = await _create_completion(
+                    client,
+                    kwargs,
+                    on_content=None,
+                    stream=on_content is not None,
+                    call_state=call_state,
+                )
             except Exception:
                 _tl_duration = _time_mod.perf_counter() - _tl_start
                 LLM_CALL_TOTAL.labels(model=routing.model_id, method="chat", status="error").inc()
@@ -2226,6 +2266,9 @@ class AilaLLMClient:
         if response_format is not None and content:
             content = self._validate_json_or_fallback(content)
 
+        if on_content is not None and content and finish_reason != "tool_calls":
+            on_content(content)
+
         return LLMResponse(
             content=content,
             model=routing.model_id,
@@ -2258,9 +2301,18 @@ class AilaLLMClient:
         If the model wrapped JSON in <think> tags, markdown code fences, or commentary,
         strip them and extract the inner JSON.
 
-        Returns the repaired JSON string.
+        Returns the repaired JSON string. Raises ``LLMError`` when no valid
+        JSON value remains after applying those fallbacks.
         """
-        return _clean_and_repair_json(content)
+        cleaned = _clean_and_repair_json(content)
+        try:
+            json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            raise LLMError(
+                "LLM response was not valid JSON",
+                retryable=False,
+            ) from exc
+        return cleaned
 
     @staticmethod
     def _parse_model(content: str, model_class: type[BaseModel]) -> BaseModel | None:
@@ -2477,6 +2529,89 @@ _CACHE_USAGE_KEYS: tuple[str, ...] = (
     # gateways flatten it. Read as a top-level fallback too.
     "cached_tokens",
 )
+
+
+async def _create_completion(
+    client: AsyncOpenAI,
+    kwargs: dict[str, Any],
+    *,
+    on_content: Callable[[str], None] | None,
+    stream: bool = False,
+    call_state: _CallState | None,
+) -> Any:
+    """Consume provider deltas immediately while preserving the completion contract.
+
+    Tool calls are aggregated for the existing bounded executor loop. Text deltas
+    are emitted as they arrive, never synthesized by splitting a completed reply.
+    Tool-capable callers may stream without ``on_content`` to aggregate a round
+    while withholding intermediate preamble text from the consumer.
+    Once consumer-visible text has been emitted, the retry guard blocks a fresh
+    attempt that could duplicate it.
+    """
+    if on_content is None and not stream:
+        return await client.chat.completions.create(**kwargs)
+
+    stream = await client.chat.completions.create(
+        **kwargs,
+        stream=True,
+        stream_options={"include_usage": True},
+    )
+    content_parts: list[str] = []
+    tool_parts: dict[int, dict[str, str]] = {}
+    finish_reason = ""
+    usage: Any = None
+    async for chunk in stream:
+        if getattr(chunk, "usage", None) is not None:
+            usage = chunk.usage
+        choices = getattr(chunk, "choices", None) or []
+        if not choices:
+            continue
+        streamed_choice = choices[0]
+        if getattr(streamed_choice, "finish_reason", None):
+            finish_reason = streamed_choice.finish_reason
+        delta = streamed_choice.delta
+        content = getattr(delta, "content", None)
+        if isinstance(content, str) and content:
+            content_parts.append(content)
+            if on_content is not None:
+                if call_state is not None:
+                    call_state.content_started = True
+                on_content(content)
+        for call in getattr(delta, "tool_calls", None) or []:
+            index = int(getattr(call, "index", len(tool_parts)))
+            part = tool_parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            call_id = getattr(call, "id", None)
+            if isinstance(call_id, str) and call_id:
+                part["id"] = call_id
+            function = getattr(call, "function", None)
+            name = getattr(function, "name", None)
+            arguments = getattr(function, "arguments", None)
+            if isinstance(name, str):
+                part["name"] += name
+            if isinstance(arguments, str):
+                part["arguments"] += arguments
+
+    tool_calls = [
+        SimpleNamespace(
+            id=part["id"],
+            type="function",
+            function=SimpleNamespace(
+                name=part["name"],
+                arguments=part["arguments"],
+            ),
+        )
+        for _, part in sorted(tool_parts.items())
+    ]
+    if tool_calls and not finish_reason:
+        finish_reason = "tool_calls"
+    choice = SimpleNamespace(
+        message=SimpleNamespace(
+            content="".join(content_parts),
+            tool_calls=tool_calls or None,
+        ),
+        finish_reason=finish_reason or "stop",
+    )
+    return SimpleNamespace(choices=[choice], usage=usage)
 
 
 def _extract_usage(completion: Any) -> dict[str, int]:

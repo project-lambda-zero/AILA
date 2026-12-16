@@ -5,13 +5,13 @@
  * bars, stat cards). The three segment components (overview / detail / configs)
  * and the page shell all import their contracts from here so nothing drifts.
  *
- * SVG note: CSS custom properties do NOT resolve inside SVG `fill`/`stroke`,
- * so the spend chart uses the literal `CHART` hex palette. Every other surface
- * is DOM and reads the design tokens directly.
+ * SVG presentation attributes read the same design tokens as the DOM surfaces,
+ * so the chart palette follows the active theme.
  */
 import type { CSSProperties, JSX } from "react";
 
 import { css } from "../../css";
+import { formatCost } from "../badges";
 
 /* -------------------------------- types ---------------------------------- */
 
@@ -66,14 +66,19 @@ export interface CostDetailProps {
 
 /* ------------------------------- helpers --------------------------------- */
 
-export function fmtUsd(n: number): string {
-  const a = Math.abs(n);
-  const dp = a > 0 && a < 1 ? 4 : 2;
-  return "$" + n.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+export function fmtUsd(n: number | null | undefined): string {
+  return formatCost(n);
 }
 
 export function fmtInt(n: number): string {
   return n.toLocaleString();
+}
+
+export function formatPricingExclusions(unpricedCount: number, unknownPricingCount: number): string {
+  return [
+    unpricedCount > 0 ? `${fmtInt(unpricedCount)} unpriced` : "",
+    unknownPricingCount > 0 ? `${fmtInt(unknownPricingCount)} unknown pricing` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 export function fmtPct(n: number): string {
@@ -100,29 +105,27 @@ export function apiErrMessage(err: unknown): string {
 
 /* -------------------------------- colors --------------------------------- */
 
-const H_WARN = "#ffb85f";
+const H_WARN = "var(--status-warn)";
 
-/** Literal hex for SVG (CSS vars do not resolve in fill/stroke). `accent`
- *  matches the `--accent` token value. */
 export const CHART = {
-  accent: "#ff5f87",
-  grid: "#2a2a2a",
-  axis: "#7a7a7a",
+  accent: "var(--accent)",
+  grid: "var(--border)",
+  axis: "var(--text-muted)",
 } as const;
 
 /* -------------------------------- styles --------------------------------- */
 
 export const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));",
+  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);",
 );
 export const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-3);height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
 export const dot: CSSProperties = css(
   "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
 );
 export const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-export const pad: CSSProperties = css("padding:12px 14px;");
+export const pad: CSSProperties = css("padding:var(--space-3) var(--space-4);");
 export const stack: CSSProperties = css("display:flex;flex-direction:column;gap:12px;");
 export const prose: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-muted);",
@@ -131,28 +134,28 @@ export const emptyNote: CSSProperties = css(
   "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 export const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;",
+  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:var(--space-2) var(--space-2);min-width:0;outline:none;width:100%;",
 );
 export const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;cursor:not-allowed;",
+  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;padding:var(--space-2) var(--space-2);min-width:0;outline:none;width:100%;cursor:not-allowed;",
 );
 export const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 export const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
+  "padding:var(--space-2) var(--space-4);border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
 );
 export const btnGhost: CSSProperties = css(
-  "padding:5px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
 );
 export const chipOk: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
 );
 export const chipFaint: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
 );
 export const chipWarn: CSSProperties = css(
-  `display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
+  `display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
 );
 export const label: CSSProperties = css(
   "display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);",
@@ -168,21 +171,21 @@ export const okText: CSSProperties = css(
 export function segButton(active: boolean): CSSProperties {
   return css(
     active
-      ? "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"
-      : "padding:5px 14px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
+      ? "padding:var(--space-1) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"
+      : "padding:var(--space-1) var(--space-4);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
   );
 }
 
 /* ------------------------------- stat card ------------------------------- */
 
 const statCard: CSSProperties = css(
-  "flex:1;min-width:120px;display:flex;flex-direction:column;gap:5px;padding:11px 13px;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
+  "flex:1;min-width:120px;display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
 );
 const statLabel: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
 );
 const statValue: CSSProperties = css(
-  "font-family:var(--font-display,var(--font-mono));font-size:22px;line-height:1.1;letter-spacing:0.01em;",
+  "font-family:var(--font-display);font-size:22px;line-height:1.1;letter-spacing:0.01em;",
 );
 const statSub: CSSProperties = css(
   "font-family:var(--font-mono);font-size:12px;color:var(--text-muted);letter-spacing:0.03em;",
@@ -278,7 +281,7 @@ export interface BreakdownItem {
 }
 
 const barRowBase =
-  "display:grid;grid-template-columns:minmax(90px,150px) 1fr minmax(90px,auto);gap:9px;align-items:center;width:100%;text-align:left;padding:5px 6px;border:1px solid transparent;border-radius:2px;background:transparent;";
+  "display:grid;grid-template-columns:minmax(90px,150px) 1fr minmax(90px,auto);gap:var(--space-2);align-items:center;width:100%;text-align:left;padding:var(--space-1) var(--space-2);border:1px solid transparent;border-radius:2px;background:transparent;";
 const barLabel: CSSProperties = css(
   "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
 );

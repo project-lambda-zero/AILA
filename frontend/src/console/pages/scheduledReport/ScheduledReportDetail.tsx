@@ -16,11 +16,11 @@ import { humanizeCron } from "../cronPreview";
 import { StructuredValue } from "../StructuredValue";
 
 const detailChip = css(
-  "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
+  "display:inline-block;padding:calc(var(--space-1) / 4) calc(var(--space-1) * 1.5);border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
 );
 const detailLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
 const detailValue = css(
-  "color:var(--text-primary);word-break:break-word;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;",
+  "color:var(--text-primary);word-break:break-word;min-width:0;display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);flex-wrap:wrap;",
 );
 
 export function ScheduledReportDetail({ row }: { row: Record<string, unknown> }): JSX.Element {
@@ -121,10 +121,10 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
   /* ---- render ----------------------------------------------------------- */
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;min-width:0;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
       <div
         style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:4px;",
+          "padding:calc(var(--space-1) * 2.5) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:var(--space-1);",
         )}
       >
         <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
@@ -135,13 +135,13 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
         </span>
       </div>
 
-      <div style={css("display:flex;flex-direction:column;gap:8px;")}>
+      <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
         <button
           type="button"
           onClick={onTrigger}
           disabled={id === "" || triggerMut.isPending}
           style={css(
-            `align-self:flex-start;padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:${
+            `align-self:flex-start;padding:0 calc(var(--space-1) * 3.5);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:${
               id === "" || triggerMut.isPending ? "not-allowed" : "pointer"
             };`,
           )}
@@ -174,7 +174,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
 
       <div
         style={css(
-          "display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:13px;align-content:start;",
+          "display:grid;grid-template-columns:140px 1fr;gap:calc(var(--space-1) * 1.5) var(--space-3);font-size:13px;align-content:start;",
         )}
       >
         <span style={{ display: "contents" }}>

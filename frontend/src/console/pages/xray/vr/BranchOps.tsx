@@ -63,7 +63,7 @@ export function BranchActions({
   const turnValid = parsedTurn === null || (Number.isInteger(parsedTurn) && parsedTurn >= 0);
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
       <div style={actionRow}>
         {active ? (
           <>

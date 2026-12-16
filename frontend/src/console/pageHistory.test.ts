@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   consolePageRouteForWindow,
@@ -6,6 +6,17 @@ import {
   parseConsolePageRoute,
   sameConsolePageRoute,
 } from "./pageHistory";
+
+vi.mock("./pages/registry", () => ({
+  resolvePage: (key: string) => [
+    "pentest:assessments",
+    "platform:docs",
+    "xray",
+    "vr:xray",
+    "malware:xray",
+    "forensics:project",
+  ].includes(key) ? { title: key, render: vi.fn() } : null,
+}));
 
 const ROUTE = {
   module: "pentest",
@@ -52,6 +63,28 @@ describe("console page history codec", () => {
       expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toBeNull();
     },
   );
+
+  it.each([
+    "?module=vr&page=not-registered&entity=inv-1",
+    "?module=vr&page=platform%3Adocs",
+    "?module=vr&page=xray",
+    "?module=vr&page=xray&entity=not-a-uuid",
+    "?module=vr&page=xray&entity=00000000-0000-0000-0000-000000000000",
+  ])("rejects an invalid deep link rather than constructing a stale view: %s", (search) => {
+    expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toBeNull();
+  });
+
+  it("accepts a registered investigation route with a non-placeholder entity", () => {
+    expect(parseConsolePageRoute(new URL(
+      "?module=vr&page=xray&section=overview&entity=e8a52875-1234-1234-1234-123456789abc",
+      "https://aila.test",
+    ))).toEqual({
+      module: "vr",
+      registryKey: "xray",
+      section: "overview",
+      investigationId: "e8a52875-1234-1234-1234-123456789abc",
+    });
+  });
 
   it("derives routes only from page windows and compares every route field", () => {
     const page = {

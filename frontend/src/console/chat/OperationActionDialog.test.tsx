@@ -121,6 +121,10 @@ function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
 }
 
+function dataJson(value: unknown, status = 200): Response {
+  return json({ data: value, error: null, meta: {} }, status);
+}
+
 function renderDialog(
   initialAction: SessionOperationAction,
   files?: OperationBinaryFileMap,
@@ -185,13 +189,13 @@ describe("OperationActionDialog", () => {
     let confirmations = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(descriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return json(current);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(descriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return dataJson(current);
       if (url.pathname === "/sessions/session-1/actions/action-1/confirm") {
         confirmations += 1;
         expect(init?.body).toBe(JSON.stringify({ secrets: {} }));
         current = completed;
-        return json({ action: completed, result, message: null });
+        return dataJson({ action: completed, result, message: null });
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -212,10 +216,10 @@ describe("OperationActionDialog", () => {
     const cancelled = makeAction({ status: "cancelled", result });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(descriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(pending);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(descriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(pending);
       if (url.pathname === "/sessions/session-1/actions/action-1/reject") {
-        return json({ action: cancelled, result, message: null });
+        return dataJson({ action: cancelled, result, message: null });
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -234,8 +238,8 @@ describe("OperationActionDialog", () => {
     const failed = makeAction({ status: "failed", result, error: result.error });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(descriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(failed);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(descriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(failed);
       return json({ detail: "not found" }, 404);
     }));
     renderDialog(failed);
@@ -250,10 +254,10 @@ describe("OperationActionDialog", () => {
     const pending = makeAction();
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(descriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(pending);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(descriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(pending);
       if (url.pathname === "/sessions/session-1/actions/action-1/confirm") {
-        return json({ action: null, result: makeResult({ status: "conflict" }), message: null }, 409);
+        return dataJson({ action: null, result: makeResult({ status: "conflict" }), message: null }, 409);
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -297,15 +301,15 @@ describe("OperationActionDialog", () => {
     let rejections = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(editableDescriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(pending);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(editableDescriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(pending);
       if (url.pathname === "/sessions/session-1/actions/action-1/reject") {
         rejections += 1;
-        return json({ action: pending, result: makeResult({ status: "cancelled" }), message: null });
+        return dataJson({ action: pending, result: makeResult({ status: "cancelled" }), message: null });
       }
       if (url.pathname === `/sessions/session-1/operations/${descriptor.operation_id}/invoke`) {
         invocationBody = String(init?.body);
-        return json({ action: revised, result: makeResult({ status: "awaiting_confirmation" }), message: null });
+        return dataJson({ action: revised, result: makeResult({ status: "awaiting_confirmation" }), message: null });
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -347,12 +351,12 @@ describe("OperationActionDialog", () => {
     let confirmationBody = "";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return json(secureDescriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return json(current);
+      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return dataJson(secureDescriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return dataJson(current);
       if (url.pathname === "/sessions/session-1/actions/action-1/confirm") {
         confirmationBody = String(init?.body);
         current = completed;
-        return json({ action: completed, result, message: null });
+        return dataJson({ action: completed, result, message: null });
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -388,14 +392,14 @@ describe("OperationActionDialog", () => {
     const confirmationBodies: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return json(secureDescriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return json(current);
+      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return dataJson(secureDescriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1" && !init?.method) return dataJson(current);
       if (url.pathname === "/sessions/session-1/actions/action-1/confirm") {
         confirmations += 1;
         confirmationBodies.push(String(init?.body));
         if (confirmations === 1) return json({ detail: "Secure value verification failed" }, 422);
         current = completed;
-        return json({ action: completed, result, message: null });
+        return dataJson({ action: completed, result, message: null });
       }
       return json({ detail: "not found" }, 404);
     }));
@@ -437,11 +441,11 @@ describe("OperationActionDialog", () => {
     let invocationBody = "";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return json(secureDescriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(pending);
+      if (url.pathname === `/operations/${secureDescriptor.operation_id}`) return dataJson(secureDescriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(pending);
       if (url.pathname === `/sessions/session-1/operations/${secureDescriptor.operation_id}/invoke`) {
         invocationBody = String(init?.body);
-        return json({
+        return dataJson({
           action: revised,
           result: makeResult({ status: "awaiting_confirmation", operation_id: secureDescriptor.operation_id }),
           message: null,
@@ -495,15 +499,15 @@ describe("OperationActionDialog", () => {
     let freshBody = "";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
-      if (url.pathname === `/operations/${descriptor.operation_id}`) return json(uploadDescriptor);
-      if (url.pathname === "/sessions/session-1/actions/action-1") return json(pending);
+      if (url.pathname === `/operations/${descriptor.operation_id}`) return dataJson(uploadDescriptor);
+      if (url.pathname === "/sessions/session-1/actions/action-1") return dataJson(pending);
       if (url.pathname === "/sessions/session-1/actions/action-1/confirm") {
         oldConfirmations += 1;
-        return json({ action: null, result: makeResult(), message: null });
+        return dataJson({ action: null, result: makeResult(), message: null });
       }
       if (url.pathname === `/sessions/session-1/operations/${descriptor.operation_id}/invoke`) {
         freshBody = String(init?.body);
-        return json({
+        return dataJson({
           action: fresh,
           result: makeResult({ status: "awaiting_confirmation" }),
           message: null,

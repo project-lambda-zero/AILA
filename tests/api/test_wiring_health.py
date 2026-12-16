@@ -42,7 +42,7 @@ async def test_health_returns_healthy_with_good_db(
     ):
         resp = await async_client.get("/health")
     assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     assert body["status"] == "healthy"
     assert "database" in body["checks"]
     assert body["checks"]["database"]["status"] == "up"
@@ -66,7 +66,7 @@ async def test_health_returns_unhealthy_when_db_down(
         resp = await async_client.get("/health")
 
     assert resp.status_code == 200, resp.text  # D-15: never 503
-    body = resp.json()
+    body = resp.json()["data"]
     assert body["status"] == "unhealthy"
     assert body["checks"]["database"]["status"] == "down"
     assert "simulated DB failure" in body["checks"]["database"]["message"]
@@ -97,7 +97,7 @@ async def test_health_degraded_when_redis_down(
         resp = await async_client.get("/health")
 
     assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     # DB=up, critical infra=up, non-critical module check is degraded -> top = degraded
     assert body["status"] == "degraded"
     assert body["checks"]["database"]["status"] == "up"
@@ -129,13 +129,38 @@ async def test_health_degraded_when_module_check_down(
         resp = await async_client.get("/health")
 
     assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     # DB=up, critical infra=up; a non-critical module ('vulnerability_llm') is
     # down -> aggregator returns 'degraded' (only critical DB/redis/workers
     # down would flip the top status to 'unhealthy').
     assert body["status"] == "degraded"
     assert body["checks"]["database"]["status"] == "up"
     assert body["checks"]["vulnerability_llm"]["status"] == "down"
+
+
+async def test_health_surfaces_worker_degradation_in_envelope(
+    async_client: AsyncClient,
+) -> None:
+    up = HealthCheckResult(status="up", latency_ms=0.1)
+    degraded = HealthCheckResult(
+        status="degraded", message="no worker heartbeat for tracks: vr"
+    )
+    with (
+        patch("aila.api.routers.health._check_redis", new_callable=AsyncMock, return_value=up),
+        patch(
+            "aila.api.routers.health._check_workers",
+            new_callable=AsyncMock,
+            return_value=degraded,
+        ),
+    ):
+        resp = await async_client.get("/health")
+
+    assert resp.status_code == 200
+    assert set(resp.json()) == {"data", "error", "meta"}
+    body = resp.json()["data"]
+    assert body["status"] == "degraded"
+    assert body["checks"]["workers"]["status"] == "degraded"
+    assert "vr" in body["checks"]["workers"]["message"]
 
 
 async def test_status_returns_version_and_uptime(
@@ -148,7 +173,7 @@ async def test_status_returns_version_and_uptime(
     """
     resp = await async_client.get("/status")
     assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     assert "version" in body
     assert isinstance(body["version"], str)
     assert len(body["version"]) > 0

@@ -61,7 +61,7 @@ async def test_list_sessions_returns_caller_only(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     session_ids = {item["session_id"] for item in data["items"]}
     assert "sess-reader-1" in session_ids
     assert "sess-admin-1" not in session_ids
@@ -83,7 +83,7 @@ async def test_list_sessions_includes_preview_and_count(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert response.status_code == 200
-    items = response.json()["items"]
+    items = response.json()["data"]["items"]
     row = next(i for i in items if i["session_id"] == "sess-preview-1")
     assert row["message_count"] == 2
     # Newest message wins the preview slot.
@@ -102,7 +102,7 @@ async def test_list_sessions_empty_for_new_user(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     # total can be > 0 if other tests seeded sessions -- validate shape only.
     assert "total" in data
     assert "items" in data

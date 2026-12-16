@@ -39,7 +39,7 @@ function stubWizardTransport(accountStatus: string, grantId: string | null) {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.pathname === "/automation/actions") return Response.json({ data: [ACTION] });
     if (url.pathname === "/systems") {
-      return Response.json({ items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 });
+      return Response.json({ data: { items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 }, error: null, meta: {} });
     }
     if (url.pathname === "/me/integrations/icuhub") {
       return Response.json({

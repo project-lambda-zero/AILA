@@ -32,7 +32,7 @@ async def test_session_create_message_history_roundtrip(
         headers=headers,
     )
     assert resp.status_code == 201, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     assert "session_id" in body
     assert "user_id" in body
     assert body["title"] == "wiring test"
@@ -77,7 +77,7 @@ async def test_session_create_message_history_roundtrip(
         headers=headers,
     )
     assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = resp.json()["data"]
     assert body["total"] == 2
     assert len(body["items"]) == 2
     roles = [item["role"] for item in body["items"]]
@@ -104,7 +104,7 @@ async def test_session_returns_404_for_other_users_session(
         headers=admin_headers,
     )
     assert resp.status_code == 201
-    session_id = resp.json()["session_id"]
+    session_id = resp.json()["data"]["session_id"]
 
     # Reader tries to read admin's session messages -> 404
     resp = await async_client.get(

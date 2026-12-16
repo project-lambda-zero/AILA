@@ -362,9 +362,13 @@ async def resync_link(
 ) -> DataEnvelope[IcuHubLinkView]:
     try:
         snapshot = await service.resync(user)
+        settings = await service.settings(require_configured=False)
     except IcuHubError as exc:
         _raise_safe(exc)
-    return DataEnvelope(data=_snapshot_view(snapshot))
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
 
 
 @router.delete("/me/integrations/icuhub/link", status_code=204)

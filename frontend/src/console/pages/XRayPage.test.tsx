@@ -25,15 +25,19 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 function successPayload(path: string): unknown {
+  if (path === "/me/integrations/icuhub") return { status: "unlinked", grant_id: null };
   if (/\/(branches|hypotheses|messages|ledger|mcp-calls)$/.test(path)) return [];
   if (path.endsWith("/dispatch")) return { phases: [], visited: [], current: [] };
   return {};
 }
 
-function stubApi(detail: () => Response | Promise<Response>) {
+function stubApi(detail: () => Response | Promise<Response>, messagesFail: () => boolean = () => false) {
   const fetchMock: FetchMock = vi.fn((input: FetchInput, init?: RequestInit): Promise<Response> => {
     const path = requestUrl(input).pathname;
     if (path === DETAIL_PATH && (!init?.method || init.method === "GET")) return Promise.resolve(detail());
+    if (path === `${DETAIL_PATH}/messages` && messagesFail()) {
+      return Promise.resolve(jsonResponse({ detail: "synthetic messages failure" }, 500));
+    }
     if (init?.method === "POST" || init?.method === "PATCH") return Promise.resolve(jsonResponse({}));
     return Promise.resolve(jsonResponse(successPayload(path)));
   });
@@ -112,7 +116,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     let rejected = true;
     const fetchMock = stubApi(() =>
       rejected
-        ? new Response("synthetic detail failure", { status: 500 })
+        ? jsonResponse({ detail: "synthetic detail failure" }, 500)
         : jsonResponse({ id: INVESTIGATION_ID, title: "Recovered investigation", status: "running", outcome_count: 1 }),
     );
     renderPage();
@@ -120,6 +124,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not load investigation.");
     expect(alert.textContent).toContain("synthetic detail failure");
+    expect(alert.textContent).not.toContain('{"detail":');
     expect(statusBadge("error").getAttribute("data-status-tone")).toBe("inactive");
     expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();
     expect(screen.queryByText(/No turn-by-turn transcript/)).toBeNull();
@@ -133,6 +138,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect(within(palette).getByText("layout · overview")).not.toBeNull();
     expectNoRunCommands(palette);
     expectNoMutations(fetchMock);
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input).pathname)).toEqual([DETAIL_PATH]);
     fireEvent.keyDown(window, { key: "Escape" });
 
     rejected = false;
@@ -144,6 +150,26 @@ describe("XRayPage investigation detail lifecycle", () => {
     await waitFor(() => {
       expect(fetchMock.mock.calls.filter(([input, init]) => requestUrl(input).pathname === DETAIL_PATH && (!init?.method || init.method === "GET"))).toHaveLength(2);
     });
+  });
+
+  it("rejects a mismatched entity response without fanout or enabled destructive actions", async () => {
+    const fetchMock = stubApi(() => jsonResponse({ id: "different-investigation", title: "Wrong investigation", status: "running", outcome_count: 1 }));
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Investigation not found.");
+    expect(alert.textContent).toContain(INVESTIGATION_ID);
+    expect(alert.textContent).not.toContain('{"data":');
+    expect(alert.textContent).not.toContain("different-investigation");
+    expect(screen.queryByRole("button", { name: "reset" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "re-enqueue" })).toBeNull();
+    expect(screen.queryByText("Wrong investigation")).toBeNull();
+    expect(statusBadge("error").getAttribute("data-status-tone")).toBe("inactive");
+
+    const palette = openPalette();
+    expectNoRunCommands(palette);
+    expectNoMutations(fetchMock);
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input).pathname)).toEqual([DETAIL_PATH]);
   });
 
   it("keeps loading inactive and exposes no run commands", () => {
@@ -159,6 +185,39 @@ describe("XRayPage investigation detail lifecycle", () => {
     const palette = openPalette();
     expectNoRunCommands(palette);
     expectNoMutations(fetchMock);
+  });
+
+  it("surfaces a dependent-feed failure instead of an empty cockpit and retries it", async () => {
+    let messagesFail = true;
+    const fetchMock = stubApi(
+      () => jsonResponse({ id: INVESTIGATION_ID, title: "Loaded investigation", status: "running", outcome_count: 0 }),
+      () => messagesFail,
+    );
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load investigation data.");
+    expect(alert.textContent).toContain("messages: synthetic messages failure");
+    expect(alert.textContent).not.toContain('{"detail":');
+    expect(screen.queryByText(/No turn-by-turn transcript/)).toBeNull();
+
+    messagesFail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry investigation data" }));
+    expect(await screen.findByRole("button", { name: "pause" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([input]) => requestUrl(input).pathname === `${DETAIL_PATH}/messages`)).toHaveLength(2);
+    });
+  });
+
+  it("renders a successful empty transcript without confusing it with an error", async () => {
+    stubApi(() => jsonResponse({ id: INVESTIGATION_ID, title: "Empty investigation", status: "created", outcome_count: 0 }));
+    renderPage();
+
+    expect(await screen.findByText(/No turn-by-turn transcript was recorded/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "re-enqueue" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("keeps an unbound page unknown rather than running", () => {
@@ -179,6 +238,9 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const pause = await screen.findByRole("button", { name: "pause" });
     expect((pause as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "re-enqueue" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "favorite investigation" }) as HTMLButtonElement).disabled).toBe(true);
     expect(statusBadge(badgeLabel).getAttribute("data-status-tone")).toBe("inactive");
     expect(statusBadge(badgeLabel).getAttribute("data-status-state")).toBe("muted");
     expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();

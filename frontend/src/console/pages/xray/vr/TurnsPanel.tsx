@@ -23,10 +23,10 @@ export interface VrControl {
 export interface TurnsPanelProps {
   pane: PaneProps;
   inv: Investigation | undefined;
-  invId: string | null;
   caseId: string;
   target: string;
   control: VrControl;
+  actionsEnabled: boolean;
   onNarrative: () => void;
   narrativePending: boolean;
   onFavorite: () => void;
@@ -49,10 +49,10 @@ export interface TurnsPanelProps {
 export function TurnsPanel({
   pane,
   inv,
-  invId,
   caseId,
   target,
   control,
+  actionsEnabled,
   onNarrative,
   narrativePending,
   onFavorite,
@@ -81,20 +81,20 @@ export function TurnsPanel({
     if (control.data.resume_action === "reenqueued") return { tone: H.amber, text: "no checkpoint \u2014 re-enqueued fresh" };
     return { tone: H.err, text: "resume failed \u2014 nothing enqueued" };
   })();
-  const canReenqueue = Boolean(invId) && !control.isPending;
+  const canReenqueue = actionsEnabled && !control.isPending;
   return (
     <Panel
       {...pane}
       title="turns"
       tag="T"
       actions={
-        <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:5px;")}>
-          <CtlButton label={isPaused ? "resume" : "pause"} onClick={() => control.mutate(isPaused ? "resume" : "pause")} enabled={(invRunning || isPaused) && !control.isPending} />
-          {resumeFeedback ? <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${resumeFeedback.tone};border:1px solid color-mix(in srgb,${resumeFeedback.tone} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{resumeFeedback.text}</span> : null}
-          <CtlButton label="narrative" onClick={onNarrative} enabled={(d?.outcome_count ?? 0) > 0 && !narrativePending} />
-          <CtlButton label="re-verify" onClick={() => control.mutate("verify")} enabled={(d?.outcome_count ?? 0) > 0 && !control.isPending} />
-          <CtlButton label="export" onClick={onExport} enabled={messageCount > 0} />
-          <CtlButton label="reset" onClick={onReset} enabled={Boolean(invId) && !control.isPending} />
+        <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-1);")}>
+          <CtlButton label={isPaused ? "resume" : "pause"} onClick={() => control.mutate(isPaused ? "resume" : "pause")} enabled={actionsEnabled && (invRunning || isPaused) && !control.isPending} />
+          {resumeFeedback ? <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${resumeFeedback.tone};border:1px solid color-mix(in srgb,${resumeFeedback.tone} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>{resumeFeedback.text}</span> : null}
+          <CtlButton label="narrative" onClick={onNarrative} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !narrativePending} />
+          <CtlButton label="re-verify" onClick={() => control.mutate("verify")} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !control.isPending} />
+          <CtlButton label="export" onClick={onExport} enabled={actionsEnabled && messageCount > 0} />
+          <CtlButton label="reset" onClick={onReset} enabled={actionsEnabled && !control.isPending} />
           <button
             type="button"
             onClick={canReenqueue ? onReenqueue : undefined}
@@ -105,17 +105,17 @@ export function TurnsPanel({
             re-enqueue
           </button>
           {control.isPending ? (
-            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);padding:1px 6px;border-radius:2px;`)}>
+            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>
               working{"\u2026"}
             </span>
           ) : null}
           {control.isError ? (
-            <span role="alert" style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-err);border:1px solid var(--status-err);padding:1px 6px;border-radius:2px;")}>
+            <span role="alert" style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-err);border:1px solid var(--status-err);padding:var(--space-1) var(--space-2);border-radius:2px;")}>
               {control.error instanceof Error ? control.error.message : "action failed"}
             </span>
           ) : null}
           {control.isSuccess ? (
-            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>
+            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>
               action applied
             </span>
           ) : null}
@@ -124,13 +124,13 @@ export function TurnsPanel({
       right={
         <>
           <span style={css("font-size:12px;color:var(--text-faint);")}>{turnGroups.length} turns</span>
-          <button type="button" aria-label={d?.is_favorite ? "unfavorite investigation" : "favorite investigation"} aria-pressed={d?.is_favorite ?? false} onClick={onFavorite} title="toggle favorite" className="xray-icon-button" style={css(`color:${d?.is_favorite ? "var(--status-warn)" : "var(--text-faint)"};`)}>{d?.is_favorite ? "\u2605" : "\u2606"}</button>
-          <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>live tail</span>
+          <button type="button" aria-label={d?.is_favorite ? "unfavorite investigation" : "favorite investigation"} aria-pressed={d?.is_favorite ?? false} disabled={!actionsEnabled} onClick={onFavorite} title="toggle favorite" className="xray-icon-button" style={css(`color:${d?.is_favorite ? "var(--status-warn)" : "var(--text-faint)"};`)}>{d?.is_favorite ? "\u2605" : "\u2606"}</button>
+          <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>live tail</span>
         </>
       }
     >
       {turnGroups.length === 0 ? (
-        <div style={css("padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>
+        <div style={css("padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-4);")}>
           <div style={css("font-size:13px;line-height:1.6;color:var(--text-muted);")}>
             No turn-by-turn transcript was recorded for this investigation. Its summary and any ratified outcome are below; the records and finding layouts show what was captured.
           </div>
@@ -145,9 +145,9 @@ export function TurnsPanel({
             <span style={kLabel}>outcomes</span><span style={kVal}>{d?.outcome_count ?? 0}</span>
           </div>
           {d?.primary_outcome_verdict_head ? (
-            <div style={css("border-top:1px solid var(--border-faint);padding-top:12px;display:flex;flex-direction:column;gap:8px;")}>
-              <div style={css("display:flex;align-items:center;gap:8px;")}>
-                <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{(d.primary_outcome_kind ?? "outcome").replace(/_/g, " ")}</span>
+            <div style={css("border-top:1px solid var(--border-faint);padding-top:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
+              <div style={css("display:flex;align-items:center;gap:var(--space-2);")}>
+                <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:var(--space-1) var(--space-2);border-radius:2px;`)}>{(d.primary_outcome_kind ?? "outcome").replace(/_/g, " ")}</span>
                 {d.primary_outcome_confidence ? <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{d.primary_outcome_confidence}</span> : null}
               </div>
               <div style={css("font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;color:var(--text-primary);")}>{d.primary_outcome_verdict_head.replace(/^#+\s*/, "")}</div>

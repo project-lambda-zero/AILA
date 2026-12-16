@@ -73,7 +73,7 @@ export function ConfirmButton({
   }
 
   return (
-    <span style={css("display:inline-flex;gap:4px;")}>
+    <span style={css("display:inline-flex;gap:var(--space-1);")}>
       <ActButton
         label={confirmLabel}
         tone={tone}
@@ -89,10 +89,10 @@ export function ConfirmButton({
 }
 
 export const fieldStyle = css(
-  "box-sizing:border-box;min-height:var(--control-h);min-width:0;padding:0 8px;font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);",
+  "box-sizing:border-box;min-height:var(--control-h);min-width:0;padding:0 var(--space-2);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);",
 );
 
-export const actionRow = css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;");
+export const actionRow = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
 
 export const formLabel = css("font-size:12px;line-height:1.35;letter-spacing:0.06em;color:var(--text-muted);");
 

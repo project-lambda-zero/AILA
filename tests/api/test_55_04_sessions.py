@@ -42,7 +42,7 @@ async def test_create_session_reader(async_client: AsyncClient, reader_token: st
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert response.status_code == 201
-    data = response.json()
+    data = response.json()["data"]
     assert "session_id" in data
     assert data["title"] == "My Session"
 
@@ -107,7 +107,7 @@ async def test_get_messages_empty(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 

@@ -40,6 +40,7 @@ interface AuthState {
 }
 
 const SIGNED_OUT: Pick<AuthState, "token" | "user" | "status" | "error"> = { token: null, user: null, status: "anon", error: null };
+const AUTH_SIGNOUT_STORAGE_KEY = "aila.auth.signout";
 
 export const useAuth = create<AuthState>((set) => ({
   token: null,
@@ -62,15 +63,33 @@ export const useAuth = create<AuthState>((set) => ({
     }
   },
   logout: () => {
-    set(SIGNED_OUT);
-    // Revoke the refresh token and clear its cookie server-side. The local
-    // session is already gone, so a failed call changes nothing here.
-    sessionRequest("/auth/logout").catch(() => {});
+    const token = useAuth.getState().token;
+    lockSession(true);
+    // Revoke the current access-token jti and refresh token server-side. The
+    // local console and its peer tabs are already locked if the request fails.
+    sessionRequest("/auth/logout", undefined, token ?? undefined).catch(() => {});
   },
 }));
 
-/** Exchange the refresh cookie for a new access token. Any failure signs the
- * user out locally and resolves null. */
+function lockSession(notifyPeers: boolean): void {
+  const current = useAuth.getState();
+  const shouldNotify = notifyPeers && (current.status === "authed" || current.token !== null);
+  useAuth.setState({ ...SIGNED_OUT, busy: false });
+  if (!shouldNotify) return;
+
+  try {
+    // Never persist a token: this value is only a cross-tab invalidation signal.
+    // Removing first guarantees a storage event even for two sign-outs in one ms.
+    window.localStorage.removeItem(AUTH_SIGNOUT_STORAGE_KEY);
+    window.localStorage.setItem(AUTH_SIGNOUT_STORAGE_KEY, new Date().toISOString());
+  } catch {
+    // A storage-restricted browser still locks this tab; other tabs fail closed
+    // independently when their revoked access or refresh token is rejected.
+  }
+}
+
+/** Exchange the refresh cookie for a new access token. Any failure locks every
+ * console tab and resolves null. */
 async function renewSession(): Promise<string | null> {
   try {
     const res = await sessionRequest<LoginResponse>("/auth/refresh/user");
@@ -82,7 +101,7 @@ async function renewSession(): Promise<string | null> {
 
     return res.access_token;
   } catch {
-    useAuth.setState(SIGNED_OUT);
+    lockSession(true);
 
     return null;
   }
@@ -91,6 +110,13 @@ async function renewSession(): Promise<string | null> {
 configureApi({
   getToken: () => useAuth.getState().token,
   renewSession,
+  onSessionExpired: () => lockSession(true),
+});
+
+window.addEventListener("storage", (event) => {
+  if (event.key === AUTH_SIGNOUT_STORAGE_KEY && event.newValue !== null) {
+    lockSession(false);
+  }
 });
 
 /** Restore the session after a page load from the refresh cookie. */

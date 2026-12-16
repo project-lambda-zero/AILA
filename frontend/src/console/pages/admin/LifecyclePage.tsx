@@ -22,6 +22,7 @@ import type { ModulePageProps } from "../../contract";
 import { css } from "../../css";
 import { toast } from "../../toast";
 import { ActButton, ConfirmButton, actionRow, fieldStyle, formLabel } from "../xray/actions";
+import { formatCost } from "../badges";
 import { AdminWindow, FAINT, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 export default function LifecyclePage(props: ModulePageProps): JSX.Element {
@@ -66,7 +67,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
     { label: "eval", cell: (r: VersionMetricsRow) => r.eval_verdict ?? "—" },
     { label: "approvers", cell: (r: VersionMetricsRow) => `${r.approver_count} / ${r.evaluated_count}` },
     { label: "quorum", cell: (r: VersionMetricsRow) => `${(r.quorum_accept_rate * 100).toFixed(0)}%` },
-    { label: "cost", cell: (r: VersionMetricsRow) => `$${r.cost_usd_total.toFixed(4)} (${r.cost_call_count})` },
+    { label: "cost", cell: (r: VersionMetricsRow) => `${formatCost(r.cost_usd_total)} (${r.cost_call_count})` },
     { label: "drift", cell: (r: VersionMetricsRow) => r.drift_status ?? "—" },
   ] as const;
 
@@ -172,7 +173,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 onConfirm={() => run({ action: "rollback", body: { ...base, target_version: targetVersion.trim() || null } })}
               />
             </div>
-            <div style={css("display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;padding-top:6px;border-top:1px solid var(--border-soft);")}>
+            <div style={css("display:flex;gap:var(--space-5);flex-wrap:wrap;align-items:flex-end;padding-top:var(--space-2);border-top:1px solid var(--border-soft);")}>
               <div style={actionRow}>
                 <Field label="drift">
                   <input type="number" min={0} step="any" value={drift} onChange={(e) => setDrift(e.target.value)} style={{ ...fieldStyle, width: 90 }} />

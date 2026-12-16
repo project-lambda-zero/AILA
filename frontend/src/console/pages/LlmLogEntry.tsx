@@ -96,7 +96,7 @@ const bubbleBody = css(
   "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
 );
 const monoBlock = css(
-  "margin:0;padding:6px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:100%;overflow:auto;",
+  "margin:0;padding:6px var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:100%;overflow:auto;",
 );
 
 /** Full transcript view: role-labeled bubbles (system / user / assistant /
@@ -113,7 +113,7 @@ export function LlmChatTranscript({ value }: { value: unknown }): JSX.Element {
           const r = m.role.toLowerCase();
           const border = KNOWN_ROLES[r] ? "var(--border-soft)" : "var(--border-faint)";
           const bubbleStyle: CSSProperties = css(
-            `display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid ${border};border-radius:2px;background:var(--surface-sunk);min-width:0;`,
+            `display:flex;flex-direction:column;gap:3px;padding:6px var(--space-2);border:1px solid ${border};border-radius:2px;background:var(--surface-sunk);min-width:0;`,
           );
           const labelColor = BUBBLE_LABEL_COLOR[r] ?? "var(--text-faint)";
           const labelStyle: CSSProperties = css(

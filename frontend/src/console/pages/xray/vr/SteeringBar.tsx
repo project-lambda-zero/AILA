@@ -26,7 +26,7 @@ export function SteeringBar({ invId, post }: { invId: string | null; post: Steer
     }
   };
   return (
-    <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:9px;padding:8px 14px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);")}>
+    <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-4);border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);")}>
       <span style={css("font-size:12px;line-height:1.35;letter-spacing:0.12em;text-transform:uppercase;color:var(--accent-interactive);font-weight:700;")}>steering</span>
       <input aria-label="operator steering context" value={steer} onChange={(e: ChangeEvent<HTMLInputElement>) => setSteer(e.target.value)} onKeyDown={onSteerKey} placeholder="context the engine sees verbatim next turn" disabled={!invId} className="xray-steering-input" style={css("flex:1;min-width:0;background:transparent;border:1px solid transparent;border-radius:var(--radius-sm);color:var(--text-primary);font-family:var(--font-mono);")} />
       <select aria-label="operator intent" value={steerIntent} onChange={(e: ChangeEvent<HTMLSelectElement>) => setSteerIntent(e.target.value)} disabled={!invId} title="operator intent" className="xray-field" style={css("flex:0 0 auto;cursor:pointer;")}>

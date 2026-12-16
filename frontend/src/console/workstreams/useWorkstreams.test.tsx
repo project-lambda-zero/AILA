@@ -25,6 +25,7 @@ describe("focused workstream persistence", () => {
     const first = renderHook(() => useWorkstreams("alice", opts));
     act(() => {
       first.result.current.createNewWorkstream("vr", "VR");
+      first.result.current.renameWorkstream("generated-1", "Named objective");
       first.result.current.updateDraft("generated-1", "private draft");
       first.result.current.updateBound("generated-1", { id: "inv-1", title: "Investigation" });
       first.result.current.openSpecialist("generated-1", {
@@ -37,6 +38,7 @@ describe("focused workstream persistence", () => {
     const restored = renderHook(() => useWorkstreams("alice", opts));
     expect(restored.result.current.activeWorkstream).toMatchObject({
       id: "generated-1",
+      title: "Named objective",
       draft: "private draft",
       activeSurface: "specialist",
       bound: { id: "inv-1", title: "Investigation" },

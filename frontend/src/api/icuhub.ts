@@ -742,7 +742,7 @@ export async function submitIcuHubConsent(
       consent_token: input.consentToken,
       csrf_token: input.csrfToken,
       consent: input.decision,
-      connection_id: input.connectionIds,
+      connection_ids: input.connectionIds,
     },
   ));
   const status = text(value.status, "consent decision");

@@ -39,7 +39,7 @@ const monoBlock = css(
 const chip = css(
   "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
 );
-const chipRow = css("display:inline-flex;flex-wrap:wrap;gap:4px;max-width:100%;");
+const chipRow = css("display:inline-flex;flex-wrap:wrap;gap:var(--space-1);max-width:100%;");
 const boolYes = css(
   "display:inline-block;padding:0 6px;border:1px solid var(--status-ok);border-radius:2px;font-size:13px;line-height:1.5;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-ok);background:transparent;",
 );
@@ -50,10 +50,10 @@ const numberStyle = css(
   "display:block;color:var(--text-primary);font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;",
 );
 const kvGrid = css(
-  "display:grid;grid-template-columns:minmax(120px,150px) 1fr;gap:4px 10px;font-family:var(--font-sans);font-size:13px;line-height:1.35;align-content:start;min-width:0;",
+  "display:grid;grid-template-columns:minmax(120px,150px) 1fr;gap:var(--space-1) 10px;font-family:var(--font-sans);font-size:13px;line-height:1.35;align-content:start;min-width:0;",
 );
 const nestedBlock = css(
-  "padding:6px 8px;border-left:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);border-radius:0 2px 2px 0;min-width:0;",
+  "padding:6px var(--space-2);border-left:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);border-radius:0 2px 2px 0;min-width:0;",
 );
 const kvLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
 const kvVal = css("color:var(--text-primary);word-break:break-word;min-width:0;");

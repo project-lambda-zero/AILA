@@ -32,6 +32,7 @@ export interface UseWorkstreamsResult {
   selectModule: (moduleId: string, title?: string) => Workstream;
   selectWorkstream: (workstreamId: string) => void;
   closeWorkstream: (workstreamId: string) => void;
+  renameWorkstream: (workstreamId: string, title: string) => void;
   updateSession: (workstreamId: string, sessionId: string | null, title?: string) => void;
   updateBound: (workstreamId: string, bound: BoundInvestigation | null) => void;
   updateDraft: (workstreamId: string, draft: string, expectedDraft?: string) => void;
@@ -211,6 +212,9 @@ export function useWorkstreams(userId: string, options: UseWorkstreamsOptions = 
   const closeWorkstream = useCallback((workstreamId: string) => {
     dispatch({ type: "workstream/close", workstreamId });
   }, [dispatch]);
+  const renameWorkstream = useCallback((workstreamId: string, title: string) => {
+    dispatch({ type: "workstream/rename", workstreamId, title, now: now() });
+  }, [dispatch, now]);
   const updateSession = useCallback((workstreamId: string, sessionId: string | null, title?: string) => {
     dispatch({ type: "workstream/session", workstreamId, sessionId, title, now: now() });
   }, [dispatch, now]);
@@ -248,6 +252,7 @@ export function useWorkstreams(userId: string, options: UseWorkstreamsOptions = 
     selectModule,
     selectWorkstream,
     closeWorkstream,
+    renameWorkstream,
     updateSession,
     updateBound,
     updateDraft,
@@ -264,6 +269,7 @@ export function useWorkstreams(userId: string, options: UseWorkstreamsOptions = 
     selectModule,
     selectWorkstream,
     closeWorkstream,
+    renameWorkstream,
     updateSession,
     updateBound,
     updateDraft,

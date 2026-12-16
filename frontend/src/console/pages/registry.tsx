@@ -20,6 +20,7 @@ const DocsPage = lazy(() => import("./DocsPage"));
 const XRayPage = lazy(() => import("./XRayPage"));
 const MalwareXRayPage = lazy(() => import("./MalwareXRayPage"));
 const MalwareHealthPanel = lazy(() => import("./MalwareHealthPanel"));
+const PlatformHealthStatus = lazy(() => import("./PlatformHealthStatus"));
 const UploadForm = lazy(() => import("./UploadForm"));
 const NdayProjectForm = lazy(() => import("./NdayProjectForm"));
 const CveReproduceDetail = lazy(() => import("./NdayProjectForm").then((m) => ({ default: m.CveReproduceDetail })));
@@ -31,6 +32,7 @@ const PentestLiveSettingsPage = lazy(() => import("./pentest/PentestLiveSettings
 const VulnerabilityPage = lazy(() => import("./VulnerabilityPage"));
 const AdminDashboardPage = lazy(() => import("./AdminDashboardPage"));
 const OpsWarRoom = lazy(() => import("./OpsWarRoom"));
+const OperationsPage = lazy(() => import("./OperationsPage"));
 const SystemsRegistryPage = lazy(() => import("./SystemsRegistryPage"));
 const CostReportingPage = lazy(() => import("./cost/CostReportingPage"));
 const AdminFindingStatesPage = lazy(() => import("./AdminFindingStatesPage"));
@@ -125,7 +127,19 @@ const BESPOKE = {
   "vulnerability:topology": { title: "vulnerability \u00b7 network topology", render: (p) => <VulnerabilityPage {...p} /> },
   "vulnerability:viz": { title: "vulnerability \u00b7 data visualization", render: (p) => <VulnerabilityPage {...p} /> },
   "vulnerability:reports": { title: "vulnerability \u00b7 reports", render: (p) => <VulnerabilityPage {...p} /> },
+  "admin:health": {
+    title: PAGE_CONFIGS["admin:health"].title,
+    render: (p) => (
+      <DataPage
+        config={PAGE_CONFIGS["admin:health"]}
+        configKey="admin:health"
+        {...p}
+        toolbarExtra={<PlatformHealthStatus />}
+      />
+    ),
+  },
   "admin:dashboard": { title: "admin \u00b7 dashboard", render: (p) => <AdminDashboardPage {...p} /> },
+  "admin:operations": { title: "admin \u00b7 operations", render: (p) => <OperationsPage {...p} /> },
   "admin:ops-war-room": { title: "admin \u00b7 ops war room", render: (p) => <OpsWarRoom {...p} /> },
   // God-tier operator consoles (#212): ML-Ops lifecycle, eval benchmarks and
   // runs, prompt alias deploy/rollback with version diff, task reconcile,

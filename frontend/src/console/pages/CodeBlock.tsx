@@ -20,7 +20,7 @@ if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
 }
 
 const preStyle = css(
-  "margin:0;padding:8px 10px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
+  "margin:0;padding:var(--space-2) 10px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
 );
 
 // If Monaco fails to initialise, fall back to a plain <pre> so the code stays
@@ -61,7 +61,7 @@ export default function CodeBlock({ code, language }: { code: string; language?:
   const lines = code.split("\n").length;
   const height = Math.min(360, Math.max(72, lines * 18 + 14));
   return (
-    <div style={css("overflow:hidden;background:#1e1e1e;")}>
+    <div style={css("overflow:hidden;background:var(--surface-sunk);")}>
       <CodeFallback code={code}>
         <Editor
           height={height}

@@ -221,8 +221,9 @@ async def test_comprehensive_probe_exception_does_not_crash_handler(
 
 
 # ---------------------------------------------------------------------------
-# Phase 178 additions: worker probe surfaces queue depth + dead-letter count;
+# Phase 178 additions: worker probe surfaces queue depth and in-progress work;
 # a frozen worker (heartbeat > 60s) reports as 'unhealthy' not 'stale'.
+# Dead-letter rows stay on their own admin surface, out of worker health.
 # ---------------------------------------------------------------------------
 
 
@@ -230,7 +231,7 @@ async def test_comprehensive_probe_exception_does_not_crash_handler(
 async def test_comprehensive_exposes_worker_queue_details(
     async_client, admin_token, monkeypatch
 ):
-    """probe_arq_worker emits queue_depth / in_progress / dead_letter_count."""
+    """probe_arq_worker emits queue_depth and in_progress_count only."""
     from aila.platform.services import health_probes as hp
 
     ts = datetime.now(tz=UTC)
@@ -248,7 +249,6 @@ async def test_comprehensive_exposes_worker_queue_details(
                 "worker_count": 1,
                 "queue_depth": 7,
                 "in_progress_count": 1,
-                "dead_letter_count": 2,
                 "last_heartbeat_age_s": 4.0,
             },
         )
@@ -267,7 +267,7 @@ async def test_comprehensive_exposes_worker_queue_details(
     worker = next(s for s in data["subsystems"] if s["name"] == "arq_worker")
     assert worker["details"]["queue_depth"] == 7
     assert worker["details"]["in_progress_count"] == 1
-    assert worker["details"]["dead_letter_count"] == 2
+    assert "dead_letter_count" not in worker["details"]
 
 
 @pytest.mark.asyncio
@@ -292,7 +292,6 @@ async def test_comprehensive_frozen_worker_is_unhealthy(
                 "worker_count": 1,
                 "queue_depth": 4,
                 "in_progress_count": 1,
-                "dead_letter_count": 0,
                 "last_heartbeat_age_s": 180.0,
             },
         )

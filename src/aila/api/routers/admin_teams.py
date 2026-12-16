@@ -243,39 +243,30 @@ async def cross_team_view() -> DataEnvelope[list[CrossTeamStatsRow]]:
             ).all()
         )
 
-        rows: list[CrossTeamStatsRow] = []
-        for team in teams:
-            sys_count = (
-                await session.exec(
-                    select(func.count(ManagedSystemRecord.id)).where(  # type: ignore[arg-type]
-                        ManagedSystemRecord.team_id == team.id
-                    )
-                )
-            ).first() or 0
-            run_count = (
-                await session.exec(
-                    select(func.count(WorkflowRunRecord.id)).where(  # type: ignore[arg-type]
-                        WorkflowRunRecord.team_id == team.id
-                    )
-                )
-            ).first() or 0
-            mem_count = (
-                await session.exec(
-                    select(func.count(TeamMemberRecord.id)).where(  # type: ignore[arg-type]
-                        TeamMemberRecord.team_id == team.id
-                    )
-                )
-            ).first() or 0
+        team_ids = [team.id for team in teams]
+        count_maps: list[dict[str, int]] = []
+        for model in (ManagedSystemRecord, WorkflowRunRecord, TeamMemberRecord):
+            counts: dict[str, int] = {}
+            if team_ids:
+                count_rows = (await session.exec(
+                    select(model.team_id, func.count(model.id))
+                    .where(model.team_id.in_(team_ids))
+                    .group_by(model.team_id)
+                )).all()
+                counts = {row[0]: int(row[1] or 0) for row in count_rows}
+            count_maps.append(counts)
+        system_counts, run_counts, member_counts = count_maps
 
-            rows.append(
-                CrossTeamStatsRow(
-                    team_id=team.id,
-                    team_name=team.name,
-                    systems_count=int(sys_count),
-                    runs_count=int(run_count),
-                    members_count=int(mem_count),
-                )
+        rows = [
+            CrossTeamStatsRow(
+                team_id=team.id,
+                team_name=team.name,
+                systems_count=system_counts.get(team.id, 0),
+                runs_count=run_counts.get(team.id, 0),
+                members_count=member_counts.get(team.id, 0),
             )
+            for team in teams
+        ]
 
     # Deterministic default order: busiest tenant first, ties broken by name
     # (systems_count DESC, team_name ASC). Sorted here after the rows are

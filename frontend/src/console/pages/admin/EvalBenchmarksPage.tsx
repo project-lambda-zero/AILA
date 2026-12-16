@@ -121,10 +121,10 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
             <input value={bName} onChange={(e) => setBName(e.target.value)} maxLength={256} style={fieldStyle} />
           </Field>
         </div>
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
           <span style={formLabel}>{`cases (${cases.length})`}</span>
           {cases.map((c) => (
-            <div key={c.id} style={css("display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:6px;align-items:end;")}>
+            <div key={c.id} style={css("display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:var(--space-2);align-items:end;")}>
               {CASE_FIELDS.map(([field, label]) => (
                 <Field key={field} label={label}>
                   <input

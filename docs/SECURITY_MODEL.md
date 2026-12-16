@@ -125,7 +125,7 @@ revoked server-side independent of JWT expiry.
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /auth/refresh/user?refresh_token=...` | Verify the refresh token row is not revoked and the user is still active, then issue a new access token. Refresh token is NOT rotated. |
-| `POST /auth/logout?refresh_token=...` | Mark the `RefreshTokenRecord` row revoked. |
+| `POST /auth/logout` | Deny-list the current access token's `jti` in Redis for its remaining lifetime, mark the `RefreshTokenRecord` row revoked, and clear both auth cookies. |
 | `GET /auth/sessions` | List the caller's own non-revoked, non-expired refresh sessions (id, ip, user agent, timestamps -- never the token hash). |
 | `DELETE /auth/sessions/{session_id}` | Revoke one of the caller's own sessions by row id. |
 
@@ -254,11 +254,19 @@ On every authenticated request, the decoder runs:
 
 1. Decode the JWT and verify the HS256 signature.
 2. Reject if `typ` does not match the expected type for the caller dependency.
-3. For API-key tokens (`typ=access`): look up `ApiKeyRecord` by `key_id` and
+3. Check Redis for `aila:auth:revoked-jwt:{jti}` and reject a present key with
+   401. If Redis cannot provide a revocation answer, reject the request with
+   503 instead of allowing an unverified token.
+4. For API-key tokens (`typ=access`): look up `ApiKeyRecord` by `key_id` and
    reject if the row is missing or `revoked_at` is set.
-4. For user tokens (`typ=user_access`): look up `UserRecord` by `user_id` and
+5. For user tokens (`typ=user_access`): look up `UserRecord` by `user_id` and
    reject if missing or `is_active=false`.
-5. Build `AuthContext(user_id, role, auth_type, team_id)` for the handler.
+6. Build `AuthContext(user_id, role, auth_type, team_id)` for the handler.
+
+Logout writes the deny-list key with a TTL equal to the access token's
+remaining lifetime, so revocation is immediate without accumulating expired
+entries. Both user and API-key access tokens pass through this check before
+any protected handler or mutation runs.
 
 API-key revocation is therefore **zero-cache-window**: setting `revoked_at`
 immediately invalidates every outstanding JWT signed against that key,

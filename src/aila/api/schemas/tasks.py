@@ -1,8 +1,7 @@
 """Task API response schemas.
 
 Pydantic models for the task queue REST API surface:
-- TaskResponse: Single task status with all lifecycle fields
-- TaskListResponse: Scoped list of tasks with total count
+- TaskResponse: Single task status with lifecycle and durable-output fields
 - TaskEventData: SSE event payload for progress streaming (TASK-08/09)
 
 Ownership: Platform API layer -- not module-specific.
@@ -22,7 +21,6 @@ __all__ = [
     "ScanSubmissionRequest",
     "ScanStatusResponse",
     "TaskActionResponse",
-    "TaskListResponse",
     "TaskResponse",
     "TaskResumeRequest",
     "TaskSubmitResponse",
@@ -36,9 +34,8 @@ class TaskResponse(APIModel):
     (started_at, completed_at, heartbeat_at, error) are None until the
     relevant lifecycle transition occurs.
 
-    has_checkpoint indicates whether a workflow cursor snapshot exists
-    for this run (Phase 179: sourced from ``workflow_state_cursor``;
-    Phase 180 wires the lookup).
+    has_checkpoint indicates whether a workflow_state_cursor row exists
+    for this run.
     """
 
     task_id: str = Field(description="TaskRecord UUID")
@@ -64,17 +61,14 @@ class TaskResponse(APIModel):
     has_checkpoint: bool = Field(
         description="True if a checkpoint snapshot is stored (MOD-12: resume from checkpoint)"
     )
-
-
-class TaskListResponse(APIModel):
-    """Scoped list of tasks for the authenticated user.
-
-    tasks contains all records visible to the requesting user's group_id
-    (D-22/MOD-13: admin sees all, others see their group only).
-    """
-
-    tasks: list[TaskResponse]
-    total: int = Field(description="Total number of matching tasks")
+    has_result: bool = Field(
+        default=False,
+        description="True only when the task's durable JSON result row is available",
+    )
+    has_artifact: bool = Field(
+        default=False,
+        description="True only when the task's confined durable PDF artifact file is available",
+    )
 
 
 class TaskSubmitResponse(APIModel):

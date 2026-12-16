@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import type { ChangeEvent, FormEvent, JSX } from "react";
+import { Button, InlineNotification } from "@carbon/react";
 
 import { useKnowledgeSearch } from "../../../api/knowledge";
 import type { KnowledgeHit } from "../../../api/knowledge";
@@ -15,7 +16,6 @@ import {
   chipFaint,
   dot,
   emptyNote,
-  H_WARN,
   hitCard,
   hitHeader,
   inputStyle,
@@ -63,8 +63,8 @@ export function SearchPanel(): JSX.Element {
           {search.data ? `${search.data.length} hit${search.data.length === 1 ? "" : "s"}` : ""}
         </span>
       </div>
-      <div style={{ ...scroll, ...pad, display: "flex", flexDirection: "column", gap: 12 }}>
-        <form onSubmit={submit} style={css("display:flex;flex-direction:column;gap:9px;")}>
+      <div style={{ ...scroll, ...pad, display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
+        <form onSubmit={submit} style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.25);")}>
           <label style={labelStyle}>
             query
             <input
@@ -78,7 +78,7 @@ export function SearchPanel(): JSX.Element {
               autoComplete="off"
             />
           </label>
-          <div style={css("display:grid;grid-template-columns:1fr 120px auto;gap:9px;align-items:end;")}>
+          <div style={css("display:grid;grid-template-columns:1fr 120px auto;gap:calc(var(--space-1) * 2.25);align-items:end;")}>
             <label style={labelStyle}>
               namespace prefix (optional)
               <input
@@ -115,8 +115,23 @@ export function SearchPanel(): JSX.Element {
         {search.isPending ? (
           <div style={emptyNote}>routing query&#8230;</div>
         ) : search.isError ? (
-          <div style={{ ...emptyNote, color: H_WARN }}>
-            search failed &mdash; {search.error instanceof Error ? search.error.message : "request error"}
+          <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
+            <InlineNotification
+              kind="error"
+              role="alert"
+              lowContrast
+              hideCloseButton
+              title="Knowledge search failed"
+              subtitle={search.error instanceof Error ? search.error.message : "request error"}
+            />
+            <Button
+              kind="ghost"
+              size="sm"
+              disabled={!search.variables || search.isPending}
+              onClick={() => { if (search.variables) search.mutate(search.variables); }}
+            >
+              Retry search
+            </Button>
           </div>
         ) : search.data ? (
           search.data.length === 0 ? (

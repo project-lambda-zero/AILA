@@ -6,6 +6,7 @@ import {
   IcuHubAccountError,
   IcuHubDirectError,
   createConnection,
+  deleteConnection,
   fetchIcuHubAccount,
   fetchIcuHubLoginForm,
   getIcuHubAuthorization,
@@ -158,6 +159,24 @@ describe("ICUHUB direct transport", () => {
     });
     expect(init?.headers).toMatchObject({ Authorization: "Bearer icuhub-token" });
     expect(JSON.stringify(init?.headers)).not.toContain("aila");
+  });
+
+  it("deletes the exact connection through ICUHUB without a browser fallback", async () => {
+    apiFetch.mockResolvedValue(token());
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await deleteConnection("connection/1");
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("https://icuhub.example.test/v1/connections/connection%2F1");
+    expect(init).toMatchObject({
+      method: "DELETE",
+      credentials: "omit",
+      redirect: "error",
+    });
+    expect(init?.headers).toMatchObject({ Authorization: "Bearer icuhub-token" });
   });
 
   it("obtains a fresh token for every read and never retries a mutation", async () => {
@@ -369,7 +388,7 @@ describe("ICUHUB manual account transport", () => {
       consent_token: "consent-capability",
       csrf_token: "consent-csrf-capability",
       consent: "approve",
-      connection_id: ["connection-1", "connection-2"],
+      connection_ids: ["connection-1", "connection-2"],
     }));
     for (const [, init] of fetchMock.mock.calls) {
       expect(init).toMatchObject({ method: "POST", credentials: "include", redirect: "error" });

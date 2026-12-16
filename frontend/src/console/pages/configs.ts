@@ -49,11 +49,17 @@ const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
   severity_rating: "severity",
   cost_actual_usd: "cost",
   cost_budget_usd: "cost",
+  cost_usd: "cost",
   bounty_awarded_usd: "cost",
   created_at: "time",
   updated_at: "time",
   started_at: "time",
   completed_at: "time",
+  revoked_at: "time",
+  dead_lettered_at: "time",
+  timestamp: "time",
+  expires_at: "time",
+  published_at: "time",
   last_run_at: "time",
   last_login_at: "time",
   last_probed_at: "time",
@@ -486,7 +492,7 @@ export const PAGE_CONFIGS = {
     endpoint: "/malware/observations",
     pagination: true,
     paginationParams: "offset",
-    scopeFrom: { endpoint: "/malware/targets", param: "target_id" },
+    scopeFrom: { endpoint: "/malware/targets", param: "target_id", labelField: "display_name" },
     columns: [c("kind"), c("polarity"), c("source"), c("target_id", "target"), c("investigation_id", "investigation"), c("created_at", "created")],
     // Kind and polarity use the router's enum params. Created date has no
     // server param, so it scans the complete kind/polarity-filtered result.
@@ -582,14 +588,14 @@ export const PAGE_CONFIGS = {
   "malware:families": {
     title: "malware \u00b7 families",
     endpoint: "/malware/families",
-    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id" },
+    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id", labelField: "name" },
     columns: [c("name"), c("actor_cluster", "actor"), c("status"), c("sample_count", "samples"), c("playbook_count", "playbooks"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "malware:playbooks": {
     title: "malware \u00b7 playbooks",
     endpoint: "/malware/playbooks",
-    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id" },
+    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id", labelField: "name" },
     columns: [c("name"), c("description"), c("status"), c("run_count", "runs"), c("last_run_at", "last run"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "last_run_at", label: "last run", type: "date-range" }],
     actions: [
@@ -747,11 +753,29 @@ export const PAGE_CONFIGS = {
   "admin:task-queue": {
     title: "admin \u00b7 task queue",
     endpoint: "/tasks",
-    itemsKey: "tasks",
+    itemsKey: "data",
+    pagination: true,
+    paginationParams: "offset",
     idField: "task_id",
     columns: [c("task_id", "task"), c("track"), c("status"), c("fn_path", "fn"), c("created_at", "created"), c("started_at", "started"), c("completed_at", "completed")],
-    filters: [{ name: "track", label: "track", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
+    filters: [{ name: "track", label: "track", type: "text", server: true }, { name: "status", label: "status", type: "select", server: true }, { name: "created_at", label: "created", type: "date-range" }],
     actions: [
+      {
+        label: "view result",
+        method: "GET",
+        endpoint: "/tasks/{id}/result",
+        whenField: "has_result",
+        whenStatus: ["true"],
+        reveal: { title: "task result" },
+      },
+      {
+        label: "download artifact",
+        method: "GET",
+        endpoint: "/tasks/{id}/artifact",
+        whenField: "has_artifact",
+        whenStatus: ["true"],
+        download: true,
+      },
       {
         label: "cancel",
         method: "POST",
@@ -803,6 +827,7 @@ export const PAGE_CONFIGS = {
   "admin:dead-letter": {
     title: "admin \u00b7 dead letter",
     endpoint: "/admin/tasks/dead-letter",
+    showRecordCount: false,
     idField: "task_id",
     columns: [c("task_id", "task"), c("track"), c("fn_path", "fn"), c("exception_class", "exception"), c("error"), c("attempts"), c("dead_lettered_at", "when")],
     filters: [{ name: "track", label: "track", type: "text" }],
@@ -1070,11 +1095,21 @@ export const PAGE_CONFIGS = {
   // the bespoke SystemsRegistryPage (registry.tsx) which owns the rich
   // registry surface (create/edit/tags/heartbeat + role filter + probe).
   "admin:sessions": {
-    title: "admin \u00b7 sessions",
-    endpoint: "/sessions",
-    itemsKey: "items",
-    columns: [c("session_id", "session"), c("user_id", "user"), c("title"), c("message_count", "messages"), c("last_message_at", "last msg"), c("created_at", "created")],
-    filters: [{ name: "title", label: "title", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
+    title: "admin \u00b7 active sessions",
+    endpoint: "/auth/sessions",
+    itemsKey: "data",
+    empty: "No active sessions.",
+    columns: [c("id", "session"), c("ip_address", "IP address"), c("user_agent", "user agent"), c("created_at", "created"), c("expires_at", "expires")],
+    filters: [{ name: "user_agent", label: "user agent", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
+    actions: [
+      {
+        label: "revoke",
+        method: "DELETE",
+        endpoint: "/auth/sessions/{id}",
+        destructive: true,
+        confirm: "Revoke this active session? Its refresh token will no longer be usable.",
+      },
+    ],
   },
   "admin:mcp-instances": {
     title: "admin \u00b7 mcp instances",
@@ -1458,6 +1493,7 @@ export const PAGE_CONFIGS = {
   "admin:queue-depth": {
     title: "admin \u00b7 queue depth",
     endpoint: "/tasks/queue-depth",
+    showRecordCount: false,
     columns: [],
     // No filters by design: /tasks/queue-depth returns a single dict[str,int]
     // aggregate, which toRows renders as exactly ONE row (status keys become

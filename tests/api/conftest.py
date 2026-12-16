@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
@@ -116,8 +117,10 @@ async def test_db(_session_async_engine) -> AsyncGenerator[None, None]:
         for table in reversed(SQLModel.metadata.sorted_tables):
             try:
                 await conn.execute(table.delete())
-            except Exception:  # noqa: BLE001
-                pass  # Table may not exist in this schema state
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+                if sqlstate != "42P01":
+                    raise
 
     # Restore DB URL env var and clear settings cache
     if old_db_url is None:

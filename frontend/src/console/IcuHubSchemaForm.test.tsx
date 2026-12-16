@@ -5,13 +5,19 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { JsonSchema } from "../api/icuhub";
-import IcuHubSchemaForm, { initialConfig } from "./IcuHubSchemaForm";
+import IcuHubSchemaForm, { initialConfig, validateConfig } from "./IcuHubSchemaForm";
 import type { SecretInputMap } from "./IcuHubSchemaForm";
 
 const schema: JsonSchema = {
   type: "object",
   properties: {
     verify_tls: { type: "boolean", title: "Verify TLS", default: true },
+    timeout_s: {
+      type: "number",
+      title: "Request timeout",
+      default: 30,
+      exclusiveMinimum: 0,
+    },
     nickname: { type: ["string", "null"], title: "Nickname" },
     labels: { type: "array", title: "Labels", items: { type: "string" } },
     advanced: {
@@ -32,10 +38,13 @@ function Harness({ onValue }: { onValue: (value: Record<string, unknown>) => voi
 afterEach(() => cleanup());
 
 describe("ICUHUB schema optional presence", () => {
-  it("restores optional defaults to absent and normalizes nullable type unions", () => {
+  it("leaves optional defaults absent until requested and normalizes nullable type unions", () => {
     let current: Record<string, unknown> = {};
     render(<Harness onValue={(value) => { current = value; }} />);
 
+    expect(current).toEqual({});
+    expect(validateConfig(schema, current)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "set Verify TLS" }));
     const verify = screen.getByLabelText("Verify TLS") as HTMLInputElement;
     expect(verify.checked).toBe(true);
     expect(current).toEqual({ verify_tls: true });
@@ -65,5 +74,10 @@ describe("ICUHUB schema optional presence", () => {
     expect(current).toHaveProperty("advanced", {});
     fireEvent.click(screen.getByRole("button", { name: "unset Advanced" }));
     expect(current).not.toHaveProperty("advanced");
+
+    expect(current).not.toHaveProperty("timeout_s");
+    fireEvent.click(screen.getByRole("button", { name: "set Request timeout" }));
+    expect(current).toHaveProperty("timeout_s", 30);
+    expect(validateConfig(schema, current)).toEqual([]);
   });
 });

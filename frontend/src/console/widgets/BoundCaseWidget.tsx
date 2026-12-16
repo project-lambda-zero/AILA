@@ -11,12 +11,13 @@ import type { JSX } from "react";
 import { useInvestigations } from "../../api/hooks";
 import { css } from "../css";
 import { shortCaseId } from "../ids";
+import { moduleLabel } from "../nav";
 import type { WidgetProps } from "./types";
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:var(--space-2);",
 );
 
 const LABEL = css(
@@ -25,13 +26,13 @@ const LABEL = css(
 );
 
 const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
+  "display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);" +
   "font-size:13px;line-height:1.4;",
 );
 
 const KEY = css("color:var(--text-muted);");
 const VAL = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:calc(var(--space-1) * 1.5) 0;");
 
 function formatTime(iso: string | undefined | null): string {
   if (!iso) return "";
@@ -59,7 +60,7 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
     return (
       <div style={ROOT}>
         <div style={LABEL}>bound case</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>
+        <div style={{ ...EMPTY, color: "var(--status-warn-text)" }}>
           failed to load investigations
         </div>
       </div>
@@ -106,7 +107,7 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
               fontSize: 13,
               letterSpacing: "0.08em",
               textTransform: "uppercase",
-              padding: "1px 5px",
+              padding: "calc(var(--space-1) / 4) calc(var(--space-1) * 1.25)",
               minHeight: "var(--control-h)",
               cursor: "pointer",
             }}
@@ -117,7 +118,7 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
       </div>
       <div style={ROW}>
         <span style={KEY}>module</span>
-        <span style={VAL}>{moduleId}</span>
+        <span style={VAL}>{moduleLabel(moduleId)}</span>
       </div>
       <div style={ROW}>
         <span style={KEY}>id</span>

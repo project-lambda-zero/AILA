@@ -22,9 +22,9 @@ vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>cha
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
-    if (key !== "platform:docs" && key !== "pentest:assessments") return null;
+    if (!["platform:docs", "pentest:assessments", "xray"].includes(key)) return null;
     return {
-      title: key === "platform:docs" ? "docs" : "Agent Endpoint Test",
+      title: key === "platform:docs" ? "docs" : key === "xray" ? "x-ray" : "Agent Endpoint Test",
       render: (props: ModulePageProps) => (
         <div
           data-testid="page-fixture"
@@ -148,6 +148,20 @@ describe("console page browser history", () => {
     expect(screen.getByTestId("rail-module").textContent).toBe("pentest");
     expect(screen.queryByText("chat fixture")).toBeNull();
     expect(window.location.search).toContain("page=pentest%3Aassessments");
+  });
+
+  it("removes a phantom investigation deep link instead of rendering its cockpit", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?module=vr&page=xray&section=overview&entity=00000000-0000-0000-0000-000000000000",
+    );
+
+    render(<App />);
+
+    await waitFor(expectRouteless);
+    expect(window.location.search).not.toContain("00000000");
+    expect(screen.queryByTestId("page-fixture")).toBeNull();
   });
 
   it("pushes section selections and browser back restores the attempt and selected run", async () => {

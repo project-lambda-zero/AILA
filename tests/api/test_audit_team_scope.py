@@ -64,7 +64,7 @@ async def test_list_scoped_to_team() -> None:
     await _seed("team-a", ra)
     await _seed("team-b", rb)
     resp = await _list(_auth("team-a"))
-    run_ids = {i.run_id for i in resp.items}
+    run_ids = {i.run_id for i in resp.data.items}
     assert ra in run_ids
     assert rb not in run_ids
 
@@ -75,7 +75,7 @@ async def test_god_tier_sees_all_teams() -> None:
     await _seed("team-a", ra)
     await _seed("team-b", rb)
     resp = await _list(_auth(None))
-    run_ids = {i.run_id for i in resp.items}
+    run_ids = {i.run_id for i in resp.data.items}
     assert ra in run_ids
     assert rb in run_ids
 
@@ -85,7 +85,7 @@ async def test_run_trail_cross_team_is_empty() -> None:
     rb = f"run-b-{uuid4().hex[:6]}"
     await _seed("team-b", rb)
     resp = await get_run_audit_events(run_id=rb, auth=_auth("team-a"))
-    assert resp.items == []
+    assert resp.data.items == []
 
 
 @pytest.mark.usefixtures("test_db")
@@ -93,5 +93,5 @@ async def test_run_trail_own_team_visible() -> None:
     ra = f"run-a-{uuid4().hex[:6]}"
     await _seed("team-a", ra)
     resp = await get_run_audit_events(run_id=ra, auth=_auth("team-a"))
-    assert len(resp.items) == 1
-    assert resp.items[0].run_id == ra
+    assert len(resp.data.items) == 1
+    assert resp.data.items[0].run_id == ra

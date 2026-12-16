@@ -15,8 +15,8 @@ import type { WidgetProps } from "./types";
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:var(--space-2);",
 );
 
 const LABEL = css(
@@ -86,12 +86,12 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
   return (
     <div style={ROOT}>
       <div style={LABEL}>this month spend</div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 6, fontVariantNumeric: "tabular-nums" }}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: "calc(var(--space-1) * 1.5)", fontVariantNumeric: "tabular-nums" }}>
         <span style={{ fontSize: 18, color: spendColor }}>{fmtUsd(spend)}</span>
         {capValid ? (
           <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{` / ${fmtUsd(cap)}`}</span>
         ) : (
-          <span style={{ ...MUTED, marginLeft: 4 }}>no cap set</span>
+          <span style={{ ...MUTED, marginLeft: "var(--space-1)" }}>no cap set</span>
         )}
       </div>
       {capValid ? (

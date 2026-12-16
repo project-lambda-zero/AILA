@@ -66,7 +66,7 @@ export function ActionCatalog({
                   type="button"
                   onClick={() => onPick(a.action_id)}
                   style={css(
-                    `text-align:left;padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);`,
+                    `text-align:left;padding:var(--space-3);border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:var(--space-2);font-family:var(--font-mono);`,
                   )}
                 >
                   <span style={css("font-size:13px;color:var(--text-primary);letter-spacing:0.04em;")}>

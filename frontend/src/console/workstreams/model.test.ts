@@ -9,6 +9,7 @@ import {
   getWorkstream,
   openWorkstreamPage,
   openWorkstreamSpecialist,
+  renameWorkstream,
   selectLatestModuleWorkstream,
   updateSpecialistDraft,
   updateWorkstreamDraft,
@@ -61,6 +62,17 @@ describe("focused workstream model", () => {
     state = focusWorkstreamSurface(state, "vr", "specialist", NEW);
     expect(getWorkstream(state, "vr")?.activeSurface).toBe("specialist");
     expect(getWorkstream(state, "vr")?.page?.registryKey).toBe("vr:targets");
+  });
+
+  it("renames only a user-selected workstream and rejects a blank name", () => {
+    let state = stateWith(createWorkstream("vr", "vr", "New · VR", OLD));
+    expect(renameWorkstream(state, "vr", "   ", NEW)).toBe(state);
+    state = renameWorkstream(state, "vr", "  Heap corruption review  ", NEW);
+    expect(getWorkstream(state, "vr")).toMatchObject({
+      title: "Heap corruption review",
+      updatedAt: NEW,
+      sessionId: null,
+    });
   });
 
   it("closes only the explicitly selected tab and preserves the others", () => {

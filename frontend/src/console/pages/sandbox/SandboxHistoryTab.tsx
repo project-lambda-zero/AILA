@@ -25,8 +25,8 @@ export function SandboxHistoryTab(): JSX.Element {
   const rows: SandboxHistoryRow[] = q.data ?? [];
 
   return (
-    <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;")}>
+    <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-3);")}>
+      <div style={css("display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);")}>
         <span style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
           Recent executions dispatched across the platform{q.data === undefined ? "" : ` (${rows.length} records)`}:
         </span>
@@ -38,9 +38,10 @@ export function SandboxHistoryTab(): JSX.Element {
       {q.isPending ? (
         <InlineLoading status="active" description="Loading recent executions…" />
       ) : q.isError ? (
-        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
+        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
           <InlineNotification
             kind="error"
+            role="alert"
             lowContrast
             hideCloseButton
             title="Could not load recent executions"

@@ -32,21 +32,21 @@ function toneFor(status: string): string {
 
 const ROOT = css(
   "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;",
+  "padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);" +
+  "font-family:var(--font-mono);color:var(--text-primary);gap:calc(var(--space-1) * 1.5);",
 );
 
 const LABEL = css(
   "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
+  "color:var(--text-faint);margin-bottom:var(--space-1);",
 );
 
 const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
+  "display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);" +
   "font-size:13px;line-height:1.4;",
 );
 
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
+const EMPTY = css("font-size:13px;color:var(--text-faint);padding:calc(var(--space-1) * 1.5) 0;");
 
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
   const isGodTierAdmin = useIsGodTierAdmin();
@@ -54,6 +54,7 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
     queryKey: ["tasks", "queue-depth"],
     queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
     enabled: isGodTierAdmin,
+    retry: false,
     staleTime: 15000,
   });
 
@@ -78,7 +79,12 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
     return (
       <div style={ROOT}>
         <div style={LABEL}>task queue by status</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>failed to load</div>
+        <div role="alert" style={{ ...EMPTY, color: "var(--status-warn)" }}>
+          <span>failed to load{q.error instanceof Error && q.error.message ? `: ${q.error.message}` : ""}</span>
+          <button type="button" className="button-ghost" onClick={() => void q.refetch()}>
+            Retry
+          </button>
+        </div>
       </div>
     );
   }

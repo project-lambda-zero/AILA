@@ -83,11 +83,11 @@ export function StatusStrip({
             aria-pressed={on}
             onClick={() => onNavigate(id)}
             className="xray-status-tab"
-            style={css(`display:flex;align-items:center;min-height:var(--control-h);padding:0 11px;background:${on ? "color-mix(in srgb,var(--accent-interactive) 16%,transparent)" : "transparent"};color:${on ? "var(--accent-interactive)" : "var(--text-faint)"};border:0;border-right:1px solid var(--border-soft);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;`)}
+            style={css(`display:flex;align-items:center;min-height:var(--control-h);padding:0 var(--space-3);background:${on ? "color-mix(in srgb,var(--accent-interactive) 16%,transparent)" : "transparent"};color:${on ? "var(--accent-interactive)" : "var(--text-faint)"};border:0;border-right:1px solid var(--border-soft);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;`)}
           >{i + 1} {label}</button>
         );
       })}
-      <span style={{ display: "flex", alignItems: "center", padding: "0 10px", color: "var(--accent-interactive)", letterSpacing: "0.1em" }}>focus {focus}{zoom ? " \u00b7 zoom" : ""}{pinned.length ? ` \u00b7 pin ${pinned.join("+")}` : ""}</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", color: "var(--accent-interactive)", letterSpacing: "0.1em" }}>focus {focus}{zoom ? " \u00b7 zoom" : ""}{pinned.length ? ` \u00b7 pin ${pinned.join("+")}` : ""}</span>
       <span style={{ flex: 1 }} />
       {children}
     </>
@@ -138,7 +138,7 @@ export function OverviewDrawers({
           >
             {open ? (
               <>
-                <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);")}>
+                <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);")}>
                   <span style={css(`width:6px;height:6px;background:${drawerFocused ? "var(--accent-interactive)" : drawerPinned ? H.sig : "var(--accent-interactive)"};box-shadow:0 0 6px var(--accent-interactive);flex:0 0 auto;`)} />
                   <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{id}</span>
                   <span style={css("flex:1;")} />
@@ -156,7 +156,7 @@ export function OverviewDrawers({
                 <div style={css("flex:1;min-height:0;overflow:auto;")}>{renderBody(id)}</div>
               </>
             ) : (
-              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:9px;writing-mode:vertical-rl;text-orientation:mixed;padding:9px 0;font-size:12px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
+              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:var(--space-2);writing-mode:vertical-rl;text-orientation:mixed;padding:var(--space-2) 0;font-size:12px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
                 <span style={css("width:6px;height:6px;background:var(--accent-interactive);flex:0 0 auto;")} />
                 {id}
               </div>

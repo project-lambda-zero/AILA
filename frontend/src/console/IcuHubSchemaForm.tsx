@@ -88,10 +88,7 @@ function defaultFor(root: JsonSchema, input: JsonSchema, required: boolean): unk
     for (const [name, child] of Object.entries(schema.properties ?? {})) {
       if (isSecret(root, child)) continue;
       const childRequired = schema.required?.includes(name) ?? false;
-      const normalized = normalize(root, child);
-      if (childRequired || normalized.schema.default !== undefined) {
-        output[name] = defaultFor(root, child, childRequired);
-      }
+      if (childRequired) output[name] = defaultFor(root, child, true);
     }
     if (Object.keys(output).length > 0 || required) return output;
     return undefined;

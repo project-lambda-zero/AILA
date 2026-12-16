@@ -66,7 +66,7 @@ async def test_sql_injection_audit_events(
         assert resp.status_code == 200, (
             f"Injection in {param}={payload!r} returned {resp.status_code}, expected 200"
         )
-        data = resp.json()
+        data = resp.json()["data"]
         # Injection payloads should not match any real data
         assert data["items"] == [], (
             f"Injection in {param}={payload!r} returned non-empty results"
@@ -97,7 +97,7 @@ async def test_sql_injection_vulnerability_findings(
         assert resp.status_code == 200, (
             f"Injection in {param}={payload!r} returned {resp.status_code}, expected 200"
         )
-        data = resp.json()
+        data = resp.json()["data"]
         assert data["items"] == [], (
             f"Injection in {param}={payload!r} returned non-empty results"
         )
@@ -159,12 +159,12 @@ async def test_sql_injection_no_table_damage(
     # Verify audit events still exist (seeded_audit_events has 3 rows)
     resp = await async_client.get("/audit/events", headers=headers)
     assert resp.status_code == 200
-    assert resp.json()["total"] == 3, "Audit events table was damaged by injection"
+    assert resp.json()["data"]["total"] == 3, "Audit events table was damaged by injection"
 
     # Verify findings still exist (seeded_findings has 3 rows)
     resp = await async_client.get("/vulnerability/findings", headers=headers)
     assert resp.status_code == 200
-    assert resp.json()["total"] == 3, "Findings table was damaged by injection"
+    assert resp.json()["data"]["total"] == 3, "Findings table was damaged by injection"
 
 
 # ---------------------------------------------------------------------------

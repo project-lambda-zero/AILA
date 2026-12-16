@@ -5,7 +5,7 @@ Provides user account management and username/password authentication.
 Endpoints:
   POST /auth/login          -- Authenticate with username/password, get JWT tokens (PUBLIC)
   POST /auth/refresh/user   -- Exchange user refresh token for new access token (PUBLIC)
-  POST /auth/logout         -- Revoke a user refresh token (PUBLIC with valid token)
+  POST /auth/logout         -- Revoke the current access and user refresh tokens (PUBLIC with valid token)
   GET  /users               -- List users, paginated (ADMIN only)
   POST /users               -- Create user account (ADMIN only)
   GET  /users/{user_id}     -- Get a single user (ADMIN only)
@@ -34,6 +34,7 @@ from uuid import uuid4
 import httpx
 import structlog
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import func, select
 
 from aila.api.auth import (
@@ -43,6 +44,7 @@ from aila.api.auth import (
     issue_user_jwt,
     issue_user_refresh_token,
     require_user_or_api_key,
+    revoke_access_token,
     verify_user_password,
 )
 from aila.api.constants import (
@@ -83,6 +85,7 @@ _log = logging.getLogger(__name__)
 _slog = structlog.get_logger(__name__)
 
 router = APIRouter(tags=["users"])
+_optional_bearer = HTTPBearer(auto_error=False)
 
 
 async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) -> AuthContext:
@@ -450,39 +453,43 @@ async def refresh_user_token(
 
 
 @limiter.limit("10/minute")
-@router.post("/auth/logout", response_model=DataEnvelope[LogoutResponse], summary="Logout -- revoke refresh token")
+@router.post("/auth/logout", response_model=DataEnvelope[LogoutResponse], summary="Logout -- revoke access and refresh tokens")
 async def logout(
     request: Request,
     response: Response,
     body: LogoutRequest | None = None,
     refresh_cookie: str | None = Cookie(default=None, alias=AILA_REFRESH_COOKIE),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
 ) -> DataEnvelope[LogoutResponse]:
-    """Revoke the caller's refresh token and clear the auth cookies.
+    """Revoke the caller's access and refresh tokens and clear auth cookies.
 
-    #119: the token comes from the ``aila_refresh`` HttpOnly cookie the
-    browser attaches automatically; a legacy body-supplied value still
-    works as a fallback. Both auth cookies (refresh + CSRF) are cleared
-    on the response so the SPA can drop its in-memory state and land
-    on the login screen without a stale cookie hanging around.
-
-    #36 (retained): the query-parameter shape stays rejected -- no
-    query field is declared for the token.
+    The access token's ``jti`` is deny-listed in Redis for its remaining
+    lifetime. The refresh token comes from the ``aila_refresh`` HttpOnly cookie
+    (or the legacy JSON body) and its persisted hash row is marked revoked.
+    Successful revocation clears both auth cookies; revocation-store failures
+    return 503 so the server never reports a logout it could not persist.
     """
     refresh_token = refresh_cookie or (body.refresh_token if body else None)
     revoked = False
-    if refresh_token:
-        token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
-        async with async_session_scope() as session:
-            stmt = select(RefreshTokenRecord).where(RefreshTokenRecord.token_hash == token_hash)
-            result = await session.exec(stmt)
-            record: RefreshTokenRecord | None = result.first()
-            if record and record.revoked_at is None:
-                record.revoked_at = datetime.now(UTC)
-                session.add(record)
-                await session.commit()
-                revoked = True
+    try:
+        if refresh_token:
+            token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
+            async with async_session_scope() as session:
+                stmt = select(RefreshTokenRecord).where(RefreshTokenRecord.token_hash == token_hash)
+                result = await session.exec(stmt)
+                record: RefreshTokenRecord | None = result.first()
+                if record and record.revoked_at is None:
+                    record.revoked_at = datetime.now(UTC)
+                    session.add(record)
+                    await session.commit()
+                    revoked = True
 
-    _clear_auth_cookies(response, secure=_cookies_secure(request))
+        if credentials is not None:
+            access_revoked = await revoke_access_token(credentials.credentials)
+            revoked = revoked or access_revoked
+    finally:
+        _clear_auth_cookies(response, secure=_cookies_secure(request))
+
     return DataEnvelope(data=LogoutResponse(revoked=revoked))
 
 

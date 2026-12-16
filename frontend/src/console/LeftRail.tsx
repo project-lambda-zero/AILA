@@ -10,7 +10,7 @@ import { useInvestigations } from "../api/hooks";
 import { useMalwareInvestigations } from "../api/malwareHooks";
 import type { LeftRailProps } from "./contract";
 import { shortCaseId } from "./ids";
-import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
+import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES, moduleLabel } from "./nav";
 import { selectRailRows } from "./railRows";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
@@ -187,7 +187,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
               title={module.label}
               onClick={() => onSelectModule(module.id)}
             >
-              {module.id}
+              {moduleLabel(module.id)}
             </SideNavLink>
           );
         })}

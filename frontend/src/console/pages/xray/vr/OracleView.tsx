@@ -55,9 +55,9 @@ export function OracleView({
                 type="button"
                 onClick={() => setDetail({ title: c.label, rows: c.rows, body: c.body })}
                 className="xray-record-button"
-                style={css("display:flex;align-items:center;gap:8px;")}
+                style={css("display:flex;align-items:center;gap:var(--space-2);")}
               >
-                <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;padding:1px 5px;border-radius:2px;color:${stCol};border:1px solid color-mix(in srgb,${stCol} 40%,transparent);`)}>{c.status}</span>
+                <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;padding:var(--space-1) var(--space-1);border-radius:2px;color:${stCol};border:1px solid color-mix(in srgb,${stCol} 40%,transparent);`)}>{c.status}</span>
                 <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{c.label}</span>
                 {c.latency !== null ? <span className="xray-numeric" style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{c.latency}ms</span> : null}
                 {c.server ? <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.04em;color:var(--text-faint);")}>{c.server}</span> : null}
@@ -77,9 +77,9 @@ export function OracleView({
             {detail.body ? (<><span style={kLabel}>detail</span><span style={kVal}>{detail.body}</span></>) : null}
           </div>
         ) : (
-          <div style={css("padding:13px;font-size:13px;color:var(--text-muted);line-height:1.5;")}>
+          <div style={css("padding:var(--space-3);font-size:13px;color:var(--text-muted);line-height:1.5;")}>
             Nothing selected.
-            <div style={css("margin-top:8px;font-size:13px;color:var(--text-muted);")}>Click any ledger row, hypothesis or MCP call. The record opens here — a pane, never a modal.</div>
+            <div style={css("margin-top:var(--space-2);font-size:13px;color:var(--text-muted);")}>Click any ledger row, hypothesis or MCP call. The record opens here — a pane, never a modal.</div>
           </div>
         )}
       </Panel>

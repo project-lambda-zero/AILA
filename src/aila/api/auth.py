@@ -6,9 +6,13 @@ Provides:
 - require_api_key FastAPI dependency: decodes JWT, validates non-revocation (D-11).
 - require_role dependency factory: enforces role hierarchy from JWT.
 
-Token blacklist (D-11): every authenticated request queries ApiKeyRecord by
-key_id. If revoked_at is set, the JWT is rejected immediately regardless of
-its expiry timestamp. This provides instant revocation with zero cache window.
+Token revocation has two layers. Every authenticated request checks Redis for
+its JWT ``jti`` and fails closed if that check is unavailable; logout writes the
+current access-token ``jti`` with a TTL equal to its remaining lifetime. Every
+request also checks the persisted user/API-key state. If a user's account is
+inactive or an API key's revoked_at is set, its JWT is rejected immediately
+regardless of its expiry timestamp. The database checks provide revocation with
+zero cache window.
 
 Signing algorithm: HS256 (symmetric HMAC-SHA256). RS256 is deferred to
 multi-worker / external-verifier scenarios.
@@ -26,6 +30,7 @@ reader credentials.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,6 +43,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pwdlib.hashers.bcrypt import BcryptHasher
+from redis.exceptions import RedisError
 
 from aila.api.constants import (
     JWT_ALGORITHM,
@@ -50,6 +56,7 @@ from aila.api.constants import (
     ROLE_READER,
 )
 from aila.config import get_settings
+from aila.platform.services.redis_pool import get_redis
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ApiKeyRecord
 
@@ -69,6 +76,7 @@ __all__ = [
     "require_api_key",
     "require_role",
     "require_user_or_api_key",
+    "revoke_access_token",
     "verify_api_key",
     "verify_user_password",
 ]
@@ -228,6 +236,74 @@ def issue_refresh_token(key_record: ApiKeyRecord) -> str:
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=JWT_ALGORITHM)
 
 
+_REVOKED_JWT_PREFIX = "aila:auth:revoked-jwt:"
+_ACCESS_TOKEN_TYPES = {JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS}
+
+
+def _revocation_store_error() -> HTTPException:
+    """Return the fail-closed response without exposing Redis internals."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Token revocation state is unavailable -- retry after Redis recovers",
+    )
+
+
+async def _reject_revoked_jwt(payload: dict[str, object]) -> None:
+    """Reject a revoked token and refuse authentication when Redis cannot answer."""
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT payload is missing the 'jti' claim",
+        )
+
+    try:
+        async with get_redis() as client:
+            revoked = await client.exists(f"{_REVOKED_JWT_PREFIX}{jti}")
+    except (RedisError, OSError, RuntimeError, ValueError) as exc:
+        raise _revocation_store_error() from exc
+
+    if revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT access token has been revoked -- sign in again",
+        )
+
+
+async def revoke_access_token(token: str) -> bool:
+    """Revoke an access JWT by ``jti`` for precisely its remaining lifetime.
+
+    Invalid, expired, non-access, or claim-incomplete tokens have nothing to
+    revoke and return False. Redis failures return 503 rather than falsely
+    acknowledging logout; protected requests fail closed in the same condition.
+    """
+    settings = get_settings()
+    try:
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        return False
+
+    if payload.get("typ") not in _ACCESS_TOKEN_TYPES:
+        return False
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not isinstance(jti, str) or not jti:
+        return False
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return False
+
+    remaining_seconds = math.ceil(exp - datetime.now(UTC).timestamp())
+    if remaining_seconds <= 0:
+        return False
+
+    try:
+        async with get_redis() as client:
+            await client.set(f"{_REVOKED_JWT_PREFIX}{jti}", "1", ex=remaining_seconds)
+    except (RedisError, OSError, RuntimeError, ValueError) as exc:
+        raise _revocation_store_error() from exc
+    return True
+
+
 async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACCESS) -> ApiKeyRecord:
     """Decode a JWT and verify the key_id is not revoked (D-11 blacklist check).
 
@@ -261,9 +337,8 @@ async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACC
 
     actual_typ = payload.get("typ")
     # Accept user_access tokens wherever access tokens are expected (unified auth)
-    _access_types = {JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS}
-    if expected_typ in _access_types:
-        if actual_typ not in _access_types:
+    if expected_typ in _ACCESS_TOKEN_TYPES:
+        if actual_typ not in _ACCESS_TOKEN_TYPES:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Expected access token but received '{actual_typ}'",
@@ -273,6 +348,8 @@ async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACC
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Expected '{expected_typ}' token but received '{actual_typ}'",
         )
+
+    await _reject_revoked_jwt(payload)
 
     # Auth revocation cache integration (TEAM-09 / D-06)
     from aila.api.auth_cache import get_auth_cache
@@ -617,6 +694,7 @@ async def require_user_or_api_key(
     typ = payload.get("typ")
 
     if typ == JWT_TYP_USER_ACCESS:
+        await _reject_revoked_jwt(payload)
         # User JWT -- validate against UserRecord with cache (TEAM-09)
         from aila.api.auth_cache import get_auth_cache
         from aila.storage.db_models import UserRecord

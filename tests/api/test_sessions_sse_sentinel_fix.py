@@ -1,10 +1,8 @@
 """Structural guards for the SSE chat streaming path.
 
-_stream_message awaits the async platform handle directly and streams the
-resolved summary. Two invariants matter: the handle must be awaited (never
-called without await or bridged through a worker thread), and the done
-sentinel must not be yielded from inside a finally block (a cancelled stream
-must not emit a completion event).
+_stream_message runs the async console producer and forwards its deltas.
+The done sentinel must not be yielded from inside a finally block (a cancelled
+stream must not emit a completion event).
 """
 from __future__ import annotations
 

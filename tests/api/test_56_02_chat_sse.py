@@ -33,26 +33,27 @@ def _seed_session(key: ApiKeyRecord, session_id: str = "sess-test-001") -> Sessi
 
 
 def _make_stub_platform(tokens: list[str], run_id: str | None = None) -> MagicMock:
-    """Return a stub platform whose async handle() resolves to a summary result.
-
-    handle() is awaited by the router, so the mock is an AsyncMock. The summary
-    is the joined tokens; the router streams it as a single token event.
-    """
+    """Return a console stub that emits token deltas before its durable reply."""
     stub = MagicMock()
 
-    def _fake_handle(query: str, **kwargs):  # noqa: ARG001
+    def _fake_console_reply(query: str, **kwargs):  # noqa: ARG001
+        on_delta = kwargs.get("on_delta")
+        if on_delta is not None:
+            for token in tokens:
+                on_delta(token)
         result = MagicMock()
-        result.summary = "".join(tokens)
+        result.text = "".join(tokens)
+        result.actions = []
         result.run_id = run_id
         return result
 
-    stub.handle = AsyncMock(side_effect=_fake_handle)
+    stub.console_reply = AsyncMock(side_effect=_fake_console_reply)
     return stub
 
 
 @pytest_asyncio.fixture
 async def client_with_platform(test_db, admin_key_record):
-    """AsyncClient with a stub platform whose async handle resolves to a summary."""
+    """AsyncClient with a stub platform that streams console deltas."""
     from aila.api.app import create_app
 
     stub_platform = _make_stub_platform(["Hello", " ", "world"], run_id=None)

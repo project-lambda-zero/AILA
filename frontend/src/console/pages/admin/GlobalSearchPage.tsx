@@ -91,7 +91,7 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
           ) : null}
           {[...grouped.entries()].map(([type, rows]) => (
             <Section key={type} title={`${isKnownType(type) ? TYPE_LABELS[type] : type} (${rows.length})`}>
-              <div style={css("display:flex;flex-direction:column;gap:2px;")}>
+              <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
                 {rows.map((r) => {
                   const route = routeFor(r);
                   return (
@@ -103,7 +103,7 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
                         if (route) props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
                       }}
                       style={css(
-                        `display:flex;align-items:baseline;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:6px 4px;min-height:var(--control-h);cursor:${route ? "pointer" : "default"};min-width:0;`,
+                        `display:flex;align-items:baseline;gap:var(--space-3);width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:var(--space-2) var(--space-1);min-height:var(--control-h);cursor:${route ? "pointer" : "default"};min-width:0;`,
                       )}
                     >
                       <span style={css(MONO + "font-size:13px;color:var(--text-primary);flex:0 0 auto;")}>{r.title || r.entity_id}</span>

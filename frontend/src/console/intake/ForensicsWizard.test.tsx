@@ -48,7 +48,7 @@ function backend(calls: Call[], task: { status: string; error: string | null } =
     }
 
     if (path.startsWith("/tasks/")) {
-      return new Response(JSON.stringify({ task_id: path.split("/")[2], status: task.status, error: task.error }), {
+      return new Response(JSON.stringify({ data: { task_id: path.split("/")[2], status: task.status, error: task.error }, error: null, meta: {} }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });

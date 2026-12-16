@@ -114,7 +114,7 @@ async def test_empty_body_session_message_422(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert create_resp.status_code == 201
-    session_id = create_resp.json()["session_id"]
+    session_id = create_resp.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
@@ -237,7 +237,7 @@ async def test_unicode_session_title(
     )
     assert resp.status_code != 500, f"Got 500 with {label} unicode: {resp.text}"
     assert resp.status_code == 201, f"Expected 201 for unicode title, got {resp.status_code}"
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["title"] == payload, f"Title round-trip failed for {label}"
 
 
@@ -280,7 +280,7 @@ async def test_unicode_session_message(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert create_resp.status_code == 201
-    session_id = create_resp.json()["session_id"]
+    session_id = create_resp.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",

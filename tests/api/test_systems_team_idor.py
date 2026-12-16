@@ -137,8 +137,8 @@ async def test_delete_system_cross_team_is_404(test_db) -> None:
 async def test_list_systems_only_own_team(test_db) -> None:
     team_a, _tb, a_id, b_id = await _seed_two()
     list_systems = _endpoint(systems_router, "/systems", "GET")
-    resp = await list_systems(request=_req(), page=1, page_size=50, auth=_auth(team_a))
-    ids = {item.id for item in resp.items}
+    resp = await list_systems(request=_req(), page=1, page_size=50, role=None, auth=_auth(team_a))
+    ids = {item.id for item in resp.data.items}
     assert a_id in ids
     assert b_id not in ids
 

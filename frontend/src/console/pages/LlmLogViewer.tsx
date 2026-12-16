@@ -21,6 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "../../api/client";
 import { readNum, readStr } from "../../api/parse";
 import { css } from "../css";
+import { formatCost } from "./badges";
 import { LlmChatTranscript } from "./LlmLogEntry";
 
 /** Response shape of GET /admin/llm-log/{id}/content (envelope unwrapped by
@@ -43,15 +44,6 @@ export function useLlmLogContent(id: string | null) {
     staleTime: 30_000,
     retry: false,
   });
-}
-
-/** Format a USD cost with enough precision to read individual model calls
- * (which fall well under a cent) without a trailing string of zeros. */
-function formatCost(n: number | null): string {
-  if (n === null) return "\u2014";
-  if (n === 0) return "$0";
-  if (Math.abs(n) < 0.01) return `$${n.toFixed(6)}`;
-  return `$${n.toFixed(4)}`;
 }
 
 function formatMs(n: number | null): string {
@@ -155,7 +147,7 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
 
 const wrap = css("flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface-page);");
 const chipStrip = css(
-  "flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface-chrome);",
+  "flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px var(--space-3);padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface-chrome);",
 );
 const chipWrap = css("display:inline-flex;align-items:baseline;gap:5px;min-width:0;");
 const chipLabel = css(
@@ -164,9 +156,9 @@ const chipLabel = css(
 const chipValue = css(
   "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);font-variant-numeric:tabular-nums;",
 );
-const scrollArea = css("flex:1;min-height:0;overflow:auto;padding:12px 14px;");
+const scrollArea = css("flex:1;min-height:0;overflow:auto;padding:var(--space-3) 14px;");
 const emptyNote = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "flex:1;display:flex;align-items:center;justify-content:center;padding:var(--space-5);font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
 );
 const paneStackWrap = css("display:flex;flex-direction:column;gap:10px;min-height:0;");
 // Two panes side by side above ~720px, stacked below. `flex-wrap` on the
@@ -176,17 +168,17 @@ const paneSplit = css(
   "display:flex;flex-wrap:wrap;gap:10px;min-height:0;align-items:stretch;",
 );
 const pane = css(
-  "flex:1 1 320px;min-width:280px;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
+  "flex:1 1 320px;min-width:280px;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
 );
 const paneHeader = css(
-  "flex:0 0 auto;display:flex;align-items:center;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
+  "flex:0 0 auto;display:flex;align-items:center;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
 );
-const paneBodyBox = css("flex:1;min-height:0;overflow:auto;padding:10px 12px;");
+const paneBodyBox = css("flex:1;min-height:0;overflow:auto;padding:10px var(--space-3);");
 const bannerPreview = css(
-  "border:1px solid #ffb85f;border-radius:2px;padding:8px 10px;background:color-mix(in srgb,#ffb85f 12%,transparent);color:#ffb85f;font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
+  "border:1px solid var(--status-warn);border-radius:2px;padding:var(--space-2) 10px;background:color-mix(in srgb,var(--status-warn) 12%,transparent);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
 );
 const bannerMissing = css(
-  "border:1px solid var(--border);border-radius:2px;padding:8px 10px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
+  "border:1px solid var(--border);border-radius:2px;padding:var(--space-2) 10px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
 );
 
 export default LlmLogViewer;

@@ -68,7 +68,11 @@ async def test_catalog_routes_use_the_authenticated_caller_context(
     ) as client:
         reader_page = await client.get("/operations", params={"limit": 1})
         assert reader_page.status_code == 200
-        payload = reader_page.json()
+        envelope = reader_page.json()
+        assert set(envelope) == {"data", "error", "meta"}
+        assert envelope["error"] is None
+        assert envelope["meta"] == {}
+        payload = envelope["data"]
         assert payload["total"] == 1
         assert len(payload["items"]) == 1
         assert payload["module_counts"] == {"platform": 1}
@@ -76,11 +80,11 @@ async def test_catalog_routes_use_the_authenticated_caller_context(
         operation_id = payload["items"][0]["operation_id"]
         described = await client.get(f"/operations/{operation_id}")
         assert described.status_code == 200
-        assert described.json()["binding"] == {"method": "GET", "path": "/hello"}
+        assert described.json()["data"]["binding"] == {"method": "GET", "path": "/hello"}
 
         app.state.role = "admin"
         admin_page = await client.get("/operations", params={"limit": 100})
-        admin_items = admin_page.json()["items"]
+        admin_items = admin_page.json()["data"]["items"]
         admin_operation = next(
             item for item in admin_items if item["binding"].get("path") == "/admin/only"
         )

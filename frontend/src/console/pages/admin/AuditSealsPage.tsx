@@ -74,7 +74,7 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
           }}
         >
           <input value={runDraft} onChange={(e) => setRunDraft(e.target.value)} placeholder="run id" style={{ ...fieldStyle, width: 340 }} />
-          <label style={css("display:flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);")}>
+          <label style={css("display:flex;align-items:center;gap:var(--space-1);font-size:12px;color:var(--text-muted);")}>
             <input type="checkbox" checked={includeContent} onChange={(e) => setIncludeContent(e.target.checked)} />
             include content
           </label>
@@ -103,11 +103,11 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
 
       <Section title="export by window">
         <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:8px;max-width:560px;")}>
-          <label style={css("display:flex;flex-direction:column;gap:3px;")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css(FAINT + "font-size:12px;")}>since (ISO datetime)</span>
             <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} style={fieldStyle} />
           </label>
-          <label style={css("display:flex;flex-direction:column;gap:3px;")}>
+          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
             <span style={css(FAINT + "font-size:12px;")}>until (ISO datetime)</span>
             <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} style={fieldStyle} />
           </label>

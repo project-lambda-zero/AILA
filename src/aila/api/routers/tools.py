@@ -23,6 +23,7 @@ from aila.api.constants import (
 )
 from aila.api.deps import get_tool_registry
 from aila.api.limiter import limiter
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.tools import (
     ToolDetailResponse,
     ToolInvokeRequest,
@@ -50,10 +51,10 @@ def _module_id_from_key(tool_key: str) -> str:
     return tool_key.split(".", maxsplit=1)[0] if "." in tool_key else TRACK_PLATFORM
 
 
-@router.get("", response_model=list[ToolSummaryResponse], summary="List registered tools")
+@router.get("", response_model=DataEnvelope[list[ToolSummaryResponse]], summary="List registered tools")
 async def list_tools(
     request: Request,
-) -> list[ToolSummaryResponse]:
+) -> DataEnvelope[list[ToolSummaryResponse]]:
     """Return summary info for all registered tools."""
     registry: ToolRegistry = get_tool_registry(request)  # type: ignore[assignment]
 
@@ -80,14 +81,14 @@ async def list_tools(
                 continue
         return results
 
-    return await asyncio.to_thread(_collect)
+    return DataEnvelope(data=await asyncio.to_thread(_collect))
 
 
-@router.get("/{tool_key:path}", response_model=ToolDetailResponse, summary="Get tool schema")
+@router.get("/{tool_key:path}", response_model=DataEnvelope[ToolDetailResponse], summary="Get tool schema")
 async def get_tool(
     tool_key: str,
     request: Request,
-) -> ToolDetailResponse:
+) -> DataEnvelope[ToolDetailResponse]:
     """Return full detail for a tool including input JSON schema and output type."""
     registry: ToolRegistry = get_tool_registry(request)  # type: ignore[assignment]
 
@@ -119,17 +120,17 @@ async def get_tool(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tool '{tool_key}' not registered -- list available tools via GET /tools",
         )
-    return result
+    return DataEnvelope(data=result)
 
 
 @limiter.limit("60/minute")
-@router.post("/{tool_key:path}", response_model=ToolInvokeResponse, summary="Invoke a tool directly")
+@router.post("/{tool_key:path}", response_model=DataEnvelope[ToolInvokeResponse], summary="Invoke a tool directly")
 async def invoke_tool(
     tool_key: str,
     body: ToolInvokeRequest,
     request: Request,
     operator: AuthContext = Depends(require_role(ROLE_OPERATOR)),
-) -> ToolInvokeResponse:
+) -> DataEnvelope[ToolInvokeResponse]:
     """Invoke a registered tool directly with the provided kwargs.
 
     Requires operator role or higher. A tool runs only if it declares operator
@@ -194,4 +195,4 @@ async def invoke_tool(
 
     await _audit_invoke()
 
-    return ToolInvokeResponse(tool_key=tool_key, result=result, error=error)
+    return DataEnvelope(data=ToolInvokeResponse(tool_key=tool_key, result=result, error=error))
