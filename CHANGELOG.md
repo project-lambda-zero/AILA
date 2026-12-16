@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.165] - 2026-12-17 -- Tool-loop compatibility and bounded history
+
+### Fixed
+
+- Structured calls with tools now omit provider `response_format` throughout the tool loop, preserving tool availability while local schema validation remains in force.
+- ICUHUB MCP authorization now requests `connections:read` alongside operation and action execution scopes, enabling grant-selected connection reads and discovery.
+- Tool results passed into later model rounds are bounded by the configured history budget, preventing oversized vendor payloads from flooding tool history while retaining useful result metadata.
+- Only ready tool outcomes qualify for ready-only short-answer confidence handling; pending and unknown outcomes remain rejected.
+
+### Upgrade notes
+
+- No AILA database migration or frontend production change is required. Restart the backend and workers. Upgrade ICUHUB to 0.0.6 and run `python -m icuhub migrate --to head` before starting its API and workers.
+
 ## [0.6.164] - 2026-12-16 -- Reliable state, truthful metrics, and reference workstreams
 
 ### Added

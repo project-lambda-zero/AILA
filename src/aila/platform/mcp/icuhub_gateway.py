@@ -69,7 +69,7 @@ __all__ = [
 ]
 
 ICUHUB_SERVER_ID = "icuhub"
-ICUHUB_MCP_SCOPE = "operations:execute actions:execute"
+ICUHUB_MCP_SCOPE = "connections:read operations:execute actions:execute"
 _INTERNAL_IDEMPOTENCY_NAMESPACE = "_aila_icuhub_idempotency_namespace"
 _CATALOG_TTL_SECONDS = 30.0
 _CATALOG_CAPACITY = 64

@@ -191,6 +191,10 @@ _PLATFORM_DYNAMIC_FAMILIES: tuple[DynamicKeyFamily, ...] = (
     DynamicKeyFamily("llm_temperature_", float, description="Per-task-type sampling temperature."),
     DynamicKeyFamily("llm_max_tool_steps_", int, description="Per-task-type tool-call loop cap."),
     DynamicKeyFamily("llm_tool_timeout_s_", float, description="Per-task-type per-tool timeout (s)."),
+    DynamicKeyFamily(
+        "llm_tool_result_max_bytes_", int,
+        description="Per-task-type provider-history budget for one tool result.",
+    ),
     DynamicKeyFamily("llm_data_direction_", str, description="Per-task-type data-direction constraint."),
     DynamicKeyFamily("llm_budget_max_total_tokens_", int, description="Per-task-type token budget ceiling."),
     DynamicKeyFamily(
@@ -355,6 +359,11 @@ class PlatformConfigSchema(BaseModel):
     llm_retry_base_delay_s: float = 1.0
     llm_retry_max_delay_s: float = 30.0
     llm_structured_json_max_attempts: int = 3
+
+    # Maximum UTF-8 payload bytes from one tool result appended to the next
+    # provider-bound history. Oversized structured results are represented by
+    # deterministic record/field summaries rather than an unbounded dump.
+    llm_tool_result_max_bytes: int = Field(default=32 * 1024, ge=1024)
 
     # Per-call OpenAI/OmniRoute HTTP timeout in seconds. Previously read
     # via ``os.environ.get("AILA_LLM_TIMEOUT_SECONDS")`` at each call;

@@ -12,6 +12,7 @@ Covers: CONF-01, CONF-02, CONF-03, CONF-04.
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -591,6 +592,95 @@ class TestGateRoutingReject:
 
         call_fn = FakeCallFn([])
         step = make_gate_step(default_config, call_fn, emitter=None)
+
+        with pytest.raises(ConfidenceRejectedError, match="below threshold"):
+            await step(ctx, [], routing)
+
+    @pytest.mark.asyncio
+    async def test_short_prose_after_successful_tools_is_not_rejected(
+        self, routing: LLMRouting, default_config: FakeConfigProvider
+    ) -> None:
+        response = SimpleNamespace(
+            content="Done",
+            finish_reason="stop",
+            tools_attempted=2,
+            tools_succeeded=2,
+            tools_failed=0,
+        )
+        ctx: dict[str, Any] = {"task_type": "scoring", "response": response}
+        step = make_gate_step(default_config, FakeCallFn([]), emitter=None)
+
+        await step(ctx, [], routing)
+
+        assert ctx["response"] is response
+        assert ctx["confidence"] == "MEDIUM"
+        assert ctx["confidence_flagged"] is True
+        assert ctx["tool_backed_short_prose"] is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("attempted", "succeeded", "failed"),
+        [(1, 0, 1), (2, 1, 1)],
+    )
+    async def test_failed_tools_do_not_gain_short_prose_bypass(
+        self,
+        routing: LLMRouting,
+        default_config: FakeConfigProvider,
+        attempted: int,
+        succeeded: int,
+        failed: int,
+    ) -> None:
+        response = SimpleNamespace(
+            content="Done",
+            finish_reason="stop",
+            tools_attempted=attempted,
+            tools_succeeded=succeeded,
+            tools_failed=failed,
+        )
+        ctx: dict[str, Any] = {"task_type": "scoring", "response": response}
+        step = make_gate_step(default_config, FakeCallFn([]), emitter=None)
+
+        with pytest.raises(ConfidenceRejectedError, match="below threshold"):
+            await step(ctx, [], routing)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("pending", "unknown"), [(1, 0), (0, 1)])
+    async def test_non_ready_tool_counters_block_short_prose_bypass(
+        self,
+        routing: LLMRouting,
+        default_config: FakeConfigProvider,
+        pending: int,
+        unknown: int,
+    ) -> None:
+        """Explicit non-ready metadata wins even if success metadata is inconsistent."""
+        response = SimpleNamespace(
+            content="Done",
+            finish_reason="stop",
+            tools_attempted=1,
+            tools_succeeded=1,
+            tools_failed=0,
+            tools_pending=pending,
+            tools_unknown=unknown,
+        )
+        ctx: dict[str, Any] = {"task_type": "scoring", "response": response}
+        step = make_gate_step(default_config, FakeCallFn([]), emitter=None)
+
+        with pytest.raises(ConfidenceRejectedError, match="below threshold"):
+            await step(ctx, [], routing)
+
+    @pytest.mark.asyncio
+    async def test_explicit_low_confidence_is_not_hidden_by_successful_tools(
+        self, routing: LLMRouting, default_config: FakeConfigProvider
+    ) -> None:
+        response = SimpleNamespace(
+            content=json.dumps({"confidence_score": 0.1}),
+            finish_reason="stop",
+            tools_attempted=1,
+            tools_succeeded=1,
+            tools_failed=0,
+        )
+        ctx: dict[str, Any] = {"task_type": "scoring", "response": response}
+        step = make_gate_step(default_config, FakeCallFn([]), emitter=None)
 
         with pytest.raises(ConfidenceRejectedError, match="below threshold"):
             await step(ctx, [], routing)

@@ -505,6 +505,47 @@ def make_gate_step(
         # Map to level
         level = _map_confidence_level(score, high, medium, reject)
 
+        # A post-tool answer can legitimately be empty or terse: its evidence
+        # is in the tool messages, not in prose length. Only a round where
+        # every attempted tool returned an explicit ready result gets this
+        # narrow REJECT-to-MEDIUM adjustment. Explicit low self-confidence,
+        # truncated output, failed calls, pending calls, and unknown outcomes
+        # keep the normal gate decision. The raw/calibrated scores remain
+        # unchanged for audit, and the answer is flagged rather than accepted.
+        tools_attempted = int(getattr(response, "tools_attempted", 0) or 0)
+        tools_succeeded = int(getattr(response, "tools_succeeded", 0) or 0)
+        tools_failed = int(getattr(response, "tools_failed", 0) or 0)
+        tools_pending = int(getattr(response, "tools_pending", 0) or 0)
+        tools_unknown = int(getattr(response, "tools_unknown", 0) or 0)
+        all_tools_succeeded = (
+            tools_attempted > 0
+            and tools_succeeded == tools_attempted
+            and tools_failed == 0
+            and tools_pending == 0
+            and tools_unknown == 0
+        )
+        explicit_confidence = False
+        try:
+            confidence_payload = json.loads(content)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            confidence_payload = None
+        if isinstance(confidence_payload, dict):
+            explicit_score = confidence_payload.get("confidence_score")
+            explicit_confidence = (
+                isinstance(explicit_score, (int, float))
+                and 0.0 <= float(explicit_score) <= 1.0
+            )
+        tool_backed_short_prose = (
+            level == "REJECT"
+            and all_tools_succeeded
+            and finish_reason != "length"
+            and len(content.strip()) <= 50
+            and not explicit_confidence
+        )
+        if tool_backed_short_prose:
+            level = "MEDIUM"
+            ctx["tool_backed_short_prose"] = True
+
         # Contract E1: HIGH self-report alone MUST NOT auto-accept. When
         # no independent evidence-derived signal corroborates the response,
         # downgrade HIGH to the MEDIUM flag path so a reviewer sees it
@@ -636,6 +677,12 @@ def make_gate_step(
             "consensus_winner_score": ctx.get("consensus_winner_score"),
             "consensus_winner_raw_score": ctx.get("consensus_winner_raw_score"),
             "corroboration_present": ctx.get("corroboration_present", False),
+            "tool_backed_short_prose": ctx.get("tool_backed_short_prose", False),
+            "tools_attempted": tools_attempted,
+            "tools_succeeded": tools_succeeded,
+            "tools_failed": tools_failed,
+            "tools_pending": tools_pending,
+            "tools_unknown": tools_unknown,
             "high_downgraded_no_corroboration": ctx.get(
                 "high_downgraded_no_corroboration", False
             ),

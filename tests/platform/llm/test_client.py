@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from openai import APIConnectionError, APITimeoutError, InternalServerError
+from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
 from pydantic import BaseModel
 
 import aila.platform.llm.client as client_mod
@@ -38,7 +38,8 @@ from aila.platform.llm.client import (
     _require_choice,
 )
 from aila.platform.llm.config import LLMConfigProvider, LLMRouting
-from aila.platform.llm.errors import LLMError
+from aila.platform.llm.errors import ConfidenceRejectedError, LLMError
+from aila.platform.llm.gate import make_gate_step
 
 # ---------------------------------------------------------------------------
 # Test models
@@ -671,8 +672,6 @@ class TestRetry:
         override so a regression cannot silently swap the header value for
         the exponential curve on rate-limit responses.
         """
-        from openai import RateLimitError
-
         rate_limit_response = MagicMock()
         rate_limit_response.status_code = 429
         rate_limit_response.headers = {"retry-after": "7"}
@@ -904,6 +903,196 @@ class TestToolCalling:
 
         assert response.content == "CVE-2024-0001 is critical"
         assert response.usage["total_tokens"] == 30  # 15 + 15 merged
+
+    @pytest.mark.asyncio
+    async def test_chat_structured_omits_response_format_throughout_tool_loop(self) -> None:
+        """Structured output is enforced locally without suppressing provider tools."""
+        store = FakeSecretStore({"openai_api_key": "sk-test"})
+        reg = FakeRegistry({"platform.llm_max_tool_steps_scoring": 5})
+        c = AilaLLMClient(registry=reg, secret_store=store)  # type: ignore[arg-type]
+        tool_call = _make_tool_call("tc-json", "get_cve", {"cve_id": "CVE-2024-0001"})
+        provider_responses = [
+            _make_completion(content="", finish_reason="tool_calls", tool_calls=[tool_call]),
+            _make_completion(content='{"score": 9.8, "reasoning": "critical"}'),
+        ]
+        executor_calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def executor(name: str, args: dict[str, Any]) -> str:
+            executor_calls.append((name, args))
+            return '{"severity": "CRITICAL"}'
+
+        tools = [{"type": "function", "function": {"name": "get_cve", "parameters": {}}}]
+        with patch("aila.platform.llm.client.AsyncOpenAI") as mock_oai:
+            mock_instance = AsyncMock()
+            mock_instance.chat.completions.create = AsyncMock(side_effect=provider_responses)
+            mock_oai.return_value = mock_instance
+            response = await c.chat_structured(
+                "scoring",
+                [{"role": "user", "content": "analyze CVE"}],
+                ScoringOutput,
+                tools=tools,
+                tool_executor=executor,
+            )
+
+        provider_calls = mock_instance.chat.completions.create.call_args_list
+        assert len(provider_calls) == 2
+        assert all("response_format" not in call.kwargs for call in provider_calls)
+        assert all(call.kwargs["tools"] == tools for call in provider_calls)
+        assert executor_calls == [("get_cve", {"cve_id": "CVE-2024-0001"})]
+        assert json.loads(response.content) == {"score": 9.8, "reasoning": "critical"}
+
+    @pytest.mark.asyncio
+    async def test_large_tool_result_is_bounded_and_successful_short_answer_passes_gate(self) -> None:
+        """A 139-record result cannot flood the next round or cause prose-only rejection."""
+        budget = 4096
+        store = FakeSecretStore({"openai_api_key": "sk-test"})
+        reg = FakeRegistry({
+            "platform.llm_max_tool_steps_scoring": 5,
+            "platform.llm_tool_result_max_bytes": budget,
+        })
+        c = AilaLLMClient(registry=reg, secret_store=store)  # type: ignore[arg-type]
+        c._pipeline.register("gate", make_gate_step(c._config, c._inner_call))
+        records = [
+            {
+                "id": index,
+                "name": f"archer-record-{index}",
+                "description": f"evidence-{index}-" + ("x" * 3000),
+            }
+            for index in range(139)
+        ]
+        raw_result = json.dumps({"state": "ready", "result": {"records": records}})
+        tool_call = _make_tool_call("tc-large", "archer.search_content", {"query": "cve"})
+        provider_responses = [
+            _make_completion(content="", finish_reason="tool_calls", tool_calls=[tool_call]),
+            _make_completion(content="Done"),
+        ]
+        executor_calls: list[str] = []
+
+        async def executor(name: str, args: dict[str, Any]) -> str:
+            executor_calls.append(name)
+            return raw_result
+
+        with patch("aila.platform.llm.client.AsyncOpenAI") as mock_oai:
+            mock_instance = AsyncMock()
+            mock_instance.chat.completions.create = AsyncMock(side_effect=provider_responses)
+            mock_oai.return_value = mock_instance
+            response = await c.chat(
+                "scoring",
+                [{"role": "user", "content": "search Archer"}],
+                tools=[{
+                    "type": "function",
+                    "function": {"name": "archer.search_content", "parameters": {}},
+                }],
+                tool_executor=executor,
+            )
+
+        assert response.content == "Done"
+        assert response.tools_attempted == 1
+        assert response.tools_succeeded == 1
+        assert response.tools_failed == 0
+        assert response.tools_pending == 0
+        assert response.tools_unknown == 0
+        assert executor_calls == ["archer.search_content"]
+        next_messages = mock_instance.chat.completions.create.call_args_list[1].kwargs["messages"]
+        tool_message = next(message for message in next_messages if message["role"] == "tool")
+        tool_history = tool_message["content"]
+        assert len(tool_history.encode("utf-8")) < budget + 512
+        assert "archer.search_content" in tool_history
+        assert '"record_count": 139' in tool_history
+        assert '"description"' in tool_history
+        assert '"id"' in tool_history
+        assert '"name"' in tool_history
+        assert "archer-record-0" in tool_history
+        assert len(raw_result.encode("utf-8")) > 100_000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_state", ["unknown", "pending"])
+    async def test_non_ready_tool_result_remains_rejected_after_enrichment(
+        self, tool_state: str
+    ) -> None:
+        """Pending/unknown outcomes never acquire the ready-only prose exception."""
+        store = FakeSecretStore({"openai_api_key": "sk-test"})
+        c = AilaLLMClient(registry=FakeRegistry(), secret_store=store)  # type: ignore[arg-type]
+        tool_call = _make_tool_call(f"tc-{tool_state}", "archer.search_content", {})
+        initial_choice = _make_completion(
+            content="", finish_reason="tool_calls", tool_calls=[tool_call],
+        ).choices[0]
+        mock_client = AsyncMock()
+        mock_client.chat.completions.create = AsyncMock(
+            return_value=_make_completion(content="Done")
+        )
+
+        async def executor(name: str, args: dict[str, Any]) -> str:
+            return json.dumps({"state": tool_state})
+
+        response = await c._tool_loop(
+            client=mock_client,
+            routing=LLMRouting(
+                model_id="test-model",
+                base_url="http://test",
+                api_key="sk-test",
+                max_tokens=256,
+                temperature=0.0,
+                max_tool_steps=5,
+                task_type="scoring",
+            ),
+            messages=[{"role": "user", "content": "search"}],
+            response_format=None,
+            tools=[{
+                "type": "function",
+                "function": {"name": "archer.search_content", "parameters": {}},
+            }],
+            tool_executor=executor,
+            initial_choice=initial_choice,
+            initial_usage={},
+        )
+        enriched = client_mod._enrich_response(
+            response, {"classification": {"kind": "test"}},
+        )
+        ctx: dict[str, Any] = {"task_type": "scoring", "response": enriched}
+        step = make_gate_step(c._config, c._inner_call)
+
+        with pytest.raises(ConfidenceRejectedError, match="below threshold"):
+            await step(ctx, [], LLMRouting(
+                model_id="test-model",
+                base_url="http://test",
+                api_key="sk-test",
+                max_tokens=256,
+                temperature=0.0,
+                max_tool_steps=5,
+                task_type="scoring",
+            ))
+
+        assert enriched.tools_attempted == 1
+        assert enriched.tools_succeeded == 0
+        assert enriched.tools_failed == 0
+        assert enriched.tools_pending == int(tool_state == "pending")
+        assert enriched.tools_unknown == int(tool_state == "unknown")
+
+    def test_tool_result_summary_is_deterministic_and_preserves_errors(self) -> None:
+        raw_result = {
+            "state": "error",
+            "is_error": True,
+            "error": "archer upstream failed: " + ("é" * 2000),
+            "records": [
+                {"id": 1, "detail": "representative-" + ("x" * 2000)},
+                {"id": 2, "detail": "second"},
+            ],
+        }
+        first = client_mod._summarize_tool_result(
+            raw_result, tool_name="archer.get_record", max_bytes=1024,
+        )
+        second = client_mod._summarize_tool_result(
+            raw_result, tool_name="archer.get_record", max_bytes=1024,
+        )
+
+        assert first == second
+        assert len(first.encode("utf-8")) <= 1024
+        assert "archer.get_record" in first
+        assert '"state": "error"' in first
+        assert '"is_error": true' in first
+        assert "archer upstream failed" in first
+        assert '"record_count": 2' in first
 
     @pytest.mark.asyncio
     async def test_tool_loop_streams_only_final_reply_not_intermediate_preamble(self) -> None:

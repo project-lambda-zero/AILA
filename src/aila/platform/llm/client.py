@@ -323,6 +323,152 @@ def _prompt_chars(messages: list[dict[str, Any]]) -> int:
     return sum(4 + _prompt_value_chars(message) for message in messages)
 
 
+_DEFAULT_TOOL_RESULT_MAX_BYTES = 32 * 1024
+_MIN_TOOL_RESULT_MAX_BYTES = 1024
+_TOOL_SUMMARY_REPRESENTATIVES = 3
+
+
+async def _resolve_tool_result_max_bytes(config: Any, task_type: str) -> int:
+    """Resolve the per-result history budget through the normal config chain."""
+    registry = config.registry
+    if registry is None:
+        return _DEFAULT_TOOL_RESULT_MAX_BYTES
+    keys = ["llm_tool_result_max_bytes"]
+    if task_type:
+        keys.insert(0, f"llm_tool_result_max_bytes_{task_type}")
+    for key in keys:
+        value = await registry.get("platform", key)
+        if value is None:
+            continue
+        try:
+            return max(_MIN_TOOL_RESULT_MAX_BYTES, int(value))
+        except (TypeError, ValueError):
+            continue
+    return _DEFAULT_TOOL_RESULT_MAX_BYTES
+
+
+def _clip_utf8(text: str, max_bytes: int) -> str:
+    """Clip text on a UTF-8 boundary with an explicit truncation marker."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    marker = "...[truncated]"
+    marker_bytes = marker.encode("ascii")
+    if max_bytes <= len(marker_bytes):
+        return marker_bytes[:max_bytes].decode("ascii")
+    prefix = encoded[: max_bytes - len(marker_bytes)]
+    while prefix:
+        try:
+            return prefix.decode("utf-8") + marker
+        except UnicodeDecodeError:
+            prefix = prefix[:-1]
+    return marker
+
+
+def _summarize_tool_value(value: Any, *, string_bytes: int) -> Any:
+    """Project JSON-like output to bounded representatives and explicit counts."""
+    if isinstance(value, str):
+        return _clip_utf8(value, string_bytes)
+    if isinstance(value, dict):
+        return {
+            str(key): _summarize_tool_value(item, string_bytes=string_bytes)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        items = list(value)
+        if all(isinstance(item, dict) for item in items):
+            fields = sorted({
+                str(key)
+                for item in items
+                for key in item.keys()
+            })
+            return {
+                "record_count": len(items),
+                "fields": fields,
+                "representative_records": [
+                    _summarize_tool_value(item, string_bytes=string_bytes)
+                    for item in items[:_TOOL_SUMMARY_REPRESENTATIVES]
+                ],
+            }
+        return {
+            "item_count": len(items),
+            "representative_items": [
+                _summarize_tool_value(item, string_bytes=string_bytes)
+                for item in items[:_TOOL_SUMMARY_REPRESENTATIVES]
+            ],
+        }
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _clip_utf8(str(value), string_bytes)
+
+
+def _without_tool_representatives(value: Any) -> Any:
+    """Drop representative values while retaining counts, fields, and errors."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                []
+                if key in {"representative_records", "representative_items"}
+                else _without_tool_representatives(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_without_tool_representatives(item) for item in value]
+    return value
+
+
+def _summarize_tool_result(raw_result: Any, *, tool_name: str, max_bytes: int) -> str:
+    """Return at most ``max_bytes`` of deterministic, model-facing tool data.
+
+    Small results retain their historical verbatim representation. Large JSON
+    record sets retain the total count, the union of record field names, tool
+    identity, error fields, and up to three bounded representative records.
+    Representatives are discarded before counts or error metadata when the
+    configured budget is tight. The untrusted-input fence is applied later by
+    the tool loop, so this bound covers the payload inside that fence.
+    """
+    rendered = raw_result if isinstance(raw_result, str) else str(raw_result)
+    original_bytes = len(rendered.encode("utf-8"))
+    if original_bytes <= max_bytes:
+        return rendered
+
+    payload: Any = raw_result
+    if isinstance(raw_result, str):
+        try:
+            payload = json.loads(raw_result)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            payload = None
+    if payload is None:
+        summary: dict[str, Any] = {
+            "tool": tool_name,
+            "truncated": True,
+            "original_bytes": original_bytes,
+            "content_preview": _clip_utf8(rendered, max(128, max_bytes // 2)),
+        }
+    else:
+        summary = {
+            "tool": tool_name,
+            "truncated": True,
+            "original_bytes": original_bytes,
+            "result": _summarize_tool_value(
+                payload,
+                string_bytes=max(128, min(2048, max_bytes // 8)),
+            ),
+        }
+
+    encoded = json.dumps(summary, ensure_ascii=False, default=str)
+    if len(encoded.encode("utf-8")) <= max_bytes:
+        return encoded
+    encoded = json.dumps(
+        _without_tool_representatives(summary), ensure_ascii=False, default=str,
+    )
+    if len(encoded.encode("utf-8")) <= max_bytes:
+        return encoded
+    # Pathological field-name/tool-name volumes still obey the byte ceiling.
+    return _clip_utf8(encoded, max_bytes)
+
+
 @dataclass(frozen=True, slots=True)
 class LLMResponse:
     """Structured response from an LLM call.
@@ -350,6 +496,11 @@ class LLMResponse:
     confidence: Any = None
     seal_id: str | None = None
     pipeline_metadata: dict[str, Any] | None = None
+    tools_attempted: int = 0
+    tools_succeeded: int = 0
+    tools_failed: int = 0
+    tools_pending: int = 0
+    tools_unknown: int = 0
 
 
 def _annotate_llm_span(span: Any, response: LLMResponse, requested_model: str) -> None:
@@ -670,6 +821,7 @@ class _CallState:
     tools_pending: int = 0
     tools_failed: int = 0
     tools_unknown: int = 0
+    tools_succeeded: int = 0
     content_started: bool = False
 
     def start_tool(self) -> None:
@@ -690,12 +842,22 @@ class _CallState:
             return
 
         state = payload.get("state")
-        if state == "pending_approval" or payload.get("pending_approval") is True:
+        pending = (
+            state in ("pending", "pending_approval")
+            or payload.get("pending_approval") is True
+        )
+        failed = (
+            state in ("error", "failed")
+            or payload.get("is_error") is True
+            or bool(payload.get("error"))
+        )
+        if pending:
             self.tools_pending += 1
-        elif state in ("error", "failed") or payload.get("is_error") is True:
+        elif failed:
             self.tools_failed += 1
         elif state == "ready":
             self.tools_ready += 1
+            self.tools_succeeded += 1
         else:
             self.tools_unknown += 1
 
@@ -1145,6 +1307,11 @@ class AilaLLMClient:
                         usage=accumulated_usage,
                         disabled=False,
                         finish_reason=response.finish_reason,
+                        tools_attempted=response.tools_attempted,
+                        tools_succeeded=response.tools_succeeded,
+                        tools_failed=response.tools_failed,
+                        tools_pending=response.tools_pending,
+                        tools_unknown=response.tools_unknown,
                     )
                     _annotate_llm_span(_structured_span, final, _routing.model_id)
                     return final
@@ -1944,7 +2111,7 @@ class AilaLLMClient:
         if _model_supports_temperature(routing.model_id):
             kwargs["temperature"] = routing.temperature
 
-        if response_format is not None:
+        if response_format is not None and not tools:
             kwargs["response_format"] = response_format
 
         if tools:
@@ -2080,6 +2247,10 @@ class AilaLLMClient:
 
         accumulated_usage = dict(initial_usage)
         choice = initial_choice
+        call_state = call_state or _CallState()
+        max_tool_result_bytes = await _resolve_tool_result_max_bytes(
+            self._config, routing.task_type,
+        )
 
         for step in range(max_steps):
             # #44: cancellation check between tool-loop steps. The retry-loop
@@ -2159,16 +2330,14 @@ class AilaLLMClient:
                 # a timeout or raised transport error has an unknown outcome
                 # and must block outer replay just like a returned result.
                 tool_timeout_s = getattr(routing, "tool_timeout_s", None) or 300.0
-                if call_state is not None:
-                    call_state.start_tool()
+                call_state.start_tool()
                 try:
                     raw_result = await asyncio.wait_for(
                         tool_executor(tc.function.name, args),
                         timeout=tool_timeout_s,
                     )
                 except TimeoutError:
-                    if call_state is not None:
-                        call_state.record_unknown()
+                    call_state.record_unknown()
                     logger.warning(
                         "tool executor timeout: tool=%s timeout_s=%.1f",
                         tc.function.name,
@@ -2180,20 +2349,23 @@ class AilaLLMClient:
                         "timeout_s": tool_timeout_s,
                     })
                 except BaseException:
-                    if call_state is not None:
-                        call_state.record_unknown()
+                    call_state.record_unknown()
                     raise
                 else:
-                    if call_state is not None:
-                        call_state.record_result(raw_result)
+                    call_state.record_result(raw_result)
                     result_for_prompt = (
                         redact_icuhub_sensitive(raw_result)
                         if is_personal else raw_result
                     )
+                    bounded_result = _summarize_tool_result(
+                        result_for_prompt,
+                        tool_name=tc.function.name,
+                        max_bytes=max_tool_result_bytes,
+                    )
                     # Tool output is third-party content. Fence-wrap it so
                     # injected instructions cannot steer the next model turn.
                     tool_content = sanitize_untrusted(
-                        str(result_for_prompt),
+                        bounded_result,
                         source=f"tool:{tc.function.name}",
                     )
                 messages.append({
@@ -2215,7 +2387,7 @@ class AilaLLMClient:
             }
             if _model_supports_temperature(routing.model_id):
                 kwargs["temperature"] = routing.temperature
-            if response_format is not None:
+            if response_format is not None and not tools:
                 kwargs["response_format"] = response_format
 
             # OBS-02: Instrument tool-loop LLM calls with Prometheus metrics.
@@ -2275,6 +2447,11 @@ class AilaLLMClient:
             usage=accumulated_usage,
             disabled=False,
             finish_reason=finish_reason,
+            tools_attempted=call_state.tools_attempted,
+            tools_succeeded=call_state.tools_succeeded,
+            tools_failed=call_state.tools_failed,
+            tools_pending=call_state.tools_pending,
+            tools_unknown=call_state.tools_unknown,
         )
 
     @staticmethod
@@ -2720,6 +2897,11 @@ def _enrich_response(response: LLMResponse, ctx: dict[str, Any]) -> LLMResponse:
             usage=response.usage,
             disabled=response.disabled,
             finish_reason=response.finish_reason,
+            tools_attempted=response.tools_attempted,
+            tools_succeeded=response.tools_succeeded,
+            tools_failed=response.tools_failed,
+            tools_pending=response.tools_pending,
+            tools_unknown=response.tools_unknown,
         )
 
     classification = ctx.get("classification")
@@ -2744,6 +2926,11 @@ def _enrich_response(response: LLMResponse, ctx: dict[str, Any]) -> LLMResponse:
         usage=response.usage,
         disabled=response.disabled,
         finish_reason=response.finish_reason,
+        tools_attempted=response.tools_attempted,
+        tools_succeeded=response.tools_succeeded,
+        tools_failed=response.tools_failed,
+        tools_pending=response.tools_pending,
+        tools_unknown=response.tools_unknown,
         classification=classification,
         confidence=confidence,
         seal_id=seal_id,
