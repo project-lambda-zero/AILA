@@ -25,25 +25,6 @@ vi.mock("./console/workstreams/WorkstreamChat", () => ({
     </div>
   ),
 }));
-vi.mock("./console/workstreams/WorkstreamTabs", () => ({
-  WorkstreamTabs: ({ workstreams, activeWorkstreamId, onSelect, onNew, onClose }: {
-    workstreams: Array<{ id: string; title: string }>;
-    activeWorkstreamId: string | null;
-    onSelect: (id: string) => void;
-    onNew: () => void;
-    onClose: (id: string) => void;
-  }) => (
-    <nav aria-label="Workstreams">
-      {workstreams.map((workstream, index) => (
-        <span key={workstream.id} data-active={workstream.id === activeWorkstreamId}>
-          <button type="button" onClick={() => onSelect(workstream.id)}>select {workstream.title} {index + 1}</button>
-          <button type="button" onClick={() => onClose(workstream.id)}>close {workstream.title} {index + 1}</button>
-        </span>
-      ))}
-      <button type="button" onClick={onNew}>New workstream</button>
-    </nav>
-  ),
-}));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
     if (!["platform:docs", "vr:targets", "xray"].includes(key)) return null;
@@ -128,13 +109,34 @@ describe("single-surface workstream shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "New workstream" }));
     const secondMalwareId = activeId();
     expect(secondMalwareId).not.toBe(malwareId);
-    expect(screen.getAllByRole("button", { name: /^select / })).toHaveLength(3);
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
 
-    fireEvent.click(screen.getByRole("button", { name: "select New · VR 1" }));
+    fireEvent.click(screen.getByRole("tab", { name: "New · vulnerability research" }));
     expect(activeId()).toBe(vrId);
     expect(screen.getByRole("textbox", { name: `Draft ${vrId}` })).toHaveProperty("value", "VR draft");
-    fireEvent.click(screen.getByRole("button", { name: "close New · VR 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close New · vulnerability research tab" }));
     expect(activeId()).not.toBe(vrId);
+  });
+
+  it("renames the active durable workstream through double-click and F2", async () => {
+    render(<App />);
+    await screen.findByTestId("focused-chat");
+    const activeTab = screen.getByRole("tab", { name: "New · vulnerability research" });
+    expect(screen.queryByRole("button", { name: "Rename active workstream" })).toBeNull();
+
+    fireEvent.doubleClick(activeTab);
+    fireEvent.change(screen.getByLabelText("Workstream name"), { target: { value: "Renamed objective" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+
+    const renamedTab = screen.getByRole("tab", { name: "Renamed objective" });
+    expect(document.querySelector(".workstream-surface")?.getAttribute("aria-label")).toBe("Renamed objective");
+
+    renamedTab.focus();
+    fireEvent.keyDown(renamedTab, { key: "F2" });
+    fireEvent.change(screen.getByLabelText("Workstream name"), { target: { value: "Keyboard renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    expect(screen.getByRole("tab", { name: "Keyboard renamed" })).toBeTruthy();
+    expect(document.querySelector(".workstream-surface")?.getAttribute("aria-label")).toBe("Keyboard renamed");
   });
 
   it("replaces the focused page instead of stacking panes and retains its identity", async () => {

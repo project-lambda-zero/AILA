@@ -45,4 +45,70 @@ describe("WorkstreamTabs", () => {
     expect(onClose).toHaveBeenCalledWith("malware");
     expect(document.activeElement).toBe(vr);
   });
+
+  it("scrolls the selected tab into view and submits a user-chosen name", () => {
+    const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
+    const onRename = vi.fn();
+    const view = render(
+      <WorkstreamTabs
+        workstreams={workstreams}
+        activeWorkstreamId="vr"
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClose={vi.fn()}
+        onRename={onRename}
+      />,
+    );
+    const malwareTab = screen.getByRole("tab", { name: "Malware" });
+    malwareTab.scrollIntoView = vi.fn();
+
+    view.rerender(
+      <WorkstreamTabs
+        workstreams={workstreams}
+        activeWorkstreamId="malware"
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClose={vi.fn()}
+        onRename={onRename}
+      />,
+    );
+    expect(malwareTab.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(malwareTab.getAttribute("aria-keyshortcuts")).toBe("F2");
+    expect(malwareTab.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Rename .* tab/ })).toBeNull();
+
+    fireEvent.doubleClick(malwareTab);
+    const input = screen.getByLabelText("Workstream name");
+    fireEvent.change(input, { target: { value: "  Analyze the sample  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    expect(onRename).toHaveBeenCalledWith("malware", "Analyze the sample");
+  });
+
+  it("starts renaming with F2 only on the focused active tab and preserves Cancel", () => {
+    const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
+    const onRename = vi.fn();
+    render(
+      <WorkstreamTabs
+        workstreams={workstreams}
+        activeWorkstreamId="vr"
+        onSelect={vi.fn()}
+        onNew={vi.fn()}
+        onClose={vi.fn()}
+        onRename={onRename}
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Malware" }), { key: "F2" });
+    expect(screen.queryByLabelText("Workstream name")).toBeNull();
+
+    const activeTab = screen.getByRole("tab", { name: "VR" });
+    activeTab.focus();
+    fireEvent.keyDown(activeTab, { key: "F2" });
+    expect((screen.getByLabelText("Workstream name") as HTMLInputElement).value).toBe("VR");
+    expect(activeTab.getAttribute("title")).toContain("Double-click or press F2 to rename");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel rename" }));
+    expect(screen.queryByLabelText("Workstream name")).toBeNull();
+    expect(onRename).not.toHaveBeenCalled();
+  });
 });

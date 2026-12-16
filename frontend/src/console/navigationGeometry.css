@@ -6,11 +6,11 @@
   flex: 0 0 var(--navigation-drawer-width);
   width: var(--navigation-drawer-width);
   max-width: var(--navigation-drawer-width);
-  transform: translateX(-100%);
+  transform: translateX(var(--drawer-hidden-offset));
   visibility: hidden;
   pointer-events: none;
-  background: #131314;
-  border-right: 1px solid #3a3a3a;
+  background: var(--surface-page);
+  border-right: 1px solid var(--border);
   box-shadow: none;
   transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
 }

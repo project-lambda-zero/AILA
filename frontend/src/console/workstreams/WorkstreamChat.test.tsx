@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "../../api/client";
 import type { SessionOperationAction } from "../../api/operations";
 import type { SessionMessage } from "../../api/sessions";
 import { createWorkstream, type Workstream } from "./model";
@@ -17,7 +18,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock("../../api/sessions", () => ({
   useCreateSession: () => ({ isPending: false, mutateAsync: api.createSession }),
-  usePostSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
+  useStreamSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
   useSessionMessages: api.useSessionMessages,
 }));
 
@@ -28,8 +29,8 @@ vi.mock("../../api/hooks", () => ({
 }));
 
 vi.mock("../../api/malwareHooks", () => ({
-  useMalwareBranches: () => ({ data: [], isLoading: false, isError: false }),
-  useMalwareMessages: () => ({ data: [], isLoading: false, isError: false }),
+  useMalwareBranches: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
+  useMalwareMessages: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
   usePostMalwareMessage: () => ({ mutateAsync: api.postSpecialistMessage }),
 }));
 
@@ -105,19 +106,35 @@ function activeWorkstream(): Workstream {
   };
 }
 
+function specialistChatProps(): WorkstreamChatProps {
+  const workstream = activeWorkstream();
+  return {
+    ...props(workstream),
+    specialist: {
+      title: "Halvar",
+      moduleId: "vr",
+      investigationId: "investigation-1",
+      branchId: "branch-1",
+      draft: "",
+    },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.useBranches.mockReturnValue({
     data: [{ id: "branch-1", persona_voice: "Halvar", strategy_family: null }],
     isLoading: false,
     isError: false,
+    refetch: vi.fn(),
   });
-  api.useMessages.mockReturnValue({ data: [], isLoading: false, isError: false });
+  api.useMessages.mockReturnValue({ data: [], isLoading: false, isError: false, refetch: vi.fn() });
   api.postSpecialistMessage.mockResolvedValue({});
   api.useSessionMessages.mockReturnValue({
     data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
     isLoading: false,
     isError: false,
+    refetch: vi.fn(),
   });
   api.createSession.mockResolvedValue({ session_id: "session-1", title: "Operations" });
   api.postSessionMessage.mockResolvedValue({
@@ -208,6 +225,198 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
     expect(screen.getByText("CVE-2023-4863").classList.contains("workstream-chat__operation-title")).toBe(true);
     expect(screen.queryByRole("status", { name: "AILA is working" })).toBeNull();
+  });
+
+  it("renders each streamed token before the final durable message arrives", async () => {
+    // The ES2022 test lib predates Promise.withResolvers.
+    let resolvePost!: (message: SessionMessage) => void;
+    const pendingPost = new Promise<SessionMessage>((resolve) => {
+      resolvePost = resolve;
+    });
+    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
+      onToken("Variant ");
+      onToken("hunt running.");
+      return pendingPost;
+    });
+    const workstream = { ...activeWorkstream(), draft: "Research variants now." };
+    render(<WorkstreamChat {...props(workstream)} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+
+    expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "AILA is working" })).toBeTruthy();
+    await act(async () => {
+      resolvePost({
+        message_id: "assistant-live",
+        role: "assistant",
+        content: "Variant hunt running.",
+        actions: [operation()],
+      });
+    });
+    expect(screen.queryByRole("status", { name: "AILA is working" })).toBeNull();
+    expect(screen.getByText("CVE-2023-4863")).toBeTruthy();
+  });
+
+  it("keeps the echo on a streaming failure and retries the same real request", async () => {
+    api.postSessionMessage
+      .mockRejectedValueOnce(new Error("stream disconnected"))
+      .mockResolvedValueOnce({
+        message_id: "assistant-retry",
+        role: "assistant",
+        content: "Recovered reply.",
+        actions: [],
+      } satisfies SessionMessage);
+    const workstream = { ...activeWorkstream(), draft: "Research variants now." };
+    render(<WorkstreamChat {...props(workstream)} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("message could not be completed");
+    expect(document.querySelector(".workstream-chat__user-text")?.textContent).toBe("Research variants now.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
+
+    expect(await screen.findByText("Recovered reply.")).toBeTruthy();
+    expect(api.postSessionMessage).toHaveBeenCalledTimes(2);
+    const firstRequestKey = api.postSessionMessage.mock.calls[0][0].idempotencyKey;
+    expect(typeof firstRequestKey).toBe("string");
+    expect(firstRequestKey).not.toBe("");
+    expect(api.postSessionMessage.mock.calls[1][0].idempotencyKey).toBe(firstRequestKey);
+    expect(api.postSessionMessage.mock.calls[1][0]).toMatchObject({
+      content: "Research variants now.",
+      sessionId: "session-1",
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not replace a user-chosen workstream name when its session is created", async () => {
+    const workstream = {
+      ...createWorkstream("workstream-1", "vr", "Named objective", NOW),
+      draft: "Research variants now.",
+    };
+    const chatProps = props(workstream);
+    render(<WorkstreamChat {...chatProps} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to Named objective" }));
+
+    await screen.findByText("Variant hunt running.");
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-1", undefined);
+  });
+
+  it("distinguishes loading, query failure, and a successful empty transcript", async () => {
+    const refetch = vi.fn();
+    const workstream = activeWorkstream();
+    const chatProps = props(workstream);
+    api.useSessionMessages.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      refetch,
+    });
+    const view = render(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("loading");
+    expect(screen.getByText("Loading messages…")).toBeTruthy();
+
+    api.useSessionMessages.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new ApiError(503, JSON.stringify({ detail: "message store offline" })),
+      refetch,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("error");
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: message store offline");
+    expect(screen.queryByText("No messages yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
+    expect(refetch).toHaveBeenCalledOnce();
+
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
+      isLoading: false,
+      isError: false,
+      refetch,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("empty");
+    expect(screen.getByText("No messages yet.")).toBeTruthy();
+  });
+
+  it("shows branch inventory failure detail, retries, and recovers the specialist composer", () => {
+    const refetch = vi.fn();
+    const chatProps = specialistChatProps();
+    const specialist = chatProps.specialist;
+    if (!specialist) throw new Error("specialist fixture is required");
+    api.useBranches.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("branch service offline"),
+      refetch,
+    });
+    const view = render(<WorkstreamChat {...chatProps} />);
+
+    expect(screen.getByRole("alert").textContent).toContain("Branch inventory unavailable: branch service offline");
+    expect((screen.getByRole("button", { name: "Send to Halvar" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry branch inventory" }));
+    expect(refetch).toHaveBeenCalledOnce();
+
+    api.useBranches.mockReturnValue({
+      data: [{ id: "branch-1", persona_voice: "Halvar", strategy_family: null }],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.rerender(<WorkstreamChat {...chatProps} specialist={{ ...specialist, draft: "Recheck the evidence" }} />);
+    expect((screen.getByRole("button", { name: "Send to Halvar" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("explains a missing specialist branch and retries its real inventory", () => {
+    const refetch = vi.fn();
+    const chatProps = specialistChatProps();
+    api.useBranches.mockReturnValue({
+      data: [{ id: "other-branch", persona_voice: "Maddie", strategy_family: null }],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch,
+    });
+    const view = render(<WorkstreamChat {...chatProps} />);
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Specialist branch unavailable: branch-1 is not present in investigation investigation-1.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry specialist branch" }));
+    expect(refetch).toHaveBeenCalledOnce();
+
+    api.useBranches.mockReturnValue({
+      data: [{ id: "branch-1", persona_voice: "Halvar", strategy_family: null }],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows specialist message failure detail and retries the transcript", () => {
+    const refetch = vi.fn();
+    const chatProps = specialistChatProps();
+    api.useMessages.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new ApiError(500, JSON.stringify({ data: { detail: "specialist transcript offline" } })),
+      refetch,
+    });
+    render(<WorkstreamChat {...chatProps} />);
+
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: specialist transcript offline");
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
   it("steers a real specialist with immediate draft, transcript, and pending state", async () => {

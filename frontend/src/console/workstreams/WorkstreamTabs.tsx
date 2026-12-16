@@ -1,7 +1,8 @@
-import { useRef } from "react";
-import type { JSX, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { Workstream } from "./model";
+import "./WorkstreamTabs.css";
 
 export interface WorkstreamTabsProps {
   workstreams: Workstream[];
@@ -9,6 +10,7 @@ export interface WorkstreamTabsProps {
   onSelect: (workstreamId: string) => void;
   onNew: () => void;
   onClose: (workstreamId: string) => void;
+  onRename?: (workstreamId: string, title: string) => void;
   ariaLabel?: string;
   newLabel?: string;
 }
@@ -20,10 +22,40 @@ export function WorkstreamTabs({
   onSelect,
   onNew,
   onClose,
+  onRename,
   ariaLabel = "Workstreams",
   newLabel = "New workstream",
 }: WorkstreamTabsProps): JSX.Element {
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const renameInstructionsId = useId();
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState("");
+  const activeIndex = workstreams.findIndex((workstream) => workstream.id === activeWorkstreamId);
+  const selectedWorkstream = activeIndex >= 0 ? workstreams[activeIndex] : null;
+
+  useEffect(() => {
+    if (activeIndex < 0) return;
+    tabRefs.current[activeIndex]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeIndex, activeWorkstreamId, workstreams.length]);
+
+  useEffect(() => {
+    setRenaming(false);
+    setName("");
+  }, [activeWorkstreamId]);
+
+  const beginRename = (workstream: Workstream) => {
+    if (!onRename || workstream.id !== activeWorkstreamId) return;
+    setName(workstream.title);
+    setRenaming(true);
+  };
+
+  const submitRename = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const title = name.trim();
+    if (!selectedWorkstream || !onRename || !title) return;
+    onRename(selectedWorkstream.id, title);
+    setRenaming(false);
+  };
 
   const closeAt = (index: number) => {
     const workstream = workstreams[index];
@@ -35,6 +67,12 @@ export function WorkstreamTabs({
 
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const workstream = workstreams[index];
+    if (event.key === "F2" && workstream?.id === activeWorkstreamId && onRename) {
+      event.preventDefault();
+      beginRename(workstream);
+      return;
+    }
     if (event.key === "Delete") {
       event.preventDefault();
       closeAt(index);
@@ -57,53 +95,81 @@ export function WorkstreamTabs({
 
   return (
     <div className="workstream-tabs">
-      {workstreams.length > 0 ? (
-        <div className="workstream-tabs__list" role="tablist" aria-label={ariaLabel}>
-          {workstreams.map((workstream, index) => {
-            const active = workstream.id === activeWorkstreamId;
-            const hasActivity = Boolean(workstream.sessionId || workstream.bound);
-            return (
-              <div
-                key={workstream.id}
-                className={`workstream-tab${active ? " is-active" : ""}${hasActivity ? " has-activity" : ""}`}
-              >
-                <button
-                  ref={(element) => { tabRefs.current[index] = element; }}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  tabIndex={active ? 0 : -1}
-                  className="workstream-tab__select"
-                  title={workstream.title}
-                  onClick={() => onSelect(workstream.id)}
-                  onKeyDown={(event) => onTabKeyDown(event, index)}
-                >
-                  <span className="workstream-tab__label">{workstream.title}</span>
-                  {hasActivity ? <span className="workstream-tab__activity" aria-hidden="true" /> : null}
-                </button>
-                <button
-                  type="button"
-                  className="workstream-tab__close"
-                  aria-label={`Close ${workstream.title} tab`}
-                  title={`Remove ${workstream.title} tab`}
-                  onClick={() => closeAt(index)}
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-              </div>
-            );
-          })}
-        </div>
+      {selectedWorkstream && onRename && !renaming ? (
+        <span id={renameInstructionsId} className="workstream-tabs__instructions">
+          Double-click the active tab or press F2 to rename it.
+        </span>
       ) : null}
-      <button
-        type="button"
-        aria-label={newLabel}
-        title={newLabel}
-        onClick={onNew}
-        className="workstream-tabs__new"
-      >
-        <span aria-hidden="true">+</span>
-      </button>
+      {renaming && selectedWorkstream && onRename ? (
+        <form className="workstream-tabs__rename" onSubmit={submitRename}>
+          <label className="workstream-tabs__rename-label" htmlFor="workstream-rename-input">Workstream name</label>
+          <input
+            id="workstream-rename-input"
+            value={name}
+            maxLength={120}
+            required
+            autoFocus
+            onChange={(event) => setName(event.target.value)}
+          />
+          <button type="submit" disabled={!name.trim()}>Save name</button>
+          <button type="button" onClick={() => setRenaming(false)}>Cancel rename</button>
+        </form>
+      ) : (
+        <>
+          {workstreams.length > 0 ? (
+            <div className="workstream-tabs__list" role="tablist" aria-label={ariaLabel}>
+              {workstreams.map((workstream, index) => {
+                const active = workstream.id === activeWorkstreamId;
+                const hasActivity = Boolean(workstream.sessionId || workstream.bound);
+                return (
+                  <div
+                    key={workstream.id}
+                    className={`workstream-tab${active ? " is-active" : ""}${hasActivity ? " has-activity" : ""}`}
+                  >
+                    <button
+                      ref={(element) => { tabRefs.current[index] = element; }}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-describedby={active && onRename ? renameInstructionsId : undefined}
+                      aria-keyshortcuts={active && onRename ? "F2" : undefined}
+                      tabIndex={active ? 0 : -1}
+                      className="workstream-tab__select"
+                      title={active && onRename
+                        ? `${workstream.title} — Double-click or press F2 to rename`
+                        : workstream.title}
+                      onClick={() => onSelect(workstream.id)}
+                      onDoubleClick={() => beginRename(workstream)}
+                      onKeyDown={(event) => onTabKeyDown(event, index)}
+                    >
+                      <span className="workstream-tab__label">{workstream.title}</span>
+                      {hasActivity ? <span className="workstream-tab__activity" aria-hidden="true" /> : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="workstream-tab__close"
+                      aria-label={`Close ${workstream.title} tab`}
+                      title={`Remove ${workstream.title} tab`}
+                      onClick={() => closeAt(index)}
+                    >
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          <button
+            type="button"
+            aria-label={newLabel}
+            title={newLabel}
+            onClick={onNew}
+            className="workstream-tabs__new"
+          >
+            <span aria-hidden="true">+</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

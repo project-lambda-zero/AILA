@@ -34,6 +34,23 @@ from aila.platform.operations.models import (
 _BUILD_INVESTIGATIONS_CONTEXT = dante_agent._build_investigations_context
 
 
+def test_reply_delta_parser_matches_final_text_across_escape_boundaries() -> None:
+    deltas: list[str] = []
+    parser = dante_agent._ReplyDeltaParser(deltas.append)
+    chunks = [
+        r'  {"reply":"  Hel',
+        r'lo\n wor',
+        r'ld \ud83e',
+        r'\udde0  "}',
+    ]
+
+    for chunk in chunks:
+        parser.feed(chunk)
+
+    assert "".join(deltas) == "Hello\n world 🧠"
+    assert json.loads("".join(chunks))["reply"].strip() == "".join(deltas)
+
+
 class _DanteClient:
     def __init__(self, payloads: list[Any]) -> None:
         self._payloads = payloads
@@ -428,6 +445,47 @@ async def test_actions_come_only_from_operation_service_proposals() -> None:
         action.descriptor.operation_id != "model-invented"
         for action in pending_reply.actions
     )
+
+
+@pytest.mark.asyncio
+async def test_investigation_context_uses_full_module_names_and_database_totals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Result:
+        def __init__(self, rows: list[Any]) -> None:
+            self._rows = rows
+
+        def all(self) -> list[Any]:
+            return self._rows
+
+    class _DB:
+        async def exec(self, statement: Any) -> _Result:
+            sql = str(statement)
+            if "FROM vr_investigations" in sql:
+                return _Result([(
+                    "vr-1", "running", "VR title", "question", "strategy", "target-1",
+                    "Target", "binary", "ready", 3,
+                )])
+            if "FROM malware_investigations" in sql:
+                return _Result([("mw-1", "running", "MW title", "Target", "binary", 4)])
+            if "FROM forensics_investigations" in sql:
+                return _Result([("for-1", "running", "Question", 4)])
+            raise AssertionError("Unexpected investigation query")
+
+    @asynccontextmanager
+    async def _scope() -> AsyncGenerator[Any, None]:
+        yield _DB()
+
+    monkeypatch.setattr(dante_agent, "async_session_scope", _scope)
+
+    context = await _BUILD_INVESTIGATIONS_CONTEXT()
+
+    assert "3 vulnerability research + 4 malware analysis + 4 digital forensics = 11 investigations" in context
+    assert "Vulnerability Research Investigations" in context
+    assert "Malware Analysis Investigations" in context
+    assert "Digital Forensics Investigations" in context
+    assert "Vulnerability Research (VR) Investigations" not in context
+    assert "Module codes: VR = vulnerability research, MW = malware analysis, FOR = digital forensics." in context
 
 
 @pytest.mark.asyncio

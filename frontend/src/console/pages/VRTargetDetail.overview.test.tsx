@@ -88,6 +88,8 @@ async function renderDetail(
     );
   });
   await flush();
+  // The matching target enables the investigations query only after it resolves.
+  await flush();
 }
 
 function buttonNamed(label: string): HTMLButtonElement {

@@ -8,6 +8,7 @@ import { usePlatformSchema } from "./api/onboarding";
 import type { BoundInvestigation, ModulePageProps } from "./console/contract";
 import type { WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
+import { moduleLabel } from "./console/nav";
 import { inertOutside } from "./console/useDialogFocus";
 import LeftRail from "./console/LeftRail";
 import Login from "./console/Login";
@@ -60,7 +61,7 @@ export default function App() {
 }
 
 function newWorkstreamTitle(moduleId: string): string {
-  return `New · ${moduleId.toUpperCase()}`;
+  return `New · ${moduleLabel(moduleId)}`;
 }
 
 function pageTitle(route: ConsolePageRoute): string | null {
@@ -454,6 +455,10 @@ function Console() {
       const parsed = parseConsolePageRoute(window.location);
       const route = parsed && resolvePage(parsed.registryKey) ? parsed : null;
       if (!route) {
+        const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        if (formatConsolePageUrl(window.location, null) !== currentUrl) {
+          writeRouteHistory(null, activeWorkstream?.id ?? null, null, "replace");
+        }
         if (activeWorkstream) showChat(activeWorkstream.id, "none");
         return;
       }
@@ -543,6 +548,7 @@ function Console() {
           onSelect={selectWorkstreamTab}
           onNew={createWorkstreamTab}
           onClose={closeWorkstreamTab}
+          onRename={workstreams.renameWorkstream}
         />
         <div className="shell-global-bar">
           <button

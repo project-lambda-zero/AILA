@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { apiFetch } from "./client";
+import { ApiError, apiFetch, authorizedFetch } from "./client";
 import type { OperationResult, SessionOperationAction } from "./operations";
+import { SseParser } from "./sse";
 
 export interface OperationInvocationResponse {
   action: SessionOperationAction | null;
@@ -103,17 +104,127 @@ export function useCreateSession() {
   });
 }
 
-export function usePostSessionMessage(sessionId: string | null) {
+export interface SessionStreamOptions {
+  idempotencyKey: string;
+  signal?: AbortSignal;
+  onToken?: (token: string) => void;
+}
+
+function parsedSessionMessage(value: unknown): SessionMessage {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("AILA returned an invalid streaming message.");
+  }
+  const item = value as Record<string, unknown>;
+  if (
+    typeof item.message_id !== "string"
+    || !["user", "assistant", "system"].includes(String(item.role))
+    || typeof item.content !== "string"
+  ) {
+    throw new Error("AILA returned an invalid streaming message.");
+  }
+  return {
+    message_id: item.message_id,
+    role: item.role as SessionMessage["role"],
+    content: item.content,
+    run_id: typeof item.run_id === "string" || item.run_id === null ? item.run_id : undefined,
+    created_at: typeof item.created_at === "string" ? item.created_at : undefined,
+    actions: Array.isArray(item.actions) ? item.actions as SessionOperationAction[] : undefined,
+  };
+}
+
+export async function streamSessionMessage(
+  sessionId: string,
+  content: string,
+  options: SessionStreamOptions,
+): Promise<SessionMessage> {
+  const response = await authorizedFetch(`/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: {
+      Accept: "text/event-stream",
+      "Content-Type": "application/json",
+      "Idempotency-Key": options.idempotencyKey,
+    },
+    body: JSON.stringify({ content }),
+    cache: "no-store",
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new ApiError(response.status, detail || response.statusText);
+  }
+  if (!response.body || !(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    throw new Error("AILA did not open the session reply stream.");
+  }
+
+  const parser = new SseParser();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let finalMessage: SessionMessage | null = null;
+  const streamedParts: string[] = [];
+  const consume = (chunk: string): void => {
+    for (const event of parser.feed(chunk)) {
+      let payload: unknown;
+      try {
+        payload = JSON.parse(event.data);
+      } catch {
+        throw new Error("AILA returned an invalid session stream event.");
+      }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("AILA returned an invalid session stream event.");
+      }
+      const data = payload as Record<string, unknown>;
+      if (data.type === "token") {
+        if (typeof data.token !== "string") throw new Error("AILA returned an invalid reply token.");
+        streamedParts.push(data.token);
+        options.onToken?.(data.token);
+      } else if (data.type === "done") {
+        const message = parsedSessionMessage(data.message);
+        if (message.role !== "assistant" && message.role !== "system") {
+          throw new Error("AILA returned an invalid final streaming message.");
+        }
+        finalMessage = message;
+      } else if (data.type === "error" || event.event === "error") {
+        throw new Error("AILA could not complete the streamed reply.");
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      consume(decoder.decode(value, { stream: true }));
+    }
+    consume(decoder.decode());
+    consume("\n\n");
+  } finally {
+    reader.releaseLock();
+  }
+  const streamedText = streamedParts.join("");
+  const durableMessage = finalMessage as SessionMessage | null;
+  if (!durableMessage) throw new Error("The session reply stream ended before completion.");
+  if (streamedText && streamedText !== durableMessage.content) {
+    throw new Error("The streamed reply did not match its durable final message.");
+  }
+  return durableMessage;
+}
+
+export function useStreamSessionMessage(sessionId: string | null) {
   const qc = useQueryClient();
-  return useMutation<SessionMessage, Error, { content: string; sessionId?: string }>({
-    // `sessionId` override lets the caller post to a session that was just
-    // created in the same tick, before the hook re-binds to the new id.
-    // Backend SessionMessageRequest forbids extra fields, so send only content.
-    mutationFn: (body) =>
-      apiFetch<SessionMessage>(`/sessions/${body.sessionId ?? sessionId}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ content: body.content }),
-      }),
+  return useMutation<SessionMessage, Error, {
+    content: string;
+    idempotencyKey: string;
+    sessionId?: string;
+    onToken?: (token: string) => void;
+    signal?: AbortSignal;
+  }>({
+    // The override targets a session created in the same tick, before the
+    // workstream prop has re-rendered with its new durable session id.
+    mutationFn: ({ content, idempotencyKey, sessionId: override, onToken, signal }) => {
+      const target = override ?? sessionId;
+      if (!target) throw new Error("A session is required before sending a message.");
+      return streamSessionMessage(target, content, { idempotencyKey, onToken, signal });
+    },
     onSuccess: (_data, vars) => {
       const sid = vars.sessionId ?? sessionId;
       qc.invalidateQueries({ queryKey: ["sessions", sid, "messages"] });

@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +78,185 @@ def _clean_str(value: object) -> str:
     return value.strip()
 
 
+class _ReplyDeltaParser:
+    """Decode only Dante's consumer-visible reply field from provider deltas.
+
+    The strict response schema is a JSON object with one string field. A small
+    streaming decoder handles that string without re-parsing the accumulated
+    document on every delta. Leading/trailing whitespace is held back so the
+    concatenated deltas exactly match the final ``DanteReply.text``.
+    """
+
+    _ESCAPES = {
+        '"': '"',
+        "\\": "\\",
+        "/": "/",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+    }
+
+    def __init__(self, on_delta: Callable[[str], None]) -> None:
+        self._on_delta = on_delta
+        self._mode = "start"
+        self._stage = "key_start"
+        self._key_index = 0
+        self._escape = ""
+        self._unicode_digits = ""
+        self._high_surrogate: int | None = None
+        self._pending_whitespace = ""
+        self._started = False
+
+    def _emit(self, text: str) -> None:
+        if not text:
+            return
+        combined = self._pending_whitespace + text
+        self._pending_whitespace = ""
+        if not self._started:
+            combined = combined.lstrip()
+            if not combined:
+                return
+            self._started = True
+        visible = combined.rstrip()
+        self._pending_whitespace = combined[len(visible):]
+        if visible:
+            self._on_delta(visible)
+
+    def _decode_unicode(self, out: list[str]) -> None:
+        codepoint = int(self._unicode_digits, 16)
+        self._unicode_digits = ""
+        if 0xD800 <= codepoint <= 0xDBFF:
+            self._high_surrogate = codepoint
+            self._escape = "high_surrogate"
+            return
+        if 0xDC00 <= codepoint <= 0xDFFF:
+            if self._high_surrogate is None:
+                self._stage = "unsupported"
+                return
+            codepoint = (
+                0x10000
+                + ((self._high_surrogate - 0xD800) << 10)
+                + codepoint - 0xDC00
+            )
+            self._high_surrogate = None
+        elif self._high_surrogate is not None:
+            self._stage = "unsupported"
+            return
+        out.append(chr(codepoint))
+        self._escape = ""
+
+    def _feed_value(self, char: str, out: list[str]) -> None:
+        if self._escape == "high_surrogate":
+            if char != "\\":
+                self._stage = "unsupported"
+                return
+            self._escape = "low_surrogate_u"
+            return
+        if self._escape == "low_surrogate_u":
+            if char != "u":
+                self._stage = "unsupported"
+                return
+            self._escape = "unicode"
+            return
+        if self._escape == "unicode":
+            if char not in "0123456789abcdefABCDEF":
+                self._stage = "unsupported"
+                return
+            self._unicode_digits += char
+            if len(self._unicode_digits) == 4:
+                self._decode_unicode(out)
+            return
+        if self._escape:
+            if char == "u":
+                self._escape = "unicode"
+                self._unicode_digits = ""
+                return
+            replacement = self._ESCAPES.get(char)
+            if replacement is None:
+                self._stage = "unsupported"
+                return
+            out.append(replacement)
+            self._escape = ""
+            return
+        if char == '"':
+            self._stage = "done"
+        elif char == "\\":
+            self._escape = "simple"
+        elif ord(char) < 0x20:
+            self._stage = "unsupported"
+        else:
+            out.append(char)
+
+    def _feed_json(self, char: str, out: list[str]) -> None:
+        if self._stage in ("done", "unsupported"):
+            return
+        if self._stage == "value":
+            self._feed_value(char, out)
+            return
+        if self._stage == "key_start":
+            if char.isspace():
+                return
+            if char == "}":
+                self._stage = "done"
+            elif char == '"':
+                self._stage = "key"
+                self._key_index = 0
+            else:
+                self._stage = "unsupported"
+            return
+        if self._stage == "key":
+            expected = 'reply"'
+            if char != expected[self._key_index]:
+                self._stage = "unsupported"
+                return
+            self._key_index += 1
+            if self._key_index == len(expected):
+                self._stage = "colon"
+            return
+        if self._stage == "colon":
+            if char.isspace():
+                return
+            self._stage = "value_start" if char == ":" else "unsupported"
+            return
+        if self._stage == "value_start":
+            if char.isspace():
+                return
+            self._stage = "value" if char == '"' else "unsupported"
+
+    def feed(self, delta: str) -> None:
+        if not delta or self._mode in ("unsupported", "done"):
+            return
+        if self._mode == "start":
+            first = next((index for index, char in enumerate(delta) if not char.isspace()), None)
+            if first is None:
+                return
+            if delta[first] in ("`", "<"):
+                # The existing client strips fenced JSON and thinking blocks
+                # after completion. Do not leak those wrappers as reply text;
+                # the route emits only the validated final reply in this case.
+                self._mode = "unsupported"
+                return
+            if delta[first] != "{":
+                self._mode = "plain"
+                self._emit(delta[first:])
+                return
+            self._mode = "json"
+            delta = delta[first + 1:]
+        if self._mode == "plain":
+            self._emit(delta)
+            return
+        out: list[str] = []
+        for char in delta:
+            self._feed_json(char, out)
+            if self._stage == "unsupported":
+                break
+        self._emit("".join(out))
+        if self._stage in ("done", "unsupported"):
+            self._mode = self._stage
+
+
 async def _build_investigations_context(
     query: str = "",
     team_id: str | None = None,
@@ -86,8 +265,9 @@ async def _build_investigations_context(
     """Build a team-scoped summary of active and recent investigations."""
     lines: list[str] = [
         "## Real-Time Platform Investigations Summary (LIVE DATA)",
-        "The following active investigations are currently loaded in platform memory and database:",
+        "The following recent investigations are read from the platform database:",
         "CRITICAL INSTRUCTION: You HAVE full real-time access to the investigations below. When the operator asks about any investigation by name, short-code (e.g. VR-E8A5, VR-1E14), or UUID, ALWAYS report the factual details provided below. NEVER state that you lack access to investigations data.",
+        "Module codes: VR = vulnerability research, MW = malware analysis, FOR = digital forensics.",
     ]
 
     # Look for short-code patterns or UUID prefixes in query or bound ID (e.g. VR-E8A5, e8a52875)
@@ -101,13 +281,17 @@ async def _build_investigations_context(
     for m in re.finditer(r"\b([0-9a-fA-F]{4,8})\b", query):
         matched_prefixes.append(m.group(1).lower())
     matched_prefixes = list(dict.fromkeys(matched_prefixes))
+    vr_total: int | None = None
+    mw_total: int | None = None
+    for_total: int | None = None
 
     try:
         async with async_session_scope() as db:
             # 1. VR investigations query
             vr_q = text("""
                 SELECT i.id, i.status, i.title, i.initial_question, i.strategy_family, i.target_id,
-                       t.display_name, t.kind as target_kind, t.analysis_state
+                       t.display_name, t.kind as target_kind, t.analysis_state,
+                       COUNT(*) OVER () AS module_total
                 FROM vr_investigations i
                 LEFT JOIN vr_targets t ON i.target_id = t.id
                 WHERE (:team_id IS NULL OR i.team_id = :team_id)
@@ -117,6 +301,8 @@ async def _build_investigations_context(
                 bindparam("team_id", value=team_id, type_=String)
             )
             vr_res = list((await db.exec(vr_q)).all())
+            vr_total = int(vr_res[0][9]) if vr_res else 0
+            vr_res = [row[:9] for row in vr_res]
 
             # Targeted VR lookups if matched
             for prefix in matched_prefixes:
@@ -144,7 +330,7 @@ async def _build_investigations_context(
                     dedup_vr.append(r)
 
             if dedup_vr:
-                lines.append("\n### Vulnerability Research (VR) Investigations:")
+                lines.append("\n### Vulnerability Research Investigations:")
                 for r in dedup_vr:
                     inv_id, status, title, init_q, strategy, target_id, t_name, t_kind, t_state = r
                     short_code = f"VR-{inv_id[:4].upper()}"
@@ -161,7 +347,8 @@ async def _build_investigations_context(
             # 2. Malware investigations
             try:
                 mw_q = text("""
-                    SELECT i.id, i.status, i.title, t.display_name, t.kind as target_kind
+                    SELECT i.id, i.status, i.title, t.display_name, t.kind as target_kind,
+                           COUNT(*) OVER () AS module_total
                     FROM malware_investigations i
                     LEFT JOIN malware_targets t ON i.target_id = t.id
                     WHERE (:team_id IS NULL OR i.team_id = :team_id)
@@ -171,8 +358,10 @@ async def _build_investigations_context(
                     bindparam("team_id", value=team_id, type_=String)
                 )
                 mw_res = list((await db.exec(mw_q)).all())
+                mw_total = int(mw_res[0][5]) if mw_res else 0
+                mw_res = [row[:5] for row in mw_res]
                 if mw_res:
-                    lines.append("\n### Malware Investigations:")
+                    lines.append("\n### Malware Analysis Investigations:")
                     for r in mw_res:
                         inv_id, status, title, t_name, t_kind = r
                         short_code = f"MW-{inv_id[:4].upper()}"
@@ -189,7 +378,7 @@ async def _build_investigations_context(
             # 3. Forensics investigations
             try:
                 for_q = text("""
-                    SELECT id, status, question
+                    SELECT id, status, question, COUNT(*) OVER () AS module_total
                     FROM forensics_investigations
                     WHERE (:team_id IS NULL OR team_id = :team_id)
                     ORDER BY created_at DESC
@@ -198,8 +387,10 @@ async def _build_investigations_context(
                     bindparam("team_id", value=team_id, type_=String)
                 )
                 for_res = list((await db.exec(for_q)).all())
+                for_total = int(for_res[0][3]) if for_res else 0
+                for_res = [row[:3] for row in for_res]
                 if for_res:
-                    lines.append("\n### Forensics Investigations:")
+                    lines.append("\n### Digital Forensics Investigations:")
                     for r in for_res:
                         inv_id, status, question = r
                         short_code = f"FOR-{inv_id[:4].upper()}"
@@ -213,6 +404,22 @@ async def _build_investigations_context(
 
     except (RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
         _log.warning("dante: failed to query investigations context: %s", exc)
+
+    if vr_total is not None and mw_total is not None and for_total is not None:
+        overall_total = vr_total + mw_total + for_total
+        lines.append("\n## Actual Investigation Totals (Current Team Scope):")
+        lines.append(
+            f"Actual totals: {vr_total} vulnerability research + {mw_total} malware analysis + "
+            f"{for_total} digital forensics = {overall_total} investigations."
+        )
+        lines.append(
+            "Use these totals rather than counting the capped recent or targeted rows above."
+        )
+    else:
+        lines.append(
+            "\nInvestigation totals are unavailable because at least one module query failed. "
+            "Do not infer totals from the rows above."
+        )
 
     return "\n".join(lines)
 
@@ -409,6 +616,7 @@ class DanteAgent:
         operation_context: OperationContext,
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> DanteReply:
         """Run one bounded tool-using turn for the exact interactive caller."""
         if not session_id.strip() or not execution_id.strip():
@@ -533,6 +741,12 @@ class DanteAgent:
         )
         tools = _OPERATION_TOOLS
 
+        delta_parser = _ReplyDeltaParser(on_delta) if on_delta is not None else None
+        on_content = delta_parser.feed if delta_parser is not None else None
+        streaming_kwargs: dict[str, Any] = (
+            {"on_content": on_content} if on_content is not None else {}
+        )
+
         try:
             effective_task_type = await resolve_effective_task_type(
                 _DANTE_BASE_TASK_TYPE,
@@ -564,10 +778,13 @@ class DanteAgent:
                     tools=tools,
                     tool_executor=_execute_operation_tool,
                     max_tool_steps=8,
+                    **streaming_kwargs,
                 )
         except LLMError as exc:
             if exc.tools_attempted > 0:
                 return _tool_interruption_reply(exc, proposals)
+            if getattr(exc, "content_started", False):
+                raise
             _log.warning("dante: chat_json raised LLMError (%s) -- falling back to plain chat", exc)
             try:
                 with correlation_scope(
@@ -578,6 +795,7 @@ class DanteAgent:
                         effective_task_type,
                         messages,
                         team_id=team_id,
+                        **streaming_kwargs,
                     )
             except (LLMError, RuntimeError, ValueError, TypeError, KeyError, OSError) as chat_exc:
                 _log.exception("dante: plain chat fallback failed: %s", chat_exc)

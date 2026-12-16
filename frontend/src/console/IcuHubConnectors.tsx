@@ -15,7 +15,6 @@ import {
   resyncIcuHubAccount,
   revokeIcuHubAccount,
   rotateConnectionSecret,
-  safeIcuHubMessage,
   setConnectionPaused,
   startIcuHubLink,
   startVendorOauth,
@@ -333,9 +332,11 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     clearSecrets();
     setOperation({ kind: "creating" });
     setError("");
-    setNotice("");
+    setNotice("Creating personal connection…");
+    let created: IcuHubConnection | null = null;
+    let stage: "creating" | "validating" | "authorizing" = "creating";
     try {
-      const created = await createConnection({
+      const newConnection = await createConnection({
         kind: manifest.kind,
         slug,
         displayName,
@@ -343,13 +344,25 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         secrets,
         allowedOperations,
       }, options);
+      created = newConnection;
       if (!isIcuHubIdentityCurrent(identity)) return;
-      setSelectedConnectionId(created.id);
-      setNotice(`Connection ${created.displayName} created. Select the exact connections to authorize in the ICUHUB authorization panel.`);
+      setSelectedConnectionId(newConnection.id);
+      stage = "validating";
+      await queryClient.invalidateQueries({ queryKey: keys.connections });
+      setNotice(`Connection ${newConnection.displayName} created. Validating connectivity…`);
+      const report = await checkConnectionHealth(newConnection.id, options);
+      if (!isIcuHubIdentityCurrent(identity)) return;
+      setHealth((current) => ({ ...current, [newConnection.id]: report }));
+      if (!["healthy", "ok", "ready", "up", "passed", "success", "succeeded"].includes(report.status.toLowerCase())) {
+        setNotice("");
+        setError(`Connection ${newConnection.displayName} was created, but connectivity validation returned ${report.status}. Review or delete the connection before authorizing it.`);
+        return;
+      }
+      setNotice(`Connection ${newConnection.displayName} created and connectivity validated (${report.status}). Select the exact connections to authorize in the ICUHUB authorization panel.`);
       setSlug("");
       setDisplayName("");
       setConfig(initialConfig(manifest.configSchema));
-      await queryClient.invalidateQueries({ queryKey: keys.connections });
+      stage = "authorizing";
       const started = await startIcuHubLink("full", options);
       if (!options.signal?.aborted && isIcuHubIdentityCurrent(identity)) {
         accountFlowCounter.current += 1;
@@ -360,7 +373,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         });
       }
     } catch (cause) {
-      await directFailure(cause, options);
+      if (isIcuHubIdentityCurrent(identity)) setNotice("");
+      if (!created) {
+        await directFailure(cause, options);
+      } else if (isIcuHubIdentityCurrent(identity)) {
+        setError(stage === "validating"
+          ? `Connection ${created.displayName} was created, but connectivity could not be validated. ${operationMessage(cause)}`
+          : `Connection ${created.displayName} was created and validated, but authorization could not be started. ${operationMessage(cause)}`);
+      }
     } finally {
       release();
       if (isIcuHubIdentityCurrent(identity)) {
