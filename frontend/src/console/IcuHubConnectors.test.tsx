@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IcuHubDirectError } from "../api/icuhub";
-import type { ConnectorManifest, IcuHubAccount } from "../api/icuhub";
+import type { ConnectorManifest, IcuHubAccount, IcuHubCredential, JsonSchema } from "../api/icuhub";
 import IcuHubConnectors, { icuHubKeys } from "./IcuHubConnectors";
 
 const api = vi.hoisted(() => ({
   fetchAccount: vi.fn(),
   listConnectors: vi.fn(),
   listConnections: vi.fn(),
+  listCredentials: vi.fn(),
   getManifest: vi.fn(),
   createConnection: vi.fn(),
   rotateSecret: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock("../api/icuhub", async (importOriginal) => ({
   fetchIcuHubAccount: api.fetchAccount,
   listPublicConnectors: api.listConnectors,
   listConnections: api.listConnections,
+  listCredentials: api.listCredentials,
   getPublicConnectorManifest: api.getManifest,
   createConnection: api.createConnection,
   rotateConnectionSecret: api.rotateSecret,
@@ -62,6 +64,17 @@ const activeAccount: IcuHubAccount = {
   connections: [],
 };
 
+const savedCredential: IcuHubCredential = {
+  id: "credential-id-1",
+  name: "Primary vendor token",
+  fieldName: "credential",
+  connectionId: "source-connection-id",
+  connectionName: "Source GitLab",
+  connectionKind: "generic",
+  createdAt: "2026-12-01T10:00:00Z",
+  rotatedAt: null,
+};
+
 const authorizationUrl = "https://icuhub.example.test/oauth/authorize?response_type=code&state=opaque-state";
 const emailAuthorizationUrl = "https://icuhub.example.test/oauth/authorize";
 const accountRequestId = "6c826780-3f0d-4420-b3cf-46f275f62b15";
@@ -90,6 +103,13 @@ const consentRequired = {
   expiresAt: "2026-12-15T12:00:00Z",
 };
 
+const realSecretRef: JsonSchema = {
+  title: "SecretRef",
+  description: "An opaque credential-broker reference, never secret material.",
+  type: "object",
+  writeOnly: true,
+};
+
 const manifest: ConnectorManifest = {
   formatVersion: 1,
   kind: "generic",
@@ -100,7 +120,7 @@ const manifest: ConnectorManifest = {
   scopes: [{ name: "read", probe: "GET /health", requiredBy: [] }],
   configSchema: {
     $defs: {
-      SecretRef: { type: "object", writeOnly: true },
+      SecretRef: realSecretRef,
       Nested: {
         type: "object",
         properties: {
@@ -132,6 +152,41 @@ const manifest: ConnectorManifest = {
   enrollment: null,
 };
 
+const conditionalSecretManifest: ConnectorManifest = {
+  ...manifest,
+  configSchema: {
+    $defs: { SecretRef: realSecretRef },
+    type: "object",
+    properties: {
+      auth_method: {
+        type: "string",
+        title: "Authentication method",
+        enum: ["basic", "bearer", "oauth2_3lo"],
+        default: "basic",
+      },
+      api_token: {
+        anyOf: [{ $ref: "#/$defs/SecretRef" }, { type: "null" }],
+        description: "The API token used for Jira basic authentication.",
+        "x-required-when": { field: "auth_method", equals: "basic" },
+      },
+      access_token: {
+        anyOf: [{ $ref: "#/$defs/SecretRef" }, { type: "null" }],
+        "x-required-when": { field: "auth_method", equals: "bearer" },
+      },
+      client_secret: {
+        anyOf: [{ $ref: "#/$defs/SecretRef" }, { type: "null" }],
+        "x-required-when": { field: "auth_method", equals: "oauth2_3lo" },
+      },
+    },
+  },
+};
+
+const jiraCloudManifest: ConnectorManifest = {
+  ...conditionalSecretManifest,
+  kind: "jira/cloud",
+  displayName: "Jira Cloud",
+};
+
 function createQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
@@ -150,11 +205,36 @@ async function selectManifest() {
   await screen.findByLabelText("Base URL");
 }
 
+async function selectConditionalManifest() {
+  await selectConnector();
+  await screen.findByLabelText("API token");
+}
+
+function fillConnectionIdentity() {
+  fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
+  fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+}
+
+function secretField(name: string): HTMLElement {
+  const source = document.getElementById(`icuhub-field-${name}-source`);
+  if (!(source instanceof HTMLSelectElement) || !(source.parentElement instanceof HTMLElement)) {
+    throw new Error(`Missing secret field ${name}`);
+  }
+  return source.parentElement;
+}
+
+function fillConnectionDetails() {
+  fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
+  fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
+  fillConnectionIdentity();
+}
+
 beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   api.fetchAccount.mockResolvedValue(activeAccount);
   api.listConnectors.mockResolvedValue([{ kind: "generic", capabilities: [], operations: {}, actions: {} }]);
   api.listConnections.mockResolvedValue([]);
+  api.listCredentials.mockResolvedValue([]);
   api.getManifest.mockResolvedValue(manifest);
   api.checkHealth.mockResolvedValue({ status: "healthy", vendorVersion: null });
   api.deleteConnection.mockResolvedValue(undefined);
@@ -195,6 +275,7 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.getByText("Operations: read_items")).toBeTruthy();
     expect(api.listConnectors).toHaveBeenCalledWith(activeAccount.serviceUrl, expect.anything());
     expect(api.listConnections).not.toHaveBeenCalled();
+    expect(api.listCredentials).not.toHaveBeenCalled();
     expect(api.startLink).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "Sign in to authorize the connection" })).toBeNull();
 
@@ -305,6 +386,8 @@ describe("manifest-driven personal connector settings", () => {
     expect(secret.value).toBe("");
     expect(secret.autocomplete).toBe("new-password");
     fireEvent.change(secret, { target: { value: "vendor-secret" } });
+    const secretName = screen.getByLabelText("Secret name") as HTMLInputElement;
+    fireEvent.change(secretName, { target: { value: "Friendly vendor token" } });
     fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
@@ -318,6 +401,8 @@ describe("manifest-driven personal connector settings", () => {
     expect(input.config).not.toHaveProperty("mode");
     expect(input.config).not.toHaveProperty("credential");
     expect(input.secrets).toEqual({ credential: "vendor-secret" });
+    expect(input.secretNames).toEqual({ credential: "Friendly vendor token" });
+    expect(input.credentialIds).toEqual({});
     expect(input.allowedOperations).toEqual(["read_items"]);
     await waitFor(() => expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything()));
     await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
@@ -325,8 +410,236 @@ describe("manifest-driven personal connector settings", () => {
     expect(await screen.findByText(/created and connectivity validated \(healthy\)/)).toBeTruthy();
     expect(JSON.stringify(api.startLink.mock.calls)).not.toContain("vendor-secret");
     await waitFor(() => expect(secret.value).toBe(""));
+    expect(secretName.value).toBe("");
+    await waitFor(() => expect(api.listCredentials).toHaveBeenCalledTimes(2));
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("vendor-secret");
     expect(localStorage.getItem("credential")).toBeNull();
+  });
+
+  it("offers human saved-secret entries and submits only the existing selection", async () => {
+    api.listCredentials.mockResolvedValue([
+      savedCredential,
+      { ...savedCredential, id: "other-credential-id", name: "Other field", fieldName: "other_field" },
+    ]);
+    api.createConnection.mockResolvedValue({
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: ["credential"], lastSyncedAt: null,
+    });
+    renderWithClient();
+    await selectManifest();
+
+    const source = await screen.findByRole("combobox", { name: "Saved credential" });
+    expect(screen.getByRole("option", { name: "Create new secret" })).toBeTruthy();
+    expect(await screen.findByRole("option", {
+      name: "Primary vendor token · Source GitLab",
+    })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Other field/ })).toBeNull();
+    expect(document.body.textContent).not.toContain(savedCredential.id);
+    expect(document.body.textContent).not.toContain(savedCredential.connectionId);
+    expect(screen.queryByLabelText(/store id|secret ref|credential id/i)).toBeNull();
+
+    fireEvent.change(source, { target: { value: savedCredential.id } });
+    expect(screen.queryByLabelText("Credential")).toBeNull();
+    expect(screen.queryByLabelText("Secret name")).toBeNull();
+    fillConnectionDetails();
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
+    const input = api.createConnection.mock.calls[0][0];
+    expect(input.credentialIds).toEqual({ credential: savedCredential.id });
+    expect(input.secrets).toEqual({});
+    expect(input.secretNames).toEqual({});
+  });
+
+  it("requires either a named new value or an existing selection for required secrets", async () => {
+    renderWithClient();
+    await selectManifest();
+    fillConnectionDetails();
+
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    expect(await screen.findByText("Credential: choose a saved credential or enter a new secret.")).toBeTruthy();
+    expect(api.createConnection).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "new-secret" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    expect(await screen.findByText("Credential: enter a name for the new secret.")).toBeTruthy();
+    expect(api.createConnection).not.toHaveBeenCalled();
+  });
+
+  it("uses human labels without descriptions, raw fields, or condition internals", async () => {
+    api.getManifest.mockResolvedValue(conditionalSecretManifest);
+    renderWithClient();
+    await selectConditionalManifest();
+
+    expect(screen.getByRole("button", { name: "set Authentication method" })).toBeTruthy();
+    expect((screen.getByLabelText("API token") as HTMLInputElement).required).toBe(true);
+    for (const [field, label] of [
+      ["api_token", "API token"],
+      ["access_token", "Access token"],
+      ["client_secret", "Client secret"],
+    ] as const) {
+      const group = secretField(field);
+      expect(within(group).getByLabelText(label)).toBeTruthy();
+      expect(within(group).getByLabelText("Saved credential")).toBeTruthy();
+      expect(within(group).getByLabelText("Secret name")).toBeTruthy();
+      expect(within(group).getByText("Required for the selected authentication method.")).toBeTruthy();
+      expect(group.textContent).not.toMatch(/SecretRef|ref|broker|api_token|access_token|client_secret|auth_method|basic|bearer|oauth2_3lo/i);
+    }
+    expect(screen.getByText("Personal connections").parentElement?.textContent).not.toMatch(/grant reference/i);
+    expect(document.body.textContent).not.toContain("An opaque credential-broker reference, never secret material.");
+    expect(document.body.textContent).not.toContain("The API token used for Jira basic authentication.");
+  });
+
+  it("blocks a blank real Jira basic API token with a human error", async () => {
+    api.listConnectors.mockResolvedValue([{ kind: "jira/cloud", capabilities: [], operations: {}, actions: {} }]);
+    api.getManifest.mockResolvedValue(jiraCloudManifest);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Select jira/cloud" }));
+    const secret = await screen.findByLabelText("API token") as HTMLInputElement;
+
+    expect(screen.getByRole("button", { name: "set Authentication method" })).toBeTruthy();
+    expect(secret.required).toBe(true);
+    fillConnectionIdentity();
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    const error = await screen.findByText("API token: choose a saved credential or enter a new secret.");
+    expect(error.textContent).not.toMatch(/api_token|auth_method|basic|SecretRef|broker/i);
+    expect(secretField("api_token").textContent).not.toContain("The API token used for Jira basic authentication.");
+    expect(api.createConnection).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { method: "basic", optionValue: "0", field: "api_token", label: "API token", optionalFields: ["access_token", "client_secret"], optionalLabels: ["Access token", "Client secret"] },
+    { method: "bearer", optionValue: "1", field: "access_token", label: "Access token", optionalFields: ["api_token", "client_secret"], optionalLabels: ["API token", "Client secret"] },
+    { method: "oauth2_3lo", optionValue: "2", field: "client_secret", label: "Client secret", optionalFields: ["api_token", "access_token"], optionalLabels: ["API token", "Access token"] },
+  ])("requires $field for $method and leaves nonmatching secrets optional", async ({
+    method,
+    optionValue,
+    field,
+    label,
+    optionalFields,
+    optionalLabels,
+  }) => {
+    api.getManifest.mockResolvedValue(conditionalSecretManifest);
+    api.createConnection.mockResolvedValue({
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: [field], lastSyncedAt: null,
+    });
+    renderWithClient();
+    await selectConditionalManifest();
+    if (method !== "basic") {
+      fireEvent.click(screen.getByRole("button", { name: "set Authentication method" }));
+      fireEvent.change(screen.getByLabelText("Authentication method"), { target: { value: optionValue } });
+    }
+
+    const group = secretField(field);
+    const secret = within(group).getByLabelText(label) as HTMLInputElement;
+    const secretName = within(group).getByLabelText("Secret name") as HTMLInputElement;
+    expect(secret.required).toBe(true);
+    expect(secretName.required).toBe(true);
+    for (const [index, optionalLabel] of optionalLabels.entries()) {
+      const optionalGroup = secretField(optionalFields[index]);
+      expect((within(optionalGroup).getByLabelText(optionalLabel) as HTMLInputElement).required).toBe(false);
+      expect((within(optionalGroup).getByLabelText("Secret name") as HTMLInputElement).required).toBe(false);
+    }
+    fillConnectionIdentity();
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    expect(await screen.findByText(`${label}: choose a saved credential or enter a new secret.`)).toBeTruthy();
+    expect(api.createConnection).not.toHaveBeenCalled();
+
+    fireEvent.change(secret, { target: { value: `${field}-raw` } });
+    fireEvent.change(secretName, { target: { value: `${label} friendly` } });
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
+    const input = api.createConnection.mock.calls[0][0];
+    expect(input.config).toEqual(method === "basic" ? {} : { auth_method: method });
+    expect(input.secrets).toEqual({ [field]: `${field}-raw` });
+    expect(input.secretNames).toEqual({ [field]: `${label} friendly` });
+    expect(input.credentialIds).toEqual({});
+  });
+
+  it("accepts an existing credential for a conditionally required secret", async () => {
+    const existing = {
+      ...savedCredential,
+      id: "basic-credential-id",
+      name: "Existing API token",
+      fieldName: "api_token",
+    };
+    api.getManifest.mockResolvedValue(conditionalSecretManifest);
+    api.listCredentials.mockResolvedValue([existing]);
+    api.createConnection.mockResolvedValue({
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: ["api_token"], lastSyncedAt: null,
+    });
+    renderWithClient();
+    await selectConditionalManifest();
+
+    const group = secretField("api_token");
+    expect((within(group).getByLabelText("API token") as HTMLInputElement).required).toBe(true);
+    await screen.findByRole("option", { name: "Existing API token · Source GitLab" });
+    fireEvent.change(within(group).getByRole("combobox", { name: "Saved credential" }), {
+      target: { value: existing.id },
+    });
+    expect(within(group).queryByLabelText("API token")).toBeNull();
+    expect(within(group).queryByLabelText("Secret name")).toBeNull();
+    fillConnectionIdentity();
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
+    expect(api.createConnection.mock.calls[0][0].credentialIds).toEqual({ api_token: existing.id });
+    expect(api.createConnection.mock.calls[0][0].secrets).toEqual({});
+    expect(api.createConnection.mock.calls[0][0].secretNames).toEqual({});
+  });
+
+  it("keeps named inline creation available while the saved catalog loads", async () => {
+    api.listCredentials.mockReturnValue(new Promise(() => {}));
+    api.createConnection.mockRejectedValue(new IcuHubDirectError("unavailable", 503));
+    renderWithClient();
+    await selectManifest();
+    fillConnectionDetails();
+
+    expect(screen.getByText("Loading saved secrets…")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "loading-secret" } });
+    fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Loading token" } });
+    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+
+    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
+    expect(api.createConnection.mock.calls[0][0].secrets).toEqual({ credential: "loading-secret" });
+    expect(api.createConnection.mock.calls[0][0].secretNames).toEqual({ credential: "Loading token" });
+    expect(api.createConnection.mock.calls[0][0].credentialIds).toEqual({});
+  });
+
+  it("shows an empty catalog without removing the create-new choice", async () => {
+    renderWithClient();
+    await selectManifest();
+
+    expect(await screen.findByText("No saved secrets are available. You can create new secrets below.")).toBeTruthy();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Create new secret"]);
+    expect(screen.getByLabelText("Credential")).toBeTruthy();
+    expect(screen.getByLabelText("Secret name")).toBeTruthy();
+  });
+
+  it("retries a failed catalog without disabling inline secret inputs", async () => {
+    api.listCredentials
+      .mockRejectedValueOnce(new Error("catalog unavailable"))
+      .mockResolvedValueOnce([savedCredential]);
+    renderWithClient();
+    await selectManifest();
+
+    expect(await screen.findByText("Saved secrets could not be loaded. You can still create new secrets.")).toBeTruthy();
+    expect((screen.getByLabelText("Credential") as HTMLInputElement).disabled).toBe(false);
+    expect((screen.getByLabelText("Secret name") as HTMLInputElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Retry saved secrets" }));
+
+    expect(await screen.findByRole("option", {
+      name: "Primary vendor token · Source GitLab",
+    })).toBeTruthy();
+    expect(api.listCredentials).toHaveBeenCalledTimes(2);
+    expect((screen.getByRole("combobox", { name: "Saved credential" }) as HTMLSelectElement).value).toBe("");
   });
 
   it("shows unsupported-schema instead of a raw JSON fallback for ambiguous variants", async () => {
@@ -385,9 +698,12 @@ describe("manifest-driven personal connector settings", () => {
     fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
     fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
+    fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Friendly credential" } });
     fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
 
     expect((await screen.findByRole("alert")).textContent).toContain("requires approval");
+    expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Secret name") as HTMLInputElement).value).toBe("");
     expect(screen.queryByText(/Connection .* created/)).toBeNull();
   });
 
@@ -405,6 +721,7 @@ describe("manifest-driven personal connector settings", () => {
     fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
     fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
+    fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Friendly credential" } });
     fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
 
     expect((await screen.findByRole("alert")).textContent).toContain("was created, but connectivity validation returned unhealthy");
@@ -423,14 +740,24 @@ describe("manifest-driven personal connector settings", () => {
   });
 
   it("cancels the old team cache and clears secret forms on a same-user team switch", async () => {
+    api.listCredentials.mockResolvedValue([savedCredential]);
     const client = createQueryClient();
     const view = render(
       <QueryClientProvider client={client}><IcuHubConnectors userId="alice" teamId="team-a" /></QueryClientProvider>,
     );
     await waitFor(() => expect(client.getQueryData(icuHubKeys("alice", "team-a").account)).toEqual(activeAccount));
     await selectManifest();
-    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "team-a-secret" } });
+    const teamASecret = screen.getByLabelText("Credential") as HTMLInputElement;
+    const teamASecretName = screen.getByLabelText("Secret name") as HTMLInputElement;
+    fireEvent.change(teamASecret, { target: { value: "team-a-secret" } });
+    fireEvent.change(teamASecretName, { target: { value: "Team A token" } });
     fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "team-a-slug" } });
+    await screen.findByRole("option", { name: "Primary vendor token · Source GitLab" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Saved credential" }), {
+      target: { value: savedCredential.id },
+    });
+    expect(teamASecret.value).toBe("");
+    expect(teamASecretName.value).toBe("");
 
     view.rerender(
       <QueryClientProvider client={client}><IcuHubConnectors userId="alice" teamId="team-b" /></QueryClientProvider>,
@@ -444,7 +771,10 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.queryByLabelText("Credential")).toBeNull();
 
     await selectManifest();
+    await screen.findByRole("option", { name: "Primary vendor token · Source GitLab" });
+    expect((screen.getByRole("combobox", { name: "Saved credential" }) as HTMLSelectElement).value).toBe("");
     expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Secret name") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("");
   });
 
@@ -466,6 +796,28 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
   });
 
+  it("rotates a raw value with a human label and refreshes credential metadata", async () => {
+    api.listConnections.mockResolvedValue([{
+      id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
+      allowedOperations: ["read_items"], manifestVersion: "1.0.0", healthStatus: null,
+      lastHealthAt: null, enrollmentStatus: null, configuredSecrets: ["credential"], lastSyncedAt: null,
+    }]);
+    api.rotateSecret.mockResolvedValue(undefined);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+
+    const rotation = await screen.findByLabelText("New Credential value") as HTMLInputElement;
+    expect(rotation.type).toBe("password");
+    expect(screen.queryByLabelText(/rotation.*ref|rotation.*store/i)).toBeNull();
+    fireEvent.change(rotation, { target: { value: "replacement-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rotate Credential" }));
+
+    await waitFor(() => expect(api.rotateSecret).toHaveBeenCalledWith("c1", "credential", "replacement-secret", expect.anything()));
+    await waitFor(() => expect(api.listCredentials).toHaveBeenCalledTimes(2));
+    expect(rotation.value).toBe("");
+    expect(await screen.findByText("Credential rotated. The value was not retained.")).toBeTruthy();
+  });
+
   it("resynchronizes the real account after upstream grant revocation", async () => {
     api.listConnections.mockResolvedValue([{
       id: "c1", kind: "generic", slug: "one", displayName: "One", status: "active",
@@ -476,15 +828,15 @@ describe("manifest-driven personal connector settings", () => {
     api.resync.mockResolvedValue({ ...activeAccount, status: "revoked", grantId: null, grantGeneration: null });
     const { client } = renderWithClient();
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    const rotation = await screen.findByLabelText("credential");
+    const rotation = await screen.findByLabelText("New Credential value");
     fireEvent.change(rotation, { target: { value: "replacement-secret" } });
-    fireEvent.click(screen.getByRole("button", { name: "Rotate credential" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rotate Credential" }));
 
     await waitFor(() => expect(api.resync).toHaveBeenCalledOnce());
     await waitFor(() => expect(client.getQueryData<IcuHubAccount>(icuHubKeys("user-1").account)?.status).toBe("revoked"));
     expect(api.fetchAccount).toHaveBeenCalledOnce();
     expect((rotation as HTMLInputElement).value).toBe("");
-    expect(screen.queryByRole("button", { name: "Rotate credential" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rotate Credential" })).toBeNull();
   });
 
   it("shows vendor OAuth only when enrollment metadata explicitly supports it", async () => {

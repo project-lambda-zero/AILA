@@ -31,8 +31,20 @@ const schema: JsonSchema = {
 function Harness({ onValue }: { onValue: (value: Record<string, unknown>) => void }) {
   const [value, setValue] = useState<Record<string, unknown>>(() => initialConfig(schema));
   const secrets = useRef<SecretInputMap>(new Map());
+  const secretNames = useRef<SecretInputMap>(new Map());
   onValue(value);
-  return <IcuHubSchemaForm root={schema} value={value} onChange={setValue} secretInputs={secrets} />;
+  return (
+    <IcuHubSchemaForm
+      root={schema}
+      value={value}
+      onChange={setValue}
+      secretInputs={secrets}
+      secretNameInputs={secretNames}
+      credentials={[]}
+      secretSelections={{}}
+      onSecretSelectionChange={() => undefined}
+    />
+  );
 }
 
 afterEach(() => cleanup());

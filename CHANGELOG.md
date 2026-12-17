@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.166] - 2026-12-17 -- Reusable credential selection
+
+### Added
+
+- Connection forms now provide a credential dropdown scoped to the operator and active consumer grant, with human-readable existing credentials and named inline secret creation for each manifest-declared secret field.
+- Jira Cloud forms now honor conditional manifest requirements so access token, API token, and client secret inputs follow the selected authentication method.
+
+### Changed
+
+- Secret controls now use the manifest field label instead of the generic `SecretRef` schema title.
+- Existing credential selection sends only a server-issued credential ID. ICUHUB atomically re-encrypts the value under the target connection and field binding. Raw secret values and `SecretRef` objects are not retained in React state, TanStack Query, cookies, or browser storage.
+
+### Upgrade notes
+
+- No AILA or ICUHUB database migration is required. Rebuild the frontend and deploy ICUHUB 0.0.7 before using reusable credential selection.
+
 ## [0.6.165] - 2026-12-17 -- Tool-loop compatibility and bounded history
 
 ### Fixed

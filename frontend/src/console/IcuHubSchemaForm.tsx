@@ -1,7 +1,7 @@
 import { useId } from "react";
 import type { RefObject } from "react";
 
-import type { JsonSchema } from "../api/icuhub";
+import type { IcuHubCredential, JsonSchema } from "../api/icuhub";
 
 export type SecretInputMap = Map<string, HTMLInputElement | null>;
 
@@ -49,7 +49,59 @@ function isSecret(root: JsonSchema, schema: JsonSchema): boolean {
   return normalize(root, schema).schema.writeOnly === true;
 }
 
+function requiredWhenRule(input: JsonSchema): { field: string; equals: unknown } | null {
+  const rule = input["x-required-when"];
+  if (rule === undefined) return null;
+  if (
+    !rule
+    || typeof rule !== "object"
+    || Array.isArray(rule)
+    || typeof rule.field !== "string"
+    || !rule.field
+    || !Object.prototype.hasOwnProperty.call(rule, "equals")
+  ) {
+    throw new Error("unsupported-schema: invalid x-required-when");
+  }
+  return rule;
+}
+
+export function isSecretFieldRequired(
+  root: JsonSchema,
+  name: string,
+  value: Record<string, unknown>,
+): boolean {
+  if (root.required?.includes(name)) return true;
+  const input = root.properties?.[name];
+  if (!input) return false;
+  const rule = requiredWhenRule(input);
+  if (rule === null) return false;
+  const controllerValue = Object.prototype.hasOwnProperty.call(value, rule.field)
+    ? value[rule.field]
+    : root.properties?.[rule.field]?.default;
+  return Object.is(controllerValue, rule.equals);
+}
+
+export function secretFieldLabel(root: JsonSchema, name: string): string {
+  const outerTitle = root.properties?.[name]?.title?.trim();
+  if (
+    outerTitle
+    && !/secret[\s_-]*ref|\bref(?:erence)?\b|\bbroker\b/i.test(outerTitle)
+    && !(outerTitle === name && name.includes("_"))
+  ) {
+    return outerTitle;
+  }
+  return name.split(/[_-]+/).filter(Boolean).map((part, index) => {
+    const lower = part.toLowerCase();
+    if (lower === "api") return "API";
+    if (lower === "url") return "URL";
+    if (lower === "id") return "ID";
+    if (lower === "oauth") return "OAuth";
+    return index === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+  }).join(" ");
+}
+
 function validateNode(root: JsonSchema, input: JsonSchema, path: string[], seen: Set<string>): void {
+  requiredWhenRule(input);
   const { schema } = normalize(root, input);
   if (schema.oneOf || schema.allOf) throw new Error("unsupported-schema: composition requires an explicit manifest variant");
   if (isSecret(root, input)) {
@@ -252,6 +304,10 @@ interface FieldProps {
   present: boolean;
   required: boolean;
   secretInputs: RefObject<SecretInputMap>;
+  secretNameInputs: RefObject<SecretInputMap>;
+  credentials: IcuHubCredential[];
+  secretSelections: Readonly<Record<string, string>>;
+  onSecretSelectionChange: (field: string, credentialId: string) => void;
   onChange: (value: unknown) => void;
   onUnset?: () => void;
 }
@@ -265,23 +321,61 @@ function SchemaField(props: FieldProps) {
   const descriptionId = schema.description ? `${id}-description` : undefined;
 
   if (isSecret(root, props.schema)) {
+    const secretLabel = secretFieldLabel(root, name);
+    const requiredWhen = requiredWhenRule(props.schema);
+    const requirementId = requiredWhen ? `${id}-requirement` : undefined;
+    const selectedCredentialId = props.secretSelections[name] ?? "";
+    const availableCredentials = props.credentials.filter((credential) => credential.fieldName === name);
     return (
       <div className="icuhub-field">
-        <label htmlFor={id}>{label}</label>
-        <input
-          id={id}
-          type="password"
-          autoComplete="new-password"
-          required={required}
-          minLength={schema.minLength}
-          maxLength={schema.maxLength}
-          pattern={schema.pattern}
-          aria-describedby={descriptionId}
-          ref={(element) => {
-            props.secretInputs.current.set(name, element);
-          }}
-        />
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <label htmlFor={`${id}-source`}>Saved credential</label>
+        <select
+          id={`${id}-source`}
+          value={selectedCredentialId}
+          aria-describedby={requirementId}
+          onChange={(event) => props.onSecretSelectionChange(name, event.target.value)}
+        >
+          <option value="">Create new secret</option>
+          {availableCredentials.map((credential) => (
+            <option key={credential.id} value={credential.id}>
+              {credential.name} · {credential.connectionName}
+            </option>
+          ))}
+        </select>
+        {selectedCredentialId ? null : (
+          <>
+            <label htmlFor={id}>{secretLabel}</label>
+            <input
+              id={id}
+              type="password"
+              autoComplete="new-password"
+              required={required}
+              minLength={schema.minLength}
+              maxLength={schema.maxLength}
+              pattern={schema.pattern}
+              aria-describedby={requirementId}
+              onChange={(event) => {
+                const nameInput = props.secretNameInputs.current.get(name);
+                if (nameInput) nameInput.required = required || Boolean(event.target.value);
+              }}
+              ref={(element) => {
+                props.secretInputs.current.set(name, element);
+              }}
+            />
+            <label htmlFor={`${id}-name`}>Secret name</label>
+            <input
+              id={`${id}-name`}
+              type="text"
+              autoComplete="off"
+              required={required}
+              aria-describedby={requirementId}
+              ref={(element) => {
+                props.secretNameInputs.current.set(name, element);
+              }}
+            />
+          </>
+        )}
+        {requiredWhen ? <small id={requirementId}>Required for the selected authentication method.</small> : null}
       </div>
     );
   }
@@ -519,6 +613,10 @@ export default function IcuHubSchemaForm(props: {
   value: Record<string, unknown>;
   onChange: (value: Record<string, unknown>) => void;
   secretInputs: RefObject<SecretInputMap>;
+  secretNameInputs: RefObject<SecretInputMap>;
+  credentials: IcuHubCredential[];
+  secretSelections: Readonly<Record<string, string>>;
+  onSecretSelectionChange: (field: string, credentialId: string) => void;
 }) {
   const id = useId();
   let errors: string[];
@@ -538,8 +636,12 @@ export default function IcuHubSchemaForm(props: {
           name={name}
           value={props.value[name]}
           present={Object.prototype.hasOwnProperty.call(props.value, name)}
-          required={props.root.required?.includes(name) ?? false}
+          required={isSecretFieldRequired(props.root, name, props.value)}
           secretInputs={props.secretInputs}
+          secretNameInputs={props.secretNameInputs}
+          credentials={props.credentials}
+          secretSelections={props.secretSelections}
+          onSecretSelectionChange={props.onSecretSelectionChange}
           onChange={(next) => props.onChange(updateAt(props.value, [name], next) as Record<string, unknown>)}
           onUnset={() => props.onChange(unsetAt(props.value, [name]) as Record<string, unknown>)}
         />

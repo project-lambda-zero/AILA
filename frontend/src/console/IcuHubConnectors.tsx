@@ -11,6 +11,7 @@ import {
   getPublicConnectorManifest,
   isIcuHubIdentityCurrent,
   listConnections,
+  listCredentials,
   listPublicConnectors,
   resyncIcuHubAccount,
   revokeIcuHubAccount,
@@ -26,7 +27,7 @@ import type {
   IcuHubRequestOptions,
 } from "../api/icuhub";
 import { currentApiSession } from "../api/client";
-import IcuHubSchemaForm, { initialConfig, secretFieldNames, validateConfig } from "./IcuHubSchemaForm";
+import IcuHubSchemaForm, { initialConfig, isSecretFieldRequired, secretFieldLabel, secretFieldNames, validateConfig } from "./IcuHubSchemaForm";
 import type { SecretInputMap } from "./IcuHubSchemaForm";
 import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
 import type { IcuHubEmailCapability } from "./IcuHubAccountFlow";
@@ -44,6 +45,7 @@ export function icuHubKeys(
     manifestRoot: [...root, "manifest"] as const,
     manifest: (kind: string) => [...root, "manifest", kind] as const,
     connections: [...root, "connections"] as const,
+    credentials: [...root, "credentials"] as const,
   };
 }
 
@@ -78,6 +80,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const [slug, setSlug] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [config, setConfig] = useState<Record<string, unknown>>({});
+  const [secretSelections, setSecretSelections] = useState<Record<string, string>>({});
   const [allowedOperations, setAllowedOperations] = useState<string[]>([]);
   const [operation, setOperation] = useState<Operation>({ kind: "idle" });
   const [error, setError] = useState("");
@@ -85,6 +88,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const [health, setHealth] = useState<Record<string, { status: string; vendorVersion: string | null }>>({});
   const [confirmDelete, setConfirmDelete] = useState("");
   const secretInputs = useRef<SecretInputMap>(new Map());
+  const secretNameInputs = useRef<SecretInputMap>(new Map());
   const rotationInputs = useRef<SecretInputMap>(new Map());
   const accountFlowCounter = useRef(0);
   const emailCapability = useRef<IcuHubEmailCapability | null>(null);
@@ -121,6 +125,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const connectionsQuery = useQuery({
     queryKey: keys.connections,
     queryFn: ({ signal }) => listConnections({ identity, signal }),
+    enabled: active,
+    retry: false,
+  });
+  const credentialsQuery = useQuery({
+    queryKey: keys.credentials,
+    queryFn: ({ signal }) => listCredentials({ identity, signal }),
     enabled: active,
     retry: false,
   });
@@ -163,6 +173,8 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   useEffect(() => {
     if (!manifest) return;
     setError("");
+    clearSecrets();
+    setSecretSelections({});
     try {
       setConfig(initialConfig(manifest.configSchema));
       setAllowedOperations(allowedByDefault(manifest));
@@ -178,6 +190,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     setSlug("");
     setDisplayName("");
     setConfig({});
+    setSecretSelections({});
     setAllowedOperations([]);
     setOperation({ kind: "idle" });
     setError("");
@@ -190,6 +203,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       operationControllers.current.clear();
       clearSecrets();
       secretInputs.current.clear();
+      secretNameInputs.current.clear();
       rotationInputs.current.clear();
       void queryClient.cancelQueries({ queryKey: keys.root });
       queryClient.removeQueries({ queryKey: keys.root });
@@ -226,7 +240,16 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   function clearSecrets() {
     for (const input of secretInputs.current.values()) if (input) input.value = "";
+    for (const input of secretNameInputs.current.values()) if (input) input.value = "";
     for (const input of rotationInputs.current.values()) if (input) input.value = "";
+  }
+
+  function changeSecretSelection(field: string, credentialId: string) {
+    const valueInput = secretInputs.current.get(field);
+    if (valueInput) valueInput.value = "";
+    const nameInput = secretNameInputs.current.get(field);
+    if (nameInput) nameInput.value = "";
+    setSecretSelections((current) => ({ ...current, [field]: credentialId }));
   }
 
   function operationOptions(): { options: IcuHubRequestOptions; release: () => void } {
@@ -259,6 +282,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connectors }),
         queryClient.invalidateQueries({ queryKey: keys.connections }),
+        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
       ]);
     } catch (resyncCause) {
@@ -296,6 +320,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: keys.connectors }),
           queryClient.invalidateQueries({ queryKey: keys.connections }),
+          queryClient.invalidateQueries({ queryKey: keys.credentials }),
           queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
         ]);
         setNotice("ICUHUB account and connection metadata resynchronized.");
@@ -323,12 +348,39 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       setError(configErrors.join(" "));
       return;
     }
-    const { options, release } = operationOptions();
     const secrets: Record<string, string> = {};
+    const secretNames: Record<string, string> = {};
+    const credentialIds: Record<string, string> = {};
+    const secretErrors: string[] = [];
     for (const name of secretFieldNames(manifest.configSchema)) {
-      const input = secretInputs.current.get(name);
-      if (input?.value) secrets[name] = input.value;
+      const label = secretFieldLabel(manifest.configSchema, name);
+      const credentialId = secretSelections[name] ?? "";
+      if (credentialId) {
+        credentialIds[name] = credentialId;
+        continue;
+      }
+      const value = secretInputs.current.get(name)?.value ?? "";
+      const secretName = secretNameInputs.current.get(name)?.value.trim() ?? "";
+      if (!value) {
+        if (isSecretFieldRequired(manifest.configSchema, name, config)) {
+          secretErrors.push(`${label}: choose a saved credential or enter a new secret.`);
+        } else if (secretName) {
+          secretErrors.push(`${label}: enter a secret value for the new secret.`);
+        }
+        continue;
+      }
+      if (!secretName) {
+        secretErrors.push(`${label}: enter a name for the new secret.`);
+        continue;
+      }
+      secrets[name] = value;
+      secretNames[name] = secretName;
     }
+    if (secretErrors.length) {
+      setError(secretErrors.join(" "));
+      return;
+    }
+    const { options, release } = operationOptions();
     clearSecrets();
     setOperation({ kind: "creating" });
     setError("");
@@ -342,13 +394,18 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         displayName,
         config,
         secrets,
+        credentialIds,
+        secretNames,
         allowedOperations,
       }, options);
       created = newConnection;
       if (!isIcuHubIdentityCurrent(identity)) return;
       setSelectedConnectionId(newConnection.id);
       stage = "validating";
-      await queryClient.invalidateQueries({ queryKey: keys.connections });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.connections }),
+        queryClient.invalidateQueries({ queryKey: keys.credentials }),
+      ]);
       setNotice(`Connection ${newConnection.displayName} created. Validating connectivity…`);
       const report = await checkConnectionHealth(newConnection.id, options);
       if (!isIcuHubIdentityCurrent(identity)) return;
@@ -402,7 +459,10 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     try {
       await rotateConnectionSecret(connectionId, field, value, options);
       if (!isIcuHubIdentityCurrent(identity)) return;
-      await queryClient.invalidateQueries({ queryKey: keys.connections });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.connections }),
+        queryClient.invalidateQueries({ queryKey: keys.credentials }),
+      ]);
       setNotice("Credential rotated. The value was not retained.");
     } catch (cause) {
       await directFailure(cause, options);
@@ -491,7 +551,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       <div className="icuhub-account-header">
         <div>
           <strong>Personal connections</strong>
-          <p>Credentials are sent directly from this browser to ICUHUB. AILA stores only your grant reference and nonsecret metadata.</p>
+          <p>Credentials are sent directly from this browser to ICUHUB. AILA stores only account-link and nonsecret connection metadata.</p>
         </div>
         {account ? <span className={`icuhub-status icuhub-status--${account.status}`}>{account.status.replaceAll("_", " ")}</span> : null}
       </div>
@@ -606,7 +666,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                           <legend>Rotate credentials</legend>
                           {manifestSecretFields.map((field) => (
                             <div className="icuhub-rotate-row" key={field}>
-                              <label htmlFor={`rotate-${connection.id}-${field}`}>{field}</label>
+                              <label htmlFor={`rotate-${connection.id}-${field}`}>New {secretFieldLabel(manifest.configSchema, field)} value</label>
                               <input
                                 id={`rotate-${connection.id}-${field}`}
                                 type="password"
@@ -615,7 +675,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                                   rotationInputs.current.set(field, element);
                                 }}
                               />
-                              <button type="button" disabled={busy} onClick={() => void rotate(connection.id, field)}>Rotate {field}</button>
+                              <button type="button" disabled={busy} onClick={() => void rotate(connection.id, field)}>Rotate {secretFieldLabel(manifest.configSchema, field)}</button>
                             </div>
                           ))}
                         </fieldset>
@@ -657,6 +717,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                       setSelectedKind(connector.kind);
                       setSelectedConnectionId("");
                       setConfig({});
+                      setSecretSelections({});
                       clearSecrets();
                     }}
                   >
@@ -698,7 +759,26 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                 <label htmlFor="icuhub-connection-name">Display name</label>
                 <input id="icuhub-connection-name" required minLength={1} maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
               </div>
-              <IcuHubSchemaForm root={manifest.configSchema} value={config} onChange={setConfig} secretInputs={secretInputs} />
+              {active && credentialsQuery.isLoading ? <p role="status">Loading saved secrets…</p> : null}
+              {active && credentialsQuery.isError ? (
+                <div role="alert">
+                  <p>Saved secrets could not be loaded. You can still create new secrets.</p>
+                  <button type="button" onClick={() => void credentialsQuery.refetch()}>Retry saved secrets</button>
+                </div>
+              ) : null}
+              {active && credentialsQuery.isSuccess && credentialsQuery.data.length === 0 ? (
+                <p>No saved secrets are available. You can create new secrets below.</p>
+              ) : null}
+              <IcuHubSchemaForm
+                root={manifest.configSchema}
+                value={config}
+                onChange={setConfig}
+                secretInputs={secretInputs}
+                secretNameInputs={secretNameInputs}
+                credentials={credentialsQuery.data ?? []}
+                secretSelections={secretSelections}
+                onSecretSelectionChange={changeSecretSelection}
+              />
               <fieldset>
                 <legend>Allowed operations</legend>
                 <p>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</p>

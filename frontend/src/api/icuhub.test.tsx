@@ -12,6 +12,7 @@ import {
   getIcuHubAuthorization,
   getPublicConnectorManifest,
   listConnections,
+  listCredentials,
   listPublicConnectors,
   rotateConnectionSecret,
   signInIcuHub,
@@ -201,9 +202,77 @@ describe("ICUHUB direct transport", () => {
       displayName: "One",
       config: {},
       secrets: { credential: "secret" },
+      credentialIds: {},
+      secretNames: { credential: "Friendly credential" },
       allowedOperations: [],
     })).rejects.toMatchObject({ code: "unavailable" });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("parses only human credential catalog metadata without values or store references", async () => {
+    apiFetch.mockResolvedValue({ ...token(), scope: "connections:read" });
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify([{
+      id: "credential-id-1",
+      name: "Primary vendor token",
+      field_name: "credential",
+      connection_id: "connection-id-1",
+      connection_name: "Source GitLab",
+      connection_kind: "generic",
+      created_at: "2026-12-01T10:00:00Z",
+      rotated_at: null,
+      value: "raw-secret-must-not-survive",
+      store_ref: "store-reference-must-not-survive",
+    }]), { status: 200 }));
+
+    const credentials = await listCredentials();
+
+    expect(credentials).toEqual([{
+      id: "credential-id-1",
+      name: "Primary vendor token",
+      fieldName: "credential",
+      connectionId: "connection-id-1",
+      connectionName: "Source GitLab",
+      connectionKind: "generic",
+      createdAt: "2026-12-01T10:00:00Z",
+      rotatedAt: null,
+    }]);
+    expect(JSON.stringify(credentials)).not.toContain("raw-secret-must-not-survive");
+    expect(JSON.stringify(credentials)).not.toContain("store-reference-must-not-survive");
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://icuhub.example.test/v1/credentials");
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "omit" });
+  });
+
+  it("serializes named inline secrets and saved credential selections separately", async () => {
+    apiFetch.mockResolvedValue(token());
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      id: "c1",
+      kind: "generic",
+      slug: "one",
+      display_name: "One",
+      status: "active",
+      allowed_operations: [],
+      configured_secrets: ["credential"],
+    }), { status: 200 }));
+
+    await createConnection({
+      kind: "generic",
+      slug: "one",
+      displayName: "One",
+      config: {},
+      secrets: { credential: "inline-secret" },
+      secretNames: { credential: "Friendly vendor token" },
+      credentialIds: { secondary: "credential-id-2" },
+      allowedOperations: [],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body).toMatchObject({
+      secrets: { credential: "inline-secret" },
+      secret_names: { credential: "Friendly vendor token" },
+      credential_ids: { secondary: "credential-id-2" },
+    });
   });
 
   it("allowlists connection metadata and discards config or secret response fields", async () => {
@@ -236,7 +305,8 @@ describe("ICUHUB direct transport", () => {
 
     // A direct mutation with a 202 is not considered successful by the transport.
     const failure = await createConnection({
-      kind: "generic", slug: "one", displayName: "One", config: {}, secrets: {}, allowedOperations: [],
+      kind: "generic", slug: "one", displayName: "One", config: {}, secrets: {},
+      credentialIds: {}, secretNames: {}, allowedOperations: [],
     }).catch((cause: unknown) => cause);
     expect(failure).toBeInstanceOf(IcuHubDirectError);
     if (!(failure instanceof IcuHubDirectError)) throw failure;

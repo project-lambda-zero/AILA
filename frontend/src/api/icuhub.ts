@@ -24,6 +24,7 @@ export type JsonSchema = {
   enum?: unknown[];
   const?: unknown;
   writeOnly?: boolean;
+  "x-required-when"?: { field: string; equals: unknown };
   format?: string;
   pattern?: string;
   minLength?: number;
@@ -58,6 +59,17 @@ export interface IcuHubConnection {
   enrollmentStatus: string | null;
   configuredSecrets: string[];
   lastSyncedAt: string | null;
+}
+
+export interface IcuHubCredential {
+  id: string;
+  name: string;
+  fieldName: string;
+  connectionId: string;
+  connectionName: string;
+  connectionKind: string;
+  createdAt: string;
+  rotatedAt: string | null;
 }
 
 export interface IcuHubAccount {
@@ -273,6 +285,20 @@ function parseConnection(value: unknown): IcuHubConnection {
     enrollmentStatus: optionalText(item.enrollment_status),
     configuredSecrets: item.configured_secrets === undefined ? [] : stringList(item.configured_secrets),
     lastSyncedAt: optionalText(item.last_synced_at),
+  };
+}
+
+function parseCredential(value: unknown): IcuHubCredential {
+  const item = record(value);
+  return {
+    id: text(item.id, "credential id"),
+    name: text(item.name, "credential name"),
+    fieldName: text(item.field_name, "credential field name"),
+    connectionId: text(item.connection_id, "credential connection id"),
+    connectionName: text(item.connection_name, "credential connection name"),
+    connectionKind: text(item.connection_kind, "credential connection kind"),
+    createdAt: text(item.created_at, "credential creation time"),
+    rotatedAt: optionalText(item.rotated_at),
   };
 }
 
@@ -921,12 +947,20 @@ export async function listConnections(options: IcuHubRequestOptions = {}): Promi
   return value.map(parseConnection);
 }
 
+export async function listCredentials(options: IcuHubRequestOptions = {}): Promise<IcuHubCredential[]> {
+  const value = await directJson({ method: "GET", path: "/v1/credentials", scope: "connections:read" }, options);
+  if (!Array.isArray(value)) throw new Error("Invalid ICUHUB credential catalog");
+  return value.map(parseCredential);
+}
+
 export async function createConnection(input: {
   kind: string;
   slug: string;
   displayName: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;
+  credentialIds: Record<string, string>;
+  secretNames: Record<string, string>;
   allowedOperations: string[];
 }, options: IcuHubRequestOptions = {}): Promise<IcuHubConnection> {
   const value = await directJson({
@@ -939,6 +973,8 @@ export async function createConnection(input: {
       display_name: input.displayName,
       config: input.config,
       secrets: input.secrets,
+      credential_ids: input.credentialIds,
+      secret_names: input.secretNames,
       egress_class: "vendor_tenant",
       allowed_operations: input.allowedOperations,
     },
