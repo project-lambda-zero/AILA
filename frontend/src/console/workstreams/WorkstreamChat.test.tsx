@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api/client";
 import type { SessionOperationAction } from "../../api/operations";
 import type { SessionMessage } from "../../api/sessions";
+import type { Message } from "../../api/types";
 import { createWorkstream, type Workstream } from "./model";
 import WorkstreamChat, { type WorkstreamChatProps } from "./WorkstreamChat";
 
@@ -14,12 +17,15 @@ const api = vi.hoisted(() => ({
   useBranches: vi.fn(),
   useMessages: vi.fn(),
   useSessionMessages: vi.fn(),
+  useSessions: vi.fn(),
 }));
 
 vi.mock("../../api/sessions", () => ({
   useCreateSession: () => ({ isPending: false, mutateAsync: api.createSession }),
   useStreamSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
   useSessionMessages: api.useSessionMessages,
+  useSessionMessageHistory: api.useSessionMessages,
+  useSessions: api.useSessions,
 }));
 
 vi.mock("../../api/hooks", () => ({
@@ -34,10 +40,6 @@ vi.mock("../../api/malwareHooks", () => ({
   usePostMalwareMessage: () => ({ mutateAsync: api.postSpecialistMessage }),
 }));
 
-vi.mock("@carbon/ai-chat-components/es/react/markdown.js", () => ({
-  default: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
-}));
-
 vi.mock("../chat/OperationActionDialog", () => ({
   default: ({ initialAction }: { initialAction: SessionOperationAction }) => (
     <div role="dialog" aria-label={`Operation ${initialAction.label}`} />
@@ -47,6 +49,7 @@ vi.mock("../chat/OperationActionDialog", () => ({
 vi.mock("../toast", () => ({ toast: { fail: vi.fn() } }));
 
 const NOW = "2026-12-15T12:00:00.000Z";
+const defaultMatchMedia = globalThis.matchMedia;
 
 function operation(): SessionOperationAction {
   return {
@@ -136,6 +139,32 @@ beforeEach(() => {
     isError: false,
     refetch: vi.fn(),
   });
+  api.useSessions.mockReturnValue({
+    data: {
+      total: 2,
+      items: [
+        {
+          session_id: "session-1",
+          user_id: "user-1",
+          title: "Heap overflow variants",
+          created_at: NOW,
+          last_message_at: NOW,
+          message_count: 2,
+        },
+        {
+          session_id: "session-2",
+          user_id: "user-1",
+          title: "Earlier research",
+          created_at: "2026-12-14T12:00:00.000Z",
+          last_message_at: "2026-12-14T12:00:00.000Z",
+          message_count: 1,
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  });
   api.createSession.mockResolvedValue({ session_id: "session-1", title: "Operations" });
   api.postSessionMessage.mockResolvedValue({
     message_id: "assistant-1",
@@ -145,7 +174,10 @@ beforeEach(() => {
   } satisfies SessionMessage);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  globalThis.matchMedia = defaultMatchMedia;
+});
 
 describe("WorkstreamChat exact reference surfaces", () => {
   it("keeps the empty composer chat-only without creating an inner operations window", () => {
@@ -154,11 +186,13 @@ describe("WorkstreamChat exact reference surfaces", () => {
     render(<WorkstreamChat {...chatProps} />);
 
     expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("empty");
-    expect(screen.getByTestId("workstream-composer").classList.contains("workstream-chat__composer--empty")).toBe(true);
+    expect(screen.getByTestId("workstream-composer").classList.contains("aui-composer-root")).toBe(true);
     const input = screen.getByPlaceholderText("Research a vulnerability…");
     fireEvent.input(input, { target: { value: "Research the actual objective" } });
     expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "Research the actual objective");
-    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.getByRole("heading", { name: "New · VR" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Conversation history" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New chat" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open operation catalog" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.createSession).not.toHaveBeenCalled();
@@ -188,7 +222,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     render(<WorkstreamChat {...chatProps} />);
 
     expect(screen.getByRole("heading", { name: "Heap overflow variants" })).toBeTruthy();
-    expect(screen.getByText(user.content).classList.contains("workstream-chat__user-text")).toBe(true);
+    expect(screen.getByText(user.content).closest("[data-message-id='user-1']")).not.toBeNull();
     expect(screen.getByText(assistant.content)).toBeTruthy();
     expect(screen.getByText("64%").classList.contains("workstream-chat__operation-progress")).toBe(true);
     expect(document.querySelector(".workstream-chat__operation-stages")?.textContent).toBe("Discovery ✓   Analysis ✓   Variant hunt running   Validation pending");
@@ -210,7 +244,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     render(<WorkstreamChat {...chatProps} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
-    expect(document.querySelector(".workstream-chat__user-text")?.textContent).toBe("Research variants now.");
+    expect(screen.getByText("Research variants now.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
     expect(screen.getByRole("status", { name: "AILA is working" }).textContent).toContain("Working…");
     expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "");
 
@@ -271,7 +305,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
     expect((await screen.findByRole("alert")).textContent).toContain("message could not be completed");
-    expect(document.querySelector(".workstream-chat__user-text")?.textContent).toBe("Research variants now.");
+    expect(screen.getByText("Research variants now.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
 
@@ -441,7 +475,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Halvar" }));
-    expect(document.querySelector(".workstream-chat__user-text")?.textContent).toBe("Focus on the heap corruption path.");
+    expect(screen.getByText("Focus on the heap corruption path.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
     expect(screen.getByRole("status", { name: "Halvar is working" }).textContent).toContain("Working…");
     expect(chatProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "");
     expect(api.postSpecialistMessage).toHaveBeenCalledWith({
@@ -452,7 +486,630 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     await act(async () => resolveSteering({}));
     expect(screen.queryByRole("status", { name: "Halvar is working" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "← Objective" }));
+    fireEvent.click(screen.getByRole("button", { name: "Objective" }));
     expect(chatProps.onShowChat).toHaveBeenCalledWith("workstream-1");
+  });
+  it("keeps a nondefault specialist selected and steering at that exact branch", () => {
+    api.useBranches.mockReturnValue({
+      data: [
+        { id: "branch-1", persona_voice: "Halvar", strategy_family: null },
+        { id: "branch-maddie", persona_voice: "Maddie", strategy_family: null },
+      ],
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const chatProps = specialistChatProps();
+    const halvar = chatProps.specialist!;
+    const workstream = { ...chatProps.workstream, specialist: halvar };
+    const view = render(<WorkstreamChat {...chatProps} workstream={workstream} />);
+    const picker = screen.getByRole("combobox", { name: "Specialist" }) as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: "branch-maddie" } });
+    expect(picker.value).toBe("branch-maddie");
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    expect(chatProps.onOpenSpecialist).toHaveBeenLastCalledWith("workstream-1", expect.objectContaining({
+      title: "Maddie",
+      branchId: "branch-maddie",
+    }));
+
+    const maddie = {
+      ...halvar,
+      title: "Maddie",
+      branchId: "branch-maddie",
+    };
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, specialist: maddie }} specialist={maddie} />);
+    expect((screen.getByRole("combobox", { name: "Specialist" }) as HTMLSelectElement).value).toBe("branch-maddie");
+    expect(screen.getByRole("heading", { name: "Maddie" })).toBeTruthy();
+    vi.mocked(chatProps.onOpenSpecialist).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    expect(chatProps.onOpenSpecialist).toHaveBeenCalledWith("workstream-1", expect.objectContaining({ branchId: "branch-maddie" }));
+  });
+
+  it("does not restore an old branch failure over the newly selected branch draft", async () => {
+    let rejectSteering!: (error: Error) => void;
+    api.postSpecialistMessage.mockReturnValue(new Promise((_, reject) => {
+      rejectSteering = reject;
+    }));
+    api.useBranches.mockReturnValue({
+      data: [
+        { id: "branch-1", persona_voice: "Halvar", strategy_family: null },
+        { id: "branch-maddie", persona_voice: "Maddie", strategy_family: null },
+      ],
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const chatProps = specialistChatProps();
+    const halvar = { ...chatProps.specialist!, draft: "Old branch private draft" };
+    const workstream = { ...chatProps.workstream, specialist: halvar };
+    const view = render(<WorkstreamChat {...chatProps} workstream={workstream} specialist={halvar} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Halvar" }));
+
+    const maddie = {
+      ...halvar,
+      title: "Maddie",
+      branchId: "branch-maddie",
+      draft: "New branch private draft",
+    };
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, specialist: maddie }} specialist={maddie} />);
+    vi.mocked(chatProps.onSpecialistDraftChange).mockClear();
+    await act(async () => {
+      rejectSteering(new Error("old branch failed"));
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(chatProps.onSpecialistDraftChange).mock.calls.some(([, value]) => value === "Old branch private draft")).toBe(false);
+    expect((screen.getByRole("textbox", { name: "Message Maddie" }) as HTMLTextAreaElement).value).toBe("New branch private draft");
+  });
+});
+
+describe("WorkstreamChat stock shell behaviors", () => {
+  it("searches durable history, switches sessions, and clears the binding for a new chat", () => {
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    const search = within(history).getByRole("searchbox", { name: "Search conversations" });
+
+    fireEvent.input(search, { target: { value: "not present" } });
+    expect(within(history).getByText("No conversations found")).toBeTruthy();
+    fireEvent.input(search, { target: { value: "Earlier" } });
+    expect(within(history).queryByRole("button", { name: "Heap overflow variants" })).toBeNull();
+    fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-2");
+
+    fireEvent.click(within(history).getByRole("button", { name: "New chat" }));
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", null);
+    expect(within(history).queryByRole("button", { name: "More options" })).toBeNull();
+    expect(within(history).queryByRole("button", { name: /Rename|Archive|Delete/ })).toBeNull();
+  });
+
+  it("keeps history query failure explicit and retries the real session list", () => {
+    const refetch = vi.fn();
+    api.useSessions.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("session inventory offline"),
+      refetch,
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    expect(screen.getByRole("alert").textContent).toContain("History unavailable: session inventory offline");
+    fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("uses first-message session titles only for a default workstream name", async () => {
+    const workstream = {
+      ...createWorkstream("workstream-1", "vr", "New · vulnerability research", NOW),
+      draft: "Research variants now.",
+    };
+    const chatProps = props(workstream);
+    render(<WorkstreamChat {...chatProps} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to New · vulnerability research" }));
+    expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
+    expect(api.createSession).toHaveBeenCalledWith({ title: "Research variants now." });
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-1", "Operations");
+  });
+
+  it("restores durable objective and specialist drafts through the stock composer", () => {
+    const objective = { ...activeWorkstream(), draft: "Persisted objective draft" };
+    const objectiveProps = props(objective);
+    const view = render(<WorkstreamChat {...objectiveProps} />);
+    const objectiveInput = screen.getByRole("textbox", { name: "Message Heap overflow variants" });
+    expect((objectiveInput as HTMLTextAreaElement).value).toBe("Persisted objective draft");
+    fireEvent.input(objectiveInput, { target: { value: "Updated objective draft" } });
+    expect(objectiveProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "Updated objective draft");
+    view.rerender(<WorkstreamChat {...objectiveProps} workstream={{ ...objective, draft: "Updated objective draft" }} />);
+    expect((screen.getByRole("textbox", { name: "Message Heap overflow variants" }) as HTMLTextAreaElement).value).toBe("Updated objective draft");
+    view.unmount();
+
+    const specialistProps = specialistChatProps();
+    render(<WorkstreamChat {...specialistProps} specialist={{ ...specialistProps.specialist!, draft: "Persisted steering draft" }} />);
+    const specialistInput = screen.getByRole("textbox", { name: "Message Halvar" });
+    expect((specialistInput as HTMLTextAreaElement).value).toBe("Persisted steering draft");
+    fireEvent.input(specialistInput, { target: { value: "Updated steering draft" } });
+    expect(specialistProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "Updated steering draft");
+  });
+
+  it("copies assistant text and keeps adjacent assistant messages and unsupported actions truthful", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const user: SessionMessage = {
+      message_id: "user-1",
+      role: "user",
+      content: "Research variants.",
+      created_at: NOW,
+    };
+    const first: SessionMessage = {
+      message_id: "assistant-1",
+      role: "assistant",
+      content: "First independent reply.",
+      created_at: NOW,
+    };
+    const second: SessionMessage = {
+      message_id: "assistant-2",
+      role: "assistant",
+      content: "Second independent reply.",
+      created_at: NOW,
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 3, page: 1, page_size: 50, pages: 1, items: [user, first, second] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    expect(document.querySelectorAll("[data-message-id='assistant-1']")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-message-id='assistant-2']")).toHaveLength(1);
+    const secondRoot = document.querySelector("[data-message-id='assistant-2']") as HTMLElement;
+    fireEvent.click(within(secondRoot).getByRole("button", { name: "Copy" }));
+    await act(async () => await Promise.resolve());
+    expect(writeText).toHaveBeenCalledWith("Second independent reply.");
+
+    expect(screen.queryByRole("button", { name: /Edit|Refresh|Reload|Stop generating|Cancel sending/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Helpful|Not helpful|More|Attach|Add attachment/ })).toBeNull();
+    expect(document.querySelector("input[type='file']")).toBeNull();
+  });
+
+  it("sends repeated identical text as distinct requests with distinct idempotency keys", async () => {
+    api.postSessionMessage
+      .mockResolvedValueOnce({
+        message_id: "assistant-repeat-1",
+        role: "assistant",
+        content: "First reply.",
+        actions: [],
+      } satisfies SessionMessage)
+      .mockResolvedValueOnce({
+        message_id: "assistant-repeat-2",
+        role: "assistant",
+        content: "Second reply.",
+        actions: [],
+      } satisfies SessionMessage);
+    const workstream = { ...activeWorkstream(), draft: "Repeat this exactly." };
+    const chatProps = props(workstream);
+    const view = render(<WorkstreamChat {...chatProps} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    expect(await screen.findByText("First reply.")).toBeTruthy();
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
+    const input = screen.getByRole("textbox", { name: "Message Heap overflow variants" });
+    fireEvent.input(input, { target: { value: "Repeat this exactly." } });
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "Repeat this exactly." }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    expect(await screen.findByText("Second reply.")).toBeTruthy();
+
+    expect(api.postSessionMessage).toHaveBeenCalledTimes(2);
+    expect(api.postSessionMessage.mock.calls[0][0].content).toBe("Repeat this exactly.");
+    expect(api.postSessionMessage.mock.calls[1][0].content).toBe("Repeat this exactly.");
+    expect(api.postSessionMessage.mock.calls[0][0].idempotencyKey).not.toBe(
+      api.postSessionMessage.mock.calls[1][0].idempotencyKey,
+    );
+  });
+
+  it("does not render late tokens or final text in a newly selected session", async () => {
+    let emitToken: ((token: string) => void) | undefined;
+    let resolvePost!: (message: SessionMessage) => void;
+    const pendingPost = new Promise<SessionMessage>((resolve) => {
+      resolvePost = resolve;
+    });
+    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
+      emitToken = onToken;
+      return pendingPost;
+    });
+    api.useSessionMessages.mockImplementation((id: string | null) => ({
+      data: id === "session-2" ? {
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [{
+          message_id: "assistant-session-2",
+          role: "assistant",
+          content: "Second session history.",
+          created_at: NOW,
+        } satisfies SessionMessage],
+      } : { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    }));
+    const workstream = { ...activeWorkstream(), draft: "Send in the old session." };
+    const chatProps = props(workstream);
+    const view = render(<WorkstreamChat {...chatProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    expect(emitToken).toBeTypeOf("function");
+    await act(async () => emitToken?.("Old session token"));
+    expect(await screen.findByText("Old session token")).toBeTruthy();
+
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-2", draft: "" }} />);
+    await act(async () => {
+      emitToken?.("Late crossing token");
+      resolvePost({
+        message_id: "assistant-old-final",
+        role: "assistant",
+        content: "Late final reply.",
+        actions: [],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Second session history.")).toBeTruthy();
+    expect(screen.queryByText("Old session token")).toBeNull();
+    expect(screen.queryByText("Late crossing token")).toBeNull();
+    expect(screen.queryByText("Late final reply.")).toBeNull();
+  });
+
+  it("does not rebind or publish a late-created session attempt over a later history selection", async () => {
+    let resolveCreate!: (session: { session_id: string; title: string }) => void;
+    api.createSession.mockReturnValue(new Promise((resolve) => {
+      resolveCreate = resolve;
+    }));
+    let emitToken: ((token: string) => void) | undefined;
+    let resolvePost!: (message: SessionMessage) => void;
+    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
+      emitToken = onToken;
+      return new Promise<SessionMessage>((resolve) => {
+        resolvePost = resolve;
+      });
+    });
+    const workstream = {
+      ...createWorkstream("workstream-1", "vr", "New · vulnerability research", NOW),
+      draft: "Create the original session.",
+    };
+    const chatProps = props(workstream);
+    const view = render(<WorkstreamChat {...chatProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to New · vulnerability research" }));
+    expect(api.createSession).toHaveBeenCalledOnce();
+
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-2", draft: "" }} />);
+    await act(async () => {
+      resolveCreate({ session_id: "session-created-late", title: "Created late" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2"]]);
+    expect(api.postSessionMessage.mock.calls[0][0].sessionId).toBe("session-created-late");
+
+    await act(async () => {
+      emitToken?.("Original session token");
+      resolvePost({
+        message_id: "assistant-original-only",
+        role: "assistant",
+        content: "Original session final.",
+        actions: [],
+      });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText("Original session token")).toBeNull();
+    expect(screen.queryByText("Original session final.")).toBeNull();
+    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2"]]);
+
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-created-late", draft: "" }} />);
+    expect(await screen.findByText("Original session final.")).toBeTruthy();
+  });
+
+  it("discloses real structured specialist payloads without assistant-ui branch controls", () => {
+    const message: Message = {
+      id: "message-structured",
+      investigation_id: "investigation-1",
+      branch_id: "branch-1",
+      sender_kind: "engine",
+      persona_voice: "Halvar",
+      payload_kind: "hypothesis_update",
+      payload: { text: "Structured finding", claim: "Heap corruption evidence" },
+      created_at: NOW,
+    };
+    api.useMessages.mockReturnValue({
+      data: [message],
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkstreamChat {...specialistChatProps()} />);
+
+    expect(screen.getAllByText("Structured finding").length).toBeGreaterThan(0);
+    const summary = screen.getByText("hypothesis_update");
+    const details = summary.closest("details");
+    expect(details?.hasAttribute("open")).toBe(false);
+    fireEvent.click(summary);
+    expect(details?.hasAttribute("open")).toBe(true);
+    expect(screen.getByText("Heap corruption evidence")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "Specialist" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Previous|Next/ })).toBeNull();
+  });
+
+  it("loads real earlier pages through the stock Thread control with stable unique messages", async () => {
+    const allMessages: SessionMessage[] = Array.from({ length: 72 }, (_, index) => ({
+      message_id: `history-message-${index + 1}`,
+      role: "assistant",
+      content: `Response ${index + 1}`,
+      created_at: new Date(2026, 0, 1, 0, index).toISOString(),
+      actions: [],
+    }));
+    const fetchNextPage = vi.fn(async () => undefined);
+    const baseQuery = {
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+      fetchNextPage,
+    };
+    api.useSessionMessages.mockReturnValue({
+      ...baseQuery,
+      data: { total: 72, page: 2, page_size: 50, pages: 2, items: allMessages.slice(50) },
+      hasNextPage: true,
+    });
+    const chatProps = props(activeWorkstream());
+    const view = render(<WorkstreamChat {...chatProps} />);
+    expect(screen.queryByText("Response 1")).toBeNull();
+    expect(screen.getByText("Response 51")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
+    await waitFor(() => expect(fetchNextPage).toHaveBeenCalledOnce());
+    api.useSessionMessages.mockReturnValue({
+      ...baseQuery,
+      data: { total: 72, page: 2, page_size: 50, pages: 2, items: allMessages },
+      hasNextPage: false,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+
+    expect(await screen.findByText("Response 1")).toBeTruthy();
+    expect(screen.getByText("Response 72")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load earlier messages" })).toBeNull();
+    const ids = Array.from(document.querySelectorAll("[data-message-id^='history-message-']")).map((element) => element.getAttribute("data-message-id"));
+    expect(ids).toHaveLength(72);
+    expect(new Set(ids).size).toBe(72);
+  });
+
+  it("blocks a first message while the initial session inventory is unresolved", () => {
+    api.useSessions.mockReturnValue({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() });
+    const workstream = {
+      ...createWorkstream("workstream-1", "vr", "New · vulnerability research", NOW),
+      draft: "Wait for authoritative history.",
+    };
+    render(<WorkstreamChat {...props(workstream)} />);
+    const send = screen.getByRole("button", { name: "Send to New · vulnerability research" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    expect(api.createSession).not.toHaveBeenCalled();
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it("blocks sending during initial transcript history and never dedupes against an older identical message", async () => {
+    const repeated = "Same text as an older durable message.";
+    const workstream = { ...activeWorkstream(), draft: repeated };
+    const chatProps = props(workstream);
+    api.useSessionMessages.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    let resolvePost!: (message: SessionMessage) => void;
+    api.postSessionMessage.mockReturnValue(new Promise<SessionMessage>((resolve) => {
+      resolvePost = resolve;
+    }));
+    const view = render(<WorkstreamChat {...chatProps} />);
+    const send = screen.getByRole("button", { name: "Send to Heap overflow variants" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+
+    api.useSessionMessages.mockReturnValue({
+      data: {
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [{ message_id: "older-identical", role: "user", content: repeated, created_at: NOW }],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    expect(await screen.findAllByText(repeated, { selector: "[data-message-id] *" })).toHaveLength(2);
+    expect(api.postSessionMessage).toHaveBeenCalledOnce();
+    await act(async () => {
+      resolvePost({ message_id: "assistant-repeated", role: "assistant", content: "Done.", actions: [] });
+      await Promise.resolve();
+    });
+  });
+
+  it("suppresses the empty success notice when a cached-empty transcript refetch fails", () => {
+    const refetch = vi.fn();
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
+      isLoading: false,
+      isError: true,
+      error: new ApiError(503, JSON.stringify({ detail: "synthetic transient messages failure" })),
+      refetch,
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: synthetic transient messages failure");
+    expect(screen.queryByText("No messages yet.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  it("provides the stock reading-position control when scrolled away from the latest message", async () => {
+    api.useSessionMessages.mockReturnValue({
+      data: {
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [{ message_id: "assistant-1", role: "assistant", content: "Latest reply.", created_at: NOW } satisfies SessionMessage],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+    const viewport = screen.getByTestId("workstream-transcript");
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 300 },
+    });
+    viewport.scrollTop = 0;
+    const scrollTo = vi.fn();
+    viewport.scrollTo = scrollTo;
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    fireEvent.scroll(viewport);
+    const button = screen.getByRole("button", { name: "Scroll to bottom" }) as HTMLButtonElement;
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect(scrollTo).toHaveBeenCalled();
+  });
+
+  it("searches and selects a durable session beyond the first fifty", () => {
+    const items = Array.from({ length: 51 }, (_, index) => ({
+      session_id: `session-${index + 1}`,
+      user_id: "user-1",
+      title: `Research ${index + 1}`,
+      created_at: new Date(2026, 0, 1, 0, 0, -index).toISOString(),
+      message_count: 1,
+    }));
+    api.useSessions.mockReturnValue({ data: { total: 51, items }, isLoading: false, isError: false, refetch: vi.fn() });
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    fireEvent.input(within(history).getByRole("searchbox", { name: "Search conversations" }), { target: { value: "Research 51" } });
+    fireEvent.click(within(history).getByRole("button", { name: "Research 51" }));
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-51");
+  });
+
+  it("lets stock Markdown utilities own typography and keeps welcome contrast and landmarks truthful", () => {
+    const carbon = readFileSync("src/styles/carbon.scss", "utf8");
+    const chatCss = readFileSync("src/console/workstreams/WorkstreamChat.css", "utf8");
+    expect(carbon).toContain("$css--reset: false");
+    expect(carbon).toContain("$css--default-type: false");
+    expect(chatCss).toMatch(/\.workstream-chat__history-dialog\s*\{[^}]*translate:\s*none/s);
+    expect(chatCss).toMatch(/\.workstream-chat \.aui-thread-welcome-message-inner\s*\{[^}]*color:\s*var\(--text-muted\)/s);
+
+    api.useSessionMessages.mockReturnValue({
+      data: {
+        total: 1,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [{
+          message_id: "markdown-1",
+          role: "assistant",
+          content: "## Stock heading\n\n- Visible bullet\n\n```js\nconst answer = 42;\n```",
+          created_at: NOW,
+        }],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+    expect(document.querySelector("[data-slot='aui_message-group']")?.classList.contains("mb-20")).toBe(true);
+    expect(document.querySelector(".aui-md-h2")?.classList.contains("text-lg")).toBe(true);
+    expect(document.querySelector(".aui-md-h2")?.classList.contains("font-semibold")).toBe(true);
+    expect(document.querySelector(".aui-md-ul")?.classList.contains("list-disc")).toBe(true);
+    expect(document.querySelector(".aui-code-header-root")?.classList.contains("text-xs")).toBe(true);
+    expect(document.querySelector(".aui-md-pre")?.classList.contains("p-3.5")).toBe(true);
+    expect(screen.queryByRole("region", { name: "Heap overflow variants" })).toBeNull();
+  });
+
+  it("does not abort an in-flight request when the chat surface unmounts", async () => {
+    let resolvePost!: (message: SessionMessage) => void;
+    const pendingPost = new Promise<SessionMessage>((resolve) => {
+      resolvePost = resolve;
+    });
+    let requestSignal: AbortSignal | undefined;
+    api.postSessionMessage.mockImplementation(({ signal }: { signal?: AbortSignal }) => {
+      requestSignal = signal;
+      return pendingPost;
+    });
+    const workstream = { ...activeWorkstream(), draft: "Keep this request running." };
+    const view = render(<WorkstreamChat {...props(workstream)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    expect(requestSignal).toBeUndefined();
+
+    view.unmount();
+    await act(async () => {
+      resolvePost({
+        message_id: "assistant-after-unmount",
+        role: "assistant",
+        content: "Completed after unmount.",
+        actions: [],
+      });
+      await Promise.resolve();
+    });
+    expect(api.postSessionMessage).toHaveBeenCalledOnce();
+  });
+
+  it("traps compact history focus, closes on Escape, and restores trigger focus", async () => {
+    const user = userEvent.setup();
+    globalThis.matchMedia = ((media: string): MediaQueryList => ({
+      media,
+      matches: media === "(max-width: 760px)",
+      onchange: null,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as typeof globalThis.matchMedia;
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const trigger = screen.getByRole("button", { name: "Open conversation history" });
+    expect(screen.queryByRole("dialog", { name: "Chats" })).toBeNull();
+
+    await user.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: "Chats" });
+    expect(dialog.classList.contains("translate-none")).toBe(true);
+    expect(dialog.classList.contains("-translate-x-1/2")).toBe(false);
+    expect(dialog.classList.contains("-translate-y-1/2")).toBe(false);
+    const lastHistoryItem = within(dialog).getByRole("button", { name: "Earlier research" });
+    lastHistoryItem.focus();
+    for (let index = 0; index < 8; index += 1) {
+      await user.tab();
+      const active = document.activeElement as HTMLElement | null;
+      const contained = active !== null && (dialog.contains(active) || active.hasAttribute("data-base-ui-focus-guard"));
+      expect(contained, active?.outerHTML).toBe(true);
+    }
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Chats" })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    await user.click(trigger);
+    const reopened = await screen.findByRole("dialog", { name: "Chats" });
+    await user.click(within(reopened).getByRole("button", { name: "New chat" }));
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", null);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Chats" })).toBeNull());
+    expect(document.activeElement).toBe(trigger);
   });
 });

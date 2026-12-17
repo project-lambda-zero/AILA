@@ -1,14 +1,46 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX, type ReactNode } from "react";
-import Markdown from "@carbon/ai-chat-components/es/react/markdown.js";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type JSX,
+  type ReactNode,
+} from "react";
+import {
+  AssistantRuntimeProvider,
+  useAuiState,
+  useExternalMessageConverter,
+  useExternalStoreRuntime,
+  type AppendMessage,
+  type ExternalStoreThreadData,
+  type ExternalStoreThreadListAdapter,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
+import { ArrowLeft, Menu, X } from "lucide-react";
 
+import { Thread } from "@/components/assistant-ui/elements/thread.aui";
+import { ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { useBranches, useMessages, usePostMessage } from "../../api/hooks";
 import { useMalwareBranches, useMalwareMessages, usePostMalwareMessage } from "../../api/malwareHooks";
 import { apiErrDetail } from "../../api/parse";
 import type { SessionOperationAction } from "../../api/operations";
 import {
   useCreateSession,
+  useSessions,
   useStreamSessionMessage,
-  useSessionMessages,
+  useSessionMessageHistory,
   type SessionMessage,
 } from "../../api/sessions";
 import type { Message } from "../../api/types";
@@ -19,15 +51,15 @@ import StructuredValue from "../pages/StructuredValue";
 import { moduleLabel } from "../nav";
 import { turnProse } from "../pages/xray/parsers";
 import { toast } from "../toast";
-import type { BoundInvestigation } from "../contract";
 import type { Workstream, WorkstreamSpecialist } from "./model";
+import type { BoundInvestigation } from "../contract";
 import "../ChatConsole.css";
 import "./WorkstreamChat.css";
 
 export interface WorkstreamChatProps {
   workstream: Workstream;
   specialist?: WorkstreamSpecialist | null;
-  onSessionChange: (workstreamId: string, sessionId: string, title?: string) => void;
+  onSessionChange: (workstreamId: string, sessionId: string | null, title?: string) => void;
   onDraftChange: (workstreamId: string, draft: string, expectedDraft?: string) => void;
   onSpecialistDraftChange: (workstreamId: string, draft: string, expectedDraft?: string) => void;
   onOpenSpecialist: (workstreamId: string, specialist: WorkstreamSpecialist) => void;
@@ -41,8 +73,9 @@ interface SendLock {
   listeners: Set<() => void>;
 }
 
-// Sending survives a tab switch; the draft itself remains in durable workstream state.
+// Sending survives a tab switch; no abort signal is tied to this component's lifetime.
 const sendLocks = new Map<string, SendLock>();
+const activeSpecialistContexts = new Map<string, string>();
 
 function lockFor(key: string): SendLock {
   let lock = sendLocks.get(key);
@@ -80,27 +113,6 @@ function releaseSend(key: string): void {
   lock.inFlight = false;
   for (const listener of lock.listeners) listener();
   if (lock.listeners.size === 0) sendLocks.delete(key);
-}
-
-function UserText({ id, text }: { id: string; text: string }): JSX.Element {
-  return <div className="workstream-chat__user-text" data-message-id={id}>{text}</div>;
-}
-
-function ResponseText({ text, explanation, plain = false }: { text: string; explanation?: string; plain?: boolean }): JSX.Element {
-  return (
-    <div className="workstream-chat__response">
-      <span
-        className="workstream-chat__ai-badge"
-        aria-label={explanation ?? "AI-generated response"}
-        title={explanation}
-      >
-        AI
-      </span>
-      <div className="workstream-chat__response-content">
-        {plain ? text : <Markdown markdown={text} sanitizeHTML />}
-      </div>
-    </div>
-  );
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -175,8 +187,10 @@ function WorkstreamOperationCard({
       data-status={action.status}
       aria-label={`Operation ${action.label}`}
     >
-      <strong className="workstream-chat__operation-title">{action.label}</strong>
-      <span className="workstream-chat__operation-progress">{operationProgress(action)}</span>
+      <div className="workstream-chat__operation-head">
+        <strong className="workstream-chat__operation-title">{action.label}</strong>
+        <span className="workstream-chat__operation-progress">{operationProgress(action)}</span>
+      </div>
       <span className="workstream-chat__operation-stages">{operationStages(action)}</span>
       <button
         type="button"
@@ -184,230 +198,181 @@ function WorkstreamOperationCard({
         aria-label={`View operation ${action.label}`}
         onClick={() => onReview(action)}
       >
-        View
+        Review operation
       </button>
     </article>
   );
 }
 
-function MessageFrame({
-  outbound,
-  label,
-  timestamp,
-  children,
-  footer,
-}: {
-  outbound: boolean;
-  label: string;
-  timestamp: string;
-  children: ReactNode;
-  footer?: ReactNode;
-}): JSX.Element {
-  return (
-    <article
-      className={`workstream-chat__message workstream-chat__message--${outbound ? "user" : "assistant"}`}
-      aria-label={timestamp ? `${label}, ${timestamp}` : label}
-    >
-      {children}
-      {footer}
-    </article>
-  );
-}
+const ReviewOperationContext = createContext<(action: SessionOperationAction) => void>(() => undefined);
 
-function PendingResponse({ label }: { label: string }): JSX.Element {
-  return (
-    <article
-      className="workstream-chat__message workstream-chat__message--assistant workstream-chat__message--pending"
-      role="status"
-      aria-label={`${label} is working`}
-    >
-      <ResponseText text="Working…" explanation={`${label} is preparing a response.`} plain />
-    </article>
-  );
-}
+function WorkstreamMessageExtras(): JSX.Element | null {
+  const actions = useAuiState((state) => state.message.metadata.custom.sessionActions) as SessionOperationAction[] | undefined;
+  const payloadKind = useAuiState((state) => state.message.metadata.custom.specialistPayloadKind) as string | undefined;
+  const payload = useAuiState((state) => state.message.metadata.custom.specialistPayload) as Record<string, unknown> | undefined;
+  const pending = useAuiState((state) => state.message.metadata.custom.workstreamPending) === true;
+  const hasText = useAuiState((state) => state.message.metadata.custom.workstreamHasText) === true;
+  const workingLabel = useAuiState((state) => state.message.metadata.custom.workstreamWorkingLabel) as string | undefined;
+  const onReview = useContext(ReviewOperationContext);
 
-function SessionMessageRow({
-  message,
-  onReviewOperation,
-}: {
-  message: SessionMessage;
-  onReviewOperation: (action: SessionOperationAction) => void;
-}): JSX.Element {
-  const isUser = message.role === "user";
-  const isAssistant = message.role === "assistant";
-  const actions = isAssistant ? message.actions ?? [] : [];
+  if (!actions?.length && (!payloadKind || payloadKind === "text") && !(pending && hasText)) return null;
   return (
-    <MessageFrame
-      outbound={isUser}
-      label={isUser ? "You" : isAssistant ? "AILA" : "System"}
-      timestamp={message.created_at ? new Date(message.created_at).toLocaleTimeString() : ""}
-      footer={actions.length > 0 ? (
+    <div className="workstream-chat__message-extras">
+      {pending && hasText ? (
+        <span className="workstream-chat__working" role="status" aria-label={workingLabel ?? "Assistant is working"}>
+          Working…
+        </span>
+      ) : null}
+      {actions?.length ? (
         <div className="workstream-chat__operations">
-          {actions.map((action) => <WorkstreamOperationCard key={action.id} action={action} onReview={onReviewOperation} />)}
+          {actions.map((action) => <WorkstreamOperationCard key={action.id} action={action} onReview={onReview} />)}
         </div>
-      ) : undefined}
-    >
-      {isUser ? <UserText id={message.message_id} text={message.content} /> : isAssistant ? (
-        <ResponseText text={message.content} explanation="Generated by AILA in this session." />
-      ) : <div className="workstream-chat__system-message" role="status">{message.content}</div>}
-    </MessageFrame>
-  );
-}
-
-function SpecialistMessageRow({ message, title }: { message: Message; title: string }): JSX.Element {
-  const isOperator = message.sender_kind === "operator";
-  const isSystem = message.sender_kind === "system";
-  const isAgent = message.sender_kind === "engine";
-  const label = isOperator ? "You" : isAgent ? message.persona_voice ?? title : isSystem
-    ? "System"
-    : message.sender_id ?? message.sender_kind;
-  return (
-    <MessageFrame
-      outbound={isOperator}
-      label={label}
-      timestamp={message.created_at ? new Date(message.created_at).toLocaleTimeString() : ""}
-    >
-      {isOperator ? <UserText id={message.id} text={turnProse(message)} /> : isSystem ? (
-        <div className="workstream-chat__system-message" role="status">{turnProse(message)}</div>
-      ) : (
-        <ResponseText text={turnProse(message)} explanation={isAgent ? `Generated by ${label} on branch ${message.branch_id ?? ""}.` : undefined} />
-      )}
-      {message.payload_kind !== "text" ? (
+      ) : null}
+      {payloadKind && payloadKind !== "text" ? (
         <details className="workstream-chat__payload">
-          <summary>{message.payload_kind}</summary>
-          <StructuredValue value={message.payload} />
+          <summary>{payloadKind}</summary>
+          <StructuredValue value={payload ?? {}} />
         </details>
       ) : null}
-    </MessageFrame>
+    </div>
   );
 }
 
-function Transcript({ title, scrollKey, children }: {
-  title: string;
-  scrollKey: string;
+interface WorkstreamMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  createdAt?: Date;
+  pending?: boolean;
+  optimistic?: boolean;
+  actions?: SessionOperationAction[];
+  payloadKind?: string;
+  payload?: Record<string, unknown>;
+  workingLabel?: string;
+}
+
+function optionalDate(value: string | null | undefined): Date | undefined {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+function sessionMessage(message: SessionMessage): WorkstreamMessage {
+  return {
+    id: message.message_id,
+    role: message.role,
+    content: message.content,
+    createdAt: optionalDate(message.created_at),
+    actions: message.role === "assistant" ? message.actions : undefined,
+  };
+}
+
+function specialistMessage(message: Message, title: string): WorkstreamMessage {
+  const role = message.sender_kind === "operator"
+    ? "user"
+    : message.sender_kind === "system" ? "system" : "assistant";
+  const label = role === "assistant" ? message.persona_voice ?? title : undefined;
+  return {
+    id: message.id,
+    role,
+    content: turnProse(message),
+    createdAt: optionalDate(message.created_at),
+    payloadKind: message.payload_kind,
+    payload: message.payload,
+    workingLabel: label ? `${label} is working` : undefined,
+  };
+}
+
+function convertWorkstreamMessage(message: WorkstreamMessage): ThreadMessageLike {
+  return {
+    id: message.id,
+    role: message.role,
+    content: message.content ? [{ type: "text", text: message.content }] : [],
+    createdAt: message.createdAt,
+    status: message.pending ? { type: "running" } : undefined,
+    metadata: {
+      isOptimistic: message.optimistic,
+      custom: {
+        sessionActions: message.actions,
+        specialistPayloadKind: message.payloadKind,
+        specialistPayload: message.payload,
+        workstreamPending: message.pending,
+        workstreamHasText: Boolean(message.content),
+        workstreamWorkingLabel: message.workingLabel,
+      },
+    },
+  };
+}
+
+function appendText(message: AppendMessage): string {
+  let text = "";
+  for (const part of message.content) {
+    if (part.type !== "text") throw new Error("Only text messages are supported.");
+    text += part.text;
+  }
+  const trimmed = text.trim();
+  if (!trimmed) throw new Error("A message is required.");
+  return trimmed;
+}
+
+function NullWelcome(): JSX.Element | null {
+  return null;
+}
+
+function ChatNotice({
+  children,
+  error = false,
+}: {
   children: ReactNode;
+  error?: boolean;
 }): JSX.Element {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = ref.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [scrollKey]);
   return (
     <div
-      ref={ref}
-      className="workstream-chat__messages"
-      role="log"
-      aria-live="polite"
-      aria-label={`${title} transcript`}
-      data-testid="workstream-transcript"
+      className={`workstream-chat__notice${error ? " workstream-chat__notice--error" : ""}`}
+      role={error ? "alert" : "status"}
     >
       {children}
     </div>
   );
 }
 
-function ChatFrame({
+function ChatHeader({
   title,
-  empty = false,
-  state,
-  headerAction,
+  actions,
   onBack,
-  children,
-  composer,
+  onOpenHistory,
 }: {
   title: string;
-  empty?: boolean;
-  state?: "loading" | "empty" | "error" | "success";
-  headerAction?: ReactNode;
+  actions?: ReactNode;
   onBack?: () => void;
-  children: ReactNode;
-  composer: ReactNode;
+  onOpenHistory?: () => void;
 }): JSX.Element {
   return (
-    <section
-      className={`workstream-chat${empty ? " workstream-chat--empty" : ""}${onBack ? " workstream-chat--specialist" : ""}`}
-      aria-label={title}
-      data-testid="workstream-chat"
-      data-state={state ?? (empty ? "empty" : "success")}
-    >
-      {!empty ? (
-        <header className="workstream-chat__header">
-          {onBack ? <button type="button" className="workstream-chat__back" onClick={onBack}>← Objective</button> : null}
-          <h1 className="workstream-chat__title">{title}</h1>
-          {headerAction ? (
-            <div className={`workstream-chat__header-actions${onBack ? " workstream-chat__header-actions--specialist" : ""}`}>
-              {headerAction}
-            </div>
-          ) : null}
-        </header>
+    <header className="workstream-chat__header">
+      {onOpenHistory ? (
+        <DialogTrigger
+          render={(
+            <button
+              type="button"
+              className="workstream-chat__icon-button"
+              aria-label="Open conversation history"
+              title="Conversation history"
+              onClick={onOpenHistory}
+            />
+          )}
+        >
+          <Menu aria-hidden="true" />
+        </DialogTrigger>
       ) : null}
-      {children}
-      {composer}
-    </section>
-  );
-}
-
-function Composer({
-  id,
-  title,
-  draft,
-  sending,
-  disabled = false,
-  empty = false,
-  placeholder,
-  onDraftChange,
-  onSend,
-}: {
-  id: string;
-  title: string;
-  draft: string;
-  sending: boolean;
-  disabled?: boolean;
-  empty?: boolean;
-  placeholder: string;
-  onDraftChange: (draft: string) => void;
-  onSend: () => void;
-}): JSX.Element {
-  const trimmed = draft.trim();
-  const send = (): void => {
-    if (trimmed && !sending && !disabled) onSend();
-  };
-  return (
-    <form
-      className={`workstream-chat__composer${empty ? " workstream-chat__composer--empty" : ""}`}
-      aria-label={`${title} composer`}
-      aria-busy={sending}
-      data-testid="workstream-composer"
-      onSubmit={(event) => {
-        event.preventDefault();
-        send();
-      }}
-    >
-      {empty ? <span className="workstream-chat__ai-badge workstream-chat__composer-badge">AI</span> : null}
-      <textarea
-        className="workstream-chat__input"
-        value={draft}
-        placeholder={placeholder}
-        aria-label={`Message ${title}`}
-        data-testid={`workstream-prompt-${id}`}
-        disabled={disabled}
-        onChange={(event) => onDraftChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          send();
-        }}
-      />
-      <button
-        type="submit"
-        className="workstream-chat__send"
-        aria-label={`Send to ${title}`}
-        title={`Send to ${title}`}
-        disabled={!trimmed || sending || disabled}
-      >
-        <span aria-hidden="true">→</span>
-      </button>
-    </form>
+      {onBack ? (
+        <button type="button" className="workstream-chat__back" onClick={onBack}>
+          <ArrowLeft aria-hidden="true" />
+          Objective
+        </button>
+      ) : null}
+      <h1 className="workstream-chat__title">{title}</h1>
+      {actions ? <div className="workstream-chat__header-actions">{actions}</div> : null}
+    </header>
   );
 }
 
@@ -421,7 +386,11 @@ function SpecialistPicker({ workstream, onOpenSpecialist }: {
   const vrBranches = useBranches(isVr ? investigationId : null);
   const malwareBranches = useMalwareBranches(isMalware ? investigationId : null);
   const branches = (isMalware ? malwareBranches.data : vrBranches.data) ?? [];
-  const [selected, setSelected] = useState("");
+  const currentBranchId = workstream.specialist?.investigationId === investigationId
+    ? workstream.specialist.branchId
+    : "";
+  const [selected, setSelected] = useState(currentBranchId);
+  useEffect(() => setSelected(currentBranchId), [currentBranchId]);
   if (!investigationId || (!isVr && !isMalware) || branches.length === 0) return null;
   const selectedId = branches.some((branch) => branch.id === selected) ? selected : branches[0].id;
   return (
@@ -457,6 +426,36 @@ function SpecialistPicker({ workstream, onOpenSpecialist }: {
   );
 }
 
+function useCompactHistory(): boolean {
+  const media = useMemo(() => window.matchMedia("(max-width: 760px)"), []);
+  const subscribe = useCallback((listener: () => void) => {
+    media.addEventListener("change", listener);
+    return () => media.removeEventListener("change", listener);
+  }, [media]);
+  const getSnapshot = useCallback(() => media.matches, [media]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+}
+
+interface ObjectiveAttempt {
+  id: string;
+  workstreamId: string;
+  sessionId: string | null;
+  selectionRevision: number;
+  startedWithoutSession: boolean;
+  content: string;
+  idempotencyKey: string;
+  createdAt: string;
+  knownMessageIds: Set<string>;
+  streamedText: string;
+  response: SessionMessage | null;
+  failed: boolean;
+}
+
+type SessionThread = ExternalStoreThreadData<"regular"> & { lastMessageAt?: Date };
+
+const EMPTY_SESSION_MESSAGES: SessionMessage[] = [];
+const EMPTY_SPECIALIST_MESSAGES: Message[] = [];
+
 function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const { workstream, onSessionChange, onDraftChange, onOpenWizard, onOpenXRay } = props;
   const sessionId = workstream.sessionId;
@@ -468,187 +467,368 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const [actionSessionId, setActionSessionId] = useState<string | null>(null);
   const [actionFiles, setActionFiles] = useState<Record<string, OperationBinaryFileMap>>({});
   const [actionSecrets, setActionSecrets] = useState<Record<string, OperationSecretMap>>({});
-  const [optimisticMessage, setOptimisticMessage] = useState<SessionMessage | null>(null);
-  const [localResponse, setLocalResponse] = useState<SessionMessage | null>(null);
-  const [streamingText, setStreamingText] = useState("");
-  const [failedAttempt, setFailedAttempt] = useState<{
-    content: string;
-    sessionId: string | null;
-    idempotencyKey: string;
-  } | null>(null);
-  const optimisticMessageIds = useRef<Set<string>>(new Set());
-  const messagesQuery = useSessionMessages(sessionId);
+  const [attempts, setAttempts] = useState<ReadonlyMap<string, ObjectiveAttempt>>(() => new Map());
+  const attemptsRef = useRef<ReadonlyMap<string, ObjectiveAttempt>>(attempts);
+  const [selectionRevision, setSelectionRevision] = useState(0);
+  const selectionRevisionRef = useRef(0);
+  const sessionIdRef = useRef(sessionId);
+  const workstreamIdRef = useRef(workstream.id);
+  const messagesQuery = useSessionMessageHistory(sessionId);
+  const sessionsQuery = useSessions();
   const createSession = useCreateSession();
   const streamSessionMessage = useStreamSessionMessage(sessionId);
-  const messages = messagesQuery.data?.items ?? [];
+  const messages = messagesQuery.data?.items ?? EMPTY_SESSION_MESSAGES;
+  const compact = useCompactHistory();
+  const [historyOpen, setHistoryOpen] = useState(false);
   draftRef.current = draft;
+  sessionIdRef.current = sessionId;
+  workstreamIdRef.current = workstream.id;
 
   const changeDraft = (nextDraft: string): void => {
     draftRef.current = nextDraft;
     onDraftChange(workstream.id, nextDraft);
   };
 
-  const createBoundSession = async (title: string): Promise<string> => {
+  const publishAttempt = (next: ObjectiveAttempt): void => {
+    const updated = new Map(attemptsRef.current);
+    for (const [id, existing] of updated) {
+      if (existing.id !== next.id
+        && existing.workstreamId === next.workstreamId
+        && existing.sessionId === next.sessionId
+        && (next.sessionId !== null || existing.selectionRevision === next.selectionRevision)) {
+        updated.delete(id);
+      }
+    }
+    updated.set(next.id, next);
+    attemptsRef.current = updated;
+    setAttempts(updated);
+  };
+
+  const patchAttempt = (id: string, patch: Partial<ObjectiveAttempt>): void => {
+    const current = attemptsRef.current.get(id);
+    if (!current) return;
+    const updated = new Map(attemptsRef.current);
+    updated.set(id, { ...current, ...patch });
+    attemptsRef.current = updated;
+    setAttempts(updated);
+  };
+
+  const invalidateSelection = (): void => {
+    selectionRevisionRef.current += 1;
+    setSelectionRevision(selectionRevisionRef.current);
+  };
+
+  const closeMobileHistory = (): void => {
+    setHistoryOpen(false);
+  };
+
+  useEffect(() => {
+    if (!compact) setHistoryOpen(false);
+  }, [compact]);
+
+  const createBoundSession = async (title: string, attempt: ObjectiveAttempt): Promise<string> => {
     const session = await createSession.mutateAsync({ title });
-    const defaultTitle = `New · ${moduleLabel(workstream.moduleId)}`;
-    onSessionChange(
-      workstream.id,
-      session.session_id,
-      workstream.title === defaultTitle ? session.title : undefined,
-    );
+    const currentAttempt = attemptsRef.current.get(attempt.id);
+    const selectionIsCurrent = currentAttempt !== undefined
+      && selectionRevisionRef.current === attempt.selectionRevision
+      && workstreamIdRef.current === attempt.workstreamId
+      && sessionIdRef.current === null;
+    if (selectionIsCurrent) {
+      const defaultTitle = `New · ${moduleLabel(workstream.moduleId)}`;
+      onSessionChange(
+        attempt.workstreamId,
+        session.session_id,
+        workstream.title === defaultTitle ? session.title : undefined,
+      );
+    }
     return session.session_id;
   };
+
+  const initialHistoryLoading = (sessionsQuery.isLoading && !sessionsQuery.data)
+    || Boolean(sessionId && messagesQuery.isLoading && !messagesQuery.data);
 
   const runSend = async (
     content: string,
     requestedSessionId: string | null,
-    idempotencyKey: string = crypto.randomUUID(),
+    previousAttempt?: ObjectiveAttempt,
   ): Promise<void> => {
-    if (!content || createSession.isPending || !acquireSend(sendKey)) return;
-    optimisticMessageIds.current = new Set(messages.map((message) => message.message_id));
-    setFailedAttempt(null);
-    setLocalResponse(null);
-    setStreamingText("");
-    setOptimisticMessage({
-      message_id: `pending-${workstream.id}`,
-      role: "user",
+    if (!content || createSession.isPending || initialHistoryLoading || !acquireSend(sendKey)) return;
+    const current: ObjectiveAttempt = previousAttempt ? {
+      ...previousAttempt,
+      sessionId: requestedSessionId,
+      selectionRevision: selectionRevisionRef.current,
+      knownMessageIds: new Set(messages.map((message) => message.message_id)),
+      streamedText: "",
+      response: null,
+      failed: false,
+    } : {
+      id: crypto.randomUUID(),
+      workstreamId: workstream.id,
+      sessionId: requestedSessionId,
+      selectionRevision: selectionRevisionRef.current,
+      startedWithoutSession: requestedSessionId === null,
       content,
-      created_at: new Date().toISOString(),
-    });
+      idempotencyKey: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      knownMessageIds: new Set(messages.map((message) => message.message_id)),
+      streamedText: "",
+      response: null,
+      failed: false,
+    };
+    publishAttempt(current);
     if (draftRef.current.trim() === content) changeDraft("");
     let targetSessionId = requestedSessionId;
     try {
-      targetSessionId = targetSessionId ?? await createBoundSession(content.slice(0, 40));
+      targetSessionId = targetSessionId ?? await createBoundSession(content.slice(0, 40), current);
+      patchAttempt(current.id, { sessionId: targetSessionId });
       const returned = await streamSessionMessage.mutateAsync({
         content,
-        idempotencyKey,
+        idempotencyKey: current.idempotencyKey,
         sessionId: targetSessionId,
-        onToken: (token) => setStreamingText((current) => current + token),
+        onToken: (token) => {
+          const latest = attemptsRef.current.get(current.id);
+          if (!latest) return;
+          patchAttempt(current.id, { streamedText: latest.streamedText + token });
+        },
       });
-      if (returned.role === "assistant" || returned.role === "system") setLocalResponse(returned);
-      setStreamingText("");
+      if (returned.role === "assistant" || returned.role === "system") {
+        patchAttempt(current.id, { response: returned, streamedText: "" });
+      }
     } catch (error) {
-      setFailedAttempt({ content, sessionId: targetSessionId, idempotencyKey });
-      setLocalResponse(null);
+      patchAttempt(current.id, { failed: true, response: null });
       toast.fail("send message", error);
     } finally {
       releaseSend(sendKey);
     }
   };
 
-  const send = async (): Promise<void> => {
-    const content = draftRef.current.trim();
-    if (content) await runSend(content, sessionId);
+  const onNew = async (message: AppendMessage): Promise<void> => {
+    await runSend(appendText(message), sessionId);
   };
 
-  const openAction = (action: SessionOperationAction, files?: OperationBinaryFileMap, secrets?: OperationSecretMap): void => {
+  const switchToThread = (nextSessionId: string): void => {
+    closeMobileHistory();
+    if (nextSessionId === sessionId) return;
+    invalidateSelection();
+    onSessionChange(workstream.id, nextSessionId);
+  };
+
+  const switchToNewThread = (): void => {
+    closeMobileHistory();
+    invalidateSelection();
+    onSessionChange(workstream.id, null);
+  };
+
+  const threads = useMemo<SessionThread[]>(() => (sessionsQuery.data?.items ?? []).map((session) => ({
+    id: session.session_id,
+    remoteId: session.session_id,
+    status: "regular",
+    title: session.title,
+    lastMessageAt: optionalDate(session.last_message_at ?? session.created_at),
+  })), [sessionsQuery.data]);
+  const threadList: ExternalStoreThreadListAdapter = {
+    threadId: sessionId ?? `new-${workstream.id}`,
+    isLoading: sessionsQuery.isLoading,
+    threads,
+    onSwitchToThread: switchToThread,
+    onSwitchToNewThread: switchToNewThread,
+  };
+
+  const visibleAttempt = Array.from(attempts.values()).reverse().find((candidate) => (
+    candidate.workstreamId === workstream.id
+    && (sessionId !== null
+      ? candidate.sessionId === sessionId
+      : candidate.startedWithoutSession
+        && candidate.selectionRevision === selectionRevision)
+  )) ?? null;
+  const attemptRunning = Boolean(visibleAttempt && sending && !visibleAttempt.response && !visibleAttempt.failed);
+  const durableMessages = useMemo(() => messages.map(sessionMessage), [messages]);
+  const localMessages = useMemo<WorkstreamMessage[]>(() => {
+    if (!visibleAttempt) return [];
+    const local: WorkstreamMessage[] = [];
+    const durableEcho = messages.some((message) => (
+      !visibleAttempt.knownMessageIds.has(message.message_id)
+      && message.role === "user"
+      && message.content === visibleAttempt.content
+    ));
+    if (!durableEcho) {
+      local.push({
+        id: `pending-${visibleAttempt.id}`,
+        role: "user",
+        content: visibleAttempt.content,
+        createdAt: optionalDate(visibleAttempt.createdAt),
+        optimistic: true,
+      });
+    }
+    if (visibleAttempt.response && !messages.some((message) => message.message_id === visibleAttempt.response?.message_id)) {
+      local.push(sessionMessage(visibleAttempt.response));
+    } else if (!visibleAttempt.response && (attemptRunning || (visibleAttempt.failed && visibleAttempt.streamedText))) {
+      local.push({
+        id: `streaming-${visibleAttempt.id}`,
+        role: "assistant",
+        content: visibleAttempt.streamedText,
+        pending: attemptRunning,
+        optimistic: true,
+        workingLabel: "AILA is working",
+      });
+    }
+    return local;
+  }, [visibleAttempt, messages, attemptRunning]);
+  const displayMessages = useMemo(() => [...durableMessages, ...localMessages], [durableMessages, localMessages]);
+  const convertedMessages = useExternalMessageConverter({
+    callback: convertWorkstreamMessage,
+    messages: displayMessages,
+    isRunning: attemptRunning,
+    joinStrategy: "none",
+  });
+  const runtime = useExternalStoreRuntime({
+    messages: convertedMessages,
+    isRunning: attemptRunning,
+    isLoading: Boolean(sessionId && messagesQuery.isLoading && !messagesQuery.data),
+    isSendDisabled: sending || createSession.isPending || initialHistoryLoading,
+    hasEarlier: messagesQuery.hasNextPage,
+    onLoadEarlier: async () => {
+      await messagesQuery.fetchNextPage();
+    },
+    onNew,
+    adapters: { threadList },
+  });
+
+  const openAction = useCallback((action: SessionOperationAction, files?: OperationBinaryFileMap, secrets?: OperationSecretMap): void => {
     if (!sessionId) return;
     if (files) setActionFiles((current) => ({ ...current, [action.id]: files }));
     if (secrets) setActionSecrets((current) => ({ ...current, [action.id]: secrets }));
     setActionSessionId(sessionId);
     setSelectedAction(action);
-  };
+  }, [sessionId]);
 
   const closeAction = (): void => {
     setSelectedAction(null);
     setActionSessionId(null);
   };
 
-  const visibleOptimistic = optimisticMessage && !messages.some((message) => (
-    !optimisticMessageIds.current.has(message.message_id)
-    && message.role === "user"
-    && message.content === optimisticMessage.content
-  )) ? optimisticMessage : null;
-  const visibleLocalResponse = localResponse && !messages.some((message) => message.message_id === localResponse.message_id)
-    ? localResponse
-    : null;
-  const empty = !sessionId && !optimisticMessage && !localResponse && !streamingText;
-  const successfulEmpty = messagesQuery.data !== undefined
-    && messages.length === 0
-    && !visibleOptimistic
-    && !visibleLocalResponse
-    && !streamingText
-    && !sending;
-  const chatState = failedAttempt || messagesQuery.isError
+  const successfulEmpty = Boolean(sessionId && messagesQuery.data && !messagesQuery.isError && displayMessages.length === 0 && !sending);
+  const empty = !sessionId && displayMessages.length === 0;
+  const chatState = visibleAttempt?.failed || messagesQuery.isError
     ? "error"
     : (sessionId && messagesQuery.isLoading && !messagesQuery.data) || (sending && !messagesQuery.data)
       ? "loading"
       : empty || successfulEmpty ? "empty" : "success";
   const bound = workstream.bound;
-  return (
+  const components = useMemo(() => ({
+    MessageExtras: WorkstreamMessageExtras,
+    ...(sessionId ? { Welcome: NullWelcome } : {}),
+  }), [sessionId]);
+  const historyContent = (
     <>
-      <ChatFrame
-        title={workstream.title}
-        empty={empty}
-        state={chatState}
-        headerAction={bound ? (
-          <>
-            <div className="workstream-chat__specialist-access">
-              <SpecialistPicker workstream={workstream} onOpenSpecialist={props.onOpenSpecialist} />
-            </div>
-            <button type="button" className="workstream-chat__xray" onClick={() => onOpenXRay(bound)}>
-              Open X-Ray
-            </button>
-          </>
-        ) : null}
-        composer={(
-          <Composer
-            id={workstream.id}
-            title={workstream.title}
-            draft={draft}
-            sending={sending || createSession.isPending}
-            empty={empty}
-            placeholder={empty
-              ? workstream.moduleId === "vr" ? "Research a vulnerability…" : `Describe a ${moduleLabel(workstream.moduleId)} objective`
-              : "Steer research…"}
-            onDraftChange={changeDraft}
-            onSend={() => void send()}
-          />
-        )}
-      >
-        <Transcript
-          title={workstream.title}
-          scrollKey={`${messages.length}:${visibleOptimistic?.message_id ?? ""}:${visibleLocalResponse?.message_id ?? ""}:${streamingText.length}:${sending}`}
-        >
-          {messagesQuery.isLoading && !messagesQuery.data ? <div className="workstream-chat__notice" role="status">Loading messages…</div> : null}
-          {messagesQuery.isError ? (
-            <div className="workstream-chat__notice workstream-chat__notice--error" role="alert">
-              <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
-              <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
-            </div>
-          ) : null}
-          {sessionId && successfulEmpty ? <div className="workstream-chat__notice">No messages yet.</div> : null}
-          {messages.map((message) => <SessionMessageRow key={message.message_id} message={message} onReviewOperation={openAction} />)}
-          {visibleOptimistic ? (
-            <SessionMessageRow key={visibleOptimistic.message_id} message={visibleOptimistic} onReviewOperation={openAction} />
-          ) : null}
-          {streamingText ? (
-            <MessageFrame outbound={false} label="AILA" timestamp="">
-              <ResponseText text={streamingText} explanation="AILA is streaming this response." />
-              {sending ? <span role="status" aria-label="AILA is working">Working…</span> : null}
-            </MessageFrame>
-          ) : null}
-          {visibleLocalResponse ? (
-            <SessionMessageRow key={visibleLocalResponse.message_id} message={visibleLocalResponse} onReviewOperation={openAction} />
-          ) : null}
-          {sending && !visibleLocalResponse && !streamingText ? <PendingResponse label="AILA" /> : null}
-          {failedAttempt ? (
-            <div className="workstream-chat__notice workstream-chat__notice--error" role="alert">
-              <span>The message could not be completed. The sent text remains above.</span>
+      <div className="workstream-chat__history-header">
+        {compact ? <DialogTitle>Chats</DialogTitle> : <strong>Chats</strong>}
+        {compact ? (
+          <DialogClose
+            render={(
               <button
                 type="button"
-                onClick={() => void runSend(
-                  failedAttempt.content,
-                  failedAttempt.sessionId,
-                  failedAttempt.idempotencyKey,
-                )}
+                className="workstream-chat__icon-button"
+                aria-label="Close conversation history"
+              />
+            )}
+          >
+            <X aria-hidden="true" />
+          </DialogClose>
+        ) : null}
+      </div>
+      {sessionsQuery.isError ? (
+        <ChatNotice error>
+          <span>History unavailable: {apiErrDetail(sessionsQuery.error)}</span>
+          <button type="button" onClick={() => void sessionsQuery.refetch()}>Retry history</button>
+        </ChatNotice>
+      ) : null}
+      <div className="workstream-chat__history-list">
+        <ThreadList />
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      <Dialog open={compact && historyOpen} onOpenChange={setHistoryOpen}>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <div
+            className="workstream-chat"
+            data-testid="workstream-chat"
+            data-state={chatState}
+          >
+            {compact ? (
+              <DialogContent
+                className="workstream-chat__history workstream-chat__history-dialog translate-none"
+                showCloseButton={false}
+                aria-label="Conversation history"
               >
-                Retry message
-              </button>
+                {historyContent}
+              </DialogContent>
+            ) : (
+              <aside className="workstream-chat__history" aria-label="Conversation history">
+                {historyContent}
+              </aside>
+            )}
+            <div className="workstream-chat__main">
+              <ChatHeader
+                title={workstream.title}
+                onOpenHistory={compact ? () => setHistoryOpen(true) : undefined}
+              actions={bound ? (
+                <>
+                  <div className="workstream-chat__specialist-access">
+                    <SpecialistPicker workstream={workstream} onOpenSpecialist={props.onOpenSpecialist} />
+                  </div>
+                  <button type="button" className="workstream-chat__xray" onClick={() => onOpenXRay(bound)}>
+                    Open X-Ray
+                  </button>
+                </>
+              ) : null}
+            />
+            <div className="workstream-chat__notices">
+              {messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
+              {messagesQuery.isError ? (
+                <ChatNotice error>
+                  <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
+                  <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
+                </ChatNotice>
+              ) : null}
+              {successfulEmpty ? <ChatNotice>No messages yet.</ChatNotice> : null}
+              {visibleAttempt?.failed ? (
+                <ChatNotice error>
+                  <span>The message could not be completed. The sent text remains above.</span>
+                  <button
+                    type="button"
+                    onClick={() => void runSend(visibleAttempt.content, visibleAttempt.sessionId, visibleAttempt)}
+                  >
+                    Retry message
+                  </button>
+                </ChatNotice>
+              ) : null}
             </div>
-          ) : null}
-        </Transcript>
-      </ChatFrame>
+            <div className="workstream-chat__thread">
+              <ReviewOperationContext.Provider value={openAction}>
+                <Thread
+                  components={components}
+                  draft={draft}
+                  onDraftChange={changeDraft}
+                  composerPlaceholder={empty
+                    ? workstream.moduleId === "vr" ? "Research a vulnerability…" : `Describe a ${moduleLabel(workstream.moduleId)} objective`
+                    : "Steer research…"}
+                  composerLabel={`${workstream.title} composer`}
+                  messageLabel={`Message ${workstream.title}`}
+                  sendLabel={`Send to ${workstream.title}`}
+                  transcriptLabel={`${workstream.title} transcript`}
+                  workingLabel="AILA is working"
+                  composerTestId="workstream-composer"
+                />
+              </ReviewOperationContext.Provider>
+            </div>
+          </div>
+          </div>
+        </AssistantRuntimeProvider>
+      </Dialog>
 
       {selectedAction && actionSessionId ? (
         <OperationActionDialog
@@ -683,6 +863,15 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   );
 }
 
+interface SpecialistAttempt {
+  id: string;
+  workstreamId: string;
+  investigationId: string;
+  branchId: string;
+  content: string;
+  knownMessageIds: Set<string>;
+}
+
 function SpecialistChat({
   workstream,
   specialist,
@@ -700,12 +889,22 @@ function SpecialistChat({
   const draftRef = useRef(draft);
   const sendKey = `${workstream.id}:specialist`;
   const sending = useSending(sendKey);
-  const [optimisticText, setOptimisticText] = useState<string | null>(null);
-  const optimisticMessageIds = useRef<Set<string>>(new Set());
+  const [attempt, setAttempt] = useState<SpecialistAttempt | null>(null);
+  const attemptRef = useRef<SpecialistAttempt | null>(null);
   const isVr = specialist.moduleId === "vr";
   const isMalware = specialist.moduleId === "malware";
   const investigationId = specialist.investigationId;
   const branchId = specialist.branchId;
+  const contextKey = `${investigationId}:${branchId}`;
+
+  useLayoutEffect(() => {
+    activeSpecialistContexts.set(workstream.id, contextKey);
+    return () => {
+      if (activeSpecialistContexts.get(workstream.id) === contextKey) {
+        activeSpecialistContexts.delete(workstream.id);
+      }
+    };
+  }, [workstream.id, contextKey]);
   const vrBranches = useBranches(isVr ? investigationId : null);
   const malwareBranches = useMalwareBranches(isMalware ? investigationId : null);
   const branchesQuery = isMalware ? malwareBranches : vrBranches;
@@ -717,16 +916,27 @@ function SpecialistChat({
   const postVrMessage = usePostMessage(isVr ? transcriptId : null);
   const postMalwareMessage = usePostMalwareMessage(isMalware ? transcriptId : null);
   const messages = useMemo(
-    () => (messagesQuery.data ?? []).filter((message) => message.branch_id === branchId),
+    () => (messagesQuery.data ?? EMPTY_SPECIALIST_MESSAGES).filter((message) => message.branch_id === branchId),
     [messagesQuery.data, branchId],
   );
   draftRef.current = draft;
 
-  const send = async (): Promise<void> => {
-    const text = draftRef.current.trim();
+  const publishAttempt = (next: SpecialistAttempt | null): void => {
+    attemptRef.current = next;
+    setAttempt(next);
+  };
+
+  const send = async (text: string): Promise<void> => {
     if (!text || !branchKnown || !acquireSend(sendKey)) return;
-    optimisticMessageIds.current = new Set(messages.map((message) => message.id));
-    setOptimisticText(text);
+    const current: SpecialistAttempt = {
+      id: crypto.randomUUID(),
+      workstreamId: workstream.id,
+      investigationId,
+      branchId,
+      content: text,
+      knownMessageIds: new Set(messages.map((message) => message.id)),
+    };
+    publishAttempt(current);
     draftRef.current = "";
     onDraftChange(workstream.id, "");
     try {
@@ -734,10 +944,14 @@ function SpecialistChat({
       if (isMalware) await postMalwareMessage.mutateAsync(request);
       else await postVrMessage.mutateAsync(request);
     } catch (error) {
-      setOptimisticText(null);
-      if (!draftRef.current.trim()) {
-        draftRef.current = text;
-        onDraftChange(workstream.id, text);
+      const contextIsCurrent = activeSpecialistContexts.get(current.workstreamId) === contextKey;
+      const attemptIsCurrent = attemptRef.current?.id === current.id;
+      if (contextIsCurrent && attemptIsCurrent) {
+        publishAttempt(null);
+        if (!draftRef.current.trim()) {
+          draftRef.current = text;
+          onDraftChange(current.workstreamId, text, "");
+        }
       }
       toast.fail("steer specialist", error);
     } finally {
@@ -745,83 +959,127 @@ function SpecialistChat({
     }
   };
 
-  const visibleOptimistic = optimisticText && !messages.some((message) => (
-    !optimisticMessageIds.current.has(message.id)
+  const onNew = async (message: AppendMessage): Promise<void> => {
+    await send(appendText(message));
+  };
+
+  const visibleAttempt = attempt && !messages.some((message) => (
+    !attempt.knownMessageIds.has(message.id)
     && message.sender_kind === "operator"
-    && turnProse(message) === optimisticText
-  )) ? optimisticText : null;
+    && turnProse(message) === attempt.content
+  )) ? attempt : null;
+  const durableMessages = useMemo(
+    () => messages.map((message) => specialistMessage(message, specialist.title)),
+    [messages, specialist.title],
+  );
+  const displayMessages = useMemo<WorkstreamMessage[]>(() => {
+    const local: WorkstreamMessage[] = [];
+    if (visibleAttempt) {
+      local.push({
+        id: `pending-${visibleAttempt.id}`,
+        role: "user",
+        content: visibleAttempt.content,
+        optimistic: true,
+      });
+      if (sending) {
+        local.push({
+          id: `streaming-${visibleAttempt.id}`,
+          role: "assistant",
+          content: "",
+          pending: true,
+          optimistic: true,
+          workingLabel: `${specialist.title} is working`,
+        });
+      }
+    }
+    return [...durableMessages, ...local];
+  }, [durableMessages, visibleAttempt, sending, specialist.title]);
+  const convertedMessages = useExternalMessageConverter({
+    callback: convertWorkstreamMessage,
+    messages: displayMessages,
+    isRunning: sending,
+    joinStrategy: "none",
+  });
+  const runtime = useExternalStoreRuntime({
+    messages: convertedMessages,
+    isRunning: sending,
+    isLoading: (branchesQuery.isLoading && !branchesQuery.data) || (branchKnown && messagesQuery.isLoading && !messagesQuery.data),
+    isDisabled: !branchKnown,
+    isSendDisabled: sending,
+    onNew,
+  });
   const specialistState = branchesQuery.isError
     || (branchesQuery.data !== undefined && !branchKnown)
     || (branchKnown && messagesQuery.isError)
     ? "error"
     : (branchesQuery.isLoading && !branchesQuery.data) || (branchKnown && messagesQuery.isLoading && !messagesQuery.data)
       ? "loading"
-      : branchKnown && messagesQuery.data && messages.length === 0 && !visibleOptimistic && !sending
+      : branchKnown && messagesQuery.data && displayMessages.length === 0 && !sending
         ? "empty"
         : "success";
+  const components = useMemo(() => ({ MessageExtras: WorkstreamMessageExtras, Welcome: NullWelcome }), []);
+
   return (
-    <ChatFrame
-      title={specialist.title}
-      state={specialistState}
-      onBack={() => onShowChat(workstream.id)}
-      headerAction={(
-        <>
-          <SpecialistPicker workstream={workstream} onOpenSpecialist={onOpenSpecialist} />
-          <span className="workstream-chat__branch-id">{branchId}</span>
-        </>
-      )}
-      composer={(
-        <Composer
-          id={`${workstream.id}-${branchId}`}
-          title={specialist.title}
-          draft={draft}
-          sending={sending}
-          disabled={!branchKnown}
-          placeholder={`Steer ${specialist.title}`}
-          onDraftChange={(next) => {
-            draftRef.current = next;
-            onDraftChange(workstream.id, next);
-          }}
-          onSend={() => void send()}
-        />
-      )}
-    >
-      <Transcript
-        title={specialist.title}
-        scrollKey={`${messages.length}:${visibleOptimistic ?? ""}:${sending}`}
+    <AssistantRuntimeProvider runtime={runtime}>
+      <div
+        className="workstream-chat workstream-chat--specialist"
+        data-testid="workstream-chat"
+        data-state={specialistState}
       >
-        {branchesQuery.isLoading && !branchesQuery.data ? <div className="workstream-chat__notice" role="status">Validating branch…</div> : null}
-        {branchesQuery.isError ? (
-          <div className="workstream-chat__notice workstream-chat__notice--error" role="alert">
-            <span>Branch inventory unavailable: {apiErrDetail(branchesQuery.error)}</span>
-            <button type="button" onClick={() => void branchesQuery.refetch()}>Retry branch inventory</button>
+        <div className="workstream-chat__main">
+          <ChatHeader
+            title={specialist.title}
+            onBack={() => onShowChat(workstream.id)}
+            actions={(
+              <>
+                <SpecialistPicker workstream={workstream} onOpenSpecialist={onOpenSpecialist} />
+                <span className="workstream-chat__branch-id">{branchId}</span>
+              </>
+            )}
+          />
+          <div className="workstream-chat__notices">
+            {branchesQuery.isLoading && !branchesQuery.data ? <ChatNotice>Validating branch…</ChatNotice> : null}
+            {branchesQuery.isError ? (
+              <ChatNotice error>
+                <span>Branch inventory unavailable: {apiErrDetail(branchesQuery.error)}</span>
+                <button type="button" onClick={() => void branchesQuery.refetch()}>Retry branch inventory</button>
+              </ChatNotice>
+            ) : null}
+            {branchesQuery.data !== undefined && !branchKnown ? (
+              <ChatNotice error>
+                <span>Specialist branch unavailable: {branchId} is not present in investigation {investigationId}.</span>
+                <button type="button" onClick={() => void branchesQuery.refetch()}>Retry specialist branch</button>
+              </ChatNotice>
+            ) : null}
+            {branchKnown && messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
+            {branchKnown && messagesQuery.isError ? (
+              <ChatNotice error>
+                <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
+                <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
+              </ChatNotice>
+            ) : null}
+            {specialistState === "empty" ? <ChatNotice>No messages in this branch yet.</ChatNotice> : null}
           </div>
-        ) : null}
-        {branchesQuery.data !== undefined && !branchKnown ? (
-          <div className="workstream-chat__notice workstream-chat__notice--error" role="alert">
-            <span>
-              Specialist branch unavailable: {branchId} is not present in investigation {investigationId}.
-            </span>
-            <button type="button" onClick={() => void branchesQuery.refetch()}>Retry specialist branch</button>
+          <div className="workstream-chat__thread">
+            <Thread
+              components={components}
+              draft={draft}
+              onDraftChange={(next) => {
+                draftRef.current = next;
+                onDraftChange(workstream.id, next);
+              }}
+              composerPlaceholder={`Steer ${specialist.title}`}
+              composerLabel={`${specialist.title} composer`}
+              messageLabel={`Message ${specialist.title}`}
+              sendLabel={`Send to ${specialist.title}`}
+              transcriptLabel={`${specialist.title} transcript`}
+              workingLabel={`${specialist.title} is working`}
+              composerTestId="workstream-composer"
+            />
           </div>
-        ) : null}
-        {branchKnown && messagesQuery.isLoading && !messagesQuery.data ? <div className="workstream-chat__notice" role="status">Loading messages…</div> : null}
-        {branchKnown && messagesQuery.isError ? (
-          <div className="workstream-chat__notice workstream-chat__notice--error" role="alert">
-            <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
-            <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
-          </div>
-        ) : null}
-        {specialistState === "empty" ? <div className="workstream-chat__notice">No messages in this branch yet.</div> : null}
-        {messages.map((message) => <SpecialistMessageRow key={message.id} message={message} title={specialist.title} />)}
-        {visibleOptimistic ? (
-          <MessageFrame outbound label="You" timestamp="">
-            <UserText id={`pending-${workstream.id}-${branchId}`} text={visibleOptimistic} />
-          </MessageFrame>
-        ) : null}
-        {sending ? <PendingResponse label={specialist.title} /> : null}
-      </Transcript>
-    </ChatFrame>
+        </div>
+      </div>
+    </AssistantRuntimeProvider>
   );
 }
 
@@ -829,6 +1087,7 @@ export default function WorkstreamChat(props: WorkstreamChatProps): JSX.Element 
   if (props.specialist) {
     return (
       <SpecialistChat
+        key={`${props.specialist.investigationId}:${props.specialist.branchId}`}
         workstream={props.workstream}
         specialist={props.specialist}
         onDraftChange={props.onSpecialistDraftChange}

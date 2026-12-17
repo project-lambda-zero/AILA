@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.167] - 2026-12-17 -- Stock chat shell and session navigation
+
+### Added
+
+- Objective and specialist workstream chats now use the stock assistant-ui and shadcn chat shell, with searchable session history and controls to create and switch sessions.
+- Chat messages now support Markdown rendering, copying, and smart scrolling that preserves the reader's position during streaming.
+
+### Changed
+
+- Chat composers and session navigation now adapt to desktop and mobile window sizes.
+- Streaming responses, idempotent message retries, durable composer drafts, and operation launching remain supported in the new chat shell.
+
+### Removed
+
+- Unsupported chat controls are no longer shown.
+
 ## [0.6.166] - 2026-12-17 -- Reusable credential selection
 
 ### Added

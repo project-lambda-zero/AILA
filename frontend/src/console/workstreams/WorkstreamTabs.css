@@ -8,7 +8,8 @@
 }
 
 .workstream-tabs__rename-label,
-.workstream-tabs__instructions {
+.workstream-tabs__instructions,
+.workstream-tabs__close-controls {
   position: absolute;
   width: 1px;
   height: 1px;

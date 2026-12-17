@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import App from "./App";
 import { OIDC_CALLBACK_PATH, completeOidcSignIn, restoreSession } from "./api/auth";
+import { TooltipProvider } from "./components/ui/tooltip";
 import { loadTheme } from "./theme";
 import "./styles/carbon.scss";
 import "./styles/globals.css";
@@ -30,7 +31,9 @@ if (root) {
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <App />
+        <TooltipProvider>
+          <App />
+        </TooltipProvider>
       </QueryClientProvider>
     </StrictMode>,
   );

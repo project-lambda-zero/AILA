@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 
 import { ApiError, apiFetch, authorizedFetch } from "./client";
 import type { OperationResult, SessionOperationAction } from "./operations";
@@ -51,10 +51,26 @@ export interface SessionMessagesResponse {
   items: SessionMessage[];
 }
 
+const SESSION_PAGE_SIZE = 50;
+
+async function fetchAllSessions(): Promise<SessionListResponse> {
+  const items: SessionSummary[] = [];
+  let total = 0;
+  for (let page = 1; ; page += 1) {
+    const response = await apiFetch<SessionListResponse>(
+      `/sessions?page=${page}&page_size=${SESSION_PAGE_SIZE}`,
+    );
+    total = response.total;
+    items.push(...response.items);
+    if (response.items.length === 0 || items.length >= total) break;
+  }
+  return { total, items };
+}
+
 export function useSessions() {
   return useQuery<SessionListResponse>({
     queryKey: ["sessions"],
-    queryFn: () => apiFetch<SessionListResponse>("/sessions?page=1&page_size=50"),
+    queryFn: fetchAllSessions,
     staleTime: 10_000,
   });
 }
@@ -68,6 +84,15 @@ function fetchSessionMessagePage(sessionId: string | null, page: number) {
   );
 }
 
+async function fetchLatestSessionMessagePage(
+  sessionId: string | null,
+  guess: number,
+): Promise<SessionMessagesResponse> {
+  const first = await fetchSessionMessagePage(sessionId, guess);
+  if (first.pages === guess || first.pages === 0) return first;
+  return fetchSessionMessagePage(sessionId, first.pages);
+}
+
 /** Latest-page message query. The previous response's `pages` (cached under the
  *  same key) selects the page requested first; one follow-up request corrects it
  *  when the thread grew or shrank across a page boundary. Steady state is one
@@ -79,14 +104,76 @@ export function useSessionMessages(sessionId: string | null) {
     queryFn: async () => {
       const cached = qc.getQueryData<SessionMessagesResponse>(["sessions", sessionId, "messages"]);
       const guess = Math.max(cached?.pages ?? 1, 1);
-      const first = await fetchSessionMessagePage(sessionId, guess);
-      if (first.pages === guess || first.pages === 0) return first;
-      return fetchSessionMessagePage(sessionId, first.pages);
+      return fetchLatestSessionMessagePage(sessionId, guess);
     },
     enabled: Boolean(sessionId),
     staleTime: 5_000,
     refetchInterval: 10_000,
     notifyOnChangeProps: ["data", "error"],
+  });
+}
+
+type SessionHistoryPage = SessionMessagesResponse & { latestPage: number };
+type SessionHistoryPageParam = number | "latest";
+type SessionHistoryData = InfiniteData<SessionHistoryPage, SessionHistoryPageParam>;
+
+function flattenSessionHistory(data: SessionHistoryData): SessionMessagesResponse {
+  const byId = new Map<string, SessionMessage>();
+  for (const page of [...data.pages].reverse()) {
+    for (const message of page.items) byId.set(message.message_id, message);
+  }
+  const latest = data.pages[0];
+  return {
+    total: latest?.total ?? 0,
+    page: latest?.latestPage ?? 1,
+    page_size: latest?.page_size ?? SESSION_MESSAGE_PAGE_SIZE,
+    pages: latest?.pages ?? 0,
+    items: Array.from(byId.values()),
+  };
+}
+
+/** Latest-first objective history. Older pages append to the infinite query's
+ * internal list and are reversed only for display, so prepends keep stable IDs.
+ * A refetch refreshes every loaded page. If the latest page advances, the first
+ * result consolidates refreshed intermediate pages through the old latest page;
+ * subsequent refetched pages therefore retain every loaded message without
+ * duplicates even when a poll crosses a pagination boundary. */
+export function useSessionMessageHistory(sessionId: string | null) {
+  const qc = useQueryClient();
+  const queryKey = ["sessions", sessionId, "message-history"] as const;
+  return useInfiniteQuery({
+    queryKey,
+    queryFn: async ({ pageParam }): Promise<SessionHistoryPage> => {
+      if (typeof pageParam === "number") {
+        const page = await fetchSessionMessagePage(sessionId, pageParam);
+        return { ...page, latestPage: page.page };
+      }
+      const cached = qc.getQueryData<SessionHistoryData>(queryKey);
+      const cachedLatest = cached?.pages[0];
+      const cachedLatestOnly = qc.getQueryData<SessionMessagesResponse>(["sessions", sessionId, "messages"]);
+      const guess = Math.max(cachedLatest?.latestPage ?? cachedLatestOnly?.pages ?? 1, 1);
+      const latest = await fetchLatestSessionMessagePage(sessionId, guess);
+      const previousLatestPage = cachedLatest?.latestPage ?? 0;
+      if (previousLatestPage > 0 && latest.page > previousLatestPage) {
+        const intermediate: SessionMessagesResponse[] = [];
+        for (let page = previousLatestPage; page < latest.page; page += 1) {
+          intermediate.push(await fetchSessionMessagePage(sessionId, page));
+        }
+        return {
+          ...latest,
+          page: previousLatestPage,
+          latestPage: latest.page,
+          items: [...intermediate, latest].flatMap((page) => page.items),
+        };
+      }
+      return { ...latest, latestPage: latest.page };
+    },
+    initialPageParam: "latest" as SessionHistoryPageParam,
+    getNextPageParam: (lastPage: SessionHistoryPage) => lastPage.page > 1 ? lastPage.page - 1 : undefined,
+    select: flattenSessionHistory,
+    enabled: Boolean(sessionId),
+    staleTime: 5_000,
+    refetchInterval: 10_000,
   });
 }
 

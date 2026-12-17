@@ -1,7 +1,7 @@
 {
   "name": "@aila/shell",
   "private": true,
-  "version": "0.6.166",
+  "version": "0.6.167",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
@@ -13,21 +13,33 @@
     "clean": "rm -rf dist node_modules .vite"
   },
   "dependencies": {
+    "@assistant-ui/react": "catalog:ui",
+    "@assistant-ui/react-markdown": "catalog:ui",
+    "@base-ui/react": "catalog:ui",
     "@carbon/ai-chat-components": "catalog:ui",
     "@carbon/icons-react": "catalog:ui",
     "@carbon/react": "catalog:ui",
+    "@fontsource-variable/geist": "catalog:ui",
+    "@monaco-editor/react": "catalog:ui",
+    "@tanstack/react-query": "catalog:query",
+    "@xyflow/react": "catalog:ui",
     "ag-grid-community": "catalog:ui",
     "ag-grid-react": "catalog:ui",
-    "@monaco-editor/react": "catalog:ui",
-    "@xyflow/react": "catalog:ui",
-    "@tanstack/react-query": "catalog:query",
+    "class-variance-authority": "catalog:ui",
+    "cn": "catalog:ui",
+    "lucide-react": "catalog:ui",
     "monaco-editor": "catalog:ui",
     "react": "catalog:react19",
     "react-dom": "catalog:react19",
+    "remark-gfm": "catalog:ui",
+    "shadcn": "catalog:ui",
+    "tw-animate-css": "catalog:ui",
+    "tw-shimmer": "catalog:ui",
     "zustand": "catalog:ui"
   },
   "devDependencies": {
     "@aila/typescript-config": "workspace:*",
+    "@tailwindcss/vite": "catalog:ui",
     "@testing-library/dom": "catalog:test",
     "@testing-library/react": "catalog:test",
     "@testing-library/user-event": "catalog:test",
@@ -38,6 +50,7 @@
     "jsdom": "catalog:test",
     "oxlint": "catalog:lint",
     "sass": "catalog:ui",
+    "tailwindcss": "catalog:ui",
     "typescript": "catalog:",
     "vite": "catalog:vite",
     "vitest": "catalog:test"

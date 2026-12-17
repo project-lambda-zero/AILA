@@ -688,8 +688,11 @@ function Console() {
           {activeWorkstream ? (
             <section
               key={`${activeWorkstream.id}:${activeWorkstream.activeSurface}`}
-              className={`workstream-surface${emptyChat ? " workstream-surface--empty" : ""}`}
+              id={`workstream-panel-${activeWorkstream.id}`}
+              role="tabpanel"
+              aria-labelledby={`workstream-tab-${activeWorkstream.id}`}
               aria-label={activePage?.title ?? activeSpecialist?.title ?? activeWorkstream.title}
+              className={`workstream-surface${emptyChat ? " workstream-surface--empty" : ""}`}
               data-workstream-id={activeWorkstream.id}
               data-surface={activeWorkstream.activeSurface}
             >

@@ -4,6 +4,7 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -92,7 +93,7 @@ const vendorChunkGroups = [
 ];
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   define: {
     // Compile-time substitutions for the app version and build SHA.
     // JSON.stringify wraps each value as a string literal so the

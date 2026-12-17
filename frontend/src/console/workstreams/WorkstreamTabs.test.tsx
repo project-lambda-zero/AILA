@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createWorkstream } from "./model";
@@ -21,6 +21,23 @@ describe("WorkstreamTabs", () => {
     expect(onNew).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTitle("Remove VR tab"));
     expect(onClose).toHaveBeenCalledWith("vr");
+  });
+
+  it("keeps tablist children semantic and connects the selected tab to its tabpanel", () => {
+    const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
+    render(
+      <>
+        <WorkstreamTabs workstreams={workstreams} activeWorkstreamId="vr" onSelect={vi.fn()} onNew={vi.fn()} onClose={vi.fn()} />
+        <section id="workstream-panel-vr" role="tabpanel" aria-labelledby="workstream-tab-vr" />
+      </>,
+    );
+
+    const tablist = screen.getByRole("tablist", { name: "Workstreams" });
+    expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+    expect(Array.from(tablist.querySelectorAll("button")).every((button) => button.getAttribute("role") === "tab")).toBe(true);
+    const selected = screen.getByRole("tab", { name: "VR", selected: true });
+    expect(selected.getAttribute("aria-controls")).toBe("workstream-panel-vr");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(selected.id);
   });
 
   it("keeps explicit New available when no workstream is selected", () => {
@@ -73,7 +90,7 @@ describe("WorkstreamTabs", () => {
       />,
     );
     expect(malwareTab.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
-    expect(malwareTab.getAttribute("aria-keyshortcuts")).toBe("F2");
+    expect(malwareTab.getAttribute("aria-keyshortcuts")).toBe("F2 Delete");
     expect(malwareTab.getAttribute("aria-describedby")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename .* tab/ })).toBeNull();
 

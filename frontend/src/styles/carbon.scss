@@ -3,6 +3,8 @@
 // Carbon components consume the same locally hosted families as the console.
 @use "@carbon/react" with (
   $css--font-face: false,
+  $css--reset: false,
+  $css--default-type: false,
   $font-families: (
     "sans": string.unquote("var(--font-sans, sans-serif)"),
     "mono": string.unquote("var(--font-mono, monospace)"),
