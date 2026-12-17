@@ -1,4 +1,4 @@
-/** The DataPage filter/toolbar bar: one Carbon control per configured filter
+/** The DataPage filter/toolbar bar: one stock control per configured filter
  * (text/select/multi-select/segmented/date-range/numeric-range), the bespoke
  * toolbar slot, and page-level action buttons. Pagination lives below the
  * table in DataPagination. */
@@ -6,12 +6,16 @@
 import { useId } from "react";
 import type { ChangeEvent, JSX, ReactNode } from "react";
 
-import { Button, ButtonSet, InlineLoading, Select, SelectItem, TextInput } from "@carbon/react";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import type { FilterOptions } from "./useDataRows";
 import { asList, asRange, asScalar } from "./rows";
 import type { FilterValue, PageAction, PageFilter } from "./types";
-import "./CarbonTable.css";
 
 export interface FilterBarProps {
   filters: PageFilter[];
@@ -43,24 +47,22 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
         <div key={f.name} className="data-filter-range data-filter-range-stacked" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
           <div className="data-filter-range-endpoints">
-            <div className="data-filter-endpoint">
-              <TextInput
+            <div className="data-filter-endpoint grid min-w-0 gap-1">
+              <Label htmlFor={`${controlId}-from`}>From</Label>
+              <Input
                 id={`${controlId}-from`}
                 type={inputType}
-                size="md"
-                labelText="From"
                 aria-label={`${f.label} from`}
                 value={r.lo}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", event.target.value)}
               />
             </div>
-            <span className="data-filter-range-separator" aria-hidden="true">{"\u2013"}</span>
-            <div className="data-filter-endpoint">
-              <TextInput
+            <span className="data-filter-range-separator self-end pb-2" aria-hidden="true">–</span>
+            <div className="data-filter-endpoint grid min-w-0 gap-1">
+              <Label htmlFor={`${controlId}-to`}>To</Label>
+              <Input
                 id={`${controlId}-to`}
                 type={inputType}
-                size="md"
-                labelText="To"
                 aria-label={`${f.label} to`}
                 value={r.hi}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", event.target.value)}
@@ -76,15 +78,14 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       return (
         <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
-          <ButtonSet className="data-filter-options">
+          <ButtonGroup className="data-filter-options max-w-full flex-wrap" aria-label={`${f.label} options`}>
             {options.map((option) => {
               const on = cur === option.value;
               return (
                 <Button
                   key={option.value}
                   type="button"
-                  size="md"
-                  kind={on ? "primary" : "ghost"}
+                  variant={on ? "default" : "outline"}
                   aria-pressed={on}
                   onClick={() => setFilter(f.name, on ? "" : option.value)}
                 >
@@ -92,7 +93,7 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
                 </Button>
               );
             })}
-          </ButtonSet>
+          </ButtonGroup>
         </div>
       );
     }
@@ -102,16 +103,15 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
       return (
         <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
           <span className="data-filter-label">{f.label}</span>
-          {loading ? <InlineLoading className="data-filter-loading" status="active" description="Loading…" /> : null}
-          <ButtonSet className="data-filter-options">
+          {loading ? <span className="data-filter-loading inline-flex min-h-8 items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner aria-hidden="true" />Loading…</span> : null}
+          <ButtonGroup className="data-filter-options max-w-full flex-wrap" aria-label={`${f.label} options`}>
             {options.map((option) => {
               const on = sel.includes(option.value);
               return (
                 <Button
                   key={option.value}
                   type="button"
-                  size="md"
-                  kind={on ? "primary" : "ghost"}
+                  variant={on ? "default" : "outline"}
                   aria-pressed={on}
                   onClick={() => toggleFilter(f.name, option.value)}
                 >
@@ -119,37 +119,40 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
                 </Button>
               );
             })}
-          </ButtonSet>
+          </ButtonGroup>
         </div>
       );
     }
     if (f.type === "select") {
       const { options, loading } = optionsFor(f);
+      const allLabel = loading ? "Loading…" : `All ${f.label}`;
       return (
-        <Select
-          key={f.name}
-          id={controlId}
-          className="data-filter-label"
-          size="md"
-          labelText={f.label}
-          aria-label={f.label}
-          value={asScalar(filterVals[f.name])}
-          onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(f.name, event.target.value)}
-        >
-          <SelectItem value="" text={loading ? "Loading…" : `All ${f.label}`} />
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value} text={option.label} />
-          ))}
-        </Select>
+        <div key={f.name} className="data-filter-label data-filter-field grid min-w-0 gap-1">
+          <Label htmlFor={controlId}>{f.label}</Label>
+          <Select
+            items={[{ value: "", label: allLabel }, ...options]}
+            value={asScalar(filterVals[f.name])}
+            onValueChange={(value: string | null) => setFilter(f.name, value ?? "")}
+          >
+            <SelectTrigger id={controlId} aria-label={f.label} className="data-filter-control w-full min-w-36">
+              <SelectValue placeholder={allLabel} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">{allLabel}</SelectItem>
+              {options.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       );
     }
     return (
-      <div key={f.name} className="data-filter-label data-filter-field">
-        <TextInput
+      <div key={f.name} className="data-filter-label data-filter-field grid min-w-0 gap-1">
+        <Label htmlFor={controlId}>{f.label}</Label>
+        <Input
           id={controlId}
           type="text"
-          size="md"
-          labelText={f.label}
           aria-label={f.label}
           value={asScalar(filterVals[f.name])}
           onChange={(event: ChangeEvent<HTMLInputElement>) => setFilter(f.name, event.target.value)}
@@ -163,23 +166,22 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
     <div className="data-filter-bar">
       {filters.length > 0 ? <span className="data-filter-label">Filter</span> : null}
       {filters.map(renderFilter)}
-      <span aria-hidden="true" style={{ flex: 1 }} />
+      <span aria-hidden="true" className="flex-1" />
       {toolbarExtra}
       {pageActions.length > 0 ? (
-        <div className="data-page-actions" role="group" aria-label="Page actions">
+        <ButtonGroup className="data-page-actions max-w-full flex-wrap" aria-label="Page actions">
           {pageActions.map((action) => (
             <Button
               key={action.label}
               type="button"
-              size="md"
-              kind={action.destructive ? "danger--ghost" : "ghost"}
+              variant={action.destructive ? "destructive" : "outline"}
               onClick={() => onPageAction(action)}
               disabled={actionPending}
             >
               {action.label}
             </Button>
           ))}
-        </div>
+        </ButtonGroup>
       ) : null}
     </div>
   );

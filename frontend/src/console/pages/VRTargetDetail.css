@@ -8,8 +8,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface-page);
-  color: var(--text-primary);
+  background: var(--background);
+  color: var(--foreground);
   font-family: "Segoe UI", sans-serif;
   font-size: 14px;
   line-height: normal;
@@ -34,7 +34,7 @@
   overflow: hidden;
   border: 0;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: "Segoe UI", sans-serif;
   font-size: 22px;
   font-weight: 400;
@@ -60,8 +60,8 @@
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--surface-card);
-  color: var(--text-primary);
+  background: var(--card);
+  color: var(--foreground);
   font-family: "Segoe UI", sans-serif;
   font-size: 13px;
   font-weight: 400;
@@ -83,7 +83,7 @@
   height: 62px;
   overflow: hidden;
   border-radius: 8px;
-  background: var(--surface-card);
+  background: var(--card);
 }
 
 .vr-target-phase {
@@ -101,8 +101,8 @@
 .vr-target-phase--validation { left: 898px; }
 .vr-target-phase--complete { color: var(--status-ok); }
 .vr-target-phase--active { color: var(--status-warn); }
-.vr-target-phase--pending { color: var(--text-muted); }
-.vr-target-phase--failed { color: var(--accent); }
+.vr-target-phase--pending { color: var(--muted-foreground); }
+.vr-target-phase--failed { color: var(--primary); }
 
 .vr-target-domains {
   position: absolute;
@@ -122,7 +122,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: "Segoe UI", sans-serif;
   text-align: left;
   cursor: pointer;
@@ -134,7 +134,7 @@
   right: 0;
   left: 0;
   height: 1px;
-  background: var(--surface-hover);
+  background: var(--muted);
   content: "";
 }
 
@@ -159,7 +159,7 @@
 
 .vr-target-domain__count {
   left: 1088px;
-  color: var(--text-muted);
+  color: var(--muted-foreground);
   font-size: 14px;
 }
 
@@ -169,14 +169,14 @@
 .vr-target-domain__arrow {
   top: 11px;
   left: 1158px;
-  color: var(--accent);
+  color: var(--primary);
   font-size: 16px;
 }
 
 .vr-target-overview__title:focus-visible,
 .vr-target-overview__xray:focus-visible,
 .vr-target-domain:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
 
@@ -195,8 +195,8 @@
   box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-page);
-  color: var(--text-primary);
+  background: var(--background);
+  color: var(--foreground);
   font-family: "Segoe UI", sans-serif;
 }
 

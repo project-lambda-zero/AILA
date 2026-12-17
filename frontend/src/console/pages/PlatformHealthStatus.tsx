@@ -1,8 +1,11 @@
-import { Button, InlineLoading, InlineNotification } from "@carbon/react";
 import { useQuery } from "@tanstack/react-query";
 import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "cn";
 
 interface HealthCheckResult {
   status: "up" | "degraded" | "down";
@@ -26,48 +29,47 @@ export default function PlatformHealthStatus(): JSX.Element {
   });
 
   if (query.isPending) {
-    return <InlineLoading status="active" description="Checking platform health…" />;
+    return (
+      <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-busy="true">
+        <Spinner />
+        <span>Checking platform health…</span>
+      </div>
+    );
   }
 
   if (query.isError) {
     return (
-      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <InlineNotification
-          kind="error"
-          lowContrast
-          hideCloseButton
-          role="alert"
-          title="Could not load platform health."
-          subtitle={query.error instanceof Error && query.error.message ? query.error.message : "Request failed."}
-        />
-        <Button type="button" kind="ghost" size="sm" onClick={() => void query.refetch()}>
-          Retry
-        </Button>
-      </div>
+      <Alert variant="destructive">
+        <AlertTitle>Could not load platform health.</AlertTitle>
+        <AlertDescription>{query.error instanceof Error && query.error.message ? query.error.message : "Request failed."}</AlertDescription>
+        <AlertAction>
+          <Button type="button" variant="ghost" size="sm" onClick={() => void query.refetch()}>Retry</Button>
+        </AlertAction>
+      </Alert>
     );
   }
 
   const health = query.data;
   const checks = Object.entries(health.checks);
   const nonUp = checks.filter(([, check]) => check.status !== "up");
-  const color = health.status === "healthy"
-    ? "var(--status-ok)"
+  const tone = health.status === "healthy"
+    ? "text-[var(--status-ok-text)]"
     : health.status === "degraded"
-      ? "var(--status-warn)"
-      : "var(--status-signal)";
+      ? "text-[var(--status-warn-text)]"
+      : "text-[var(--status-signal-text)]";
 
   return (
     <div
       role={health.status === "healthy" ? "status" : "alert"}
       aria-label={`Platform health: ${health.status}`}
-      style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 13 }}
+      className="flex flex-wrap items-center gap-2 text-sm"
     >
-      <span style={{ color: "var(--text-faint)" }}>platform health</span>
-      <strong style={{ color, textTransform: "uppercase", letterSpacing: "0.06em" }}>{health.status}</strong>
-      {checks.length === 0 ? <span style={{ color: "var(--text-faint)" }}>No health checks reported.</span> : null}
+      <span className="text-muted-foreground">platform health</span>
+      <strong className={cn("uppercase tracking-[0.06em]", tone)}>{health.status}</strong>
+      {checks.length === 0 ? <span className="text-muted-foreground">No health checks reported.</span> : null}
       {nonUp.map(([name, check]) => (
-        <span key={name} style={{ color: "var(--text-muted)", borderLeft: "1px solid var(--border-soft)", paddingLeft: 8 }}>
-          <span style={{ color }}>{name}: {check.status}</span>
+        <span key={name} className="border-l border-border pl-2 text-muted-foreground">
+          <span className={tone}>{name}: {check.status}</span>
           {check.message ? <span> -- {check.message}</span> : null}
         </span>
       ))}

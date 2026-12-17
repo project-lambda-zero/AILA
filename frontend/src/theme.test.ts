@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THEMES, applyTheme, loadTheme, slugifyTheme } from "./theme";
 
 const DEFAULT_THEME = "Midnight Cloud 8";
-const CARBON_CLASSES = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
 
 describe("AILA theme behavior", () => {
   beforeEach(() => {
@@ -23,50 +22,56 @@ describe("AILA theme behavior", () => {
 
   for (const [name, , mode] of THEMES) {
     it(`applies, persists, and restores ${name}`, () => {
-      document.documentElement.classList.add(...CARBON_CLASSES);
+      const root = document.documentElement;
+      root.classList.toggle("dark", mode === "light");
 
       applyTheme(name);
 
-      const root = document.documentElement;
-      const carbonClass = mode === "light" ? "cds--white" : "cds--g100";
-      expect(root.classList.contains(carbonClass)).toBe(true);
-      for (const otherClass of CARBON_CLASSES) {
-        if (otherClass !== carbonClass) expect(root.classList.contains(otherClass)).toBe(false);
-      }
+      expect(root.classList.contains("dark")).toBe(mode === "dark");
       expect(root.getAttribute("data-theme")).toBe(slugifyTheme(name));
       expect(root.getAttribute("data-mode")).toBe(mode);
-      expect(root.classList.contains("dark")).toBe(mode === "dark");
       expect(localStorage.getItem("aila-theme")).toBe(name);
       expect(localStorage.getItem("aila-mode")).toBe(mode);
 
       root.className = "";
+      root.removeAttribute("data-theme");
+      root.removeAttribute("data-mode");
+
       expect(loadTheme()).toBe(name);
-      expect(root.classList.contains(carbonClass)).toBe(true);
+      expect(root.classList.contains("dark")).toBe(mode === "dark");
       expect(root.getAttribute("data-theme")).toBe(slugifyTheme(name));
+      expect(root.getAttribute("data-mode")).toBe(mode);
+      expect(localStorage.getItem("aila-theme")).toBe(name);
+      expect(localStorage.getItem("aila-mode")).toBe(mode);
     });
   }
 
-  it.each([null, "obsolete-theme", "g100", "Gray 100"])(
+  it.each([null, "obsolete-theme", "unknown-theme"])(
     "restores Midnight Cloud 8 when the stored value is %s",
     (stored) => {
       if (stored === null) localStorage.removeItem("aila-theme");
       else localStorage.setItem("aila-theme", stored);
-      document.documentElement.classList.add("cds--white");
+      document.documentElement.setAttribute("data-mode", "light");
 
       expect(loadTheme()).toBe(DEFAULT_THEME);
-      expect(document.documentElement.classList.contains("cds--g100")).toBe(true);
-      expect(document.documentElement.classList.contains("cds--white")).toBe(false);
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
       expect(document.documentElement.getAttribute("data-theme")).toBe("midnight-cloud-8");
+      expect(document.documentElement.getAttribute("data-mode")).toBe("dark");
       expect(localStorage.getItem("aila-theme")).toBe(DEFAULT_THEME);
+      expect(localStorage.getItem("aila-mode")).toBe("dark");
     },
   );
 
   it("defaults an unknown applied value to Midnight Cloud 8", () => {
+    document.documentElement.setAttribute("data-mode", "light");
+
     applyTheme("obsolete-theme");
 
-    expect(document.documentElement.classList.contains("cds--g100")).toBe(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.getAttribute("data-theme")).toBe("midnight-cloud-8");
+    expect(document.documentElement.getAttribute("data-mode")).toBe("dark");
     expect(localStorage.getItem("aila-theme")).toBe(DEFAULT_THEME);
+    expect(localStorage.getItem("aila-mode")).toBe("dark");
   });
 
   it("still applies a selection when storage writes are unavailable", () => {
@@ -75,6 +80,7 @@ describe("AILA theme behavior", () => {
     });
 
     expect(() => applyTheme("Vendetta")).not.toThrow();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.getAttribute("data-theme")).toBe("vendetta");
     expect(document.documentElement.getAttribute("data-mode")).toBe("dark");
   });
@@ -85,7 +91,9 @@ describe("AILA theme behavior", () => {
     });
 
     expect(loadTheme()).toBe(DEFAULT_THEME);
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.documentElement.getAttribute("data-theme")).toBe("midnight-cloud-8");
+    expect(document.documentElement.getAttribute("data-mode")).toBe("dark");
   });
 });
 
@@ -156,7 +164,7 @@ describe("presentation foundation", () => {
   it("uses palette tokens instead of a hardcoded shell theme", () => {
     expect(shellCss).not.toMatch(/#[0-9a-f]{3,8}\b/i);
     expect(navigationCss).not.toMatch(/#[0-9a-f]{3,8}\b/i);
-    expect(shellCss).toMatch(/body:has\(\.shell-root\),[\s\S]*background:\s*var\(--surface-sunk\)/);
+    expect(shellCss).toMatch(/body:has\(\.shell-root\),[\s\S]*background:\s*var\(--muted\)/);
     expect(navigationCss).toContain("transform: translateX(var(--drawer-hidden-offset))");
   });
 

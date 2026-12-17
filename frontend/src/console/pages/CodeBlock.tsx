@@ -1,7 +1,6 @@
 import Editor, { loader } from "@monaco-editor/react";
 import { Component, type JSX, type ReactNode } from "react";
 
-import { css } from "../css";
 import { monaco } from "./monacoRuntime";
 
 // Self-host Monaco: use the bundled instance instead of the default CDN loader
@@ -19,9 +18,7 @@ if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
   });
 }
 
-const preStyle = css(
-  "margin:0;padding:var(--space-2) 10px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
-);
+const preClass = "m-0 max-h-[360px] overflow-auto whitespace-pre bg-muted/30 px-2.5 py-2 font-mono text-[13px] leading-relaxed text-foreground";
 
 // If Monaco fails to initialise, fall back to a plain <pre> so the code stays
 // readable.
@@ -31,7 +28,7 @@ class CodeFallback extends Component<{ code: string; children: ReactNode }, { fa
     return { failed: true };
   }
   render(): ReactNode {
-    if (this.state.failed) return <pre style={preStyle}>{this.props.code}</pre>;
+    if (this.state.failed) return <pre className={preClass}>{this.props.code}</pre>;
     return this.props.children;
   }
 }
@@ -61,14 +58,14 @@ export default function CodeBlock({ code, language }: { code: string; language?:
   const lines = code.split("\n").length;
   const height = Math.min(360, Math.max(72, lines * 18 + 14));
   return (
-    <div style={css("overflow:hidden;background:var(--surface-sunk);")}>
+    <div className="overflow-hidden bg-muted/30">
       <CodeFallback code={code}>
         <Editor
           height={height}
           language={lang}
           value={code}
           theme="vs-dark"
-          loading={<pre style={preStyle}>{code}</pre>}
+          loading={<pre className={preClass}>{code}</pre>}
           options={{
             readOnly: true,
             domReadOnly: true,

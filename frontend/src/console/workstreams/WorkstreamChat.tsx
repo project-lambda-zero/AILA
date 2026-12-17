@@ -26,12 +26,35 @@ import { ArrowLeft, Menu, X } from "lucide-react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { ThreadList } from "@/components/assistant-ui/elements/thread-list.aui";
 import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
   Dialog,
   DialogClose,
   DialogContent,
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useBranches, useMessages, usePostMessage } from "../../api/hooks";
 import { useMalwareBranches, useMalwareMessages, usePostMalwareMessage } from "../../api/malwareHooks";
 import { apiErrDetail } from "../../api/parse";
@@ -181,26 +204,36 @@ function WorkstreamOperationCard({
   onReview: (action: SessionOperationAction) => void;
 }): JSX.Element {
   return (
-    <article
+    <Card
+      size="sm"
+      role="article"
       className="workstream-chat__operation"
       data-operation-id={action.operation_id}
       data-status={action.status}
       aria-label={`Operation ${action.label}`}
     >
-      <div className="workstream-chat__operation-head">
-        <strong className="workstream-chat__operation-title">{action.label}</strong>
-        <span className="workstream-chat__operation-progress">{operationProgress(action)}</span>
-      </div>
-      <span className="workstream-chat__operation-stages">{operationStages(action)}</span>
-      <button
-        type="button"
-        className="workstream-chat__operation-view"
-        aria-label={`View operation ${action.label}`}
-        onClick={() => onReview(action)}
-      >
-        Review operation
-      </button>
-    </article>
+      <CardHeader className="workstream-chat__operation-head">
+        <CardTitle className="workstream-chat__operation-title">{action.label}</CardTitle>
+        <Badge
+          variant={["failed", "error"].includes(action.status) ? "destructive" : "secondary"}
+          className="workstream-chat__operation-progress"
+        >
+          {operationProgress(action)}
+        </Badge>
+      </CardHeader>
+      <CardContent className="workstream-chat__operation-stages">{operationStages(action)}</CardContent>
+      <CardFooter className="border-t-0 bg-transparent p-3 pt-0">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={`View operation ${action.label}`}
+          onClick={() => onReview(action)}
+        >
+          Review operation
+        </Button>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -229,10 +262,16 @@ function WorkstreamMessageExtras(): JSX.Element | null {
         </div>
       ) : null}
       {payloadKind && payloadKind !== "text" ? (
-        <details className="workstream-chat__payload">
-          <summary>{payloadKind}</summary>
-          <StructuredValue value={payload ?? {}} />
-        </details>
+        <Accordion className="workstream-chat__payload">
+          <AccordionItem value="payload" className="border-0">
+            <AccordionTrigger className="min-h-8 py-1 text-xs text-muted-foreground hover:no-underline">
+              {payloadKind}
+            </AccordionTrigger>
+            <AccordionContent className="max-w-full overflow-auto pb-2">
+              <StructuredValue value={payload ?? {}} />
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       ) : null}
     </div>
   );
@@ -327,12 +366,15 @@ function ChatNotice({
   error?: boolean;
 }): JSX.Element {
   return (
-    <div
+    <Alert
+      variant={error ? "destructive" : "default"}
       className={`workstream-chat__notice${error ? " workstream-chat__notice--error" : ""}`}
       role={error ? "alert" : "status"}
     >
-      {children}
-    </div>
+      <AlertDescription className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+        {children}
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -352,8 +394,10 @@ function ChatHeader({
       {onOpenHistory ? (
         <DialogTrigger
           render={(
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               className="workstream-chat__icon-button"
               aria-label="Open conversation history"
               title="Conversation history"
@@ -365,10 +409,10 @@ function ChatHeader({
         </DialogTrigger>
       ) : null}
       {onBack ? (
-        <button type="button" className="workstream-chat__back" onClick={onBack}>
+        <Button type="button" variant="outline" size="sm" className="workstream-chat__back" onClick={onBack}>
           <ArrowLeft aria-hidden="true" />
           Objective
-        </button>
+        </Button>
       ) : null}
       <h1 className="workstream-chat__title">{title}</h1>
       {actions ? <div className="workstream-chat__header-actions">{actions}</div> : null}
@@ -395,19 +439,37 @@ function SpecialistPicker({ workstream, onOpenSpecialist }: {
   const selectedId = branches.some((branch) => branch.id === selected) ? selected : branches[0].id;
   return (
     <div className="workstream-chat__branch-picker">
-      <label className="workstream-chat__visually-hidden" htmlFor={`specialist-branch-${workstream.id}`}>Specialist</label>
-      <select
-        id={`specialist-branch-${workstream.id}`}
-        aria-label="Specialist"
+      <label className="sr-only" htmlFor={`specialist-branch-${workstream.id}`}>Specialist</label>
+      <Select
         value={selectedId}
-        onChange={(event) => setSelected(event.target.value)}
+        onValueChange={(value) => {
+          if (typeof value === "string") setSelected(value);
+        }}
       >
-        {branches.map((branch) => (
-          <option key={branch.id} value={branch.id}>{branch.persona_voice ?? branch.strategy_family ?? branch.id}</option>
-        ))}
-      </select>
-      <button
+        <SelectTrigger
+          id={`specialist-branch-${workstream.id}`}
+          aria-label="Specialist"
+          className="workstream-chat__branch-select w-[min(160px,24vw)] min-w-24 bg-card"
+        >
+          <SelectValue>
+            {(value: string) => {
+              const branch = branches.find((candidate) => candidate.id === value);
+              return branch?.persona_voice ?? branch?.strategy_family ?? value;
+            }}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {branches.map((branch) => (
+            <SelectItem key={branch.id} value={branch.id}>
+              {branch.persona_voice ?? branch.strategy_family ?? branch.id}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
         onClick={() => {
           const branch = branches.find((candidate) => candidate.id === selectedId);
           if (!branch || !investigationId || (!isVr && !isMalware)) return;
@@ -421,7 +483,7 @@ function SpecialistPicker({ workstream, onOpenSpecialist }: {
         }}
       >
         Steer
-      </button>
+      </Button>
     </div>
   );
 }
@@ -726,8 +788,10 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         {compact ? (
           <DialogClose
             render={(
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 className="workstream-chat__icon-button"
                 aria-label="Close conversation history"
               />
@@ -740,7 +804,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
       {sessionsQuery.isError ? (
         <ChatNotice error>
           <span>History unavailable: {apiErrDetail(sessionsQuery.error)}</span>
-          <button type="button" onClick={() => void sessionsQuery.refetch()}>Retry history</button>
+          <Button type="button" variant="outline" size="sm" onClick={() => void sessionsQuery.refetch()}>Retry history</Button>
         </ChatNotice>
       ) : null}
       <div className="workstream-chat__history-list">
@@ -775,57 +839,59 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
               <ChatHeader
                 title={workstream.title}
                 onOpenHistory={compact ? () => setHistoryOpen(true) : undefined}
-              actions={bound ? (
-                <>
-                  <div className="workstream-chat__specialist-access">
-                    <SpecialistPicker workstream={workstream} onOpenSpecialist={props.onOpenSpecialist} />
-                  </div>
-                  <button type="button" className="workstream-chat__xray" onClick={() => onOpenXRay(bound)}>
-                    Open X-Ray
-                  </button>
-                </>
-              ) : null}
-            />
-            <div className="workstream-chat__notices">
-              {messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
-              {messagesQuery.isError ? (
-                <ChatNotice error>
-                  <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
-                  <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
-                </ChatNotice>
-              ) : null}
-              {successfulEmpty ? <ChatNotice>No messages yet.</ChatNotice> : null}
-              {visibleAttempt?.failed ? (
-                <ChatNotice error>
-                  <span>The message could not be completed. The sent text remains above.</span>
-                  <button
-                    type="button"
-                    onClick={() => void runSend(visibleAttempt.content, visibleAttempt.sessionId, visibleAttempt)}
-                  >
-                    Retry message
-                  </button>
-                </ChatNotice>
-              ) : null}
+                actions={bound ? (
+                  <>
+                    <div className="workstream-chat__specialist-access">
+                      <SpecialistPicker workstream={workstream} onOpenSpecialist={props.onOpenSpecialist} />
+                    </div>
+                    <Button type="button" variant="outline" size="sm" className="workstream-chat__xray" onClick={() => onOpenXRay(bound)}>
+                      Open X-Ray
+                    </Button>
+                  </>
+                ) : null}
+              />
+              <div className="workstream-chat__notices">
+                {messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
+                {messagesQuery.isError ? (
+                  <ChatNotice error>
+                    <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void messagesQuery.refetch()}>Retry loading messages</Button>
+                  </ChatNotice>
+                ) : null}
+                {successfulEmpty ? <ChatNotice>No messages yet.</ChatNotice> : null}
+                {visibleAttempt?.failed ? (
+                  <ChatNotice error>
+                    <span>The message could not be completed. The sent text remains above.</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void runSend(visibleAttempt.content, visibleAttempt.sessionId, visibleAttempt)}
+                    >
+                      Retry message
+                    </Button>
+                  </ChatNotice>
+                ) : null}
+              </div>
+              <div className="workstream-chat__thread">
+                <ReviewOperationContext.Provider value={openAction}>
+                  <Thread
+                    components={components}
+                    draft={draft}
+                    onDraftChange={changeDraft}
+                    composerPlaceholder={empty
+                      ? workstream.moduleId === "vr" ? "Research a vulnerability…" : `Describe a ${moduleLabel(workstream.moduleId)} objective`
+                      : "Steer research…"}
+                    composerLabel={`${workstream.title} composer`}
+                    messageLabel={`Message ${workstream.title}`}
+                    sendLabel={`Send to ${workstream.title}`}
+                    transcriptLabel={`${workstream.title} transcript`}
+                    workingLabel="AILA is working"
+                    composerTestId="workstream-composer"
+                  />
+                </ReviewOperationContext.Provider>
+              </div>
             </div>
-            <div className="workstream-chat__thread">
-              <ReviewOperationContext.Provider value={openAction}>
-                <Thread
-                  components={components}
-                  draft={draft}
-                  onDraftChange={changeDraft}
-                  composerPlaceholder={empty
-                    ? workstream.moduleId === "vr" ? "Research a vulnerability…" : `Describe a ${moduleLabel(workstream.moduleId)} objective`
-                    : "Steer research…"}
-                  composerLabel={`${workstream.title} composer`}
-                  messageLabel={`Message ${workstream.title}`}
-                  sendLabel={`Send to ${workstream.title}`}
-                  transcriptLabel={`${workstream.title} transcript`}
-                  workingLabel="AILA is working"
-                  composerTestId="workstream-composer"
-                />
-              </ReviewOperationContext.Provider>
-            </div>
-          </div>
           </div>
         </AssistantRuntimeProvider>
       </Dialog>
@@ -1033,7 +1099,7 @@ function SpecialistChat({
             actions={(
               <>
                 <SpecialistPicker workstream={workstream} onOpenSpecialist={onOpenSpecialist} />
-                <span className="workstream-chat__branch-id">{branchId}</span>
+                <Badge variant="outline" className="workstream-chat__branch-id">{branchId}</Badge>
               </>
             )}
           />
@@ -1042,20 +1108,20 @@ function SpecialistChat({
             {branchesQuery.isError ? (
               <ChatNotice error>
                 <span>Branch inventory unavailable: {apiErrDetail(branchesQuery.error)}</span>
-                <button type="button" onClick={() => void branchesQuery.refetch()}>Retry branch inventory</button>
+                <Button type="button" variant="outline" size="sm" onClick={() => void branchesQuery.refetch()}>Retry branch inventory</Button>
               </ChatNotice>
             ) : null}
             {branchesQuery.data !== undefined && !branchKnown ? (
               <ChatNotice error>
                 <span>Specialist branch unavailable: {branchId} is not present in investigation {investigationId}.</span>
-                <button type="button" onClick={() => void branchesQuery.refetch()}>Retry specialist branch</button>
+                <Button type="button" variant="outline" size="sm" onClick={() => void branchesQuery.refetch()}>Retry specialist branch</Button>
               </ChatNotice>
             ) : null}
             {branchKnown && messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
             {branchKnown && messagesQuery.isError ? (
               <ChatNotice error>
                 <span>Messages unavailable: {apiErrDetail(messagesQuery.error)}</span>
-                <button type="button" onClick={() => void messagesQuery.refetch()}>Retry loading messages</button>
+                <Button type="button" variant="outline" size="sm" onClick={() => void messagesQuery.refetch()}>Retry loading messages</Button>
               </ChatNotice>
             ) : null}
             {specialistState === "empty" ? <ChatNotice>No messages in this branch yet.</ChatNotice> : null}

@@ -63,13 +63,13 @@ function page() {
 }
 
 describe("SandboxPage top-level request states", () => {
-  it("distinguishes loading, retryable failure, successful empty fleet, and a ready host", () => {
+  it("distinguishes loading, retryable failure, successful empty fleet, and a ready host", async () => {
     states.status.current = { data: undefined, isPending: true, isError: false, isFetching: true, error: null, refetch: vi.fn() };
     states.systems.current = { data: undefined, isPending: true, isSuccess: false, isError: false, isFetching: true, error: null, refetch: vi.fn() };
     const view = render(page());
     expect(screen.getByText("Loading sandbox configuration…")).toBeTruthy();
     expect(screen.queryByText(/terminal:/)).toBeNull();
-    expect((screen.getByRole("combobox", { name: "Sandbox backend" }) as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole("combobox", { name: "Sandbox backend" }) as HTMLButtonElement).disabled).toBe(true);
 
     const statusRefetch = vi.fn();
     states.status.current = { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("status offline"), refetch: statusRefetch };
@@ -86,7 +86,7 @@ describe("SandboxPage top-level request states", () => {
     view.rerender(page());
     expect(screen.getByText(/No registered fleet systems/)).toBeTruthy();
     expect(screen.getByText("terminal: nsjail")).toBeTruthy();
-    expect((screen.getByRole("combobox", { name: "Sandbox backend" }) as HTMLSelectElement).disabled).toBe(false);
+    expect((screen.getByRole("combobox", { name: "Sandbox backend" }) as HTMLButtonElement).disabled).toBe(false);
 
     states.systems.current = {
       data: { items: [{ id: 8, name: "host-01", host: "10.0.0.8", port: 22, username: "root", role: "sandbox" }], total: 1 },
@@ -98,8 +98,21 @@ describe("SandboxPage top-level request states", () => {
       refetch: vi.fn(),
     };
     view.rerender(page());
-    expect(screen.getByRole("option", { name: /host-01/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "Fleet host" }));
+    expect(await screen.findByRole("option", { name: /host-01/ })).toBeTruthy();
     expect(screen.queryByText(/No registered fleet systems/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("switches between terminal, history, and settings tabs", () => {
+    render(page());
+    fireEvent.click(screen.getByRole("tab", { name: "Recent Runs" }));
+    expect(screen.getByText("history tab")).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: ">_ Terminal" }).hasAttribute("inert")).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "Settings & Policy" }));
+    expect(screen.getByText("settings tab")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: ">_ Terminal" }));
+    expect(screen.getByRole("tabpanel", { name: ">_ Terminal" }).hasAttribute("inert")).toBe(false);
+    expect(screen.getByText("terminal: nsjail")).toBeTruthy();
   });
 });

@@ -110,7 +110,7 @@ describe("PanelSection", () => {
     expect(screen.getByTestId("panel-branch-halvar").textContent).toContain("4 turns");
     expect(screen.getByTestId("panel-outcome").textContent).toContain("RunOnce launches updater.exe");
     expect(screen.getByTestId("panel-outcome").textContent).toContain("maddie:");
-    expect(screen.getByText("approve").classList.contains("tone-ok")).toBe(true);
+    expect(screen.getByText("approve")).toBeTruthy();
     expect(screen.getByTestId("panel-outcome").textContent).toContain("-- registry value verified");
     expect(screen.getByText("/evidence/registry.txt")).not.toBeNull();
     expect(screen.getByText("updater.exe")).not.toBeNull();

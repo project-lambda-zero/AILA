@@ -201,6 +201,7 @@ describe("OperationActionDialog", () => {
     }));
     renderDialog(pending);
 
+    expect(await screen.findByRole("dialog", { name: "Create report" })).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "confirm operation" }));
     expect((await screen.findAllByText("success")).length).toBeGreaterThan(0);
     expect(screen.getByText("task-123")).toBeTruthy();
@@ -319,7 +320,9 @@ describe("OperationActionDialog", () => {
     await waitFor(() => expect((edit as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(edit);
     fireEvent.change(await screen.findByLabelText("name"), { target: { value: "revised" } });
-    fireEvent.change(screen.getByLabelText("mode"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "mode" }));
+    fireEvent.pointerDown(await screen.findByRole("option", { name: "fast" }), { pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("option", { name: "fast" }));
     fireEvent.change(screen.getByLabelText("count"), { target: { value: "3" } });
     fireEvent.click(screen.getByRole("button", { name: "add item" }));
     fireEvent.change(await screen.findByLabelText("tags 2"), { target: { value: "two" } });

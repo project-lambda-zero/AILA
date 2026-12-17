@@ -20,6 +20,41 @@
 import { useEffect, useState } from "react";
 import type { JSX } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+
 import { useAuth } from "../../../api/auth";
 import { ApiError } from "../../../api/client";
 import { apiErrDetail } from "../../../api/parse";
@@ -89,24 +124,26 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   const selected = items.find((s) => s.id === selectedId) ?? null;
 
   const rightAction = (
-    <div className="systems-actions">
-      <button
+    <ButtonGroup className="systems-actions">
+      <Button
         type="button"
+        variant="outline"
+        size="sm"
         onClick={() => setProbe(true)}
         disabled={probe || systemsQ.isFetching}
-        className="button-ghost"
+        aria-busy={probe || systemsQ.isFetching}
       >
-        {probe ? "probing \u2026" : "refresh connectivity"}
-      </button>
+        {probe ? <><Spinner /> probing {"\u2026"}</> : "refresh connectivity"}
+      </Button>
       {isAdmin ? (
-        <button type="button" onClick={() => setVocabOpen(true)} className="button-ghost">
+        <Button type="button" variant="outline" size="sm" onClick={() => setVocabOpen(true)}>
           manage tags
-        </button>
+        </Button>
       ) : null}
-      <button type="button" onClick={() => setFormMode("create")} className="button-primary">
+      <Button type="button" size="sm" onClick={() => setFormMode("create")}>
         {"+ register system"}
-      </button>
-    </div>
+      </Button>
+    </ButtonGroup>
   );
 
   return (
@@ -118,116 +155,114 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
       </div>
 
       <div className="systems-filter">
-        <label className="systems-filter__label">
-          <span>filter by role</span>
-          <input
-            type="text"
+        <Field className="systems-filter__label">
+          <FieldLabel htmlFor="systems-role-filter">filter by role</FieldLabel>
+          <Input
+            id="systems-role-filter"
+            type="search"
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value)}
             placeholder="e.g. vuln-scan"
-            className="systems-input systems-filter__input"
+            className="systems-filter__input"
           />
-        </label>
+        </Field>
         {roleFilter.trim() ? (
-          <button type="button" onClick={() => setRoleFilter("")} className="button-ghost">
+          <Button type="button" variant="ghost" size="sm" onClick={() => setRoleFilter("")}>
             clear
-          </button>
+          </Button>
         ) : null}
       </div>
 
       <div className={`systems-workspace${selected ? " has-detail" : ""}`}>
         <div className="systems-list">
-          <div className="systems-table" aria-label="Registered systems">
-            <div className="systems-table__header" aria-hidden="true">
-              <span>name</span>
-              <span>host</span>
-              <span>role</span>
-              <span>distro</span>
-              <span>connectivity</span>
-              <span>last scan</span>
-              <span>top sev</span>
-              <span>actions</span>
-            </div>
-            <div className="systems-table__body">
-              {systemsQ.isLoading ? (
-                <div className="systems-state" role="status">loading {"\u2026"}</div>
-              ) : systemsQ.isError ? (
-                <div className="systems-state systems-state--error" role="alert">
-                  <span>failed to load systems {"\u2014"} {apiErrDetail(systemsQ.error)}</span>
-                  <button type="button" className="button-ghost" disabled={systemsQ.isFetching} onClick={() => void systemsQ.refetch()}>
-                    Retry systems query
-                  </button>
-                </div>
-              ) : items.length === 0 ? (
-                <div className="systems-state systems-state--empty">
-                  no systems registered {"\u2014"} click "register system" to add one.
-                </div>
-              ) : items.map((s) => {
-                const isSel = selectedId === s.id;
-                const lastChecked = s.last_checked_at ? s.last_checked_at.slice(0, 19).replace("T", " ") : null;
-                return (
-                  <div
-                    key={s.id}
-                    className="systems-record"
-                    data-selected={isSel ? "true" : "false"}
-                    data-system-id={s.id}
-                  >
-                    <button
-                      type="button"
-                      id={`system-record-${s.id}`}
-                      className="systems-record__select"
-                      aria-label={`select system ${s.name}`}
-                      aria-pressed={isSel}
+            <Table className="systems-table" aria-label="Registered systems">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col">Host</TableHead>
+                  <TableHead scope="col">Role</TableHead>
+                  <TableHead scope="col">Distro</TableHead>
+                  <TableHead scope="col">Connectivity</TableHead>
+                  <TableHead scope="col">Last scan</TableHead>
+                  <TableHead scope="col">Top severity</TableHead>
+                  <TableHead scope="col">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {systemsQ.isLoading ? (
+                  <TableRow><TableCell colSpan={8}><span role="status" className="inline-flex items-center gap-2"><Spinner /> loading {"\u2026"}</span></TableCell></TableRow>
+                ) : systemsQ.isError ? (
+                  <TableRow><TableCell colSpan={8}>
+                    <Alert variant="destructive">
+                      <AlertTitle>Failed to load systems</AlertTitle>
+                      <AlertDescription>{apiErrDetail(systemsQ.error)}</AlertDescription>
+                      <AlertAction><Button variant="ghost" size="sm" disabled={systemsQ.isFetching} onClick={() => void systemsQ.refetch()}>Retry systems query</Button></AlertAction>
+                    </Alert>
+                  </TableCell></TableRow>
+                ) : items.length === 0 ? (
+                  <TableRow><TableCell colSpan={8}>
+                    <Empty role="status"><EmptyHeader><EmptyDescription>no systems registered {"\u2014"} click "register system" to add one.</EmptyDescription></EmptyHeader></Empty>
+                  </TableCell></TableRow>
+                ) : items.map((s) => {
+                  const isSel = selectedId === s.id;
+                  const lastChecked = s.last_checked_at ? s.last_checked_at.slice(0, 19).replace("T", " ") : null;
+                  return (
+                    <TableRow
+                      key={s.id}
+                      className="systems-record"
+                      data-state={isSel ? "selected" : undefined}
+                      data-system-id={s.id}
+                      aria-selected={isSel}
                       onClick={() => setSelectedId(s.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          setSelectedId(s.id);
-                          return;
-                        }
-                        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-                        event.preventDefault();
-                        const table = event.currentTarget.closest(".systems-table");
-                        const rows = table
-                          ? Array.from(table.querySelectorAll<HTMLButtonElement>(".systems-record__select"))
-                          : [];
-                        const index = rows.indexOf(event.currentTarget);
-                        const adjacent = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
-                        adjacent?.focus();
-                      }}
                     >
-                      <span className="systems-record__name">{s.name}</span>
-                      <span className="systems-record__mono">{s.host}</span>
-                      <span className={s.role ? "systems-record__mono" : "systems-record__mono systems-missing"}>
-                        {s.role || "Not recorded"}
-                      </span>
-                      <span className="systems-record__cell">{s.distro || "Not recorded"}</span>
-                      <span className="systems-record__connectivity">
-                        <StatusBadge
-                          value={s.connectivity_status ?? "unknown"}
-                          tone={connectionTone(s.connectivity_status)}
-                        />
-                        {lastChecked ? <span className="systems-record__metadata">{lastChecked}</span> : null}
-                      </span>
-                      <span className={s.last_scan_at ? "systems-record__cell" : "systems-record__cell systems-missing"}>
-                        {s.last_scan_at?.slice(0, 10) || "Not recorded"}
-                      </span>
-                      <span className="systems-record__cell">
-                        {s.top_severity ? <SeverityBadge value={s.top_severity} /> : <span className="systems-missing">Not recorded</span>}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormMode({ edit: s })}
-                      className="button-ghost systems-record__edit"
-                    >
-                      edit
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+                      <TableCell>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          data-system-select
+                          id={`system-record-${s.id}`}
+                          className="systems-record__select"
+                          aria-label={`select system ${s.name}`}
+                          aria-pressed={isSel}
+                          onClick={() => setSelectedId(s.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setSelectedId(s.id);
+                              return;
+                            }
+                            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                            event.preventDefault();
+                            const table = event.currentTarget.closest("table");
+                            const rows = table ? Array.from(table.querySelectorAll<HTMLButtonElement>("[data-system-select]")) : [];
+                            const index = rows.indexOf(event.currentTarget);
+                            const adjacent = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+                            adjacent?.focus();
+                          }}
+                        >
+                          {s.name}
+                        </Button>
+                      </TableCell>
+                      <TableCell className="systems-record__mono">{s.host}</TableCell>
+                      <TableCell className={s.role ? "systems-record__mono" : "systems-record__mono systems-missing"}>{s.role || "Not recorded"}</TableCell>
+                      <TableCell>{s.distro || "Not recorded"}</TableCell>
+                      <TableCell>
+                        <span className="systems-record__connectivity">
+                          <StatusBadge value={s.connectivity_status ?? "unknown"} tone={connectionTone(s.connectivity_status)} />
+                          {lastChecked ? <span className="systems-record__metadata">{lastChecked}</span> : null}
+                        </span>
+                      </TableCell>
+                      <TableCell className={s.last_scan_at ? undefined : "systems-missing"}>{s.last_scan_at?.slice(0, 10) || "Not recorded"}</TableCell>
+                      <TableCell>{s.top_severity ? <SeverityBadge value={s.top_severity} /> : <span className="systems-missing">Not recorded</span>}</TableCell>
+                      <TableCell onClick={(event) => event.stopPropagation()}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setFormMode({ edit: s })}>edit</Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
         </div>
 
         {selected ? (
@@ -273,7 +308,6 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
   const findingsQ = useSystemFindings(props.id, 1, 10);
   const scansQ = useSystemScans(props.id, 1, 6);
   const del = useDeleteSystem();
-  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
 
   const role = useAuth((s) => s.user?.role);
   const isAdmin = roleRank(role) >= ROLE_RANK.admin;
@@ -342,9 +376,9 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
     <>
       <div className="systems-detail__header">
         <span className="systems-detail__title">{"system \u00b7 " + props.row.name}</span>
-        <button type="button" onClick={props.onClose} className="button-ghost" aria-label="close system detail">
-          {"\u2715"}
-        </button>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={props.onClose} aria-label="close system detail">
+          <span aria-hidden="true">{"\u2715"}</span>
+        </Button>
       </div>
 
       <div className="systems-detail__grid">
@@ -366,100 +400,112 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
         <span className="systems-detail__value">{detail?.scan_count ?? "Not recorded"}</span>
       </div>
       {detailQ.isError ? (
-        <div className="systems-error" role="alert">could not load system details {"\u2014"} {apiErrDetail(detailQ.error)}</div>
+        <Alert variant="destructive"><AlertTitle>Could not load system details</AlertTitle><AlertDescription>{apiErrDetail(detailQ.error)}</AlertDescription></Alert>
       ) : null}
 
-      <div className="systems-actions">
-        <button type="button" onClick={props.onEdit} className="button-ghost">edit</button>
-        {confirmDelete ? (
-          <>
-            <button type="button" onClick={doDelete} disabled={del.isPending} className="button-danger">
-              {del.isPending ? "deleting \u2026" : "confirm"}
-            </button>
-            <button type="button" onClick={() => setConfirmDelete(false)} className="button-ghost">cancel</button>
-          </>
-        ) : (
-          <button type="button" onClick={() => setConfirmDelete(true)} className="button-danger">delete</button>
-        )}
-      </div>
-      {del.isError ? <div className="systems-error" role="alert">delete failed {"\u2014"} {apiErrDetail(del.error)}</div> : null}
+      <ButtonGroup className="systems-actions">
+        <Button type="button" variant="outline" size="sm" onClick={props.onEdit}>edit</Button>
+        <AlertDialog>
+          <AlertDialogTrigger render={<Button type="button" variant="destructive" size="sm" disabled={del.isPending} />}>
+            delete
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {props.row.name}?</AlertDialogTitle>
+              <AlertDialogDescription>The system will be removed from the registry. Recorded findings remain available.</AlertDialogDescription>
+            </AlertDialogHeader>
+            {del.isError ? <Alert variant="destructive"><AlertDescription>{apiErrDetail(del.error)}</AlertDescription></Alert> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={del.isPending}>cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" disabled={del.isPending} onClick={doDelete}>
+                {del.isPending ? "deleting \u2026" : "confirm"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </ButtonGroup>
+      {del.isError ? <Alert variant="destructive"><AlertTitle>Delete failed</AlertTitle><AlertDescription>{apiErrDetail(del.error)}</AlertDescription></Alert> : null}
 
       {canAssign ? (
         <section className="systems-detail__section" aria-label="System tags">
           <h3 className="systems-detail__section-title">tags</h3>
           <div className="systems-tags">
             {tagsQ.isLoading ? (
-              <span className="systems-muted">loading {"\u2026"}</span>
+              <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
             ) : tagsQ.isError ? (
-              <div className="systems-error" role="alert">could not load tags {"\u2014"} {apiErrDetail(tagsQ.error)}</div>
+              <Alert variant="destructive"><AlertDescription>could not load tags {"\u2014"} {apiErrDetail(tagsQ.error)}</AlertDescription></Alert>
             ) : (tagsQ.data ?? []).length === 0 ? (
               <span className="systems-muted">no tags assigned.</span>
             ) : (tagsQ.data ?? []).map((t) => (
-              <span key={t.id} className="systems-tag">
+              <Badge key={t.id} variant="secondary" className="systems-tag">
                 <span>{t.tag_key + (t.tag_value ? "=" + t.tag_value : "")}</span>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-xs"
                   title="remove tag"
                   onClick={() => delTag.mutate(t.id, {
                     onSuccess: () => toast.success(`tag ${t.tag_key} deleted`),
                   })}
                   disabled={delTag.isPending}
-                  className="button-ghost systems-tag__remove"
+                  className="systems-tag__remove"
                   aria-label={`remove tag ${t.tag_key}`}
                 >
-                  {"\u2715"}
-                </button>
-              </span>
+                  <span aria-hidden="true">{"\u2715"}</span>
+                </Button>
+              </Badge>
             ))}
           </div>
           <div className="systems-tag-form">
             {isAdmin ? (
-              <select
-                value={newKey}
-                onChange={(e) => { setNewKey(e.target.value); setAssignError(null); }}
-                className="systems-input systems-tag-form__key"
-                aria-label="tag key"
+              <Select
+                value={newKey || null}
+                onValueChange={(value: string | null) => { setNewKey(value ?? ""); setAssignError(null); }}
               >
-                <option value="">select tag key {"\u2026"}</option>
-                {(vocabQ.data ?? []).map((v) => <option key={v.id} value={v.tag_key}>{v.tag_key}</option>)}
-              </select>
+                <SelectTrigger className="systems-tag-form__key" aria-label="tag key"><SelectValue placeholder="select tag key …" /></SelectTrigger>
+                <SelectContent>
+                  {(vocabQ.data ?? []).map((v) => <SelectItem key={v.id} value={v.tag_key}>{v.tag_key}</SelectItem>)}
+                </SelectContent>
+              </Select>
             ) : (
-              <input
+              <Input
                 type="text"
                 value={newKey}
                 onChange={(e) => { setNewKey(e.target.value); setAssignError(null); }}
                 placeholder="tag key"
-                className="systems-input systems-tag-form__key"
+                className="systems-tag-form__key"
                 aria-label="tag key"
               />
             )}
-            <input
+            <Input
               type="text"
               value={newValue}
               onChange={(e) => setNewValue(e.target.value)}
               placeholder="value (optional)"
-              className="systems-input systems-tag-form__value"
+              className="systems-tag-form__value"
               aria-label="tag value"
             />
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={doAssign}
               disabled={assign.isPending || newKey.trim() === ""}
-              className="button-ghost"
+              aria-busy={assign.isPending}
             >
               {assign.isPending ? "assigning \u2026" : "assign"}
-            </button>
+            </Button>
           </div>
           {assignError ? (
-            <div className="systems-error" role="alert">
-              <span>{assignError}</span>
+            <Alert variant="destructive">
+              <AlertDescription>{assignError}</AlertDescription>
               {isAdmin && assign422 ? (
-                <button type="button" onClick={props.onOpenVocabulary} className="button-ghost">manage vocabulary</button>
+                <AlertAction><Button type="button" variant="ghost" size="sm" onClick={props.onOpenVocabulary}>manage vocabulary</Button></AlertAction>
               ) : null}
-            </div>
+            </Alert>
           ) : null}
           {delTag.isError ? (
-            <div className="systems-error" role="alert">remove failed {"\u2014"} {apiErrDetail(delTag.error)}</div>
+            <Alert variant="destructive"><AlertDescription>remove failed {"\u2014"} {apiErrDetail(delTag.error)}</AlertDescription></Alert>
           ) : null}
         </section>
       ) : null}
@@ -496,9 +542,9 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
         </h3>
         <div className="systems-sublist">
           {findingsQ.isLoading ? (
-            <span className="systems-muted">loading {"\u2026"}</span>
+            <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
           ) : findingsQ.isError ? (
-            <div className="systems-error" role="alert">could not load findings {"\u2014"} {apiErrDetail(findingsQ.error)}</div>
+            <Alert variant="destructive"><AlertDescription>could not load findings {"\u2014"} {apiErrDetail(findingsQ.error)}</AlertDescription></Alert>
           ) : (findingsQ.data?.items ?? []).length === 0 ? (
             <span className="systems-muted">no findings on this host.</span>
           ) : (findingsQ.data?.items ?? []).slice(0, 6).map((f) => (
@@ -517,9 +563,9 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
         </h3>
         <div className="systems-sublist">
           {scansQ.isLoading ? (
-            <span className="systems-muted">loading {"\u2026"}</span>
+            <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
           ) : scansQ.isError ? (
-            <div className="systems-error" role="alert">could not load scans {"\u2014"} {apiErrDetail(scansQ.error)}</div>
+            <Alert variant="destructive"><AlertDescription>could not load scans {"\u2014"} {apiErrDetail(scansQ.error)}</AlertDescription></Alert>
           ) : (scansQ.data?.items ?? []).length === 0 ? (
             <span className="systems-muted">no scans against this host.</span>
           ) : (scansQ.data?.items ?? []).slice(0, 5).map((sc, i) => (

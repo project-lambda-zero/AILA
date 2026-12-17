@@ -2,8 +2,7 @@
 
 import type { JSX } from "react";
 
-import { css } from "../../css";
-import { CODE_LOOK_MAX, monoBlock, proseBlock } from "./styles";
+const CODE_LOOK_MAX = 240;
 
 /** Match StructuredValue's code-shape heuristic locally so we can render
  *  content bodies (search hits + entry detail) with the right treatment
@@ -22,9 +21,11 @@ export function looksLikeCode(text: string): boolean {
 /** A content body the way an operator wants to read it: a mono block for
  * long / code / JSON-shaped bodies, plain paragraph text otherwise. */
 export function ContentBody({ text }: { text: string }): JSX.Element {
-  if (text === "") return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-  if (looksLikeCode(text)) return <pre style={monoBlock}>{text}</pre>;
-  return <div style={proseBlock}>{text}</div>;
+  if (text === "") return <span className="text-muted-foreground">—</span>;
+  if (looksLikeCode(text)) {
+    return <pre className="m-0 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[13px] leading-normal text-foreground">{text}</pre>;
+  }
+  return <div className="m-0 max-h-[200px] overflow-auto whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-foreground">{text}</div>;
 }
 
 export function fmtScore(score: number): string {

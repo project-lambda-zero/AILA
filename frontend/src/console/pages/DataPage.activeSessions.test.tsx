@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import DataPage from "./DataPage";
@@ -39,7 +39,6 @@ describe("active authentication sessions", () => {
       }
       return Response.json({ detail: "not found" }, { status: 404 });
     }));
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
     clients.push(client);
     const view = render(
@@ -62,9 +61,11 @@ describe("active authentication sessions", () => {
 
     fireEvent.click(view.container.querySelector("[data-row-id='refresh-session-1']") as Element);
     fireEvent.click(await screen.findByRole("button", { name: "revoke" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "revoke" });
+    expect(confirmation.textContent).toContain("Revoke this active session");
+    fireEvent.click(within(confirmation).getByRole("button", { name: "revoke" }));
 
     await waitFor(() => expect(calls).toContainEqual({ path: "/auth/sessions/refresh-session-1", method: "DELETE" }));
-    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Revoke this active session"));
     expect(await screen.findByText("No active sessions.")).toBeTruthy();
     expect(calls.some((call) => call.path === "/sessions")).toBe(false);
   });

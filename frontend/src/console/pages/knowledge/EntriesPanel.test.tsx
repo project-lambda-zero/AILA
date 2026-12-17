@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EntriesPanel } from "./EntriesPanel";
 
 const queryState = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 
+const queries = vi.hoisted(() => ({ current: [] as Array<{ limit?: number; offset?: number }> }));
+
 vi.mock("../../../api/knowledge", () => ({
-  useKnowledgeEntries: () => queryState.current,
+  useKnowledgeEntries: (query: { limit?: number; offset?: number }) => {
+    queries.current.push(query);
+    return queryState.current;
+  },
 }));
 
 const entry = {
@@ -22,6 +27,7 @@ const entry = {
 };
 
 beforeEach(() => {
+  queries.current = [];
   queryState.current = {
     data: { items: [entry], total: 1 },
     isPending: false,
@@ -33,13 +39,13 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("EntriesPanel Carbon table", () => {
+describe("EntriesPanel accessible table", () => {
   it("supports native row focus, keyboard activation, and selected semantics", () => {
     render(<EntriesPanel />);
     const region = screen.getByRole("region", { name: "Knowledge entries" });
     const row = screen.getByText("vr.operator_note.case").closest("tr");
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(within(region).getByRole("table", { name: "Knowledge entries" })).toBeTruthy();
     expect(row?.getAttribute("role")).not.toBe("button");
     expect(row?.tabIndex).toBe(0);
     expect(row?.getAttribute("aria-selected")).toBe("false");
@@ -71,5 +77,22 @@ describe("EntriesPanel Carbon table", () => {
     view.rerender(<EntriesPanel />);
     expect(screen.getByText("No entries match these filters.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("requests the next server page and guards the first-page previous link", () => {
+    queryState.current = {
+      data: { items: [entry], total: 120 },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    render(<EntriesPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Go to previous page" }));
+    expect(queries.current.at(-1)?.offset).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to next page" }));
+    expect(queries.current.at(-1)?.offset).toBe(50);
+    expect(screen.getByRole("button", { name: "Page 2" }).getAttribute("aria-current")).toBe("page");
   });
 });

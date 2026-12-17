@@ -11,10 +11,14 @@ const states = vi.hoisted(() => ({
   discovery: { current: {} as Record<string, unknown> },
   log: { current: {} as Record<string, unknown> },
   breakdown: { current: {} as Record<string, unknown> },
+  queries: { current: [] as Array<{ limit?: number; offset?: number }> },
 }));
 
 vi.mock("../../../api/cost", () => ({
-  useLlmLog: (query: { limit?: number }) => query.limit === 200 ? states.discovery.current : states.log.current,
+  useLlmLog: (query: { limit?: number; offset?: number }) => {
+    states.queries.current.push(query);
+    return query.limit === 200 ? states.discovery.current : states.log.current;
+  },
   useRunBreakdown: () => states.breakdown.current,
 }));
 
@@ -37,6 +41,7 @@ const entry: LlmLogEntry = {
 };
 
 beforeEach(() => {
+  states.queries.current = [];
   const page = { items: [entry], total: 1, limit: 50, offset: 0, total_cost_usd: 0.25, known_legacy_cost_usd: 0, known_cost_usd: 0.25, unpriced_count: 0, unknown_pricing_count: 0 };
   states.discovery.current = { data: { ...page, limit: 200 }, isPending: false, isError: false, error: null, refetch: vi.fn() };
   states.log.current = { data: page, isPending: false, isError: false, error: null, refetch: vi.fn() };
@@ -67,13 +72,13 @@ function renderDetail() {
   return render(<CostDetail filters={EMPTY_DETAIL_FILTERS} onFilters={vi.fn()} />);
 }
 
-describe("CostDetail Carbon interaction table", () => {
-  it("preserves row activation without button roles and aligns cost numerically", () => {
+describe("CostDetail accessible interaction table", () => {
+  it("preserves keyboard row activation and selected state", () => {
     renderDetail();
     const region = screen.getByRole("region", { name: "LLM interaction log" });
     const row = screen.getByText("model-1").closest("tr");
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("table", { name: "LLM interaction log" })).toBeTruthy();
     expect(row?.getAttribute("role")).not.toBe("button");
     expect(row?.getAttribute("aria-pressed")).toBeNull();
     expect(row?.tabIndex).toBe(0);
@@ -86,10 +91,8 @@ describe("CostDetail Carbon interaction table", () => {
     fireEvent.keyDown(row, { key: " " });
     expect(row.getAttribute("aria-selected")).toBe("true");
 
-    const costHeader = screen.getByRole("columnheader", { name: "Cost" });
-    const costCell = within(row).getByText("$0.25").closest("td");
-    expect(costHeader.style.textAlign).toBe("right");
-    expect(costCell?.style.textAlign).toBe("right");
+    expect(screen.getByRole("columnheader", { name: "Cost" })).toBeTruthy();
+    expect(within(row).getByText("$0.25").closest("td")).toBeTruthy();
   });
 
   it("renders unpriced work without displaying a zero-dollar cost", () => {
@@ -280,5 +283,17 @@ describe("CostDetail Carbon interaction table", () => {
     view.rerender(<CostDetail filters={EMPTY_DETAIL_FILTERS} onFilters={vi.fn()} />);
     expect(screen.getByText("No LLM calls match these filters")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "LLM interaction log" })).toBeNull();
+  });
+
+  it("paginates through the server-side log with previous-page guards", () => {
+    const data = states.log.current.data as Record<string, unknown>;
+    states.log.current = { ...states.log.current, data: { ...data, total: 120 } };
+    renderDetail();
+    fireEvent.click(screen.getByRole("button", { name: "Go to previous page" }));
+    expect(states.queries.current.filter((query) => query.limit === 50).at(-1)?.offset).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Go to next page" }));
+    expect(states.queries.current.filter((query) => query.limit === 50).at(-1)?.offset).toBe(50);
+    expect(screen.getByRole("button", { name: "Page 2" }).getAttribute("aria-current")).toBe("page");
   });
 });

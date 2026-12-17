@@ -15,7 +15,6 @@ describe("semanticCell missing values", () => {
       for (const value of [null, undefined, "", " \t"]) {
         const { container, unmount } = render(<>{semanticCell(kind, value)}</>);
         expect(container.textContent).toBe("\u2014");
-        expect(container.querySelector(".status-badge")).toBeNull();
         unmount();
       }
     }

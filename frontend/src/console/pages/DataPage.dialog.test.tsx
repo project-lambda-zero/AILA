@@ -6,7 +6,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import DataPage from "./DataPage";
@@ -68,8 +69,13 @@ async function until(check: () => boolean, what: string): Promise<void> {
   throw new Error(`timed out waiting for ${what}`);
 }
 
+function isIsolated(element: HTMLElement): boolean {
+  return element.closest("[inert], [data-base-ui-inert]") !== null;
+}
+
 describe("DataPage typed form dialog", () => {
   it("names the dialog, contains focus, isolates the full background, and restores the invoker", async () => {
+    const user = userEvent.setup();
     const onBack = vi.fn();
     const noop = (): void => undefined;
     await act(async () => {
@@ -87,15 +93,12 @@ describe("DataPage typed form dialog", () => {
       );
     });
 
-    const invoker = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "+ new");
-    if (!invoker) throw new Error("create invoker is not rendered");
+    const invoker = screen.getByRole("button", { name: "+ new" });
     invoker.focus();
     await act(async () => {
       invoker.click();
     });
-    await until(() => container.querySelector(".data-form-dialog") !== null, "create dialog");
-
-    const dialog = container.querySelector(".data-form-dialog");
+    const dialog = await screen.findByRole("dialog", { name: "vr · new workspace" });
     if (!(dialog instanceof HTMLElement)) throw new Error("create dialog is not rendered");
     const main = container.querySelector("main.data-page");
     const footer = container.querySelector(".window-footer");
@@ -105,12 +108,11 @@ describe("DataPage typed form dialog", () => {
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-label")).toBe("vr · new workspace");
-    expect(dialog.getAttribute("style")).toBeNull();
-    expect(main.inert).toBe(true);
-    expect(footer.inert).toBe(true);
-    expect(topbar.inert).toBe(true);
-    expect(rail.inert).toBe(true);
-    expect(outerBranch.inert).toBe(true);
+    expect(isIsolated(main)).toBe(true);
+    expect(isIsolated(footer)).toBe(true);
+    expect(isIsolated(topbar)).toBe(true);
+    expect(isIsolated(rail)).toBe(true);
+    expect(isIsolated(outerBranch)).toBe(true);
 
     const initial = dialog.querySelector("input[placeholder='Browser engines']");
     if (!(initial instanceof HTMLInputElement)) throw new Error("name field is not rendered");
@@ -121,15 +123,11 @@ describe("DataPage typed form dialog", () => {
       throw new Error("dialog boundary controls are not rendered");
     }
 
-    await act(async () => {
-      submit.focus();
-      submit.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    });
-    expect(document.activeElement).toBe(close);
-    await act(async () => {
-      close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
-    });
-    expect(document.activeElement).toBe(submit);
+    submit.focus();
+    await user.tab();
+    await until(() => document.activeElement === close, "forward focus containment");
+    await user.tab({ shift: true });
+    await until(() => document.activeElement === submit, "reverse focus containment");
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     await act(async () => {
@@ -137,13 +135,13 @@ describe("DataPage typed form dialog", () => {
       initial.dispatchEvent(escape);
     });
     expect(escape.defaultPrevented).toBe(true);
-    await until(() => container.querySelector(".data-form-dialog") === null, "dialog close");
+    await until(() => screen.queryByRole("dialog", { name: "vr · new workspace" }) === null, "dialog close");
     expect(onBack).not.toHaveBeenCalled();
-    expect(main.inert).toBe(false);
-    expect(footer.inert).toBe(false);
-    expect(topbar.inert).toBe(false);
-    expect(rail.inert).toBe(true);
-    expect(outerBranch.inert).toBe(false);
+    expect(isIsolated(main)).toBe(false);
+    expect(isIsolated(footer)).toBe(false);
+    expect(isIsolated(topbar)).toBe(false);
+    expect(isIsolated(rail)).toBe(true);
+    expect(isIsolated(outerBranch)).toBe(false);
     await until(() => document.activeElement === invoker, "invoker focus restoration");
   });
 
@@ -183,24 +181,23 @@ describe("DataPage typed form dialog", () => {
     await act(async () => {
       editInvoker.click();
     });
-    await until(() => container.querySelector(".data-form-dialog") !== null, "edit dialog");
-
-    const dialog = container.querySelector(".data-form-dialog");
-    const initial = dialog?.querySelector("input");
+    const dialog = await screen.findByRole("dialog", { name: "vr · edit workspace" });
+    const initial = dialog.querySelector("input");
     if (!(dialog instanceof HTMLElement) || !(initial instanceof HTMLInputElement)) {
       throw new Error("edit dialog or name field is not rendered");
     }
     expect(dialog.getAttribute("aria-label")).toBe("vr · edit workspace");
     expect(initial.value).toBe("Research");
     await until(() => document.activeElement === initial, "edit name initial focus");
-    expect(container.querySelector<HTMLElement>(".window-footer")?.inert).toBe(true);
-    expect(topbar.inert).toBe(true);
-    expect(outerBranch.inert).toBe(true);
+    const footer = container.querySelector<HTMLElement>(".window-footer");
+    expect(footer && isIsolated(footer)).toBe(true);
+    expect(isIsolated(topbar)).toBe(true);
+    expect(isIsolated(outerBranch)).toBe(true);
 
     await act(async () => {
       initial.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     });
-    await until(() => container.querySelector(".data-form-dialog") === null, "edit dialog close");
+    await until(() => screen.queryByRole("dialog", { name: "vr · edit workspace" }) === null, "edit dialog close");
     expect(onBack).not.toHaveBeenCalled();
     await until(() => document.activeElement === editInvoker, "edit invoker focus restoration");
   });
@@ -240,17 +237,15 @@ describe("DataPage typed form dialog", () => {
       );
     });
 
-    const invoker = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "+ new");
-    if (!invoker) throw new Error("create invoker is not rendered");
+    const invoker = screen.getByRole("button", { name: "+ new" });
     await act(async () => {
       invoker.click();
     });
-    await until(() => container.querySelector(".data-form-dialog") !== null, "create dialog");
-    const dialog = container.querySelector(".data-form-dialog");
+    const dialog = await screen.findByRole("dialog", { name: "vr · new workspace" });
     const main = container.querySelector("main.data-page");
-    const name = dialog?.querySelector("input[placeholder='Browser engines']");
-    const slug = dialog?.querySelector("input[placeholder='browser-engines']");
-    const submit = dialog?.querySelector("button[type='submit']");
+    const name = dialog.querySelector("input[placeholder='Browser engines']");
+    const slug = dialog.querySelector("input[placeholder='browser-engines']");
+    const submit = dialog.querySelector("button[type='submit']");
     if (!(dialog instanceof HTMLElement) || !(main instanceof HTMLElement) ||
         !(name instanceof HTMLInputElement) || !(slug instanceof HTMLInputElement) ||
         !(submit instanceof HTMLButtonElement)) {
@@ -267,20 +262,23 @@ describe("DataPage typed form dialog", () => {
     await until(() => submit.disabled, "pending create mutation");
     expect(postCount).toBe(1);
 
+    const backdrop = document.querySelector("[data-slot='dialog-overlay']");
+    if (!(backdrop instanceof HTMLElement)) throw new Error("dialog backdrop is not rendered");
     await act(async () => {
       submit.click();
-      dialog.click();
+      fireEvent.pointerDown(backdrop);
+      fireEvent.click(backdrop);
     });
     expect(postCount).toBe(1);
-    expect(container.querySelector(".data-form-dialog")).toBe(dialog);
-    expect(main.hasAttribute("inert")).toBe(true);
+    expect(screen.getByRole("dialog", { name: "vr · new workspace" })).toBe(dialog);
+    expect(isIsolated(main)).toBe(true);
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     await act(async () => {
       dialog.dispatchEvent(escape);
     });
     expect(escape.defaultPrevented).toBe(true);
-    expect(container.querySelector(".data-form-dialog")).toBe(dialog);
+    expect(screen.getByRole("dialog", { name: "vr · new workspace" })).toBe(dialog);
     expect(onBack).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -290,13 +288,14 @@ describe("DataPage typed form dialog", () => {
       }));
       await pendingMutation;
     });
-    await until(() => container.querySelector(".data-form-dialog") === null, "completed create dialog");
+    await until(() => screen.queryByRole("dialog", { name: "vr · new workspace" }) === null, "completed create dialog");
     expect(postCount).toBe(1);
   });
 });
 
 describe("DataPage mobile detail dialog", () => {
   it("isolates the whole background and restores the originating row after Tab and Escape", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal("matchMedia", (media: string): MediaQueryList => ({
       media,
       matches: media === "(max-width: 900px)",
@@ -336,9 +335,7 @@ describe("DataPage mobile detail dialog", () => {
     await act(async () => {
       fireEvent.keyDown(originatingRow, { key: "Enter" });
     });
-    await until(() => container.querySelector(".data-detail-panel")?.getAttribute("role") === "dialog", "mobile detail dialog");
-
-    const detail = container.querySelector(".data-detail-panel");
+    const detail = await screen.findByRole("dialog", { name: "Alpha" });
     const list = container.querySelector(".data-list-panel");
     const footer = container.querySelector(".window-footer");
     if (!(detail instanceof HTMLElement) || !(list instanceof HTMLElement) || !(footer instanceof HTMLElement)) {
@@ -349,33 +346,29 @@ describe("DataPage mobile detail dialog", () => {
     expect(detail.getAttribute("aria-modal")).toBe("true");
     expect(detail.getAttribute("aria-labelledby")).not.toBe("");
     await until(() => document.activeElement === close, "mobile detail initial focus");
-    expect(list.inert).toBe(true);
-    expect(footer.inert).toBe(true);
-    expect(topbar.inert).toBe(true);
-    expect(rail.inert).toBe(true);
-    expect(outerBranch.inert).toBe(true);
+    expect(isIsolated(list)).toBe(true);
+    expect(isIsolated(footer)).toBe(true);
+    expect(isIsolated(topbar)).toBe(true);
+    expect(isIsolated(rail)).toBe(true);
+    expect(isIsolated(outerBranch)).toBe(true);
 
-    await act(async () => {
-      fireEvent.keyDown(close, { key: "Tab" });
-    });
-    expect(document.activeElement).toBe(close);
-    await act(async () => {
-      fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
-    });
-    expect(document.activeElement).toBe(close);
+    await user.tab();
+    await until(() => document.activeElement === close, "forward sheet focus containment");
+    await user.tab({ shift: true });
+    await until(() => document.activeElement === close, "reverse sheet focus containment");
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     await act(async () => {
       close.dispatchEvent(escape);
     });
     expect(escape.defaultPrevented).toBe(true);
-    await until(() => container.querySelector(".data-detail-panel") === null, "mobile detail close");
+    await until(() => screen.queryByRole("dialog", { name: "Alpha" }) === null, "mobile detail close");
     expect(onBack).not.toHaveBeenCalled();
-    expect(list.inert).toBe(false);
-    expect(footer.inert).toBe(false);
-    expect(topbar.inert).toBe(false);
-    expect(rail.inert).toBe(true);
-    expect(outerBranch.inert).toBe(false);
+    expect(isIsolated(list)).toBe(false);
+    expect(isIsolated(footer)).toBe(false);
+    expect(isIsolated(topbar)).toBe(false);
+    expect(isIsolated(rail)).toBe(true);
+    expect(isIsolated(outerBranch)).toBe(false);
     await until(() => document.activeElement === originatingRow, "originating row focus restoration");
   });
 });
@@ -389,7 +382,6 @@ describe("DataPage deletion confirmation", () => {
       headers: { "Content-Type": "application/json" },
     }));
     vi.stubGlobal("fetch", fetchMock);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const noop = (): void => undefined;
     await act(async () => {
       root.render(
@@ -419,9 +411,16 @@ describe("DataPage deletion confirmation", () => {
       deleteButton.click();
     });
 
-    expect(confirm).toHaveBeenCalledWith(
-      "Delete Alpha (record-1)? Record ID: record-1. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.",
+    const confirmation = await screen.findByRole("alertdialog", { name: "Delete Alpha (record-1)?" });
+    expect(confirmation.textContent).toContain(
+      "Record ID: record-1. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.",
     );
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+
+    await act(async () => {
+      screen.getByRole("button", { name: "cancel" }).click();
+    });
+    await until(() => screen.queryByRole("alertdialog") === null, "delete confirmation cancel");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   });
 });

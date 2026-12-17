@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { useState } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 
 import { apiFetch } from "../../../../api/client";
 import { parseDirective, parseRows, useForensicsQuery } from "../../../../api/forensics";
@@ -9,7 +10,8 @@ import type { Directive } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
 import { DirectiveCreateForm } from "../forms";
-import { CtlBtn, DataTable, Panel, VerdictBadge } from "../panels";
+import { Checkbox } from "../formControls";
+import { ConfirmBtn, CtlBtn, DataTable, Panel, VerdictBadge } from "../panels";
 import type { TableColumn } from "../panels";
 import { DownloadBtn, queryState } from "./shared";
 import type { TabProps } from "./shared";
@@ -55,16 +57,17 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
         tag={`${rows.length}`}
         right={
           <>
-            <label className="forensics-checkbox-label">
-              <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
-              include inactive
-            </label>
+            <Checkbox
+              checked={includeInactive}
+              onChange={setIncludeInactive}
+              label="include inactive"
+            />
             <DownloadBtn
               path={`/forensics/projects/${projectId}/directives.md`}
               filename={`directives-${projectId.slice(0, 8)}.md`}
               label="download .md"
             />
-            <CtlBtn label="+ new" tone="accent" onClick={() => setOpenForm(true)} />
+            <CtlBtn label={<><Plus aria-hidden="true" />new</>} ariaLabel="+ new" tone="accent" onClick={() => setOpenForm(true)} />
           </>
         }
       >
@@ -75,11 +78,12 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
             idOf={(row) => row.id}
             rowActions={(r) =>
               r.active ? (
-                <CtlBtn
-                  label={del.isPending && del.variables === r.id ? "deactivating\u2026" : "deactivate"}
+                <ConfirmBtn
+                  label={del.isPending && del.variables === r.id ? "deactivating…" : "deactivate"}
                   tone="danger"
                   disabled={del.isPending}
-                  onClick={() => window.confirm(`Deactivate directive "${r.text.trim() || r.id}" (ID ${r.id})?`) && del.mutate(r.id)}
+                  description={`Deactivate directive "${r.text.trim() || r.id}" (ID ${r.id})?`}
+                  onConfirm={() => del.mutate(r.id)}
                 />
               ) : null
             }

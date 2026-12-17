@@ -40,8 +40,10 @@ describe("TagVocabularyModal query states", () => {
     const refetch = vi.fn();
     states.vocabulary.current = { data: undefined, isLoading: false, isError: true, isFetching: false, error: new Error("vocabulary offline"), refetch };
     view.rerender(<TagVocabularyModal onClose={vi.fn()} />);
-    expect(screen.getByRole("alert").textContent).toContain("could not load vocabulary");
-    expect(screen.getByRole("alert").textContent).toContain("vocabulary offline");
+    const loadAlert = screen.getByText("Could not load vocabulary").closest('[role="alert"]');
+    expect(loadAlert).not.toBeNull();
+    expect(loadAlert?.textContent).toContain("Could not load vocabulary");
+    expect(loadAlert?.textContent).toContain("vocabulary offline");
     expect(screen.queryByText(/no tag keys yet/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry vocabulary query" }));
     expect(refetch).toHaveBeenCalledOnce();
@@ -76,9 +78,23 @@ describe("TagVocabularyModal query states", () => {
     states.remove.current = { isPending: false, isError: true, error: new Error("remove offline"), variables: "environment", mutate };
     renderModal();
 
-    expect(screen.getByRole("alert").textContent).toContain("remove offline");
+    const removeAlert = screen.getByText("Remove failed").closest('[role="alert"]');
+    expect(removeAlert).not.toBeNull();
+    expect(removeAlert?.textContent).toContain("Remove failed");
+    expect(removeAlert?.textContent).toContain("remove offline");
     fireEvent.click(screen.getByRole("button", { name: "Retry remove" }));
     expect(mutate).toHaveBeenCalledWith("environment", { onSuccess: expect.any(Function) });
+  });
+  it("locks dismissal while a vocabulary mutation is pending", () => {
+    const onClose = vi.fn();
+    states.create.current = { isPending: true, isError: false, error: null, variables: undefined, mutate: vi.fn() };
+    render(<TagVocabularyModal onClose={onClose} />);
+
+    const dialog = screen.getByRole("dialog", { name: "tag vocabulary" });
+    expect(screen.getByRole("button", { name: "close" })).toHaveProperty("disabled", true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "tag vocabulary" })).toBeTruthy();
   });
 });
 
@@ -96,7 +112,7 @@ describe("TagVocabularyModal mutation feedback", () => {
 
     expect(screen.getAllByText("tag key environment created")).toHaveLength(1);
     expect(screen.getByText("tag key environment created").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "dismiss", hidden: true }));
   });
 
   it("announces a deleted vocabulary key exactly once", () => {
@@ -117,6 +133,6 @@ describe("TagVocabularyModal mutation feedback", () => {
     expect(mutate).toHaveBeenCalledOnce();
     expect(screen.getAllByText("tag key environment deleted")).toHaveLength(1);
     expect(screen.getByText("tag key environment deleted").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "dismiss", hidden: true }));
   });
 });

@@ -71,7 +71,7 @@ function renderPage(investigationId: string | null = INVESTIGATION_ID): void {
 }
 
 function statusBadge(label: string): HTMLElement {
-  return screen.getByText(label, { selector: ".xray-run-status" });
+  return screen.getByRole("status", { name: `run status ${label}` });
 }
 
 function openPalette(): HTMLElement {
@@ -126,7 +126,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect(alert.textContent).toContain("synthetic detail failure");
     expect(alert.textContent).not.toContain('{"detail":');
     expect(statusBadge("error").getAttribute("data-status-tone")).toBe("inactive");
-    expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "run status running" })).toBeNull();
     expect(screen.queryByText(/No turn-by-turn transcript/)).toBeNull();
     for (const name of ["pause", "resume", "narrative", "re-verify", "export", "reset", "re-enqueue"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
@@ -139,7 +139,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     expectNoRunCommands(palette);
     expectNoMutations(fetchMock);
     expect(fetchMock.mock.calls.map(([input]) => requestUrl(input).pathname)).toEqual([DETAIL_PATH]);
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "command palette query" }), { key: "Escape" });
 
     rejected = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -179,7 +179,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect(screen.getByText("loading investigation…")).not.toBeNull();
     expect(statusBadge("loading").getAttribute("data-status-tone")).toBe("inactive");
     expect(statusBadge("loading").getAttribute("data-status-state")).toBe("muted");
-    expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "run status running" })).toBeNull();
 
     fireEvent.keyDown(window, { key: "p" });
     const palette = openPalette();
@@ -224,9 +224,9 @@ describe("XRayPage investigation detail lifecycle", () => {
     const fetchMock = stubApi(() => jsonResponse({}));
     renderPage(null);
 
-    expect(screen.getByText(/no investigation bound/)).not.toBeNull();
+    expect(screen.getByText(/no investigation bound/i)).not.toBeNull();
     expect(statusBadge("unknown").getAttribute("data-status-tone")).toBe("inactive");
-    expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "run status running" })).toBeNull();
     fireEvent.keyDown(window, { key: "p" });
     expectNoMutations(fetchMock);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect((screen.getByRole("button", { name: "favorite investigation" }) as HTMLButtonElement).disabled).toBe(true);
     expect(statusBadge(badgeLabel).getAttribute("data-status-tone")).toBe("inactive");
     expect(statusBadge(badgeLabel).getAttribute("data-status-state")).toBe("muted");
-    expect(screen.queryByText("running", { selector: ".xray-run-status" })).toBeNull();
+    expect(screen.queryByRole("status", { name: "run status running" })).toBeNull();
 
     fireEvent.keyDown(window, { key: "p" });
     const palette = openPalette();
@@ -267,7 +267,7 @@ describe("XRayPage investigation detail lifecycle", () => {
     const palette = openPalette();
     expect(within(palette).getByText(presentCommand)).not.toBeNull();
     expect(within(palette).queryByText(absentCommand)).toBeNull();
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "command palette query" }), { key: "Escape" });
     fireEvent.keyDown(window, { key: "p" });
     await waitFor(() => {
       expect(

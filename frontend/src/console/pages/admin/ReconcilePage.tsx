@@ -8,10 +8,10 @@ import type { JSX } from "react";
 
 import { useIsGodTierAdmin, useReconcileTask } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Input } from "@/components/ui/input";
 import { toast } from "../../toast";
-import { ActButton, actionRow, fieldStyle } from "../xray/actions";
-import { AdminWindow, FAINT, KvGrid, QueryState, Section, fmtTime } from "./kit";
+import { ActButton } from "../xray/actions";
+import { AdminWindow, KvGrid, QueryState, Section, fmtTime } from "./kit";
 
 export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   const godTier = useIsGodTierAdmin();
@@ -22,7 +22,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   if (!godTier) {
     return (
       <AdminWindow page={props}>
-        <div style={css(FAINT + "font-size:13px;")}>Reconcile is restricted to god-tier admins (admin with no team).</div>
+        <div className="text-sm text-muted-foreground">Reconcile is restricted to god-tier admins (admin with no team).</div>
       </AdminWindow>
     );
   }
@@ -31,9 +31,9 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
 
   return (
     <AdminWindow page={props}>
-      <Section title="reconcile task" aside={<span style={css(FAINT + "font-size:12px;")}>POST /admin/reconcile · 30/min</span>}>
-        <div style={actionRow}>
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} placeholder="task id" maxLength={64} style={{ ...fieldStyle, width: 340 }} />
+      <Section title="reconcile task" aside={<span className="text-xs text-muted-foreground">POST /admin/reconcile · 30/min</span>}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input className="w-[min(340px,100%)]" aria-label="task id" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} placeholder="task id" maxLength={64} />
           <ActButton
             label="run reconcile"
             tone="accent"
@@ -77,11 +77,11 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
 
       {report && report.actions.length > 0 ? (
         <Section title={`actions (${report.actions.length})`}>
-          <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+          <div className="flex flex-col gap-1">
             {report.actions.map((a, idx) => (
-              <div key={idx} style={css("display:flex;gap:var(--space-3);align-items:baseline;font-size:13px;border-bottom:1px solid var(--border-soft);padding:var(--space-1) 0;")}>
-                <span style={css("font-family:var(--font-mono);color:var(--accent);flex:0 0 160px;")}>{a.kind}</span>
-                <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-word;")}>{a.reason}</span>
+              <div key={idx} className="flex items-baseline gap-3 border-b border-border py-1 text-sm">
+                <span className="w-40 shrink-0 font-mono text-primary">{a.kind}</span>
+                <span className="break-words font-mono text-foreground">{a.reason}</span>
               </div>
             ))}
           </div>

@@ -1,23 +1,26 @@
-/** Shared chrome for the admin console pages: the window frame, a titled
- * section card, a key/value grid, Carbon query states, and a compact table. */
-import {
-  InlineLoading,
-  InlineNotification,
-  Table as CarbonTable,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@carbon/react";
+/** Shared chrome for the admin console pages. AdminWindow deliberately stays
+ * a ConsoleWindow composition so admin pages retain the console geometry. */
 import type { JSX, KeyboardEvent, ReactNode } from "react";
 
 import { apiErrDetail } from "../../../api/parse";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field as UiField, FieldLabel } from "@/components/ui/field";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table as UiTable,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { cn } from "cn";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
 import { ConsoleWindow } from "../../window";
-import { fieldStyle, formLabel } from "../xray/actions";
 
 export const MONO = "font-family:var(--font-mono);";
 export const FAINT = "color:var(--text-faint);";
@@ -35,7 +38,7 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
       isFullscreen={page.isFullscreen}
       onToggleFullscreen={page.onToggleFullscreen}
     >
-      <div style={css("position:absolute;inset:0;overflow:auto;padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-4);font-size:12px;")}>
+      <div className="absolute inset-0 flex flex-col gap-4 overflow-auto bg-background p-4 text-xs text-foreground md:p-5">
         {children}
       </div>
     </ConsoleWindow>
@@ -44,46 +47,58 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
 
 export function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }): JSX.Element {
   return (
-    <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:var(--space-3) var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
-      <header style={css("display:flex;align-items:center;gap:var(--space-2);")}>
-        <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
-        <span style={css(MONO + "font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
-        <span style={css("flex:1;")} />
-        {aside}
-      </header>
-      {children}
+    <section className="min-w-0">
+      <Card className="min-w-0 gap-3 rounded-md py-3">
+        <CardHeader className="flex flex-row items-center gap-2 px-4">
+          <span className="size-2 shrink-0 bg-primary" aria-hidden="true" />
+          <CardTitle className="font-mono text-xs tracking-[0.14em] uppercase">{title}</CardTitle>
+          <span className="flex-1" />
+          {aside}
+        </CardHeader>
+        <CardContent className="flex min-w-0 flex-col gap-3 px-4">{children}</CardContent>
+      </Card>
     </section>
   );
 }
 
 /** Loading / error / empty line for a query; renders nothing once data is ready. */
 export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
-  if (loading) return <InlineLoading status="active" description="Loading…" />;
-  if (error) {
+  if (loading) {
     return (
-      <InlineNotification
-        kind="error"
-        lowContrast
-        hideCloseButton
-        title="Request failed"
-        subtitle={apiErrDetail(error)}
-      />
+      <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-busy="true">
+        <Spinner />
+        <span>Loading…</span>
+      </div>
     );
   }
-  if (empty) return <InlineNotification kind="info" lowContrast hideCloseButton title={emptyText} />;
+  if (error) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>Request failed</AlertTitle>
+        <AlertDescription>{apiErrDetail(error)}</AlertDescription>
+      </Alert>
+    );
+  }
+  if (empty) {
+    return (
+      <Empty className="min-h-24 border-border p-4" role="status">
+        <EmptyHeader><EmptyTitle>{emptyText}</EmptyTitle></EmptyHeader>
+      </Empty>
+    );
+  }
   return null;
 }
 
 export function KvGrid({ rows }: { rows: readonly (readonly [label: string, value: ReactNode])[] }): JSX.Element {
   return (
-    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:var(--space-1) var(--space-3);font-size:13px;align-items:baseline;")}>
+    <dl className="grid grid-cols-[150px_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-sm">
       {rows.map(([label, value]) => (
-        <div key={label} style={css("display:contents;")}>
-          <span style={css(FAINT)}>{label}</span>
-          <span style={css("color:var(--text-primary);word-break:break-word;" + MONO)}>{value}</span>
+        <div key={label} className="contents">
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="m-0 break-words font-mono text-foreground">{value}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
@@ -110,29 +125,20 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
   caption?: string;
 }): JSX.Element {
   return (
-    <TableContainer
-      title={caption}
-      role="region"
-      aria-label={caption}
-      tabIndex={0}
-      style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
-    >
-      <CarbonTable size="sm">
-        <TableHead>
+    <div role="region" aria-label={caption} tabIndex={0} className="min-w-0 max-w-full overflow-x-auto rounded-md border border-border">
+      <UiTable>
+        <TableCaption className="mb-2 mt-0 text-left">{caption}</TableCaption>
+        <TableHeader>
           <TableRow>
             {columns.map((column) => (
-              <TableHeader
-                key={column.label}
-                scope="col"
-                style={{ textAlign: column.numeric ? "right" : "left" }}
-              >
+              <TableHead key={column.label} scope="col" className={cn(column.numeric && "text-right")}>
                 {column.label.length === 0
                   ? column.label
                   : `${column.label[0].toUpperCase()}${column.label.slice(1)}`}
-              </TableHeader>
+              </TableHead>
             ))}
           </TableRow>
-        </TableHead>
+        </TableHeader>
         <TableBody>
           {rows.map((row) => {
             const key = rowKey(row);
@@ -141,21 +147,15 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
             return (
               <TableRow
                 key={key}
-                isSelected={selected}
+                data-state={selected ? "selected" : undefined}
                 aria-selected={activate ? selected : undefined}
                 tabIndex={activate ? 0 : undefined}
                 onClick={activate}
                 onKeyDown={activate ? (event) => activateRow(event, activate) : undefined}
-                style={activate ? { cursor: "pointer" } : undefined}
+                className={cn(activate && "cursor-pointer")}
               >
                 {columns.map((column) => (
-                  <TableCell
-                    key={column.label}
-                    style={{
-                      overflowWrap: "anywhere",
-                      textAlign: column.numeric ? "right" : "left",
-                    }}
-                  >
+                  <TableCell key={column.label} className={cn("whitespace-normal [overflow-wrap:anywhere]", column.numeric && "text-right")}>
                     {column.cell(row)}
                   </TableCell>
                 ))}
@@ -163,31 +163,30 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
             );
           })}
         </TableBody>
-      </CarbonTable>
-    </TableContainer>
+      </UiTable>
+    </div>
   );
 }
 
 /** Labelled form control: caption above the field. */
 export function Field({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;")}>
-      <span style={formLabel}>{label}</span>
-      {children}
-    </label>
+    <UiField className="min-w-0 gap-1">
+      <FieldLabel className="flex-col items-stretch gap-1 text-xs font-medium text-muted-foreground">
+        <span>{label}</span>
+        {children}
+      </FieldLabel>
+    </UiField>
   );
 }
 
 /** Submit button for the lookup forms; matches the shared action-row field sizing. */
 export function SubmitButton({ label, disabled, pending = false }: { label: string; disabled: boolean; pending?: boolean }): JSX.Element {
   return (
-    <button
-      type="submit"
-      disabled={disabled || pending}
-      style={{ ...fieldStyle, cursor: disabled || pending ? "default" : "pointer", color: "var(--accent)", opacity: disabled || pending ? 0.45 : 1 }}
-    >
+    <Button type="submit" disabled={disabled || pending}>
+      {pending ? <Spinner aria-hidden="true" /> : null}
       {pending ? `${label}…` : label}
-    </button>
+    </Button>
   );
 }
 

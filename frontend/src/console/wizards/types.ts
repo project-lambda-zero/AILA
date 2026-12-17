@@ -4,7 +4,7 @@
  * chat-reachable wizard renders inside -- IntakeWizard, ScanWizard, SystemForm,
  * UploadForm, and any wizard a sibling spec adds. It owns the `step N of M`
  * strip, the invalid-field summary that blocks Next, the Back / Next / Finish
- * controls, the progress segments, and the inline backend-error + Retry row.
+ * controls, the stock progress bar, and the inline backend-error + Retry row.
  * Consumers own the per-step body, declare the step list, and compute the
  * current step's field issues.
  *

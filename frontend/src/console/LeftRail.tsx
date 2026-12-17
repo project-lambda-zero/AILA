@@ -1,8 +1,16 @@
-import { Button, IconButton, SideNav, SideNavItems, SideNavLink, SideNavMenu } from "@carbon/react";
-import { Add, Pin, PinFilled, Settings } from "@carbon/icons-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from "react";
+import type { ReactElement } from "react";
+import { Pin, Plus, Settings } from "lucide-react";
 
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "../api/auth";
 import { useForensicsProjects } from "../api/forensicsRail";
 import type { RailRow } from "../api/forensicsRail";
@@ -43,28 +51,6 @@ function toneForStatus(status: string | undefined | null): string {
   if (s === "failed") return "tone-err";
   if (s === "paused") return "tone-warn";
   return "tone-muted";
-}
-
-function isOwnMenuTrigger(
-  event: ReactMouseEvent<HTMLLIElement> | ReactKeyboardEvent<HTMLLIElement>,
-): boolean {
-  const trigger = event.currentTarget.firstElementChild;
-  return trigger instanceof HTMLButtonElement && event.target instanceof Node && trigger.contains(event.target);
-}
-
-function synchronizeMenuEscape(
-  event: ReactKeyboardEvent<HTMLLIElement>,
-  expanded: boolean,
-  onToggle: () => void,
-): void {
-  if (event.key !== "Escape") return;
-  if (!isOwnMenuTrigger(event)) {
-    // Carbon closes a menu on Escape from any descendant. Keep its internal
-    // state aligned with the rail's state when a page action owns the key.
-    event.preventDefault();
-    return;
-  }
-  if (expanded) onToggle();
 }
 
 export default function LeftRail(props: LeftRailProps): ReactElement {
@@ -156,102 +142,100 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
     setAdminCatOpen({});
     onToggleAdmin();
   };
-  const toggleAdminCategory = (category: string): void => {
-    setAdminCatOpen((current) => ({ ...current, [category]: !current[category] }));
-  };
 
   return (
-    <SideNav
-      className="rail-content rail-side-nav"
+    <nav
+      className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-background text-foreground"
       aria-label="Workspace navigation"
-      expanded
-      isFixedNav
-      isChildOfHeader={false}
-      addFocusListeners={false}
-      addMouseListeners={false}
     >
-      <div className="rail-header">
-        <span className="rail-label">module</span>
+      <div className="flex min-h-12 items-center gap-2 border-b border-border px-3 py-2">
+        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">module</span>
       </div>
 
-      <SideNavItems className="rail-modules">
+      <div className="flex flex-col py-1">
         {MODULES.map((module) => {
           const active = module.id === moduleId;
           return (
-            <SideNavLink
+            <Button
               key={module.id}
-              as="button"
               type="button"
-              className={`rail-module${active ? " is-active" : ""}`}
-              isActive={active}
+              variant="ghost"
+              className={`h-9 w-full justify-start rounded-none border-l-[3px] px-3 font-mono text-[13px] font-normal ${active ? "border-l-primary bg-accent text-accent-foreground" : "border-l-transparent text-muted-foreground"}`}
+              aria-current={active ? "page" : undefined}
               title={module.label}
               onClick={() => onSelectModule(module.id)}
             >
               {moduleLabel(module.id)}
-            </SideNavLink>
+            </Button>
           );
         })}
-      </SideNavItems>
+      </div>
 
       {activeModule.pages.length > 0 ? (
-        <section className="rail-pages" aria-label="Module pages">
-          <SideNavItems>
-            <SideNavMenu
-              title="pages"
-              defaultExpanded={pagesOpen}
-              onClick={(event) => {
-                if (isOwnMenuTrigger(event)) onTogglePages();
-              }}
-              onKeyDown={(event) => synchronizeMenuEscape(event, pagesOpen, onTogglePages)}
-            >
-              {pagesOpen ? activeModule.pages.map((page, index) => {
-                const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
-                const showGroup = page.group != null && page.group !== previousGroup;
-                const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
-                const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
-                const active = activeRegistryKey === registryKey;
-                return (
-                  <Fragment key={page.id}>
-                    {showGroup ? <li className="rail-page-group">{page.group}</li> : null}
-                    <SideNavLink
-                      as="button"
-                      type="button"
-                      className={`rail-page${active ? " is-active" : ""}`}
-                      isActive={active}
-                      onClick={() => onOpenPage(activeModule.id, section, page.label)}
-                    >
-                      {page.label}
-                    </SideNavLink>
-                  </Fragment>
-                );
-              }) : null}
-            </SideNavMenu>
-          </SideNavItems>
+        <section className="max-h-[230px] border-t border-border" aria-label="Module pages">
+          <Accordion
+            value={pagesOpen ? ["pages"] : []}
+            onValueChange={(value) => {
+              if (value.includes("pages") !== pagesOpen) onTogglePages();
+            }}
+          >
+            <AccordionItem value="pages" className="border-0">
+              <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
+                pages
+              </AccordionTrigger>
+              <AccordionContent className="max-h-[190px] overflow-y-auto px-2 pb-2">
+                {activeModule.pages.map((page, index) => {
+                  const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
+                  const showGroup = page.group != null && page.group !== previousGroup;
+                  const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+                  const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
+                  const active = activeRegistryKey === registryKey;
+                  return (
+                    <Fragment key={page.id}>
+                      {showGroup ? (
+                        <div className="px-2 pb-1 pt-2 text-xs uppercase tracking-[0.1em] text-muted-foreground first:pt-0">
+                          {page.group}
+                        </div>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => onOpenPage(activeModule.id, section, page.label)}
+                      >
+                        {page.label}
+                      </Button>
+                    </Fragment>
+                  );
+                })}
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
         </section>
       ) : null}
 
-      <div className="rail-header">
-        <span className="rail-label">{activeModule.noun}</span>
+      <div className="flex min-h-12 items-center gap-2 border-b border-border px-3 py-2">
+        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">{activeModule.noun}</span>
         <Button
           type="button"
-          kind="primary"
-          size="sm"
-          renderIcon={Add}
-          className="rail-new-work"
+          size="xs"
+          className="ml-auto uppercase"
           aria-label={`Open new work intake for ${activeModule.label}`}
           onClick={() => onOpenIntake()}
         >
+          <Plus aria-hidden="true" />
           new
         </Button>
       </div>
 
-      <div className="rail-list">
+      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 pb-2">
         {source.isLoading ? (
-          <div className="rail-empty" role="status">loading...</div>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground" role="status">loading...</div>
         ) : source.isError ? (
-          <div className="rail-empty" role="status">unavailable</div>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground" role="status">unavailable</div>
         ) : rows.length === 0 ? (
-          <div className="rail-empty">{emptyLabel}</div>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground">{emptyLabel}</div>
         ) : (
           rows.map((inv) => {
             const isPinned = pinned.includes(inv.id) || Boolean(inv.is_favorite);
@@ -261,11 +245,12 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
             return (
               <div
                 key={inv.id}
-                className={`rail-row${isActive ? " is-active" : ""}${isPinned ? " is-pinned" : ""}`}
+                className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-1 rounded-md border bg-card ${isActive ? "border-primary bg-accent/40 shadow-[inset_3px_0_0_var(--primary)]" : isPinned ? "border-primary/55" : "border-border"}`}
               >
-                <button
+                <Button
                   type="button"
-                  className="rail-row-main"
+                  variant="ghost"
+                  className="h-auto min-h-14 min-w-0 flex-col items-stretch justify-start gap-0 whitespace-normal rounded-md px-2 py-1.5 text-left"
                   aria-pressed={isActive}
                   aria-label={`${isActive ? "Unbind" : "Bind and open"} ${inv.title} (${caseId})`}
                   title={isActive ? "Activate to unbind investigation" : "Activate to bind and open investigation"}
@@ -277,33 +262,39 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                     }
                   }}
                 >
-                  <span className="rail-row-line">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     <span className={`status-icon ${tone}`} aria-hidden="true" />
-                    <span className="rail-row-id">{caseId}</span>
-                    {isActive ? <span className="rail-row-bound">bound</span> : null}
-                    <span className={`rail-row-state ${tone}`}>{(inv.status ?? "").toUpperCase()}</span>
+                    <span className="font-mono text-xs tabular-nums text-card-foreground">{caseId}</span>
+                    {isActive ? <Badge className="h-4 px-1 text-[10px] uppercase">bound</Badge> : null}
+                    <span className={`ml-auto text-xs uppercase tracking-[0.04em] ${tone}`}>{(inv.status ?? "").toUpperCase()}</span>
                   </span>
-                  <span className="rail-row-title">{inv.title}</span>
-                </button>
-                <div className="rail-row-actions">
-                  <IconButton
-                    type="button"
-                    kind="ghost"
-                    size="sm"
-                    className="rail-row-pin"
-                    label={`Toggle pin for ${inv.title} (${caseId})`}
-                    aria-label={`Toggle pin for ${inv.title} (${caseId})`}
-                    aria-pressed={isPinned}
-                    onClick={() => {
-                      setPinned((previous) =>
-                        previous.includes(inv.id)
-                          ? previous.filter((id) => id !== inv.id)
-                          : [...previous, inv.id],
-                      );
-                    }}
-                  >
-                    {isPinned ? <PinFilled size={16} /> : <Pin size={16} />}
-                  </IconButton>
+                  <span className="mt-1 block min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground">{inv.title}</span>
+                </Button>
+                <div className="flex items-start pr-1 pt-1">
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={(
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className={isPinned ? "text-primary" : "text-muted-foreground"}
+                          aria-label={`Toggle pin for ${inv.title} (${caseId})`}
+                          aria-pressed={isPinned}
+                          onClick={() => {
+                            setPinned((previous) =>
+                              previous.includes(inv.id)
+                                ? previous.filter((id) => id !== inv.id)
+                                : [...previous, inv.id],
+                            );
+                          }}
+                        />
+                      )}
+                    >
+                      <Pin fill={isPinned ? "currentColor" : "none"} aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent side="right">{isPinned ? "Unpin" : "Pin"} {inv.title}</TooltipContent>
+                  </Tooltip>
                 </div>
               </div>
             );
@@ -311,63 +302,66 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
         )}
       </div>
 
-      <div className="rail-footer">
-        <SideNavItems>
-          <SideNavMenu
-            id="rail-admin-pages"
-            title="admin settings"
-            defaultExpanded={adminOpen}
-            onClick={(event) => {
-              if (isOwnMenuTrigger(event)) toggleAdmin();
-            }}
-            onKeyDown={(event) => synchronizeMenuEscape(event, adminOpen, toggleAdmin)}
-          >
-            {adminOpen ? ADMIN_CATS.map((group) => {
-              const expanded = Boolean(adminCatOpen[group.cat]);
-              return (
-                <SideNavMenu
-                  key={group.cat}
-                  title={group.cat}
-                  className="rail-admin-category"
-                  defaultExpanded={expanded}
-                  onClick={(event) => {
-                    if (isOwnMenuTrigger(event)) toggleAdminCategory(group.cat);
-                  }}
-                  onKeyDown={(event) => synchronizeMenuEscape(event, expanded, () => toggleAdminCategory(group.cat))}
-                >
-                  {expanded ? group.items
-                    .filter((label) => godTier || !GOD_TIER_ONLY[label])
-                    .map((label) => {
-                      const pageId = label.replace(/\s+/g, "-");
-                      const active = activeRegistryKey === `admin:${pageId}`;
-                      return (
-                        <SideNavLink
-                          key={`${group.cat}:${label}`}
-                          as="button"
-                          type="button"
-                          className={`rail-page${active ? " is-active" : ""}`}
-                          isActive={active}
-                          onClick={() => onOpenPage("admin", pageId, label)}
-                        >
-                          {label}
-                        </SideNavLink>
-                      );
-                    }) : null}
-                </SideNavMenu>
-              );
-            }) : null}
-          </SideNavMenu>
-          <SideNavLink
-            as="button"
-            type="button"
-            className="rail-user-settings"
-            renderIcon={Settings}
-            onClick={onOpenSettings}
-          >
-            user settings
-          </SideNavLink>
-        </SideNavItems>
+      <div className="flex max-h-[250px] min-h-0 flex-col border-t border-border bg-background">
+        <Accordion
+          value={adminOpen ? ["admin"] : []}
+          onValueChange={(value) => {
+            if (value.includes("admin") !== adminOpen) toggleAdmin();
+          }}
+        >
+          <AccordionItem value="admin" className="border-0">
+            <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
+              admin settings
+            </AccordionTrigger>
+            <AccordionContent className="max-h-[170px] overflow-y-auto px-2 pb-2">
+              <Accordion
+                multiple
+                value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat]).map((group) => group.cat)}
+                onValueChange={(value: string[]) => {
+                  setAdminCatOpen(Object.fromEntries(ADMIN_CATS.map((group) => [group.cat, value.includes(group.cat)])));
+                }}
+              >
+                {ADMIN_CATS.map((group) => (
+                  <AccordionItem key={group.cat} value={group.cat} className="border-0">
+                    <AccordionTrigger className="h-8 min-h-8 px-2 py-1 font-mono text-xs font-normal normal-case text-muted-foreground hover:no-underline">
+                      {group.cat}
+                    </AccordionTrigger>
+                    <AccordionContent className="overflow-visible px-0 pb-1">
+                      {group.items
+                        .filter((label) => godTier || !GOD_TIER_ONLY[label])
+                        .map((label) => {
+                          const pageId = label.replace(/\s+/g, "-");
+                          const active = activeRegistryKey === `admin:${pageId}`;
+                          return (
+                            <Button
+                              key={`${group.cat}:${label}`}
+                              type="button"
+                              variant="ghost"
+                              className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+                              aria-current={active ? "page" : undefined}
+                              onClick={() => onOpenPage("admin", pageId, label)}
+                            >
+                              {label}
+                            </Button>
+                          );
+                        })}
+                    </AccordionContent>
+                  </AccordionItem>
+                ))}
+              </Accordion>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-10 w-full justify-start rounded-none px-3 font-mono text-[13px] font-normal text-muted-foreground"
+          onClick={onOpenSettings}
+        >
+          <Settings aria-hidden="true" />
+          user settings
+        </Button>
       </div>
-    </SideNav>
+    </nav>
   );
 }

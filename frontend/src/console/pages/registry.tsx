@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import type { JSX } from "react";
 
 import type { ModulePageProps } from "../contract";
-import { css } from "../css";
+import { Spinner } from "@/components/ui/spinner";
 import { PAGE_CONFIGS } from "./configs";
 import DataPage from "./DataPage";
 
@@ -65,7 +65,12 @@ const CrossTeamHeatmapPage = lazy(() => import("./admin/CrossTeamHeatmapPage"));
 /** Shared lazy fallback: the console's standard centered loading note
  * (matches the DataPage empty/loading note style). */
 function PageLoading(): JSX.Element {
-  return <div style={css("flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;")}>loading&#8230;</div>;
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 p-5 text-center font-mono text-sm tracking-[0.04em] text-muted-foreground" aria-busy="true">
+      <Spinner />
+      <span>loading…</span>
+    </div>
+  );
 }
 
 // Bespoke pages: the rich per-investigation X-Rays (VR + malware), the guided

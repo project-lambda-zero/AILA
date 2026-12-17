@@ -8,13 +8,19 @@ import type { JSX, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { useMutation } from "@tanstack/react-query";
+import { ArrowLeft, Download, X } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 
 import { downloadForensicsFile, pathBaseName, retrieveImageFile } from "../../../../api/forensics";
 import type { EvidenceItem } from "../../../../api/forensics";
 import { ApiError } from "../../../../api/client";
 import { apiErrDetail, asRecord } from "../../../../api/parse";
 import { toast } from "../../../toast";
-import { Select } from "../formControls";
+import { Field, Select } from "../formControls";
 import { CtlBtn, KV, Panel, rowRecordId } from "../panels";
 
 export interface TabProps {
@@ -44,17 +50,30 @@ export function queryState(
   endpoint: string,
   empty: boolean,
 ): JSX.Element | null {
-  if (q.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
+  if (q.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading…"}</span>
+    </div>
+  );
   if (q.isError) {
     const msg = forensicsErrorMessage(q.error);
     return (
-      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-        <span className="forensics-query-error-message">could not load {endpoint}: {msg}</span>
-        <CtlBtn label="Retry" ariaLabel={`Retry ${endpoint}`} tone="accent" onClick={() => void q.refetch()} />
-      </div>
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load {endpoint}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel={`Retry ${endpoint}`} tone="accent" onClick={() => void q.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
-  if (empty) return <div className="forensics-empty-note">{emptyLabel}</div>;
+  if (empty) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader>
+        <EmptyTitle>{emptyLabel}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
   return null;
 }
 
@@ -97,7 +116,7 @@ export function useStableRowSelection<R extends object>(
 }
 
 /** Uppercase section caption used above detail sub-blocks. */
-export const detailCaption = "forensics-detail-caption";
+export const detailCaption = "forensics-detail-caption mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground";
 
 /** Download control: fetches `path` with the Bearer token, shows a pending
  * label while the request runs, and toasts the backend detail on failure. */
@@ -120,7 +139,7 @@ export function DownloadBtn({
   });
   return (
     <CtlBtn
-      label={m.isPending ? "downloading\u2026" : label}
+      label={<><Download aria-hidden="true" />{m.isPending ? "downloading…" : label}</>}
       title={filename}
       tone={tone}
       onClick={() => m.mutate()}
@@ -265,23 +284,28 @@ export function TableWithDetail<R>({
               title={identity}
               right={
                 <span className="forensics-detail-actions">
-                  <button
+                  <Button
                     ref={backRef}
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     className="forensics-detail-back"
                     onClick={onClose}
                   >
+                    <ArrowLeft aria-hidden="true" />
                     Back to list
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
-                    className="forensics-icon-button forensics-detail-close"
+                    variant="ghost"
+                    size="icon"
+                    className="forensics-detail-close"
                     aria-label="Close detail"
                     title="Close detail"
                     onClick={onClose}
                   >
-                    {"\u2715"}
-                  </button>
+                    <X aria-hidden="true" />
+                  </Button>
                 </span>
               }
             >
@@ -300,9 +324,8 @@ export function TableWithDetail<R>({
 
 export function FilterField({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label className="forensics-filter-field">
-      <span className="forensics-filter-label">{label}</span>
-      {children}
-    </label>
+    <div className="forensics-filter-field">
+      <Field label={label}>{children}</Field>
+    </div>
   );
 }

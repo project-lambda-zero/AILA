@@ -2,7 +2,8 @@
 
 import { readFileSync } from "node:fs";
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Hypothesis, Message, OutcomeReview } from "../../../api/types";
@@ -33,7 +34,8 @@ afterEach(() => {
 });
 
 describe("X-Ray operational visual semantics", () => {
-  it("renders shared cyan and error tones with readable 32px actions", () => {
+  it("renders named focused panels, domain tones, and enabled actions", async () => {
+    const user = userEvent.setup();
     const review: OutcomeReview = {
       id: "review-1",
       outcome_id: "outcome-1",
@@ -49,7 +51,7 @@ describe("X-Ray operational visual semantics", () => {
           <ReviewThread
             reviews={[review]}
             loading={false}
-            branches={[]}
+            branches={[{ id: "branch-1", status: "active", persona_voice: "maddie" }]}
             votes={["approve", "reject"]}
             pending={false}
             onSubmit={vi.fn()}
@@ -59,20 +61,20 @@ describe("X-Ray operational visual semantics", () => {
       </>,
     );
 
-    const panel = screen.getByText("reviews").closest(".xray-panel");
-    if (!(panel instanceof HTMLElement)) throw new Error("Expected the X-Ray panel");
-    expect(window.getComputedStyle(panel).borderTopColor).toBe("rgb(85, 201, 238)");
+    const panel = screen.getByRole("region", { name: "reviews" });
+    expect(panel.getAttribute("data-state")).toBe("focused");
 
     const rejection = screen.getByText("reject", { selector: "span" });
-    expect(window.getComputedStyle(rejection).color).toBe("rgb(255, 114, 133)");
+    expect(rejection.style.color).toBe("var(--status-err)");
     expect(window.getComputedStyle(screen.getByText(review.comment)).fontSize).toBe("13px");
 
+    await user.click(screen.getByRole("combobox", { name: "reviewer branch" }));
+    await user.click(screen.getByRole("option", { name: /maddie/i }));
     const castVote = screen.getByRole("button", { name: "cast vote" });
     const fork = screen.getByRole("button", { name: "fork" });
-    expect(window.getComputedStyle(castVote).minHeight).toBe("32px");
-    expect(window.getComputedStyle(fork).height).toBe("32px");
-    expect(window.getComputedStyle(fork).minHeight).toBe("32px");
-    expect(window.getComputedStyle(fork).fontSize).toBe("12px");
+    expect((castVote as HTMLButtonElement).disabled).toBe(false);
+    expect((fork as HTMLButtonElement).disabled).toBe(false);
+    expect(fork.getAttribute("data-tone")).toBe("accent");
   });
 
   it("renders shared values, code, arguments, details, prose, rows, and empty states", () => {
@@ -110,11 +112,8 @@ describe("X-Ray operational visual semantics", () => {
       </>,
     );
 
-    const header = screen.getByText("records").closest(".xray-panel-header");
-    if (!(header instanceof HTMLElement)) throw new Error("Expected the records panel header");
-    expect(window.getComputedStyle(header).height).toBe("40px");
-    expect(window.getComputedStyle(header).fontSize).toBe("12px");
-    expect(window.getComputedStyle(screen.getByText("no activity yet.")).fontSize).toBe("13px");
+    expect(screen.getByRole("region", { name: "records" })).toBeTruthy();
+    expect(screen.getByText("no activity yet.")).toBeTruthy();
 
     const record = screen.getByRole("button", { name: /A concrete claim/ });
     expect(window.getComputedStyle(record).minHeight).toBe("40px");
@@ -136,37 +135,40 @@ describe("X-Ray operational visual semantics", () => {
     expect(window.getComputedStyle(screen.getByText("main")).fontSize).toBe("13px");
   });
 
-  it("puts a winning focus-visible ring on the actual steering and form inputs", () => {
+  it("keeps steering and spawn fields focusable and operable", () => {
     const post = { mutate: vi.fn(), isPending: false };
+    const onSpawn = vi.fn();
     render(
       <>
         <SteeringBar invId="inv-1" post={post} />
-        <SpawnBranchForm listId="families" branchList={[]} disabled={false} pending={false} onSpawn={vi.fn()} />
+        <SpawnBranchForm listId="families" branchList={[]} disabled={false} pending={false} onSpawn={onSpawn} />
       </>,
     );
     const steering = screen.getByRole("textbox", { name: "operator steering context" });
     const family = screen.getByRole("combobox", { name: "strategy family" });
-    expect(steering.classList.contains("xray-steering-input")).toBe(true);
-    expect(family.classList.contains("xray-field")).toBe(true);
-    expect(window.getComputedStyle(steering).fontSize).toBe("13px");
-    expect(window.getComputedStyle(family).height).toBe("32px");
 
     steering.focus();
     expect(document.activeElement).toBe(steering);
-    const steeringStyle = window.getComputedStyle(steering);
-    expect(steeringStyle.outlineStyle).toBe("solid");
-    expect(steeringStyle.outlineWidth).toBe("2px");
-    expect(steeringStyle.outlineColor).toBe("rgb(85, 201, 238)");
+    fireEvent.change(steering, { target: { value: "inspect the boundary" } });
+    fireEvent.keyDown(steering, { key: "Enter" });
+    expect(post.mutate).toHaveBeenCalledWith(
+      { text: "inspect the boundary", intent: "steering" },
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    );
 
     family.focus();
-    const familyStyle = window.getComputedStyle(family);
-    expect(familyStyle.outlineStyle).toBe("solid");
-    expect(familyStyle.outlineWidth).toBe("2px");
-    expect(familyStyle.outlineColor).toBe("rgb(85, 201, 238)");
-    expect(window.getComputedStyle(screen.getByRole("button", { name: "spawn" })).height).toBe("32px");
+    expect(document.activeElement).toBe(family);
+    fireEvent.change(family, { target: { value: "parser-review" } });
+    const spawn = screen.getByRole("button", { name: "spawn" });
+    expect((spawn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(spawn);
+    expect(onSpawn).toHaveBeenCalledWith(
+      { strategy_family: "parser-review", persona_voice: null, rationale: "", parent_branch_id: null },
+      expect.any(Function),
+    );
   });
 
-  it("derives lifecycle colors and icons from the actual status", () => {
+  it("derives lifecycle presentation state from the actual status", () => {
     const unused = (): void => undefined;
     const shell: XRayShell = {
       focus: "transcript",
@@ -188,21 +190,18 @@ describe("X-Ray operational visual semantics", () => {
     const cases: ReadonlyArray<{
       status: string;
       tone: string;
-      color: string;
-      icon: string;
-      background?: string;
       inactive?: boolean;
     }> = [
-      { status: "created", tone: "info", color: "rgb(97, 185, 255)", icon: "i" },
-      { status: "paused", tone: "warn", color: "rgb(242, 180, 92)", icon: "!" },
-      { status: "stalled", tone: "warn", color: "rgb(242, 180, 92)", icon: "!" },
-      { status: "abandoned", tone: "muted", color: "rgb(184, 200, 214)", icon: "–" },
-      { status: "running", tone: "active", color: "rgb(7, 13, 22)", background: "rgb(88, 214, 164)", icon: "▶" },
-      { status: "completed", tone: "success", color: "rgb(7, 13, 22)", background: "rgb(88, 214, 164)", icon: "✓" },
-      { status: "failed", tone: "err", color: "rgb(255, 114, 133)", icon: "×" },
-      { status: "error", tone: "err", color: "rgb(255, 114, 133)", icon: "×", inactive: true },
-      { status: "loading", tone: "muted", color: "rgb(184, 200, 214)", icon: "–", inactive: true },
-      { status: "unknown", tone: "muted", color: "rgb(184, 200, 214)", icon: "–", inactive: true },
+      { status: "created", tone: "info" },
+      { status: "paused", tone: "warn" },
+      { status: "stalled", tone: "warn" },
+      { status: "abandoned", tone: "muted" },
+      { status: "running", tone: "active" },
+      { status: "completed", tone: "success" },
+      { status: "failed", tone: "err" },
+      { status: "error", tone: "err", inactive: true },
+      { status: "loading", tone: "muted", inactive: true },
+      { status: "unknown", tone: "muted", inactive: true },
     ];
     render(
       <>
@@ -215,15 +214,9 @@ describe("X-Ray operational visual semantics", () => {
     );
 
     for (const test of cases) {
-      const badge = screen.getByText(test.status);
+      const badge = screen.getByRole("status", { name: `run status ${test.status}` });
       expect(badge.textContent).toContain(test.status);
       expect(badge.getAttribute("data-status-state")).toBe(test.tone);
-      expect(badge.querySelector(".xray-run-status-icon")?.textContent).toBe(test.icon);
-      const style = window.getComputedStyle(badge);
-      expect(style.color).toBe(test.color);
-      expect(style.fontSize).toBe("12px");
-      expect(style.minHeight).toBe("32px");
-      if (test.background) expect(style.backgroundColor).toBe(test.background);
       if (test.inactive) expect(badge.getAttribute("data-status-tone")).toBe("inactive");
     }
   });

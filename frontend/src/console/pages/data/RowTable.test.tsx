@@ -239,8 +239,8 @@ describe("RowTable", () => {
     });
     const { container } = render(<RowTable {...props} />);
 
-    expect(screen.getByText(first)).toBeTruthy();
-    expect(screen.getByText(second)).toBeTruthy();
+    expect(screen.getByTitle(first)).toBeTruthy();
+    expect(screen.getByTitle(second)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sort by Seen" }));
     expect(visibleRowIds(container)).toEqual(["earlier", "later"]);
   });
@@ -257,7 +257,7 @@ describe("RowTable", () => {
     expect(firstRow.getAttribute("aria-selected")).toBe("true");
     expect(secondRow.getAttribute("aria-selected")).toBe("false");
     expect(screen.getByRole("checkbox", { name: "Select all rows on this page" })).toBeTruthy();
-    expect((screen.getByRole("checkbox", { name: "Select row row-b" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Select row row-b" }).getAttribute("aria-checked")).toBe("true");
 
     firstRow.focus();
     fireEvent.keyDown(firstRow, { key: "Enter" });
@@ -323,14 +323,13 @@ describe("RowTable", () => {
     expect(visibleRowIds(container)).toEqual(["row-a", "row-b", "row-c"]);
   });
 
-  it("exposes mixed page selection and dispatches Carbon selection actions", () => {
+  it("exposes mixed page selection and dispatches selection actions", () => {
     const toggleRow = vi.fn();
     const toggleAll = vi.fn();
     render(<RowTable {...tableProps({ bulkEnabled: true, selected: new Set(["row-b"]), toggleRow, toggleAll })} />);
 
-    const selectAll = screen.getByRole("checkbox", { name: "Select all rows on this page" }) as HTMLInputElement;
-    expect(selectAll.checked).toBe(false);
-    expect(selectAll.indeterminate).toBe(true);
+    const selectAll = screen.getByRole("checkbox", { name: "Select all rows on this page" });
+    expect(selectAll.getAttribute("aria-checked")).toBe("mixed");
 
     fireEvent.click(selectAll);
     expect(toggleAll).toHaveBeenCalledTimes(1);

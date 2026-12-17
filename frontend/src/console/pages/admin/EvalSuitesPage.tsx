@@ -15,11 +15,11 @@ import {
 } from "../../../api/admin";
 import type { LeaderboardRow, SuiteRun } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Input } from "@/components/ui/input";
 import { toast } from "../../toast";
-import { ActButton, actionRow, fieldStyle } from "../xray/actions";
-import { formatCost } from "../badges";
-import { AdminWindow, FAINT, Field, KvGrid, QueryState, Section, Table, fmtTime } from "./kit";
+import { ActButton } from "../xray/actions";
+import { StatusBadge, formatCost } from "../badges";
+import { AdminWindow, Field, KvGrid, QueryState, Section, Table, fmtTime } from "./kit";
 
 const SUITE_SUGGESTIONS = ["cybench", "nyu_ctf", "htb_lite"] as const;
 
@@ -41,9 +41,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
     {
       label: "solved",
       cell: (r: LeaderboardRow) => (
-        <span style={css(`color:${r.solve_rate > 0 ? "var(--status-ok)" : "var(--text-primary)"};`)}>
-          {`${r.solved_count}/${r.total_count}`}
-        </span>
+        <StatusBadge value={`${r.solved_count}/${r.total_count}`} tone={r.solve_rate > 0 ? "ok" : "muted"} />
       ),
     },
     { label: "solve rate", cell: (r: LeaderboardRow) => `${(r.solve_rate * 100).toFixed(1)}%` },
@@ -84,16 +82,16 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
 
       <Section title="start measurement run">
         <Field label="suite">
-          <input list="eval-suite-names" value={suite} onChange={(e) => setSuite(e.target.value)} maxLength={64} style={fieldStyle} placeholder="cybench" />
+          <Input list="eval-suite-names" value={suite} onChange={(e) => setSuite(e.target.value)} maxLength={64} placeholder="cybench" />
         </Field>
         <datalist id="eval-suite-names">
           {SUITE_SUGGESTIONS.map((s) => (
             <option key={s} value={s} />
           ))}
         </datalist>
-        <div style={actionRow}>
-          <span style={css(FAINT + "font-size:13px;")}>{"requires vr.eval_suite_dataset_root + running VR workers (see eval_suites README)"}</span>
-          <span style={css("flex:1;")} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-muted-foreground">{"requires vr.eval_suite_dataset_root + running VR workers (see eval_suites README)"}</span>
+          <span className="flex-1" />
           <ActButton label="start run" tone="accent" disabled={suite.trim() === ""} pending={start.isPending} onClick={startRun} />
         </div>
       </Section>
@@ -144,9 +142,10 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
                 {
                   label: "solved",
                   cell: (r) => (
-                    <span style={css(`color:${r.solved ? "var(--status-ok)" : r.status === "scored" ? "var(--status-warn)" : "var(--text-primary)"};`)}>
-                      {r.solved ? "yes" : r.status === "scored" ? "no" : "pending"}
-                    </span>
+                    <StatusBadge
+                      value={r.solved ? "yes" : r.status === "scored" ? "no" : "pending"}
+                      tone={r.solved ? "ok" : r.status === "scored" ? "warn" : "muted"}
+                    />
                   ),
                 },
                 { label: "cost", cell: (r) => formatCost(r.cost_usd) },

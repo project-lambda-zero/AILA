@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ReasoningGraphReplay } from "./ReasoningGraphReplay";
@@ -41,21 +42,24 @@ describe("ReasoningGraphReplay diff controls", () => {
       return jsonResponse(SNAPSHOTS);
     }));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
     render(
       <QueryClientProvider client={client}>
         <ReasoningGraphReplay projectId="p1" investigationId="inv-1" />
       </QueryClientProvider>,
     );
 
-    const from = (await screen.findByRole("combobox", { name: "Diff from step" })) as HTMLSelectElement;
-    const to = screen.getByRole("combobox", { name: "Diff to step" }) as HTMLSelectElement;
-    expect(from.value).toBe("2");
-    expect(to.value).toBe("3");
+    const from = await screen.findByRole("combobox", { name: "Diff from step" });
+    const to = screen.getByRole("combobox", { name: "Diff to step" });
+    expect(from.textContent).toContain("step 2");
+    expect(to.textContent).toContain("step 3");
 
-    fireEvent.change(from, { target: { value: "1" } });
-    expect(from.value).toBe("1");
-    fireEvent.change(to, { target: { value: "2" } });
-    expect(to.value).toBe("2");
+    await user.click(from);
+    await user.click(await screen.findByRole("option", { name: "step 1" }));
+    await waitFor(() => expect(from.textContent).toContain("step 1"));
+    await user.click(to);
+    await user.click(await screen.findByRole("option", { name: "step 2" }));
+    await waitFor(() => expect(to.textContent).toContain("step 2"));
     client.clear();
   });
 });

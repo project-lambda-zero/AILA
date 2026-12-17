@@ -10,6 +10,9 @@ import {
 import type { Artifact, InvestigationSummary, Lead, ProjectSummary } from "../../../../api/forensics";
 import { CtlBtn, DataTable, KV, Panel, StatusBadge, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { forensicsErrorMessage, queryState } from "./shared";
 
 const LEAD_COLS: TableColumn<Lead>[] = [
@@ -74,7 +77,12 @@ export function OverviewTab({
       {/* metadata row */}
       <Panel title="project" tag={project ? `#${projectId.slice(0, 8)}` : ""}>
         {project ? (
-          <div className="forensics-overview-metadata">
+          <div
+            className="forensics-overview-metadata focus-visible:outline-2 focus-visible:outline-ring"
+            role="region"
+            aria-label="Project metadata"
+            tabIndex={0}
+          >
             <KV
               entries={[
                 ["name", project.name],
@@ -98,14 +106,25 @@ export function OverviewTab({
             />
           </div>
         ) : projectError ? (
-          <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-            <span className="forensics-query-error-message">
+          <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+            <AlertDescription className="forensics-query-error-message">
               could not load project: {forensicsErrorMessage(projectError)}
-            </span>
-            {onRetryProject ? <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={onRetryProject} /> : null}
+            </AlertDescription>
+            {onRetryProject ? (
+              <AlertAction className="static">
+                <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={onRetryProject} />
+              </AlertAction>
+            ) : null}
+          </Alert>
+        ) : projectLoading ? (
+          <div className="forensics-empty-note gap-2" role="status">
+            <Spinner aria-hidden="true" />
+            <span>{"loading project…"}</span>
           </div>
         ) : (
-          <div className="forensics-empty-note">{projectLoading ? "loading project\u2026" : "project not loaded."}</div>
+          <Empty className="forensics-empty-note border-0">
+            <EmptyHeader><EmptyTitle>project not loaded.</EmptyTitle></EmptyHeader>
+          </Empty>
         )}
       </Panel>
 

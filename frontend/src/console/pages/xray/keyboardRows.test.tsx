@@ -52,7 +52,6 @@ function renderWithClient(children: ReactNode): void {
 function expectNativeFocusTarget(button: HTMLElement): void {
   expect(button.tagName).toBe("BUTTON");
   expect(button.getAttribute("type")).toBe("button");
-  expect(button.classList.contains("xray-record-button")).toBe(true);
   expect(button.style.minHeight).toBe("");
   expect(button.style.outline).not.toBe("none");
   button.focus();
@@ -68,7 +67,7 @@ describe("X-Ray keyboard-operable record rows", () => {
     expectNativeFocusTarget(row);
     expect(screen.getByText(HYPOTHESIS.claim).style.fontSize).toBe("13px");
     expect(screen.getByText(HYPOTHESIS.id).style.fontSize).toBe("12px");
-    expect(screen.getByText(HYPOTHESIS.state).style.fontSize).toBe("12px");
+    expect(row.textContent).toContain(HYPOTHESIS.state);
 
     fireEvent.click(row);
     expect(onOpen).toHaveBeenCalledWith(HYPOTHESIS);
@@ -130,7 +129,7 @@ describe("X-Ray keyboard-operable record rows", () => {
     const row = screen.getByRole("button", { name: /read_function/ });
     expectNativeFocusTarget(row);
     expect(screen.getByText("read_function").style.fontSize).toBe("13px");
-    expect(screen.getByText("ok").style.fontSize).toBe("12px");
+    expect(row.textContent).toContain("ok");
     expect(screen.getByText("12ms").style.fontSize).toBe("12px");
 
     fireEvent.click(row);

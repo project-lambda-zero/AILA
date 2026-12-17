@@ -2,31 +2,18 @@
  * namespace-prefix and top-k controls, backed by the mutation hook. */
 
 import { useState } from "react";
-import type { ChangeEvent, FormEvent, JSX } from "react";
-import { Button, InlineNotification } from "@carbon/react";
+import type { FormEvent, JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { useKnowledgeSearch } from "../../../api/knowledge";
 import type { KnowledgeHit } from "../../../api/knowledge";
-import { css } from "../../css";
 import { ContentBody, fmtScore } from "./helpers";
-import {
-  btnPrimary,
-  chip,
-  chipAccent,
-  chipFaint,
-  dot,
-  emptyNote,
-  hitCard,
-  hitHeader,
-  inputStyle,
-  labelStyle,
-  pad,
-  panelBox,
-  panelTitle,
-  scoreChip,
-  scroll,
-  stack,
-} from "./styles";
 
 interface SearchState {
   query: string;
@@ -54,78 +41,72 @@ export function SearchPanel(): JSX.Element {
   };
 
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>search</span>
-        <span style={css("flex:1;")} />
-        <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
+    <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
+      <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">search</span>
+        <span className="flex-1" />
+        <span className="normal-case tracking-[0.04em]">
           {search.data ? `${search.data.length} hit${search.data.length === 1 ? "" : "s"}` : ""}
         </span>
-      </div>
-      <div style={{ ...scroll, ...pad, display: "flex", flexDirection: "column", gap: "var(--space-3)" }}>
-        <form onSubmit={submit} style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.25);")}>
-          <label style={labelStyle}>
-            query
-            <input
-              type="text"
-              value={state.query}
-              onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                setState((s) => ({ ...s, query: e.target.value }))
-              }
-              placeholder="what should the corpus surface?"
-              style={inputStyle}
-              autoComplete="off"
-            />
-          </label>
-          <div style={css("display:grid;grid-template-columns:1fr 120px auto;gap:calc(var(--space-1) * 2.25);align-items:end;")}>
-            <label style={labelStyle}>
-              namespace prefix (optional)
-              <input
-                type="text"
-                value={state.namespacePrefix}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setState((s) => ({ ...s, namespacePrefix: e.target.value }))
-                }
-                placeholder="e.g. vulnerability/"
-                style={inputStyle}
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
+        <form onSubmit={submit}>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="knowledge-search-query">query</FieldLabel>
+              <Input
+                id="knowledge-search-query"
+                value={state.query}
+                onChange={(event) => setState((current) => ({ ...current, query: event.target.value }))}
+                placeholder="what should the corpus surface?"
                 autoComplete="off"
               />
-            </label>
-            <label style={labelStyle}>
-              top k
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={state.topK}
-                onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                  const parsed = Number.parseInt(e.target.value, 10);
-                  setState((s) => ({ ...s, topK: Number.isFinite(parsed) ? parsed : 10 }));
-                }}
-                style={inputStyle}
-              />
-            </label>
-            <button type="submit" style={btnPrimary} disabled={state.query.trim() === "" || search.isPending}>
-              {search.isPending ? "searching\u2026" : "search"}
-            </button>
-          </div>
+            </Field>
+            <div className="grid grid-cols-[1fr_120px_auto] items-end gap-2">
+              <Field>
+                <FieldLabel htmlFor="knowledge-search-namespace">namespace prefix (optional)</FieldLabel>
+                <Input
+                  id="knowledge-search-namespace"
+                  value={state.namespacePrefix}
+                  onChange={(event) => setState((current) => ({ ...current, namespacePrefix: event.target.value }))}
+                  placeholder="e.g. vulnerability/"
+                  autoComplete="off"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="knowledge-search-top-k">top k</FieldLabel>
+                <Input
+                  id="knowledge-search-top-k"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={state.topK}
+                  onChange={(event) => {
+                    const parsed = Number.parseInt(event.target.value, 10);
+                    setState((current) => ({ ...current, topK: Number.isFinite(parsed) ? parsed : 10 }));
+                  }}
+                />
+              </Field>
+              <Button type="submit" disabled={state.query.trim() === "" || search.isPending}>
+                {search.isPending ? "searching…" : "search"}
+              </Button>
+            </div>
+          </FieldGroup>
         </form>
 
         {search.isPending ? (
-          <div style={emptyNote}>routing query&#8230;</div>
+          <div className="flex flex-1 items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+            <Spinner aria-hidden="true" /> <span>routing query…</span>
+          </div>
         ) : search.isError ? (
-          <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
-            <InlineNotification
-              kind="error"
-              role="alert"
-              lowContrast
-              hideCloseButton
-              title="Knowledge search failed"
-              subtitle={search.error instanceof Error ? search.error.message : "request error"}
-            />
+          <div className="flex flex-col items-start gap-2">
+            <Alert variant="destructive">
+              <AlertTitle>Knowledge search failed</AlertTitle>
+              <AlertDescription>{search.error instanceof Error ? search.error.message : "request error"}</AlertDescription>
+            </Alert>
             <Button
-              kind="ghost"
+              variant="outline"
               size="sm"
               disabled={!search.variables || search.isPending}
               onClick={() => { if (search.variables) search.mutate(search.variables); }}
@@ -135,36 +116,30 @@ export function SearchPanel(): JSX.Element {
           </div>
         ) : search.data ? (
           search.data.length === 0 ? (
-            <div style={emptyNote}>no entries cleared the retrieval floor for this query.</div>
+            <Empty><EmptyHeader><EmptyTitle>no entries cleared the retrieval floor for this query.</EmptyTitle></EmptyHeader></Empty>
           ) : (
-            <div style={stack}>{search.data.map((hit) => <HitCard key={hit.id} hit={hit} />)}</div>
+            <div className="flex flex-col gap-2.5">{search.data.map((hit) => <HitCard key={hit.id} hit={hit} />)}</div>
           )
         ) : (
-          <div style={emptyNote}>enter a query above to route the corpus.</div>
+          <Empty><EmptyHeader><EmptyTitle>enter a query above to route the corpus.</EmptyTitle></EmptyHeader></Empty>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 
 function HitCard({ hit }: { hit: KnowledgeHit }): JSX.Element {
   return (
-    <div style={hitCard}>
-      <div style={hitHeader}>
-        <span style={scoreChip} title="post-routing similarity score">
-          score {fmtScore(hit.score)}
-        </span>
-        <span style={chip} title="namespace">
-          {hit.namespace || "\u2014"}
-        </span>
-        {hit.source_type ? <span style={chipAccent}>{hit.source_type}</span> : null}
-        {hit.model_id ? <span style={chipFaint}>model {hit.model_id}</span> : null}
-        <span style={css("flex:1;")} />
-        <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.04em;")}>
-          {hit.id}
-        </span>
+    <article className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border border-l-2 border-l-primary bg-card/60 p-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline" title="post-routing similarity score">score {fmtScore(hit.score)}</Badge>
+        <Badge variant="secondary" title="namespace">{hit.namespace || "—"}</Badge>
+        {hit.source_type ? <Badge>{hit.source_type}</Badge> : null}
+        {hit.model_id ? <Badge variant="outline">model {hit.model_id}</Badge> : null}
+        <span className="flex-1" />
+        <span className="font-mono text-xs text-muted-foreground">{hit.id}</span>
       </div>
       <ContentBody text={hit.content ?? ""} />
-    </div>
+    </article>
   );
 }

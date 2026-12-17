@@ -260,7 +260,7 @@ describe("AILA-rendered ICUHUB account flow", () => {
     }, expect.anything());
     expect(onNavigate).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByLabelText(/Jira production/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Jira production/ }));
     fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
     expect(onNavigate).toHaveBeenCalledOnce();
@@ -308,7 +308,7 @@ describe("AILA-rendered ICUHUB account flow", () => {
     });
     const { onNavigate } = renderFlow();
     expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
-    fireEvent.click(screen.getByLabelText(/Jira production/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Jira production/ }));
     fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
 
     expect(await screen.findByRole("alert")).toHaveProperty(

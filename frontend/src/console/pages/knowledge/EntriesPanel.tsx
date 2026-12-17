@@ -2,45 +2,39 @@
  * (paged) with namespace/source/content filters, operator-note quick chips,
  * and the in-panel entry detail. */
 
+import { X } from "lucide-react";
+import { useState } from "react";
+import type { FormEvent, JSX, KeyboardEvent } from "react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
-  Button,
-  InlineLoading,
-  InlineNotification,
   Pagination,
+  PaginationContent,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "@/components/ui/pagination";
+import { Spinner } from "@/components/ui/spinner";
+import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
-} from "@carbon/react";
-import { useState } from "react";
-import type { ChangeEvent, FormEvent, JSX, KeyboardEvent } from "react";
-
+} from "@/components/ui/table";
 import { useKnowledgeEntries } from "../../../api/knowledge";
 import type { KnowledgeEntry } from "../../../api/knowledge";
-import { css } from "../../css";
 import StructuredValue from "../StructuredValue";
 import { ContentBody, ellipsize, fmtInt } from "./helpers";
-import {
-  btnGhost,
-  btnPrimary,
-  chip,
-  chipAccent,
-  chipFaint,
-  dot,
-  inputStyle,
-  kvGrid,
-  kvLabel,
-  kvVal,
-  labelStyle,
-  PAGE_SIZE,
-  pad,
-  panelBox,
-  panelTitle,
-  scroll,
-} from "./styles";
+
+const PAGE_SIZE = 50;
 
 interface EntriesFilters {
   namespace: string;
@@ -88,216 +82,210 @@ export function EntriesPanel(): JSX.Element {
   const total = q.data?.total ?? 0;
   const pageStart = total === 0 ? 0 : offset + 1;
   const pageEnd = offset + items.length;
+  const page = Math.floor(offset / PAGE_SIZE) + 1;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const rangeText = `${pageStart}–${pageEnd} of ${fmtInt(total)}`;
 
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>entries</span>
-        <span style={css("flex:1;")} />
-        <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-          {q.isPending && !q.data
-            ? "Loading…"
-            : q.isError && !q.data
-              ? "Entries unavailable"
-              : total === 0
-                ? "0 entries"
-                : `${pageStart}\u2013${pageEnd} of ${fmtInt(total)}`}
+    <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
+      <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">entries</span>
+        <span className="flex-1" />
+        <span className="normal-case tracking-[0.04em]">
+          {q.isPending && !q.data ? "Loading…" : q.isError && !q.data ? "Entries unavailable" : total === 0 ? "0 entries" : rangeText}
         </span>
-      </div>
-      <div style={{ ...pad, display: "flex", flexDirection: "column", gap: "calc(var(--space-1) * 2.5)", minHeight: 0, flex: 1 }}>
-        <div style={css("display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);flex-wrap:wrap;")}>
-          <span style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            operator notes
-          </span>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs uppercase tracking-[0.12em] text-muted-foreground">operator notes</span>
           {[
             { label: "vr", ns: "vr.operator_note." },
             { label: "malware", ns: "malware.operator_note." },
-          ].map((qf) => {
-            const active = applied.namespace === `${qf.ns}*`;
+          ].map((quickFilter) => {
+            const active = applied.namespace === `${quickFilter.ns}*`;
             return (
-              <button
-                key={qf.ns}
+              <Button
+                key={quickFilter.ns}
                 type="button"
-                style={{ ...(active ? chipAccent : chip), minHeight: "var(--control-h)", fontSize: "13px" }}
+                size="sm"
+                variant={active ? "default" : "outline"}
+                aria-pressed={active}
                 onClick={() => {
-                  const nf = { namespace: `${qf.ns}*`, source_type: "", q: "" };
-                  setFilters(nf);
-                  setApplied(nf);
+                  const next = { namespace: `${quickFilter.ns}*`, source_type: "", q: "" };
+                  setFilters(next);
+                  setApplied(next);
                   setOffset(0);
                   setSel(null);
                 }}
               >
-                {qf.label}
-              </button>
+                {quickFilter.label}
+              </Button>
             );
           })}
         </div>
-        <form onSubmit={applyFilters} style={css("display:grid;grid-template-columns:1fr 1fr 2fr auto auto;gap:var(--space-2);align-items:end;")}>
-          <label style={labelStyle}>
-            namespace
-            <input
-              type="text"
+        <form onSubmit={applyFilters} className="grid grid-cols-[1fr_1fr_2fr_auto_auto] items-end gap-2">
+          <Field>
+            <FieldLabel htmlFor="knowledge-entry-namespace">namespace</FieldLabel>
+            <Input
+              id="knowledge-entry-namespace"
               value={filters.namespace}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, namespace: e.target.value }))}
+              onChange={(event) => setFilters((current) => ({ ...current, namespace: event.target.value }))}
               placeholder="exact or prefix"
-              style={inputStyle}
               autoComplete="off"
             />
-          </label>
-          <label style={labelStyle}>
-            source type
-            <input
-              type="text"
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="knowledge-entry-source">source type</FieldLabel>
+            <Input
+              id="knowledge-entry-source"
               value={filters.source_type}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, source_type: e.target.value }))}
-              style={inputStyle}
+              onChange={(event) => setFilters((current) => ({ ...current, source_type: event.target.value }))}
               autoComplete="off"
             />
-          </label>
-          <label style={labelStyle}>
-            content search
-            <input
-              type="text"
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="knowledge-entry-query">content search</FieldLabel>
+            <Input
+              id="knowledge-entry-query"
               value={filters.q}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, q: e.target.value }))}
+              onChange={(event) => setFilters((current) => ({ ...current, q: event.target.value }))}
               placeholder="substring / tsquery"
-              style={inputStyle}
               autoComplete="off"
             />
-          </label>
-          <button type="submit" style={btnPrimary}>apply</button>
-          <button type="button" onClick={clearFilters} style={btnGhost}>reset</button>
+          </Field>
+          <Button type="submit">apply</Button>
+          <Button type="button" variant="outline" onClick={clearFilters}>reset</Button>
         </form>
 
-        <div style={{ ...panelBox, flex: 1, minHeight: 0 }}>
-          <div style={{ ...scroll }}>
-            {q.isPending && !q.data ? (
-              <InlineLoading status="active" description="Loading entries…" />
-            ) : q.isError ? (
-              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);")}>
-                <InlineNotification
-                  kind="error"
-                  role="alert"
-                  lowContrast
-                  hideCloseButton
-                  title="Could not load knowledge entries"
-                  subtitle={`/platform/knowledge/entries — ${q.error instanceof Error ? q.error.message : "request failed"}`}
-                />
-                <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
-              </div>
-            ) : items.length === 0 ? (
-              <InlineNotification
-                kind="info"
-                lowContrast
-                hideCloseButton
-                title="No entries match these filters."
-              />
-            ) : (
-              <TableContainer
-                title="Knowledge entries"
-                role="region"
-                aria-label="Knowledge entries"
-                tabIndex={0}
-                style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
-              >
-                <Table size="sm">
-                  <TableHead>
-                    <TableRow>
-                      <TableHeader scope="col">Namespace</TableHeader>
-                      <TableHeader scope="col">Source</TableHeader>
-                      <TableHeader scope="col">Model</TableHeader>
-                      <TableHeader scope="col">Content</TableHeader>
-                      <TableHeader scope="col">Created</TableHeader>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {items.map((row) => {
-                      const active = sel?.id === row.id;
-                      const activate = () => setSel((cur) => (cur?.id === row.id ? null : row));
-                      return (
-                        <TableRow
-                          key={row.id}
-                          isSelected={active}
-                          aria-selected={active}
-                          tabIndex={0}
-                          onClick={activate}
-                          onKeyDown={(event) => activateEntryRow(event, activate)}
-                          style={{ cursor: "pointer" }}
-                        >
-                          <TableCell title={row.namespace}>{row.namespace || "\u2014"}</TableCell>
-                          <TableCell>{row.source_type ?? "\u2014"}</TableCell>
-                          <TableCell title={row.model_id ?? undefined}>{row.model_id ?? "\u2014"}</TableCell>
-                          <TableCell>{ellipsize(row.content ?? "", 140)}</TableCell>
-                          <TableCell>{row.created_at ?? "\u2014"}</TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
-          </div>
+        <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border">
+          {q.isPending && !q.data ? (
+            <div className="flex h-full items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+              <Spinner aria-hidden="true" /> <span>Loading entries…</span>
+            </div>
+          ) : q.isError ? (
+            <div className="flex flex-col items-start gap-2 p-3">
+              <Alert variant="destructive">
+                <AlertTitle>Could not load knowledge entries</AlertTitle>
+                <AlertDescription>
+                  /platform/knowledge/entries — {q.error instanceof Error ? q.error.message : "request failed"}
+                </AlertDescription>
+              </Alert>
+              <Button variant="outline" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+            </div>
+          ) : items.length === 0 ? (
+            <Empty><EmptyHeader><EmptyTitle>No entries match these filters.</EmptyTitle></EmptyHeader></Empty>
+          ) : (
+            <div role="region" aria-label="Knowledge entries" tabIndex={0} className="max-w-full min-w-0 overflow-x-auto">
+              <Table aria-label="Knowledge entries">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">Namespace</TableHead>
+                    <TableHead scope="col">Source</TableHead>
+                    <TableHead scope="col">Model</TableHead>
+                    <TableHead scope="col">Content</TableHead>
+                    <TableHead scope="col">Created</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((row) => {
+                    const active = sel?.id === row.id;
+                    const activate = () => setSel((current) => (current?.id === row.id ? null : row));
+                    return (
+                      <TableRow
+                        key={row.id}
+                        data-state={active ? "selected" : undefined}
+                        aria-selected={active}
+                        tabIndex={0}
+                        onClick={activate}
+                        onKeyDown={(event) => activateEntryRow(event, activate)}
+                        className="cursor-pointer"
+                      >
+                        <TableCell title={row.namespace}>{row.namespace || "—"}</TableCell>
+                        <TableCell>{row.source_type ?? "—"}</TableCell>
+                        <TableCell title={row.model_id ?? undefined}>{row.model_id ?? "—"}</TableCell>
+                        <TableCell>{ellipsize(row.content ?? "", 140)}</TableCell>
+                        <TableCell>{row.created_at ?? "—"}</TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
         </div>
 
         {q.data ? (
-          <Pagination
-            page={Math.floor(offset / PAGE_SIZE) + 1}
-            pageSize={PAGE_SIZE}
-            pageSizes={[PAGE_SIZE]}
-            totalItems={total}
-            itemsPerPageText="Entries per page"
-            onChange={({ page }) => setOffset((page - 1) * PAGE_SIZE)}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">{rangeText} · {PAGE_SIZE} entries per page</span>
+            <Pagination className="mx-0 w-auto" aria-label="Knowledge entries pagination">
+              <PaginationContent>
+                <PaginationItem>
+                  <PaginationPrevious
+                    href="#"
+                    aria-disabled={page <= 1}
+                    tabIndex={page <= 1 ? -1 : undefined}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      if (page > 1) setOffset((page - 2) * PAGE_SIZE);
+                    }}
+                  />
+                </PaginationItem>
+                <PaginationItem>
+                  <PaginationLink href="#" isActive aria-label={`Page ${page}`} onClick={(event) => event.preventDefault()}>
+                    {page}
+                  </PaginationLink>
+                </PaginationItem>
+                <PaginationItem>
+                  <PaginationNext
+                    href="#"
+                    aria-disabled={page >= totalPages}
+                    tabIndex={page >= totalPages ? -1 : undefined}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      if (page < totalPages) setOffset(page * PAGE_SIZE);
+                    }}
+                  />
+                </PaginationItem>
+              </PaginationContent>
+            </Pagination>
+          </div>
         ) : null}
 
         {sel ? <EntryDetail entry={sel} onClose={() => setSel(null)} /> : null}
       </div>
-    </div>
+    </section>
   );
 }
 
 function EntryDetail({ entry, onClose }: { entry: KnowledgeEntry; onClose: () => void }): JSX.Element {
   return (
-    <div style={{ ...panelBox, flex: "0 0 auto", maxHeight: 360 }}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>entry detail</span>
-        <span style={css("flex:1;")} />
-        <span style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.04em;")}>
-          {entry.id}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-left:calc(var(--space-1) * 1.5);")}
-          title="close detail"
-        >
-          {"\u2715"}
-        </button>
+    <section className="flex max-h-[360px] flex-none flex-col overflow-hidden rounded-md border border-border bg-card">
+      <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">entry detail</span>
+        <span className="flex-1" />
+        <span className="font-mono normal-case tracking-[0.04em]">{entry.id}</span>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={onClose} aria-label="close detail" title="close detail">
+          <X aria-hidden="true" />
+        </Button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto p-3">
+        <dl className="grid grid-cols-[minmax(120px,140px)_1fr] content-start gap-x-3 gap-y-1.5 font-mono text-[13px]">
+          <dt className="text-xs uppercase text-muted-foreground">namespace</dt>
+          <dd className="min-w-0 break-words"><Badge variant="secondary">{entry.namespace || "—"}</Badge></dd>
+          <dt className="text-xs uppercase text-muted-foreground">source type</dt>
+          <dd className="min-w-0 break-words">{entry.source_type ? <Badge>{entry.source_type}</Badge> : "—"}</dd>
+          <dt className="text-xs uppercase text-muted-foreground">model</dt>
+          <dd className="min-w-0 break-words">{entry.model_id ? <Badge variant="outline">{entry.model_id}</Badge> : "—"}</dd>
+          <dt className="text-xs uppercase text-muted-foreground">created</dt>
+          <dd className="min-w-0 break-words">{entry.created_at ?? "—"}</dd>
+          <dt className="text-xs uppercase text-muted-foreground">content</dt>
+          <dd className="min-w-0 break-words"><ContentBody text={entry.content ?? ""} /></dd>
+          <dt className="text-xs uppercase text-muted-foreground">metadata</dt>
+          <dd className="min-w-0 break-words"><StructuredValue value={entry.entry_metadata ?? null} /></dd>
+        </dl>
       </div>
-      <div style={{ ...scroll, ...pad }}>
-        <div style={kvGrid}>
-          <span style={kvLabel}>namespace</span>
-          <span style={kvVal}>
-            <span style={chip}>{entry.namespace || "\u2014"}</span>
-          </span>
-          <span style={kvLabel}>source type</span>
-          <span style={kvVal}>{entry.source_type ? <span style={chipAccent}>{entry.source_type}</span> : "\u2014"}</span>
-          <span style={kvLabel}>model</span>
-          <span style={kvVal}>{entry.model_id ? <span style={chipFaint}>{entry.model_id}</span> : "\u2014"}</span>
-          <span style={kvLabel}>created</span>
-          <span style={kvVal}>{entry.created_at ?? "\u2014"}</span>
-          <span style={kvLabel}>content</span>
-          <span style={kvVal}>
-            <ContentBody text={entry.content ?? ""} />
-          </span>
-          <span style={kvLabel}>metadata</span>
-          <span style={kvVal}>
-            <StructuredValue value={entry.entry_metadata ?? null} />
-          </span>
-        </div>
-      </div>
-    </div>
+    </section>
   );
 }

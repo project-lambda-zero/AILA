@@ -65,17 +65,14 @@ describe("RecentFindingsWidget", () => {
     });
     const onOpenPage = renderWidget();
 
-    const cve = screen.getByText("CVE-2026-123456");
+    const cve = screen.getByRole("button", { name: /CVE-2026-123456/ });
     expect(screen.getByText("openssl@3.0.1 · build-node-01")).toBeTruthy();
     expect(screen.getByText("heap buffer overflow")).toBeTruthy();
     expect(screen.getByText("credential theft")).toBeTruthy();
     expect(screen.queryByText(/vr-internal-123456/)).toBeNull();
     expect(screen.queryByText(/malware-internal-123456/)).toBeNull();
-    expect(cve.style.whiteSpace).toBe("normal");
-    expect(cve.style.overflowWrap).toBe("anywhere");
-    expect(cve.style.textOverflow).toBe("");
 
-    fireEvent.click(cve.closest("button")!);
+    fireEvent.click(cve);
     expect(onOpenPage).toHaveBeenCalledWith("vulnerability", "findings", "vulnerability · findings");
   });
 

@@ -9,7 +9,15 @@
  * onboarding_completed=true so the console stops auto-opening the wizard. */
 
 import { useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import type { OnboardingCategory, OnboardingEntry } from "../../api/onboarding";
 import { isTruthyConfig, usePlatformSchema, useSetPlatformConfig } from "../../api/onboarding";
@@ -17,7 +25,6 @@ import { apiErrDetail } from "../../api/parse";
 import { useSandboxProbe } from "../../api/sandbox";
 import { useAuth } from "../../api/auth";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { toast } from "../toast";
 import { ConsoleWindow } from "../window";
 import { WizardShell } from "./WizardShell";
@@ -52,49 +59,22 @@ const SOURCE_LABEL = {
   default: "schema default",
 } satisfies Record<OnboardingEntry["effectiveSource"], string>;
 
-const cardStyle = css(
-  "border:1px solid var(--border-soft);background:var(--surface-card);border-radius:3px;padding:var(--space-3) calc(var(--space-1) * 3.5);display:flex;flex-direction:column;gap:var(--space-2);",
-);
-const keyStyle = css("font-size:12px;color:var(--text-primary);letter-spacing:0.02em;");
-const metaStyle = css("font-size:12px;color:var(--text-muted);letter-spacing:0.02em;");
-const descStyle = css("font-size:13px;color:var(--text-faint);line-height:1.45;white-space:pre-line;text-transform:none;");
-const linkBtnStyle = css(
-  "align-self:flex-start;min-height:var(--control-h);padding:0;font-family:var(--font-mono);font-size:13px;color:var(--accent);background:transparent;border:0;cursor:pointer;",
-);
-const controlRowStyle = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
-const inputStyle = css(
-  "min-height:var(--control-h);min-width:220px;padding:0 calc(var(--space-1) * 2.25);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
-);
-
-function buttonStyle(enabled: boolean, tone: "accent" | "muted"): CSSProperties {
-  const color = tone === "accent" ? "var(--accent)" : "var(--text-muted)";
-  return css(
-    `min-height:var(--control-h);padding:0 var(--space-3);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;background:transparent;border:1px solid ${enabled ? color : "var(--border-soft)"};color:${enabled ? color : "var(--text-faint)"};border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};`,
-  );
-}
-
-function notice(tone: "ok" | "warn"): CSSProperties {
-  const color = tone === "ok" ? "var(--status-ok)" : "var(--status-warn)";
-  return css(
-    `font-size:13px;line-height:1.4;padding:calc(var(--space-1) * 1.75) calc(var(--space-1) * 2.25);border-left:2px solid ${color};background:color-mix(in srgb,${color} 8%,transparent);color:var(--text-primary);text-transform:none;`,
-  );
-}
-
 function SandboxProbeControl(): JSX.Element {
   const probe = useSandboxProbe();
   return (
-    <div style={controlRowStyle}>
-      <button
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
         type="button"
+        variant="outline"
+        className="min-h-8 px-3 font-mono text-[13px] uppercase"
         disabled={probe.isPending}
-        onClick={() => probe.mutate(undefined, { onError: (e) => toast.error(`sandbox probe failed: ${apiErrDetail(e)}`) })}
-        style={buttonStyle(!probe.isPending, "muted")}
+        onClick={() => probe.mutate(undefined, { onError: (error) => toast.error(`sandbox probe failed: ${apiErrDetail(error)}`) })}
       >
-        {probe.isPending ? "probing\u2026" : "probe sandbox host"}
-      </button>
+        {probe.isPending ? "probing…" : "probe sandbox host"}
+      </Button>
       {probe.data ? (
-        <span style={metaStyle}>
-          {probe.data.ok ? "\u2713 " : "\u2717 "}
+        <span className="text-xs text-muted-foreground">
+          {probe.data.ok ? "✓ " : "✗ "}
           {probe.data.detail} ({probe.data.duration_ms} ms)
         </span>
       ) : null}
@@ -141,118 +121,134 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
 
   let control: JSX.Element | null = null;
   if (entry.readOnly) {
-    control = <span style={metaStyle}>read-only here; change it on the admin config page</span>;
+    control = <span className="text-xs text-muted-foreground">read-only here; change it on the admin config page</span>;
   } else if (entry.secret) {
     control = (
-      <div style={controlRowStyle}>
-        <input
+      <div className="flex flex-wrap items-center gap-2">
+        <Input
           type="password"
           autoComplete="new-password"
           aria-label={`${entry.key} value`}
           placeholder={entry.isSet ? "enter a new key to replace" : "enter key"}
           value={secretDraft}
-          onChange={(e) => setSecretDraft(e.target.value)}
-          style={inputStyle}
+          onChange={(event) => setSecretDraft(event.target.value)}
+          className="min-w-[220px] flex-1 font-mono text-[13px]"
         />
-        <button
+        <Button
           type="button"
+          className="min-h-8 px-3 font-mono text-[13px] uppercase"
           disabled={write.isPending || secretDraft.trim() === ""}
           onClick={() => {
             submit(secretDraft.trim(), "saved");
             setSecretDraft("");
           }}
-          style={buttonStyle(!write.isPending && secretDraft.trim() !== "", "accent")}
         >
-          {write.isPending ? "saving\u2026" : "save"}
-        </button>
+          {write.isPending ? "saving…" : "save"}
+        </Button>
         {entry.isSet ? (
-          <button
+          <Button
             type="button"
+            variant="outline"
+            className="min-h-8 px-3 font-mono text-[13px] uppercase"
             disabled={write.isPending}
             onClick={() => submit("", "cleared")}
-            style={buttonStyle(!write.isPending, "muted")}
           >
             clear
-          </button>
+          </Button>
         ) : null}
       </div>
     );
   } else if (entry.choices !== null) {
     control = (
-      <div style={controlRowStyle}>
-        <select
-          aria-label={entry.key}
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
           value={entry.effectiveValue ?? ""}
           disabled={write.isPending}
-          onChange={(e) => submit(e.target.value, `set to ${e.target.value}`)}
-          style={inputStyle}
+          onValueChange={(value) => {
+            if (value !== null) submit(value, `set to ${value}`);
+          }}
         >
-          {entry.choices.map((choice) => (
-            <option key={choice} value={choice}>
-              {choice}
-            </option>
-          ))}
-        </select>
-        {write.isPending ? <span style={metaStyle}>saving{"\u2026"}</span> : null}
+          <SelectTrigger aria-label={entry.key} className="min-w-[220px] font-mono text-[13px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {entry.choices.map((choice) => (
+              <SelectItem key={choice} value={choice}>{choice}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {write.isPending ? <span className="text-xs text-muted-foreground">saving…</span> : null}
       </div>
     );
   } else if (entry.valueType === "bool") {
     const canToggle = !write.isPending && (enabled || !prereqBlocksEnable);
     control = (
-      <div style={controlRowStyle}>
-        <button
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
           type="button"
+          variant={enabled ? "outline" : "default"}
+          className="min-h-8 px-3 font-mono text-[13px] uppercase"
           disabled={!canToggle}
           onClick={() => submit(enabled ? "false" : "true", enabled ? "disabled" : "enabled")}
-          style={buttonStyle(canToggle, enabled ? "muted" : "accent")}
         >
-          {write.isPending ? "saving\u2026" : enabled ? "disable" : "enable"}
-        </button>
+          {write.isPending ? "saving…" : enabled ? "disable" : "enable"}
+        </Button>
         {!enabled && prereqBlocksEnable ? (
-          <span style={metaStyle}>enable is blocked until the prerequisite below is met</span>
+          <span className="text-xs text-muted-foreground">enable is blocked until the prerequisite below is met</span>
         ) : null}
       </div>
     );
   }
 
   return (
-    <div style={cardStyle}>
-      <div style={css("display:flex;align-items:baseline;gap:calc(var(--space-1) * 2.5);flex-wrap:wrap;")}>
-        <span style={keyStyle}>{entry.key}</span>
-        <span style={css(`font-size:12px;color:${enabled ? "var(--status-ok)" : "var(--text-muted)"};`)}>{valueText}</span>
-        <span style={metaStyle}>
-          {"via "}
-          {SOURCE_LABEL[entry.effectiveSource]}
-          {entry.secret || entry.defaultValue === null ? "" : ` \u00b7 default ${entry.defaultValue || "(empty)"}`}
+    <Card size="sm" className="gap-2">
+      <CardHeader className="flex flex-wrap items-baseline gap-2.5">
+        <CardTitle className="font-mono text-xs font-normal">{entry.key}</CardTitle>
+        <Badge variant={enabled ? "default" : "secondary"}>{valueText}</Badge>
+        <span className="text-xs text-muted-foreground">
+          via {SOURCE_LABEL[entry.effectiveSource]}
+          {entry.secret || entry.defaultValue === null ? "" : ` · default ${entry.defaultValue || "(empty)"}`}
         </span>
-      </div>
-      <div style={descStyle}>{expanded ? description : summary}</div>
-      {hasMore ? (
-        <button type="button" onClick={() => setExpanded((v) => !v)} style={linkBtnStyle}>
-          {expanded ? "show less" : "show full description"}
-        </button>
-      ) : null}
-      {entry.overriddenByEnv ? (
-        <div style={notice("warn")}>
-          {`${entry.envKey} is set in the environment and pins the live value. A change here is stored but stays inactive until that variable is removed.`}
-        </div>
-      ) : null}
-      {entry.prerequisite ? (
-        <div style={notice(entry.prerequisite.ok ? "ok" : "warn")}>
-          {entry.prerequisite.ok ? "\u2713 " : "\u2717 "}
-          {`${entry.prerequisite.name}: ${entry.prerequisite.detail}`}
-        </div>
-      ) : null}
-      {control}
-      {isSandboxEntry ? (
-        <div style={controlRowStyle}>
-          <SandboxProbeControl />
-          <button type="button" onClick={onOpenSandbox} style={buttonStyle(true, "muted")}>
-            open sandbox page
-          </button>
-        </div>
-      ) : null}
-    </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <div className="whitespace-pre-line text-[13px] leading-relaxed text-muted-foreground">{expanded ? description : summary}</div>
+        {hasMore ? (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="min-h-8 self-start p-0 font-mono text-[13px]"
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? "show less" : "show full description"}
+          </Button>
+        ) : null}
+        {entry.overriddenByEnv ? (
+          <Alert role="status">
+            <AlertDescription>
+              {`${entry.envKey} is set in the environment and pins the live value. A change here is stored but stays inactive until that variable is removed.`}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {entry.prerequisite ? (
+          <Alert role={entry.prerequisite.ok ? "status" : "alert"} variant={entry.prerequisite.ok ? "default" : "destructive"}>
+            <AlertDescription>
+              {entry.prerequisite.ok ? "✓ " : "✗ "}
+              {`${entry.prerequisite.name}: ${entry.prerequisite.detail}`}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        {control}
+        {isSandboxEntry ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <SandboxProbeControl />
+            <Button type="button" variant="outline" className="min-h-8 px-3 font-mono text-[13px] uppercase" onClick={onOpenSandbox}>
+              open sandbox page
+            </Button>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -278,16 +274,23 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
 
   let body: JSX.Element;
   if (!isGodTier) {
-    body = <span style={metaStyle}>Platform onboarding is restricted to god-tier administrators.</span>;
+    body = <span className="text-xs text-muted-foreground">Platform onboarding is restricted to god-tier administrators.</span>;
   } else if (schemaQ.isPending) {
-    body = <span style={metaStyle}>loading platform configuration{"\u2026"}</span>;
+    body = (
+      <span className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Spinner aria-label="loading platform configuration" />
+        loading platform configuration…
+      </span>
+    );
   } else if (schemaQ.isError) {
     body = (
-      <div style={controlRowStyle}>
-        <span style={notice("warn")}>{`could not load the platform schema: ${apiErrDetail(schemaQ.error)}`}</span>
-        <button type="button" onClick={() => void schemaQ.refetch()} style={buttonStyle(true, "accent")}>
+      <div className="flex flex-col items-start gap-2">
+        <Alert variant="destructive">
+          <AlertDescription>{`could not load the platform schema: ${apiErrDetail(schemaQ.error)}`}</AlertDescription>
+        </Alert>
+        <Button type="button" variant="outline" className="min-h-8 px-3 font-mono text-[13px] uppercase" onClick={() => void schemaQ.refetch()}>
           retry
-        </button>
+        </Button>
       </div>
     );
   } else {
@@ -297,17 +300,19 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
         (e) => !e.readOnly && e.valueType === "bool" && isTruthyConfig(e.effectiveValue),
       ).length;
       body = (
-        <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.5);")}>
-          <span style={metaStyle}>
+        <div className="flex flex-col gap-2.5">
+          <span className="text-xs text-muted-foreground">
             {`${enabledCount} opt-in switch${enabledCount === 1 ? " is" : "es are"} on. Finishing records onboarding as complete; reopen this wizard any time from settings or the admin platform menu.`}
           </span>
-          {schemaQ.data.onboardingCompleted ? <span style={notice("ok")}>Onboarding was already completed.</span> : null}
+          {schemaQ.data.onboardingCompleted ? (
+            <Alert role="status"><AlertDescription>Onboarding was already completed.</AlertDescription></Alert>
+          ) : null}
         </div>
       );
     } else {
-      const entries = schemaQ.data.entries.filter((e) => e.category === category);
+      const entries = schemaQ.data.entries.filter((entry) => entry.category === category);
       body = (
-        <div style={css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 2.5);")}>
+        <div className="flex flex-col gap-2.5">
           {entries.map((entry) => (
             <EntryCard
               key={entry.key}
@@ -332,7 +337,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <main className="flex min-h-0 flex-1 flex-col">
         <WizardShell
           heading="platform onboarding"
           steps={STEPS}

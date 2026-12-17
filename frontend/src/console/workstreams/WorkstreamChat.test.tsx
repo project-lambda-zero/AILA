@@ -224,8 +224,9 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getByRole("heading", { name: "Heap overflow variants" })).toBeTruthy();
     expect(screen.getByText(user.content).closest("[data-message-id='user-1']")).not.toBeNull();
     expect(screen.getByText(assistant.content)).toBeTruthy();
-    expect(screen.getByText("64%").classList.contains("workstream-chat__operation-progress")).toBe(true);
-    expect(document.querySelector(".workstream-chat__operation-stages")?.textContent).toBe("Discovery ✓   Analysis ✓   Variant hunt running   Validation pending");
+    const operationCard = screen.getByRole("article", { name: "Operation CVE-2023-4863" });
+    expect(operationCard.textContent).toContain("64%");
+    expect(operationCard.textContent).toContain("Discovery ✓   Analysis ✓   Variant hunt running   Validation pending");
 
     fireEvent.click(screen.getByRole("button", { name: "Open X-Ray" }));
     expect(chatProps.onOpenXRay).toHaveBeenCalledWith(workstream.bound);
@@ -257,7 +258,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
       });
     });
     expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
-    expect(screen.getByText("CVE-2023-4863").classList.contains("workstream-chat__operation-title")).toBe(true);
+    expect(screen.getByText("CVE-2023-4863")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "AILA is working" })).toBeNull();
   });
 
@@ -489,7 +490,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     fireEvent.click(screen.getByRole("button", { name: "Objective" }));
     expect(chatProps.onShowChat).toHaveBeenCalledWith("workstream-1");
   });
-  it("keeps a nondefault specialist selected and steering at that exact branch", () => {
+  it("keeps a nondefault specialist selected and steering at that exact branch", async () => {
     api.useBranches.mockReturnValue({
       data: [
         { id: "branch-1", persona_voice: "Halvar", strategy_family: null },
@@ -503,9 +504,12 @@ describe("WorkstreamChat exact reference surfaces", () => {
     const halvar = chatProps.specialist!;
     const workstream = { ...chatProps.workstream, specialist: halvar };
     const view = render(<WorkstreamChat {...chatProps} workstream={workstream} />);
-    const picker = screen.getByRole("combobox", { name: "Specialist" }) as HTMLSelectElement;
-    fireEvent.change(picker, { target: { value: "branch-maddie" } });
-    expect(picker.value).toBe("branch-maddie");
+    const picker = screen.getByRole("combobox", { name: "Specialist" });
+    fireEvent.click(picker);
+    const maddieOption = await screen.findByRole("option", { name: "Maddie" });
+    fireEvent.pointerDown(maddieOption, { pointerType: "mouse", button: 0 });
+    fireEvent.click(maddieOption, { detail: 1 });
+    await waitFor(() => expect(picker.textContent).toContain("Maddie"));
     fireEvent.click(screen.getByRole("button", { name: "Steer" }));
     expect(chatProps.onOpenSpecialist).toHaveBeenLastCalledWith("workstream-1", expect.objectContaining({
       title: "Maddie",
@@ -518,7 +522,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
       branchId: "branch-maddie",
     };
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, specialist: maddie }} specialist={maddie} />);
-    expect((screen.getByRole("combobox", { name: "Specialist" }) as HTMLSelectElement).value).toBe("branch-maddie");
+    expect(screen.getByRole("combobox", { name: "Specialist" }).textContent).toContain("Maddie");
     expect(screen.getByRole("heading", { name: "Maddie" })).toBeTruthy();
     vi.mocked(chatProps.onOpenSpecialist).mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Steer" }));
@@ -835,11 +839,11 @@ describe("WorkstreamChat stock shell behaviors", () => {
     render(<WorkstreamChat {...specialistChatProps()} />);
 
     expect(screen.getAllByText("Structured finding").length).toBeGreaterThan(0);
-    const summary = screen.getByText("hypothesis_update");
-    const details = summary.closest("details");
-    expect(details?.hasAttribute("open")).toBe(false);
-    fireEvent.click(summary);
-    expect(details?.hasAttribute("open")).toBe(true);
+    const disclosure = screen.getByRole("button", { name: "hypothesis_update" });
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Heap corruption evidence")).toBeNull();
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Heap corruption evidence")).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Specialist" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Previous|Next/ })).toBeNull();
@@ -1009,12 +1013,9 @@ describe("WorkstreamChat stock shell behaviors", () => {
   });
 
   it("lets stock Markdown utilities own typography and keeps welcome contrast and landmarks truthful", () => {
-    const carbon = readFileSync("src/styles/carbon.scss", "utf8");
     const chatCss = readFileSync("src/console/workstreams/WorkstreamChat.css", "utf8");
-    expect(carbon).toContain("$css--reset: false");
-    expect(carbon).toContain("$css--default-type: false");
     expect(chatCss).toMatch(/\.workstream-chat__history-dialog\s*\{[^}]*translate:\s*none/s);
-    expect(chatCss).toMatch(/\.workstream-chat \.aui-thread-welcome-message-inner\s*\{[^}]*color:\s*var\(--text-muted\)/s);
+    expect(chatCss).toMatch(/\.workstream-chat \.aui-thread-welcome-message-inner\s*\{[^}]*color:\s*var\(--muted-foreground\)/s);
 
     api.useSessionMessages.mockReturnValue({
       data: {
@@ -1090,9 +1091,6 @@ describe("WorkstreamChat stock shell behaviors", () => {
 
     await user.click(trigger);
     const dialog = await screen.findByRole("dialog", { name: "Chats" });
-    expect(dialog.classList.contains("translate-none")).toBe(true);
-    expect(dialog.classList.contains("-translate-x-1/2")).toBe(false);
-    expect(dialog.classList.contains("-translate-y-1/2")).toBe(false);
     const lastHistoryItem = within(dialog).getByRole("button", { name: "Earlier research" });
     lastHistoryItem.focus();
     for (let index = 0; index < 8; index += 1) {

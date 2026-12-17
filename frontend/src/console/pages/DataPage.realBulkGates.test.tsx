@@ -2,10 +2,9 @@
 /** Real PAGE_CONFIGS bulk gates: mixed, all-eligible, and off-page selections
  * must never submit a row that the matching single-row action hides. */
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MockInstance } from "vitest";
 
 import DataPage from "./DataPage";
 import { PAGE_CONFIGS } from "./configs";
@@ -76,7 +75,6 @@ async function renderRealPage(key: RealBulkKey, rows: DataRow[]): Promise<{
   config: PageConfig;
   action: PageAction;
   actionIds: string[];
-  confirm: MockInstance<typeof window.confirm>;
   container: HTMLElement;
 }> {
   const config: PageConfig = PAGE_CONFIGS[key];
@@ -84,7 +82,6 @@ async function renderRealPage(key: RealBulkKey, rows: DataRow[]): Promise<{
   if (!action) throw new Error(`${key} has no bulk action`);
   const idField = config.idField ?? "id";
   const actionIds: string[] = [];
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit): Promise<Response> => {
     const url = new URL(input);
     if (url.pathname === "/malware/workspaces") {
@@ -132,7 +129,7 @@ async function renderRealPage(key: RealBulkKey, rows: DataRow[]): Promise<{
   );
   const expectedRows = config.pagination ? Math.min(50, rows.length) : rows.length;
   await waitFor(() => expect(view.container.querySelectorAll("tbody tr[data-row-id]")).toHaveLength(expectedRows));
-  return { config, action, actionIds, confirm, container: view.container };
+  return { config, action, actionIds, container: view.container };
 }
 
 function bulkBar(container: HTMLElement): HTMLElement {
@@ -149,6 +146,11 @@ async function selectRow(id: string): Promise<void> {
   fireEvent.click(await screen.findByRole("checkbox", { name: `Select row ${id}` }));
 }
 
+async function confirmBulk(action: PageAction): Promise<void> {
+  const dialog = await screen.findByRole("alertdialog", { name: action.label });
+  fireEvent.click(within(dialog).getByRole("button", { name: action.label }));
+}
+
 afterEach(() => {
   cleanup();
   for (const client of queryClients.splice(0)) client.clear();
@@ -158,7 +160,7 @@ afterEach(() => {
 
 describe.each(CASES)("$key real bulk gate", (testCase) => {
   it("previews and executes only IDs eligible for the matching single-row operation", async () => {
-    const { config, action, actionIds, confirm, container } = await renderRealPage(testCase.key, testCase.rows);
+    const { config, action, actionIds, container } = await renderRealPage(testCase.key, testCase.rows);
     const single = config.actions?.find((candidate) =>
       candidate.method === action.method &&
       candidate.endpoint === action.endpoint &&
@@ -172,10 +174,13 @@ describe.each(CASES)("$key real bulk gate", (testCase) => {
     expect(actionIds).toEqual([]);
 
     fireEvent.click(screen.getByRole("button", { name: action.label }));
+    expect((await screen.findByRole("alertdialog", { name: action.label })).textContent).toContain(
+      `${action.confirm} (2 eligible, 1 ineligible, 0 skipped)`,
+    );
+    await confirmBulk(action);
     await waitFor(() => expect(bulkBar(container).textContent).toContain("2 succeeded, 0 failed, 1 skipped"));
     expect(actionIds).toEqual(testCase.eligible);
     expect(actionIds).not.toContain(testCase.ineligible);
-    expect(confirm).toHaveBeenCalledWith(`${action.confirm} (2 eligible, 1 ineligible, 0 skipped)`);
   });
 });
 
@@ -190,6 +195,7 @@ describe("real PAGE_CONFIGS bulk selection paths", () => {
     expect(bulkBar(container).textContent).toContain("cancel selected: 2 eligible, 0 ineligible, 0 skipped");
 
     fireEvent.click(screen.getByRole("button", { name: action.label }));
+    await confirmBulk(action);
     await waitFor(() => expect(bulkBar(container).textContent).toContain("2 succeeded, 0 failed, 0 skipped"));
     expect(actionIds).toEqual(["task-queued", "task-waiting"]);
   });
@@ -203,19 +209,21 @@ describe("real PAGE_CONFIGS bulk selection paths", () => {
     const { action, actionIds, container } = await renderRealPage("admin:mcp-instances", rows);
     await selectRow("mcp-1");
     await selectRow("mcp-2");
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("link", { name: "Next" }));
     await screen.findByRole("checkbox", { name: "Select row mcp-51" });
     await selectRow("mcp-51");
     expect(bulkBar(container).textContent).toContain("approve selected: 1 eligible, 0 ineligible, 2 skipped");
 
     fireEvent.click(screen.getByRole("button", { name: action.label }));
+    await confirmBulk(action);
     await waitFor(() => expect(bulkBar(container).textContent).toContain("1 succeeded, 0 failed, 2 skipped"));
     expect(actionIds).toEqual(["mcp-51"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    fireEvent.click(screen.getByRole("link", { name: "Previous" }));
     await screen.findByRole("checkbox", { name: "Select row mcp-1" });
     expect(bulkBar(container).textContent).toContain("1 succeeded, 0 failed, 2 skipped");
     fireEvent.click(screen.getByRole("button", { name: action.label }));
+    await confirmBulk(action);
     await waitFor(() => expect(bulkBar(container).textContent).toContain("1 succeeded, 0 failed, 1 skipped"));
     expect(actionIds).toEqual(["mcp-51", "mcp-1"]);
     expect(actionIds).not.toContain("mcp-2");

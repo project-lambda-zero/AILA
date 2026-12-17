@@ -76,7 +76,7 @@ describe("task queue pagination truth", () => {
     expect(screen.getAllByText("225 records").length).toBeGreaterThan(0);
     expect(screen.queryByText("200 records")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(screen.getByRole("link", { name: "Next" }));
 
     await screen.findByText("task-0051");
     const last = requests[requests.length - 1];

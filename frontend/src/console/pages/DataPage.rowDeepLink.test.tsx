@@ -130,8 +130,11 @@ describe("malware targets window deep link", () => {
 
   it("opens no detail when the window has no entity id", async () => {
     await renderTargetsWindow(null);
-    await until(() => container.querySelectorAll("tbody tr").length > 0);
-    expect(container.querySelectorAll("tbody tr").length).toBe(PAGE_SIZE);
+    await until(() => container.querySelectorAll("tbody tr").length === PAGE_SIZE);
+    expect(
+      container.querySelectorAll("tbody tr").length,
+      requested.map((url) => `${url.pathname}${url.search}`).join("\n"),
+    ).toBe(PAGE_SIZE);
     expect(container.textContent).not.toContain("sha-");
     expect(requested.some((u) => u.pathname.startsWith("/malware/targets/tgt-"))).toBe(false);
   });

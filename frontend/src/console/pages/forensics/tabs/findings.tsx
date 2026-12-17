@@ -5,6 +5,10 @@ import { RAW_DIRECTORY_KIND, parseFinding, parseRows, useDiskImages, useForensic
 import type { ForensicsFinding, ProjectSummary } from "../../../../api/forensics";
 import { legalNextStates, useFindingWorkflowStates, useTransitionFinding } from "../../../../api/findingWorkflow";
 import { WorkflowStateBadge } from "../../badges";
+import { ArrowRight } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { SuppressFindingForm } from "../forms";
 import { CtlBtn, DataTable, DictPanel, KV, renderValue, rowRecordId } from "../panels";
 import type { TableColumn } from "../panels";
@@ -43,9 +47,9 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
 
   if (!row.fingerprint) {
     return (
-      <div className="forensics-workflow-note">
-        no fingerprint on this row; workflow transitions unavailable.
-      </div>
+      <Alert className="forensics-workflow-note" role="status">
+        <AlertDescription>no fingerprint on this row; workflow transitions unavailable.</AlertDescription>
+      </Alert>
     );
   }
   return (
@@ -56,17 +60,23 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
         <WorkflowStateBadge value={current} />
       </div>
       {machineQ.isLoading ? (
-        <div className="forensics-workflow-message">loading state machine {"\u2026"}</div>
-      ) : allowed.length === 0 ? (
-        <div className="forensics-workflow-message">
-          no valid transitions from {"\u201c" + current + "\u201d"}.
+        <div className="forensics-workflow-message flex items-center gap-2" role="status">
+          <Spinner aria-hidden="true" />
+          <span>loading state machine …</span>
         </div>
+      ) : allowed.length === 0 ? (
+        <Empty className="forensics-workflow-message min-h-12 border-0 p-2">
+          <EmptyHeader>
+            <EmptyTitle>no valid transitions from {"\u201c" + current + "\u201d"}.</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <div className="forensics-workflow-actions">
           {allowed.map((target) => (
             <CtlBtn
               key={target}
-              label={"\u2192 " + target}
+              label={<><ArrowRight aria-hidden="true" />{target}</>}
+              ariaLabel={`→ ${target}`}
               tone="accent"
               disabled={transitionM.isPending}
               onClick={() => {
@@ -81,11 +91,17 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
           ))}
         </div>
       )}
-      {transitionM.isSuccess ? <div className="forensics-workflow-message tone-ok">transition applied.</div> : null}
+      {transitionM.isSuccess ? (
+        <Alert className="forensics-workflow-message tone-ok" role="status" aria-live="polite">
+          <AlertDescription>transition applied.</AlertDescription>
+        </Alert>
+      ) : null}
       {transitionM.isError ? (
-        <div className="forensics-workflow-message tone-err" role="alert">
-          {"transition failed: " + (transitionM.error instanceof Error ? transitionM.error.message : "request failed")}
-        </div>
+        <Alert variant="destructive" className="forensics-workflow-message tone-err">
+          <AlertDescription>
+            {"transition failed: " + (transitionM.error instanceof Error ? transitionM.error.message : "request failed")}
+          </AlertDescription>
+        </Alert>
       ) : null}
     </div>
   );

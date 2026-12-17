@@ -2,27 +2,38 @@
  * live write-namespace preview, and the create/result states. */
 
 import { useState } from "react";
-import type { ChangeEvent, FormEvent, JSX } from "react";
+import type { FormEvent, JSX } from "react";
+import { X } from "lucide-react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useIngestKnowledge } from "../../../api/knowledge";
 import { useWorkspaces } from "../../../api/intake";
-import { css } from "../../css";
-import {
-  btnGhost,
-  btnGhostDisabled,
-  btnPrimary,
-  chip,
-  chipAccent,
-  dot,
-  inputStyle,
-  labelStyle,
-  modalBackdrop,
-  modalCard,
-  pad,
-  panelTitle,
-  stack,
-  textareaStyle,
-} from "./styles";
+
+const MODULES = [
+  { value: "vr", label: "vr" },
+  { value: "malware", label: "malware" },
+] as const;
 
 const SCOPES = [
   { value: "workspace", label: "workspace" },
@@ -75,151 +86,167 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
   const result = ingest.data;
 
   return (
-    <div style={modalBackdrop} onClick={onClose}>
-      <div style={modalCard} onClick={(e) => e.stopPropagation()}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span style={css("color:var(--text-primary);")}>add operator note</span>
-          <span style={css("flex:1;")} />
-          <button type="button" style={btnGhost} onClick={onClose}>
-            {"\u2715 close"}
-          </button>
-        </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-xl" showCloseButton={false}>
+        <DialogHeader className="border-b border-border pb-3 pr-16">
+          <DialogTitle>add operator note</DialogTitle>
+          <DialogDescription>
+            Store knowledge in the exact scope agents will retrieve on their next turn.
+          </DialogDescription>
+          <DialogClose render={<Button variant="ghost" size="sm" className="absolute right-3 top-3" />}>
+            <X aria-hidden="true" /> close
+          </DialogClose>
+        </DialogHeader>
 
         {result ? (
-          <div style={{ ...pad, ...stack, overflow: "auto" }}>
-            <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-ok);")}>
-              note {result.operation} &mdash; entry #{result.entry_id ?? "?"}
-            </div>
-            <label style={labelStyle}>
-              landed namespace
-              <span style={chipAccent}>{result.namespace}</span>
-            </label>
-            <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);line-height:1.55;")}>
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto py-1">
+            <Alert role="status">
+              <AlertDescription className="text-foreground">
+                note {result.operation} — entry #{result.entry_id ?? "?"}
+              </AlertDescription>
+            </Alert>
+            <Field>
+              <FieldLabel>landed namespace</FieldLabel>
+              <Badge variant="outline" className="h-auto max-w-full whitespace-normal break-all font-mono">
+                {result.namespace}
+              </Badge>
+            </Field>
+            <p className="text-sm text-muted-foreground">
               agents in this scope recall it on their next turn.
-            </div>
-            <div style={css("display:flex;gap:var(--space-2);")}>
-              <button type="button" style={btnPrimary} onClick={() => ingest.reset()}>
-                add another
-              </button>
-              <button type="button" style={btnGhost} onClick={onClose}>
-                done
-              </button>
-            </div>
+            </p>
+            <DialogFooter className="mx-0 -mb-1 border-0 bg-transparent p-0 sm:justify-start">
+              <Button onClick={() => ingest.reset()}>add another</Button>
+              <Button variant="outline" onClick={onClose}>done</Button>
+            </DialogFooter>
           </div>
         ) : (
-          <form onSubmit={submit} style={{ ...pad, ...stack, overflow: "auto" }}>
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:calc(var(--space-1) * 2.5);")}>
-              <label style={labelStyle}>
-                module
-                <select
-                  style={inputStyle}
-                  value={module}
-                  disabled={scope === "agent"}
-                  onChange={(e: ChangeEvent<HTMLSelectElement>) =>
-                    setModule(e.target.value === "malware" ? "malware" : "vr")
-                  }
-                >
-                  <option value="vr">vr</option>
-                  <option value="malware">malware</option>
-                </select>
-              </label>
-              <label style={labelStyle}>
-                scope
-                <select
-                  style={inputStyle}
-                  value={scope}
-                  onChange={(e: ChangeEvent<HTMLSelectElement>) => {
-                    // SAFETY: the options are rendered from SCOPES, so the value is an IngestScope literal.
-                    setScope(e.target.value as IngestScope);
-                    setScopeId("");
-                  }}
-                >
-                  {SCOPES.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            {needsId ? (
-              <label style={labelStyle}>
-                {scope === "workspace" ? "workspace" : scope === "team" ? "team id" : "agent name"}
-                {showWsSelect ? (
-                  <select
-                    style={inputStyle}
-                    value={scopeId}
-                    onChange={(e: ChangeEvent<HTMLSelectElement>) => setScopeId(e.target.value)}
+          <form onSubmit={submit} className="min-h-0 overflow-y-auto">
+            <FieldGroup className="gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="knowledge-ingest-module">module</FieldLabel>
+                  <Select
+                    items={MODULES}
+                    value={module}
+                    disabled={scope === "agent"}
+                    onValueChange={(value) => setModule(value === "malware" ? "malware" : "vr")}
                   >
-                    <option value="">
-                      {ws.isLoading ? "loading\u2026" : ws.isError ? "workspaces unavailable" : "select workspace\u2026"}
-                    </option>
-                    {(ws.data ?? []).map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} ({w.id.slice(0, 8)})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    style={inputStyle}
-                    value={scopeId}
-                    onChange={(e: ChangeEvent<HTMLInputElement>) => setScopeId(e.target.value)}
-                    placeholder={scope === "team" ? "team id" : "agent name"}
-                    autoComplete="off"
-                  />
-                )}
-              </label>
-            ) : null}
-
-            <label style={labelStyle}>
-              title (optional)
-              <input
-                type="text"
-                style={inputStyle}
-                value={title}
-                onChange={(e: ChangeEvent<HTMLInputElement>) => setTitle(e.target.value)}
-                maxLength={200}
-                autoComplete="off"
-              />
-            </label>
-
-            <label style={labelStyle}>
-              content
-              <textarea
-                style={textareaStyle}
-                value={content}
-                onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setContent(e.target.value)}
-                placeholder="knowledge the agents should recall in this scope\u2026"
-                rows={7}
-              />
-            </label>
-
-            <label style={labelStyle}>
-              target namespace
-              <span style={chip}>{previewNamespace(module, scope, scopeId)}</span>
-            </label>
-
-            {ingest.isError ? (
-              <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);line-height:1.5;")}>
-                {ingest.error instanceof Error ? ingest.error.message : "ingest failed"}
+                    <SelectTrigger id="knowledge-ingest-module" className="w-full" aria-label="module">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="vr">vr</SelectItem>
+                      <SelectItem value="malware">malware</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="knowledge-ingest-scope">scope</FieldLabel>
+                  <Select
+                    items={SCOPES}
+                    value={scope}
+                    onValueChange={(value) => {
+                      setScope(value as IngestScope);
+                      setScopeId("");
+                    }}
+                  >
+                    <SelectTrigger id="knowledge-ingest-scope" className="w-full" aria-label="scope">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {SCOPES.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
               </div>
-            ) : null}
 
-            <div style={css("display:flex;gap:var(--space-2);align-items:center;")}>
-              <button type="submit" style={canSubmit ? btnPrimary : btnGhostDisabled} disabled={!canSubmit}>
-                {ingest.isPending ? "storing\u2026" : "store note"}
-              </button>
-              <button type="button" style={btnGhost} onClick={onClose}>
-                cancel
-              </button>
-            </div>
+              {needsId ? (
+                <Field>
+                  <FieldLabel htmlFor="knowledge-ingest-scope-id">
+                    {scope === "workspace" ? "workspace" : scope === "team" ? "team id" : "agent name"}
+                  </FieldLabel>
+                  {showWsSelect ? (
+                    <Select value={scopeId} onValueChange={(value) => setScopeId(value ?? "")}>
+                      <SelectTrigger id="knowledge-ingest-scope-id" className="w-full" aria-label="workspace">
+                        <SelectValue placeholder={
+                          ws.isLoading ? "loading…" : ws.isError ? "workspaces unavailable" : "select workspace…"
+                        } />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="">
+                          {ws.isLoading ? "loading…" : ws.isError ? "workspaces unavailable" : "select workspace…"}
+                        </SelectItem>
+                        {(ws.data ?? []).map((workspace) => (
+                          <SelectItem key={workspace.id} value={workspace.id}>
+                            {workspace.name} ({workspace.id.slice(0, 8)})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <Input
+                      id="knowledge-ingest-scope-id"
+                      value={scopeId}
+                      onChange={(event) => setScopeId(event.target.value)}
+                      placeholder={scope === "team" ? "team id" : "agent name"}
+                      autoComplete="off"
+                    />
+                  )}
+                </Field>
+              ) : null}
+
+              <Field>
+                <FieldLabel htmlFor="knowledge-ingest-title">title (optional)</FieldLabel>
+                <Input
+                  id="knowledge-ingest-title"
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  maxLength={200}
+                  autoComplete="off"
+                />
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="knowledge-ingest-content">content</FieldLabel>
+                <Textarea
+                  id="knowledge-ingest-content"
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  placeholder="knowledge the agents should recall in this scope…"
+                  rows={7}
+                  className="min-h-30 resize-y font-mono"
+                />
+              </Field>
+
+              <Field>
+                <FieldLabel>target namespace</FieldLabel>
+                <Badge variant="secondary" className="h-auto max-w-full whitespace-normal break-all font-mono">
+                  {previewNamespace(module, scope, scopeId)}
+                </Badge>
+              </Field>
+
+              {ingest.isError ? (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {ingest.error instanceof Error ? ingest.error.message : "ingest failed"}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              <DialogFooter className="mx-0 -mb-1 border-0 bg-transparent p-0 sm:justify-start">
+                <Button type="submit" disabled={!canSubmit}>
+                  {ingest.isPending ? "storing…" : "store note"}
+                </Button>
+                <Button type="button" variant="outline" onClick={onClose}>
+                  cancel
+                </Button>
+              </DialogFooter>
+            </FieldGroup>
           </form>
         )}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

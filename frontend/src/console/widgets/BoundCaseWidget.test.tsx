@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import BoundCaseWidget from "./BoundCaseWidget";
@@ -35,5 +35,20 @@ describe("BoundCaseWidget module presentation", () => {
     expect(screen.getByText("Agent Endpoint Tests")).toBeTruthy();
     expect(screen.getByText("PEN-ABCD")).toBeTruthy();
     expect(screen.queryByText("pentest")).toBeNull();
+  });
+
+  it("invokes the supplied unbind action from its named control", () => {
+    const onUnbind = vi.fn();
+    render(
+      <BoundCaseWidget
+        moduleId="vr"
+        boundId="abcd-1234"
+        onOpenPage={vi.fn()}
+        onUnbind={onUnbind}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "unbind" }));
+    expect(onUnbind).toHaveBeenCalledTimes(1);
   });
 });

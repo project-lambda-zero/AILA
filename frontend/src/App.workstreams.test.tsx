@@ -114,7 +114,7 @@ describe("single-surface workstream shell", () => {
     fireEvent.click(screen.getByRole("tab", { name: "New · vulnerability research" }));
     expect(activeId()).toBe(vrId);
     expect(screen.getByRole("textbox", { name: `Draft ${vrId}` })).toHaveProperty("value", "VR draft");
-    fireEvent.click(screen.getByRole("button", { name: "Close New · vulnerability research tab" }));
+    fireEvent.keyDown(screen.getByRole("tab", { name: "New · vulnerability research" }), { key: "Delete" });
     expect(activeId()).not.toBe(vrId);
   });
 

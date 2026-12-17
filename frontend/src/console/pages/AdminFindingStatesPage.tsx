@@ -12,10 +12,12 @@
  */
 import type { JSX } from "react";
 
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Spinner } from "@/components/ui/spinner";
 import { useFindingWorkflowStates } from "../../api/findingWorkflow";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
+import { Section } from "./admin/kit";
 import { WorkflowStateBadge } from "./badges";
 
 function moduleOfState(state: string): string {
@@ -53,56 +55,37 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
       isFullscreen={props.isFullscreen}
       onToggleFullscreen={props.onToggleFullscreen}
     >
-      <div style={css("position:absolute;inset:0;overflow:auto;padding:16px var(--space-4);display:flex;flex-direction:column;gap:var(--space-3);")}>
-        <div>
-          <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
-            {"finding workflow \u00b7 read-only overview"}
-          </div>
-        </div>
+      <div className="absolute inset-0 flex flex-col gap-3 overflow-auto bg-background p-4 text-foreground">
+        <h2 className="font-mono text-xs tracking-[0.14em] uppercase">{"finding workflow · read-only overview"}</h2>
 
         {machineQ.isLoading ? (
-          <div style={css("padding:24px;text-align:center;font-size:13px;color:var(--text-faint);")}>loading state machine {"\u2026"}</div>
-        ) : machineQ.isError || !def ? (
-          <div style={css("padding:20px;text-align:center;font-size:13px;color:var(--status-warn);")}>
-            failed to load finding workflow states.
+          <div className="flex items-center justify-center gap-2 p-6 text-sm text-muted-foreground" aria-busy="true">
+            <Spinner />
+            <span>loading state machine …</span>
           </div>
+        ) : machineQ.isError || !def ? (
+          <Alert variant="destructive"><AlertTitle>failed to load finding workflow states.</AlertTitle></Alert>
         ) : (
-          <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
+          <div className="flex flex-col gap-3">
             {moduleKeys.map((mod) => (
-              <section
+              <Section
                 key={mod}
-                style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px var(--space-3);")}
+                title={mod === "base" ? "platform base states" : mod + " module extensions"}
+                aside={<span className="text-sm text-muted-foreground">{grouped[mod].length + " state(s)"}</span>}
               >
-                <header style={css("display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);")}>
-                  <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
-                  <span style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
-                    {mod === "base" ? "platform base states" : mod + " module extensions"}
-                  </span>
-                  <span style={css("flex:1;")} />
-                  <span style={css("font-size:13px;color:var(--text-faint);")}>{grouped[mod].length + " state(s)"}</span>
-                </header>
-                <div style={css("display:flex;flex-direction:column;gap:8px;")}>
+                <div className="flex flex-col gap-2">
                   {grouped[mod].map((state) => {
                     const outs = def.transitions[state] ?? [];
                     return (
-                      <div
-                        key={state}
-                        style={css("display:grid;grid-template-columns:220px 1fr;gap:12px;padding:8px var(--space-2);border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}
-                      >
-                        <div style={css("display:flex;align-items:center;")}>
-                          <WorkflowStateBadge value={state} />
-                        </div>
-                        <div style={css("display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);font-size:13px;color:var(--text-muted);")}>
+                      <div key={state} className="grid gap-3 rounded-md border border-border bg-muted/30 p-2 md:grid-cols-[220px_minmax(0,1fr)]">
+                        <div className="flex items-center"><WorkflowStateBadge value={state} /></div>
+                        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                           {outs.length === 0 ? (
-                            <span style={css("color:var(--text-faint);font-style:italic;")}>terminal (no outbound transitions)</span>
+                            <span className="italic text-muted-foreground">terminal (no outbound transitions)</span>
                           ) : (
                             <>
-                              <span style={css("color:var(--text-faint);letter-spacing:0.08em;text-transform:uppercase;font-size:13px;margin-right:var(--space-1);")}>
-                                {"\u2192"}
-                              </span>
-                              {outs.map((t) => (
-                                <WorkflowStateBadge key={t} value={t} />
-                              ))}
+                              <span className="mr-1 text-sm uppercase tracking-[0.08em] text-muted-foreground" aria-hidden="true">→</span>
+                              {outs.map((t) => <WorkflowStateBadge key={t} value={t} />)}
                             </>
                           )}
                         </div>
@@ -110,7 +93,7 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
                     );
                   })}
                 </div>
-              </section>
+              </Section>
             ))}
           </div>
         )}

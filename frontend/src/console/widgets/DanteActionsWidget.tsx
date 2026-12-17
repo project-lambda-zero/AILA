@@ -1,9 +1,13 @@
 import { useMemo, type JSX } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { SessionOperationAction } from "../../api/operations";
 import { useSessionMessages, type SessionMessage } from "../../api/sessions";
 import { useChatSession } from "../chatSessionStore";
-import { css } from "../css";
 import type { WidgetProps } from "./types";
 
 /** Read-only backlog of durable operation actions. Approval, rejection, and
@@ -11,7 +15,13 @@ import type { WidgetProps } from "./types";
  * this view, so reloads show the same server-owned state. */
 
 const CAP = 12;
-const OPEN_STATUSES = new Set(["pending", "pending_approval", "ready", "requires_ui", "running"]);
+const OPEN_STATUSES: Record<string, true> = {
+  pending: true,
+  pending_approval: true,
+  ready: true,
+  requires_ui: true,
+  running: true,
+};
 
 interface Pending {
   action: SessionOperationAction;
@@ -23,11 +33,28 @@ function collectPending(messages: SessionMessage[]): Pending[] {
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const action of message.actions ?? []) {
-      if (OPEN_STATUSES.has(action.status)) out.push({ action, createdAt: message.created_at });
+      if (OPEN_STATUSES[action.status]) out.push({ action, createdAt: message.created_at });
     }
   }
   out.reverse();
   return out.slice(0, CAP);
+}
+
+function riskTone(risk: SessionOperationAction["risk"]): string {
+  if (risk === "read") return "border-chart-2/40 text-chart-2";
+  if (risk === "destructive") return "border-destructive/40 text-destructive";
+  if (risk === "write") return "border-chart-3/40 text-chart-3";
+  return "border-chart-4/40 text-chart-4";
+}
+
+function EmptyMessage({ children }: { children: string }): JSX.Element {
+  return (
+    <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+      <EmptyHeader className="max-w-none items-start">
+        <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">{children}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
 }
 
 export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
@@ -35,62 +62,53 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
   const messagesQ = useSessionMessages(sessionId);
   const pending = useMemo(() => collectPending(messagesQ.data?.items ?? []), [messagesQ.data?.items]);
 
-  const rootStyle = css(
-    "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;padding:calc(var(--space-1) * 2.5) var(--space-3);background:var(--surface-card);font-family:var(--font-mono);color:var(--text-primary);",
-  );
-  const labelStyle = css(
-    "flex:0 0 auto;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);padding-bottom:var(--space-2);border-bottom:1px solid var(--border-faint);margin-bottom:var(--space-2);",
-  );
-  const messageStyle = css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;padding:calc(var(--space-1) * 1.5) calc(var(--space-1) / 2);");
-  const listStyle = css("display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);flex:1;min-height:0;");
-  const rowStyle = css(
-    "display:flex;flex-direction:column;gap:var(--space-1);padding:calc(var(--space-1) * 1.75) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);",
-  );
-  const rowHeadStyle = css("display:flex;align-items:center;gap:var(--space-2);");
-  const labelTextStyle = css(
-    "flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
-  );
-  const summaryStyle = css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.35;");
-  const metaStyle = css("font-size:12px;color:var(--text-faint);overflow-wrap:anywhere;");
-  const footerStyle = css(
-    "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);padding-top:var(--space-2);margin-top:var(--space-2);border-top:1px solid var(--border-faint);",
-  );
-  const pillStyle = (risk: SessionOperationAction["risk"]) => {
-    const tone = risk === "read" ? "var(--status-info)"
-      : risk === "destructive" ? "var(--status-err)"
-        : risk === "write" ? "var(--status-ok)" : "var(--status-warn)";
-    return css(
-      `flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:calc(var(--space-1) / 2) calc(var(--space-1) * 1.5);border:1px solid ${tone};color:${tone};border-radius:2px;`,
-    );
-  };
-
   let body: JSX.Element;
-  if (!sessionId) body = <div style={messageStyle}>no active chat session</div>;
-  else if (messagesQ.isLoading) body = <div style={messageStyle}>loading...</div>;
-  else if (messagesQ.isError) body = <div style={messageStyle}>failed to load session messages</div>;
-  else if (pending.length === 0) body = <div style={messageStyle}>no pending operations</div>;
+  if (!sessionId) body = <EmptyMessage>no active chat session</EmptyMessage>;
+  else if (messagesQ.isLoading) {
+    body = (
+      <div className="flex flex-col gap-2" role="status">
+        <span className="sr-only">loading...</span>
+        <Skeleton className="h-14 w-full" />
+        <Skeleton className="h-14 w-full" />
+      </div>
+    );
+  } else if (messagesQ.isError) {
+    body = (
+      <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+        <AlertDescription className="text-xs">failed to load session messages</AlertDescription>
+      </Alert>
+    );
+  } else if (pending.length === 0) body = <EmptyMessage>no pending operations</EmptyMessage>;
   else {
     body = (
-      <div style={listStyle}>
+      <div className="flex min-h-0 flex-1 flex-col gap-1.5">
         {pending.map(({ action }) => (
-          <div key={action.id} style={rowStyle}>
-            <div style={rowHeadStyle}>
-              <span style={pillStyle(action.risk)}>{action.risk}</span>
-              <span style={labelTextStyle}>{action.label}</span>
+          <Card key={action.id} size="sm" className="shrink-0 gap-1 rounded-md bg-muted/30 p-2">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className={`font-mono text-[11px] font-normal uppercase ${riskTone(action.risk)}`}>
+                {action.risk}
+              </Badge>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-foreground">{action.label}</span>
             </div>
-            {action.summary ? <div style={summaryStyle}>{action.summary}</div> : null}
-            <div style={metaStyle}>{action.status} · {action.delivery} · {action.operation_id}</div>
-          </div>
+            {action.summary ? <div className="text-[13px] leading-snug text-muted-foreground">{action.summary}</div> : null}
+            <div className="text-xs break-anywhere text-muted-foreground">
+              {action.status} · {action.delivery} · {action.operation_id}
+            </div>
+          </Card>
         ))}
       </div>
     );
   }
 
   return (
-    <div style={rootStyle}>
-      <div style={labelStyle}>pending operations</div>
+    <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="shrink-0 border-b border-border pb-2 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        pending operations
+      </div>
       {body}
-      <div style={footerStyle}>review in chat</div>
-    </div>
+      <div className="mt-auto shrink-0 border-t border-border pt-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+        review in chat
+      </div>
+    </Card>
   );
 }

@@ -76,6 +76,11 @@ function dataJson(value: unknown, status = 200): Response {
   return json({ data: value, error: null, meta: {} }, status);
 }
 
+function activateOption(option: HTMLElement): void {
+  fireEvent.pointerDown(option, { pointerType: "mouse" });
+  fireEvent.click(option);
+}
+
 function renderCatalog(onOpenAction = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
@@ -89,9 +94,9 @@ function renderCatalog(onOpenAction = vi.fn()) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   for (const client of clients.splice(0)) client.clear();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -119,8 +124,9 @@ describe("OperationCatalog", () => {
     expect(await screen.findByText("1 shown · 1 matching operations")).toBeTruthy();
     expect(requested).toHaveLength(1);
 
+    const search = await screen.findByRole("searchbox", { name: "search operations" });
+    await waitFor(() => expect(document.activeElement).toBe(search));
     vi.useFakeTimers();
-    const search = screen.getByRole("searchbox", { name: "search operations" });
     fireEvent.change(search, { target: { value: "i" } });
     fireEvent.change(search, { target: { value: "ins" } });
     fireEvent.change(search, { target: { value: "inspect" } });
@@ -135,7 +141,7 @@ describe("OperationCatalog", () => {
     expect(requested).toHaveLength(2);
     expect(requested.filter((url) => url.searchParams.get("query") === "inspect")).toHaveLength(1);
     expect(screen.getByText("searching operations")).toBeTruthy();
-    expect(document.querySelector(".operation-catalog")?.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("true");
     expect(finishSearch).not.toBeNull();
 
     await act(async () => {
@@ -146,10 +152,10 @@ describe("OperationCatalog", () => {
     });
     expect(screen.getByText("1 shown · 1 matching operations")).toBeTruthy();
     expect(screen.queryByText("discovering operations")).toBeNull();
-    expect(document.querySelector(".operation-catalog")?.getAttribute("aria-busy")).toBe("false");
+    expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("false");
   });
 
-  it("uses canonical module labels while retaining raw ids in option values and requests", async () => {
+  it("uses canonical module labels while retaining raw ids in requests", async () => {
     const read = { ...descriptor("vr.inspect_target", "Inspect target", "read"), module_id: "vr" };
     const campaign = { ...descriptor("pentest.create_campaign", "Create campaign", "write"), module_id: "pentest" };
     const requested: URL[] = [];
@@ -168,19 +174,22 @@ describe("OperationCatalog", () => {
     }));
     renderCatalog();
 
-    const vrOption = await screen.findByRole("option", { name: "vulnerability research (1)" }) as HTMLOptionElement;
-    const pentestOption = screen.getByRole("option", { name: "Agent Endpoint Tests (1)" }) as HTMLOptionElement;
-    expect(vrOption.value).toBe("vr");
-    expect(pentestOption.value).toBe("pentest");
-    expect(screen.queryByRole("option", { name: "vr (1)" })).toBeNull();
-    expect(screen.queryByRole("option", { name: "pentest (1)" })).toBeNull();
+    await screen.findByText("2 shown · 2 matching operations");
     expect(screen.getByText("vulnerability research")).toBeTruthy();
     expect(screen.getByText("Agent Endpoint Tests")).toBeTruthy();
     expect(screen.queryByText("vr")).toBeNull();
     expect(screen.queryByText("pentest")).toBeNull();
 
-    fireEvent.change(screen.getByRole("combobox", { name: "module" }), { target: { value: "pentest" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "module" }));
+    expect(await screen.findByRole("option", { name: "vulnerability research (1)" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "vr (1)" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "pentest (1)" })).toBeNull();
+    activateOption(screen.getByRole("option", { name: "Agent Endpoint Tests (1)" }));
     await waitFor(() => expect(requested.some((url) => url.searchParams.get("module_id") === "pentest")).toBe(true));
+
+    fireEvent.click(screen.getByRole("combobox", { name: "module" }));
+    activateOption(await screen.findByRole("option", { name: "vulnerability research (1)" }));
+    await waitFor(() => expect(requested.some((url) => url.searchParams.get("module_id") === "vr")).toBe(true));
   });
 
   it("discovers a new module, validates its generated schema, and runs a safe read", async () => {
@@ -207,8 +216,10 @@ describe("OperationCatalog", () => {
 
     expect(await screen.findByText("Inspect target")).toBeTruthy();
     expect(screen.getByText("2 shown · 2 matching operations")).toBeTruthy();
-    expect(screen.getByRole("option", { name: "new_module (2)" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Inspect target/ }));
+    fireEvent.click(screen.getByRole("combobox", { name: "module" }));
+    expect(await screen.findByRole("option", { name: "new_module (2)" })).toBeTruthy();
+    activateOption(screen.getByRole("option", { name: "new_module (2)" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Inspect target/ }));
     const target = await screen.findByLabelText("target id") as HTMLInputElement;
 
     fireEvent.click(screen.getByRole("button", { name: "run read operation" }));
@@ -324,6 +335,8 @@ describe("OperationCatalog", () => {
     vi.stubGlobal("fetch", vi.fn(async () => dataJson({ items: [], total: 0, module_counts: {}, origin_counts: {} })));
     const { onClose } = renderCatalog();
     const search = await screen.findByRole("searchbox", { name: "search operations" });
+    expect(screen.getByRole("dialog", { name: "operation catalog" })).toBeTruthy();
+    await screen.findByText("No operations match these filters.");
     await waitFor(() => expect(document.activeElement).toBe(search));
     fireEvent.keyDown(search, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);

@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import type { JSX } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 
 import { ChipInput, FormBox, Select } from "./formControls";
 
@@ -9,12 +12,12 @@ function DialogHarness(): JSX.Element {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)}>Open evidence form</button>
+      <Button type="button" onClick={() => setOpen(true)}>Open evidence form</Button>
       <main data-testid="form-background">Background</main>
       <div data-testid="prior-inert" inert={true}>Previously inert</div>
       {open ? (
         <FormBox title="Evidence details" onCancel={() => setOpen(false)} onSubmit={() => {}} submitLabel="Save">
-          <input aria-label="Evidence note" />
+          <Input aria-label="Evidence note" />
         </FormBox>
       ) : null}
     </>
@@ -24,36 +27,37 @@ function DialogHarness(): JSX.Element {
 afterEach(cleanup);
 
 describe("FormBox", () => {
-  it("provides a named modal with focus containment, inert restoration, Escape, and invoker focus return", () => {
+  it("provides a named modal with focus containment, inert restoration, Escape, and invoker focus return", async () => {
+    const user = userEvent.setup();
     render(<DialogHarness />);
     const opener = screen.getByRole("button", { name: "Open evidence form" });
     const prior = screen.getByTestId("prior-inert");
     opener.focus();
     fireEvent.click(opener);
 
-    const dialog = screen.getByRole("dialog", { name: "Evidence details" });
+    const dialog = await screen.findByRole("dialog", { name: "Evidence details" });
     const close = screen.getByRole("button", { name: "Close Evidence details" });
     const submit = screen.getByRole("button", { name: "Save" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(document.activeElement).toBe(close);
-    expect(opener.closest("[inert]")).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    expect(opener.closest("[data-base-ui-inert]")).not.toBeNull();
     expect(prior.inert).toBe(true);
 
-    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    await user.tab({ shift: true });
     expect(document.activeElement).toBe(submit);
-    fireEvent.keyDown(submit, { key: "Tab" });
-    expect(document.activeElement).toBe(close);
+    await user.tab();
+    await waitFor(() => expect(document.activeElement).toBe(close));
 
-    fireEvent.keyDown(close, { key: "Escape" });
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Evidence details" })).toBeNull();
-    expect(document.activeElement).toBe(opener);
-    expect(opener.closest("[inert]")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+    expect(opener.closest("[data-base-ui-inert]")).toBeNull();
     expect(prior.inert).toBe(true);
   });
 });
 
 describe("Select", () => {
-  it("forwards its accessible name to the native select", () => {
+  it("forwards its accessible name to the stock combobox trigger", () => {
     render(
       <Select
         ariaLabel="Artifact family"
@@ -69,6 +73,34 @@ describe("Select", () => {
 });
 
 describe("ChipInput", () => {
+  it.each(["Enter", ","])("commits a new chip with %s without moving focus", (key) => {
+    const onChange = vi.fn();
+    render(<ChipInput values={["known-good"]} onChange={onChange} placeholder="reason…" />);
+    const input = screen.getByRole("textbox", { name: "reason…" });
+
+    input.focus();
+    fireEvent.change(input, { target: { value: "test-artifact" } });
+    fireEvent.keyDown(input, { key });
+
+    expect(onChange).toHaveBeenCalledWith(["known-good", "test-artifact"]);
+    expect(document.activeElement).toBe(input);
+    expect((input as HTMLInputElement).value).toBe("");
+  });
+
+  it("removes the last chip with Backspace only while the draft is empty", () => {
+    const onChange = vi.fn();
+    render(<ChipInput values={["known-good", "duplicate"]} onChange={onChange} placeholder="reason…" />);
+    const input = screen.getByRole("textbox", { name: "reason…" });
+
+    fireEvent.change(input, { target: { value: "draft" } });
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.keyDown(input, { key: "Backspace" });
+    expect(onChange).toHaveBeenCalledWith(["known-good"]);
+  });
+
   it("keeps keyboard focus visible and gives every chip removal a record-specific name", () => {
     const onChange = vi.fn();
     render(<ChipInput values={["known-good"]} onChange={onChange} placeholder="reason…" />);
@@ -77,7 +109,6 @@ describe("ChipInput", () => {
 
     expect(document.activeElement).toBe(input);
     expect(input.style.outline).not.toBe("none");
-    expect(input.closest(".forensics-chip-input")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Remove known-good" }));
     expect(onChange).toHaveBeenCalledWith([]);

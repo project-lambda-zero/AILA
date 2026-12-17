@@ -5,9 +5,9 @@
  * resize. Consumers keep their own body content and hand their status strip
  * through `footerExtras`; the primitive appends the three control buttons.
  *
- * Chrome uses the shared `window-footer`, `window-controls`, and
- * `window-control` classes. A `can*` flag set false HIDES its button rather
- * than rendering an inert one.
+ * Chrome uses the shared `window-footer` host hook and stock ghost icon
+ * buttons. A `can*` flag set false HIDES its button rather than rendering an
+ * inert one.
  *
  * Every window is a named dialog and receives DOM focus when raised. Overlay
  * and floater windows are modal, make outside branches inert, and contain Tab
@@ -24,11 +24,12 @@
  * close does not fire (see XRayPage). Cross-window focus cycling (Ctrl+`) is a
  * host concern and lives in App.tsx, not here. */
 
-import { IconButton } from "@carbon/react";
-import { Close, Maximize, Minimize, Popup } from "@carbon/icons-react";
 import { Component, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ErrorInfo, JSX, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 
+import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { inertOutside } from "../useDialogFocus";
 import type { ConsoleWindowProps } from "./types";
 
@@ -55,11 +56,15 @@ class WindowBodyBoundary extends Component<{ children: ReactNode }, WindowBodyBo
   render(): ReactNode {
     if (this.state.error === null) return this.props.children;
     return (
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 24 }}>
-        <span style={{ color: "var(--text-faint)", fontFamily: "var(--font-mono)", fontSize: 12 }}>this view failed to render</span>
-        <button type="button" onClick={() => this.setState({ error: null })}>
-          Retry
-        </button>
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6">
+        <Alert variant="destructive" className="w-auto max-w-full border-destructive/40 pr-24">
+          <AlertTitle className="font-mono text-xs font-normal">this view failed to render</AlertTitle>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => this.setState({ error: null })}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
       </div>
     );
   }
@@ -271,9 +276,6 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
           zIndex: fixedZ,
           display: "flex",
           flexDirection: "column",
-          background: "var(--surface-page)",
-          border: "1px solid var(--border)",
-          boxShadow: "0 24px 80px rgba(0,0,0,0.55)",
         }
       : kind === "overlay" || isFullscreen
         ? {
@@ -282,12 +284,17 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
             zIndex: fixedZ,
             display: "flex",
             flexDirection: "column",
-            background: "var(--surface-page)",
           }
-        : { position: "absolute", inset: 0, zIndex: fixedZ, display: "flex", flexDirection: "column", background: "transparent" };
+        : { position: "absolute", inset: 0, zIndex: fixedZ, display: "flex", flexDirection: "column" };
+
+  const surfaceClass = kind === "floater" && !isFullscreen
+    ? "border border-border bg-background shadow-[0_24px_80px_rgba(0,0,0,0.55)]"
+    : kind === "overlay" || isFullscreen
+      ? "bg-background"
+      : "bg-transparent";
 
   const body: ReactNode = (
-    <section style={{ flex: 1, minHeight: 0, position: "relative", display: "flex", flexDirection: "column" }}>
+    <section className="relative flex min-h-0 flex-1 flex-col">
       <WindowBodyBoundary>{children}</WindowBodyBoundary>
     </section>
   );
@@ -296,7 +303,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     <div
       ref={windowRef}
       role="dialog"
-      className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""}`}
+      className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""} ${surfaceClass}`}
       aria-label={title}
       aria-modal={isModal ? true : undefined}
       tabIndex={-1}
@@ -305,59 +312,55 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     >
       {body}
       <footer
-        className="window-footer"
+        className={`window-footer ${kind === "floater" && !isFullscreen ? "cursor-move" : "cursor-default"}`}
         onMouseDown={kind === "floater" && !isFullscreen ? (e) => startDrag(e, "move") : undefined}
-        style={{ cursor: kind === "floater" && !isFullscreen ? "move" : "default" }}
       >
         {footerExtras ?? (
           <>
-            <span style={{ display: "flex", alignItems: "center", padding: "0 12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
-            <span style={{ flex: 1 }} />
+            <span className="flex items-center overflow-hidden px-3 text-ellipsis whitespace-nowrap">{title}</span>
+            <span className="flex-1" />
           </>
         )}
-        <div className="window-controls">
+        <div className="flex items-center gap-1">
           {showFullscreen ? (
-            <IconButton
+            <Button
               type="button"
-              className="window-control"
-              kind="ghost"
-              size="sm"
-              label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
               aria-pressed={isFullscreen}
               onClick={onToggleFullscreen}
               title={isFullscreen ? "exit fullscreen" : "fullscreen"}
             >
-              {isFullscreen ? <Popup size={16} /> : <Maximize size={16} />}
-            </IconButton>
+              {isFullscreen ? <Minimize2 /> : <Maximize2 />}
+            </Button>
           ) : null}
           {canMinimize ? (
-            <IconButton
+            <Button
               type="button"
-              className="window-control"
-              kind="ghost"
-              size="sm"
-              label="Minimize window"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               aria-label="Minimize window"
               onClick={onMinimize}
               title="minimize"
             >
-              <Minimize size={16} />
-            </IconButton>
+              <Minus />
+            </Button>
           ) : null}
           {canClose ? (
-            <IconButton
+            <Button
               type="button"
-              className="window-control"
-              kind="ghost"
-              size="sm"
-              label="Close window"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               aria-label="Close window"
               onClick={onClose}
               title="close"
             >
-              <Close size={16} />
-            </IconButton>
+              <X />
+            </Button>
           ) : null}
         </div>
       </footer>
@@ -365,7 +368,8 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
         <div
           onMouseDown={(e) => startDrag(e, "resize")}
           title="resize"
-          style={{ position: "absolute", right: 0, bottom: 28, width: 16, height: 16, cursor: "nwse-resize", zIndex: fixedZ + 1 }}
+          className="absolute right-0 bottom-7 size-4 cursor-nwse-resize"
+          style={{ zIndex: fixedZ + 1 }}
         />
       ) : null}
     </div>

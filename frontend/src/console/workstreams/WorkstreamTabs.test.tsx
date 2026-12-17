@@ -8,7 +8,7 @@ const NOW = "2026-12-15T12:00:00.000Z";
 afterEach(cleanup);
 
 describe("WorkstreamTabs", () => {
-  it("selects, explicitly creates, and closes workstreams through reference-native controls", () => {
+  it("selects, explicitly creates, and closes workstreams through stock controls", () => {
     const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
     const onSelect = vi.fn();
     const onNew = vi.fn();
@@ -34,7 +34,7 @@ describe("WorkstreamTabs", () => {
 
     const tablist = screen.getByRole("tablist", { name: "Workstreams" });
     expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
-    expect(Array.from(tablist.querySelectorAll("button")).every((button) => button.getAttribute("role") === "tab")).toBe(true);
+    expect(within(tablist).queryByRole("button")).toBeNull();
     const selected = screen.getByRole("tab", { name: "VR", selected: true });
     expect(selected.getAttribute("aria-controls")).toBe("workstream-panel-vr");
     expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(selected.id);
@@ -77,7 +77,11 @@ describe("WorkstreamTabs", () => {
       />,
     );
     const malwareTab = screen.getByRole("tab", { name: "Malware" });
-    malwareTab.scrollIntoView = vi.fn();
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(malwareTab, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    });
 
     view.rerender(
       <WorkstreamTabs
@@ -89,7 +93,7 @@ describe("WorkstreamTabs", () => {
         onRename={onRename}
       />,
     );
-    expect(malwareTab.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
     expect(malwareTab.getAttribute("aria-keyshortcuts")).toBe("F2 Delete");
     expect(malwareTab.getAttribute("aria-describedby")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Rename .* tab/ })).toBeNull();

@@ -1,8 +1,12 @@
 import { useState, type JSX } from "react";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { useCreateVrOutcomeReview, useVrOutcomeReviews, useVrOutcomes } from "../../../../api/hooks";
 import type { Branch, VrOutcome } from "../../../../api/types";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { clockTime } from "../parsers";
 import { ReviewThread, type ReviewVote } from "../reviews";
@@ -76,41 +80,35 @@ export function OutcomeReviews({ invId, branches }: { invId: string | null; bran
   const list = outcomes.data ?? [];
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:var(--space-2);border-top:1px solid var(--border-faint);padding-top:var(--space-2);")}>
-      <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>outcomes · sibling review ({list.length})</div>
-      {outcomes.isLoading ? <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>loading outcomes…</div> : null}
-      {outcomes.isError ? <div role="alert" style={css("font-size:13px;line-height:1.45;color:var(--status-err);")}>outcomes unavailable</div> : null}
-      {list.map((o) => {
-        const open = openId === o.id;
-        const tone = isOutcomeState(o.state) ? STATE_TONE[o.state] : H.lav;
-        const title = outcomeTitle(o);
-        const reviewState = ledgerReviewState(o);
+    <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+      <div className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">outcomes · sibling review ({list.length})</div>
+      {outcomes.isLoading ? <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> loading outcomes…</div> : null}
+      {outcomes.isError ? <Alert variant="destructive"><AlertDescription>outcomes unavailable</AlertDescription></Alert> : null}
+      {!outcomes.isLoading && !outcomes.isError && list.length === 0 ? <Empty className="gap-0 border-0 p-3"><EmptyDescription>no outcomes emitted yet.</EmptyDescription></Empty> : null}
+      <Accordion value={openId ? [openId] : []} onValueChange={(next) => setOpenId(next[0] ?? null)} className="gap-2">
+        {list.map((o) => {
+          const tone = isOutcomeState(o.state) ? STATE_TONE[o.state] : H.lav;
+          const title = outcomeTitle(o);
+          const reviewState = ledgerReviewState(o);
 
-        return (
-          <div key={o.id} style={css("border:1px solid var(--border-soft);border-radius:3px;")}>
-            <button
-              type="button"
-              onClick={() => setOpenId(open ? null : o.id)}
-              aria-expanded={open}
-              className="xray-record-button"
-              style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}
-            >
-              <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${H.acc};`)}>{o.outcome_kind.replace(/_/g, " ")}</span>
-              <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${tone};`)}>{o.state}</span>
-              <span style={css("color:var(--text-faint);")}>{o.confidence}</span>
-              {reviewState ? <span style={css(`color:${reviewState === "confirmed" ? H.mint : H.amber};`)}>{reviewState}</span> : null}
-              {title ? <span title={title} style={css("flex:1;min-width:160px;color:var(--text-primary);overflow-wrap:anywhere;")}>{title}</span> : <span style={css("flex:1;")} />}
-              <span style={css("color:var(--text-muted);")}>{`✓${o.approve_count} ✗${o.reject_count} ~${o.request_edit_count} ·${o.abstain_count}${o.quorum_k ? ` / k=${o.quorum_k}` : ""}`}</span>
-              <span style={css("color:var(--text-faint);")}>{clockTime(o.created_at)}</span>
-            </button>
-            {open ? (
-              <div style={css("padding:var(--space-2) var(--space-2) var(--space-2);border-top:1px solid var(--border-faint);")}>
+          return (
+            <AccordionItem key={o.id} value={o.id} className="rounded-md border border-border">
+              <AccordionTrigger className="min-h-10 flex-wrap gap-2 rounded-md px-3 py-2 font-mono text-xs font-normal hover:no-underline">
+                <Badge variant="outline" className="h-5 rounded-sm px-1.5 font-mono text-[10px] font-normal uppercase text-primary">{o.outcome_kind.replace(/_/g, " ")}</Badge>
+                <Badge variant="outline" className="h-5 rounded-sm px-1.5 font-mono text-[10px] font-normal uppercase" style={{ color: tone, borderColor: `color-mix(in srgb, ${tone} 40%, transparent)` }}>{o.state}</Badge>
+                <span className="text-muted-foreground">{o.confidence}</span>
+                {reviewState ? <Badge variant="outline" className="h-5 rounded-sm px-1.5 font-mono text-[10px] font-normal" style={{ color: reviewState === "confirmed" ? H.mint : H.amber }}>{reviewState}</Badge> : null}
+                {title ? <span title={title} className="min-w-40 flex-1 break-words text-left text-foreground">{title}</span> : <span className="flex-1" />}
+                <span className="text-muted-foreground">{`✓${o.approve_count} ✗${o.reject_count} ~${o.request_edit_count} ·${o.abstain_count}${o.quorum_k ? ` / k=${o.quorum_k}` : ""}`}</span>
+                <span className="text-muted-foreground/70">{clockTime(o.created_at)}</span>
+              </AccordionTrigger>
+              <AccordionContent className="border-t border-border/60 px-2 pt-2">
                 <OutcomeThread invId={invId} outcome={o} branches={branches} />
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+              </AccordionContent>
+            </AccordionItem>
+          );
+        })}
+      </Accordion>
     </div>
   );
 }

@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from "react";
+import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 
 // Transient, non-blocking operator feedback for actions whose result would
 // otherwise be silent (exports, downloads, sends, status changes). Persisted
@@ -64,11 +68,20 @@ function snapshot(): readonly Toast[] {
   return toasts;
 }
 
-const TONE_COLOR = {
-  info: "var(--status-info)",
-  success: "var(--status-ok)",
-  error: "var(--status-err)",
-} satisfies Record<ToastTone, string>;
+const TONE_STYLES = {
+  info: {
+    border: "border-l-[3px] border-l-[var(--status-info)]",
+    icon: Info,
+  },
+  success: {
+    border: "border-l-[3px] border-l-[var(--status-ok)]",
+    icon: CircleCheck,
+  },
+  error: {
+    border: "border-l-[3px] border-l-[var(--status-err)]",
+    icon: CircleAlert,
+  },
+} satisfies Record<ToastTone, { border: string; icon: typeof Info }>;
 
 export function ToastViewport() {
   const items = useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -76,55 +89,33 @@ export function ToastViewport() {
   return (
     <div
       aria-live="polite"
-      style={{
-        position: "fixed",
-        right: 16,
-        bottom: 40,
-        zIndex: 1000,
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
-        maxWidth: 420,
-      }}
+      className="fixed bottom-10 right-4 z-[1000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2"
     >
-      {items.map((t) => (
-        <div
-          key={t.id}
-          role={t.tone === "error" ? "alert" : "status"}
-          style={{
-            display: "flex",
-            alignItems: "flex-start",
-            gap: 10,
-            padding: "10px 6px 10px 12px",
-            background: "var(--surface-card)",
-            border: "1px solid var(--border)",
-            borderLeft: `3px solid ${TONE_COLOR[t.tone]}`,
-            color: "var(--text-primary)",
-            fontFamily: "var(--font-sans)",
-            fontSize: 13,
-            lineHeight: 1.5,
-            boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
-          }}
-        >
-          <span style={{ flex: 1, wordBreak: "break-word" }}>{t.message}</span>
-          <button
-            type="button"
-            aria-label="dismiss"
-            onClick={() => dismissToast(t.id)}
-            style={{
-              minWidth: "var(--control-h)",
-              minHeight: "var(--control-h)",
-              background: "transparent",
-              border: 0,
-              color: "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: 14,
-            }}
+      {items.map((t) => {
+        const tone = TONE_STYLES[t.tone];
+        const Icon = tone.icon;
+        return (
+          <Alert
+            key={t.id}
+            role={t.tone === "error" ? "alert" : "status"}
+            className={`bg-card text-card-foreground shadow-lg ${tone.border}`}
           >
-            {"\u2715"}
-          </button>
-        </div>
-      ))}
+            <Icon aria-hidden="true" />
+            <AlertDescription className="break-words pr-7 text-card-foreground">{t.message}</AlertDescription>
+            <AlertAction>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="dismiss"
+                onClick={() => dismissToast(t.id)}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </AlertAction>
+          </Alert>
+        );
+      })}
     </div>
   );
 }

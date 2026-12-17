@@ -5,6 +5,27 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.168] - 2026-12-18 -- Unified shadcn frontend
+
+### Changed
+
+- The shell, workstreams, dialogs, settings, connectors, forms, tables, navigation, wizards, operations, administration, and module pages now use stock shadcn/Tailwind components, semantic theme properties, and Lucide icons.
+- Compact navigation now uses an accessible Sheet with focus containment and invoker restoration. Workstream and module tabs use readable semantic active-state colors.
+- Monaco, AG Grid, XYFlow, SVG visualizations, terminal execution, virtualization, streaming, drafts, operation review, and deep-link behavior remain supported.
+
+### Fixed
+
+- Command palettes expose the actual selected option to assistive technology and preserve keyboard focus across X-Ray layout flows.
+- Scrollable knowledge, report, and forensics regions now have keyboard focus paths, and primary-button hover text meets contrast requirements.
+
+### Removed
+
+- Carbon components, icons, theme bridges, compatibility styles, and the unused Sass pipeline have been removed.
+
+### Upgrade notes
+
+- No database migration is required. Rebuild and deploy the frontend.
+
 ## [0.6.167] - 2026-12-17 -- Stock chat shell and session navigation
 
 ### Added

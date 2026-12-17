@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import type { RefObject } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import type { RefCallback, RefObject } from "react";
 
 const TABBABLE_SELECTOR = [
   "a[href]",
@@ -48,6 +48,44 @@ export function inertOutside(dialog: HTMLElement): () => void {
   return () => {
     for (const [element, wasInert] of previous) element.inert = wasInert;
   };
+}
+
+/**
+ * Isolate a stock dialog whose portal can mount after the opening render.
+ * Callback refs observe the actual popup lifetime, unlike an open-state effect
+ * that can run before Base UI has attached the portal. The whole portal remains
+ * interactive so its backdrop and focus guards are never made inert.
+ */
+export function useInertDialogPortal<T extends HTMLElement>(
+  invokerRef?: RefObject<HTMLElement | null>,
+  fallbackInvoker?: HTMLElement | null,
+): RefCallback<T> {
+  const restoreRef = useRef<(() => void) | null>(null);
+  const invokerSnapshotRef = useRef<HTMLElement | null>(null);
+
+  const release = useCallback(() => {
+    const restore = restoreRef.current;
+    if (!restore) return;
+    restoreRef.current = null;
+    restore();
+    const invoker = invokerSnapshotRef.current;
+    invokerSnapshotRef.current = null;
+    if (invoker?.isConnected) invoker.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => release, [release]);
+
+  return useCallback((dialog: T | null) => {
+    if (!dialog) {
+      release();
+      return;
+    }
+    release();
+    invokerSnapshotRef.current = invokerRef?.current ?? fallbackInvoker ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    const portal = dialog.closest<HTMLElement>("[data-base-ui-portal]") ?? dialog;
+    restoreRef.current = inertOutside(portal);
+  }, [fallbackInvoker, invokerRef, release]);
 }
 
 /**

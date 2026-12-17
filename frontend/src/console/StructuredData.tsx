@@ -1,22 +1,27 @@
 import type { JSX } from "react";
 
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@carbon/react";
+import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 
 import { asRecord } from "../api/parse";
-import { css } from "./css";
-import "./pages/data/CarbonTable.css";
-
-const listCss = css("display:grid;grid-template-columns:minmax(110px,max-content) minmax(0,1fr);gap:5px var(--space-3);margin:0;font-family:var(--font-sans);font-size:13px;line-height:1.35;");
-const keyCss = css("color:var(--text-muted);overflow-wrap:anywhere;");
-const valueCss = css("margin:0;min-width:0;color:var(--text-primary);overflow-wrap:anywhere;");
-const nestedCss = css("padding-left:var(--space-2);border-left:1px solid var(--border-soft);");
-const textCss = css("white-space:pre-wrap;");
-const numberCss = css("display:block;font-family:var(--font-mono);font-variant-numeric:tabular-nums;text-align:right;");
 
 const MAX_DEPTH = 8;
 const MAX_ITEMS = 50;
 const MAX_FIELDS = 100;
 const MAX_TABLE_COLUMNS = 12;
+const DETAIL_MAX_DEPTH = 4;
+const DETAIL_MAX_TABLE_ROWS = 40;
+const DETAIL_MAX_TABLE_COLUMNS = 8;
+const CODE_LOOK_MAX = 4000;
 
 const FIELD_ACRONYMS: Record<string, string> = {
   api: "API", cve: "CVE", cwe: "CWE", ghsa: "GHSA", http: "HTTP", https: "HTTPS",
@@ -53,12 +58,41 @@ export function structuredEntries(record: Record<string, unknown>): [string, unk
   return Object.entries(record).filter(([key, value]) => !isInternalStructuredField(key, value));
 }
 
-function Scalar({ value }: { value: unknown }): JSX.Element {
-  if (value === null || value === undefined || value === "") return <span style={keyCss}>—</span>;
-  if (typeof value === "boolean") return <span>{value ? "Yes" : "No"}</span>;
-  if (typeof value === "string") return <span style={textCss}>{value}</span>;
+function MissingValue({ children = "—" }: { children?: string }): JSX.Element {
+  return <span className="text-muted-foreground" title="No value">{children}</span>;
+}
+
+function Scalar({ value, detail }: { value: unknown; detail: boolean }): JSX.Element {
+  if (value === null || value === undefined || value === "") return <MissingValue />;
+  if (typeof value === "boolean") {
+    if (!detail) return <span>{value ? "Yes" : "No"}</span>;
+    return (
+      <Badge
+        variant="outline"
+        className={cn(
+          "font-mono uppercase",
+          value
+            ? "border-[var(--status-ok)] text-[var(--status-ok)]"
+            : "border-border text-muted-foreground",
+        )}
+      >
+        {value ? "yes" : "no"}
+      </Badge>
+    );
+  }
+  if (typeof value === "string") {
+    if (detail && (value.length > CODE_LOOK_MAX || value.includes("\n"))) {
+      return (
+        <pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2 font-mono text-[13px] leading-snug text-foreground tabular-nums">
+          {value}
+        </pre>
+      );
+    }
+    return <span className="whitespace-pre-wrap">{value}</span>;
+  }
   if (typeof value === "number" || typeof value === "bigint") {
-    return <span style={numberCss}>{String(value)}</span>;
+    if (detail && typeof value === "number" && !Number.isFinite(value)) return <MissingValue />;
+    return <span className="block text-right font-mono tabular-nums">{String(value)}</span>;
   }
   return <span>{String(value)}</span>;
 }
@@ -80,11 +114,34 @@ export function structuredSummary(value: unknown): string {
   return typeof value === "string" ? value : String(value ?? "None");
 }
 
-export function StructuredData({ value, label = "Structured data", depth = 0 }: {
+function unionKeys(rows: Record<string, unknown>[]): string[] {
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const row of rows) {
+    for (const [key] of structuredEntries(row)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      order.push(key);
+    }
+  }
+  return order;
+}
+
+interface StructuredDataProps {
   value: unknown;
   label?: string;
   depth?: number;
-}): JSX.Element {
+  /** Detail panels retain their denser chips, row/column notices, and depth cap. */
+  detail?: boolean;
+}
+
+export function StructuredData({
+  value,
+  label = "Structured data",
+  depth = 0,
+  detail = false,
+}: StructuredDataProps): JSX.Element {
+  const maxDepth = detail ? DETAIL_MAX_DEPTH : MAX_DEPTH;
   let renderedValue = value;
   let jsonContainer = false;
   if (typeof value === "string") {
@@ -102,88 +159,175 @@ export function StructuredData({ value, label = "Structured data", depth = 0 }: 
 
   const record = asRecord(renderedValue);
   if (!record && !Array.isArray(renderedValue)) {
-    if (depth >= MAX_DEPTH && jsonContainer) return <span style={keyCss}>Structured text</span>;
-    return <Scalar value={renderedValue} />;
+    if (depth >= maxDepth && jsonContainer) return <MissingValue>Structured text</MissingValue>;
+    return <Scalar value={renderedValue} detail={detail} />;
   }
-  if (depth >= MAX_DEPTH) return <span style={keyCss}>{structuredSummary(renderedValue)}</span>;
+  if (depth >= maxDepth) {
+    return (
+      <span className="text-muted-foreground" title={detail ? "Additional detail is available" : undefined}>
+        {structuredSummary(renderedValue)}
+      </span>
+    );
+  }
 
   if (Array.isArray(renderedValue)) {
-    if (renderedValue.length === 0) return <span style={keyCss}>—</span>;
-    const rows = renderedValue.slice(0, MAX_ITEMS);
-    const records = rows.map(asRecord);
-    if (records.every((item) => item !== null)) {
-      const visibleRecords = records.map((item) => Object.fromEntries(structuredEntries(item ?? {})));
-      const columns = [...new Set(visibleRecords.flatMap((item) => Object.keys(item)))].slice(0, MAX_TABLE_COLUMNS);
-      if (columns.length === 0) return <span style={keyCss}>—</span>;
+    if (renderedValue.length === 0) return <MissingValue />;
+
+    if (detail && renderedValue.every((item) => item === null || typeof item !== "object")) {
+      return (
+        <span className="inline-flex max-w-full flex-wrap gap-1" aria-label={label}>
+          {renderedValue.map((item, index) => (
+            <Badge key={index} variant="outline" className="h-auto whitespace-normal break-words bg-muted/30 font-normal">
+              {item === null || item === undefined || item === "" ? "—" : String(item)}
+            </Badge>
+          ))}
+        </span>
+      );
+    }
+
+    const sourceRows = detail ? renderedValue : renderedValue.slice(0, MAX_ITEMS);
+    const sourceRecords = sourceRows.map(asRecord);
+    const objectRows = detail
+      ? sourceRecords.filter((item): item is Record<string, unknown> => item !== null)
+      : sourceRecords;
+    const nonObjectItems = detail ? renderedValue.length - objectRows.length : 0;
+    if (objectRows.length > 0 && (detail || objectRows.length === sourceRows.length)) {
+      const visibleRecords = objectRows.map((item) => Object.fromEntries(structuredEntries(item ?? {})));
+      const allColumns = unionKeys(visibleRecords);
+      const maxColumns = detail ? DETAIL_MAX_TABLE_COLUMNS : MAX_TABLE_COLUMNS;
+      const maxRows = detail ? DETAIL_MAX_TABLE_ROWS : MAX_ITEMS;
+      const columns = allColumns.slice(0, maxColumns);
+      if (columns.length === 0) return <MissingValue />;
+      const shown = visibleRecords.slice(0, maxRows);
       const numericColumns = new Set(columns.filter((key) => visibleRecords.some((item) => {
         const cell = item[key];
         return typeof cell === "number" || typeof cell === "bigint";
       })));
-      return (
-        <div className="structured-data-table-wrap">
-          <Table aria-label={label} className="structured-data-table" size="sm">
-            {renderedValue.length > MAX_ITEMS ? <caption className="structured-data-table-caption">{MAX_ITEMS} / {renderedValue.length}</caption> : null}
-            <TableHead>
-              <TableRow>
+      const tableLabel = detail ? "Structured records" : label;
+      const table = (
+        <Table aria-label={tableLabel} className="bg-card text-[13px] text-card-foreground">
+          {!detail && renderedValue.length > maxRows ? <TableCaption>{maxRows} / {renderedValue.length}</TableCaption> : null}
+          <TableHeader>
+            <TableRow>
+              {columns.map((key) => (
+                <TableHead
+                  key={key}
+                  scope="col"
+                  className={cn(
+                    "h-8 whitespace-normal break-words text-xs text-muted-foreground",
+                    numericColumns.has(key) && "text-right font-mono tabular-nums",
+                  )}
+                >
+                  {structuredFieldLabel(key)}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {shown.map((item, index) => (
+              <TableRow key={index}>
                 {columns.map((key) => (
-                  <TableHeader
+                  <TableCell
                     key={key}
-                    scope="col"
-                    className={numericColumns.has(key) ? "data-carbon-numeric-header" : undefined}
-                    style={{ textAlign: numericColumns.has(key) ? "right" : "left" }}
+                    className={cn(
+                      "max-w-70 align-top whitespace-normal break-words",
+                      numericColumns.has(key) && "text-right font-mono whitespace-nowrap tabular-nums",
+                    )}
                   >
-                    {structuredFieldLabel(key)}
-                  </TableHeader>
+                    <StructuredData
+                      value={item[key]}
+                      label={detail ? "Structured value" : `${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
+                      depth={depth + 1}
+                      detail={detail}
+                    />
+                  </TableCell>
                 ))}
               </TableRow>
-            </TableHead>
-            <TableBody>
-              {visibleRecords.map((item, index) => (
-                <TableRow key={index}>
-                  {columns.map((key) => (
-                    <TableCell
-                      key={key}
-                      className="data-carbon-table-cell"
-                      data-numeric={numericColumns.has(key) || undefined}
-                      style={{ textAlign: numericColumns.has(key) ? "right" : "left" }}
-                    >
-                      <StructuredData value={item[key]} label={`${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`} depth={depth + 1} />
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+            ))}
+          </TableBody>
+        </Table>
+      );
+      if (!detail) return <div className="max-w-full min-w-0 overflow-auto rounded-md border border-border bg-card">{table}</div>;
+
+      const omittedRows = visibleRecords.length - shown.length;
+      const omittedColumns = allColumns.length - columns.length;
+      const notices = [
+        `Showing ${shown.length} of ${objectRows.length} object rows and ${columns.length} of ${allColumns.length} columns.`,
+        omittedRows > 0 ? `${omittedRows} object row${omittedRows === 1 ? "" : "s"} omitted by the row limit.` : "",
+        omittedColumns > 0 ? `${omittedColumns} column${omittedColumns === 1 ? "" : "s"} omitted by the column limit.` : "",
+        nonObjectItems > 0 ? `${nonObjectItems} non-object item${nonObjectItems === 1 ? "" : "s"} omitted from the table.` : "",
+      ].filter(Boolean).join(" ");
+      return (
+        <div
+          role="region"
+          aria-label={tableLabel}
+          tabIndex={0}
+          className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border bg-card"
+        >
+          <p className="m-0 border-b border-border px-3 py-2 text-xs leading-relaxed text-muted-foreground">{notices}</p>
+          {table}
         </div>
       );
     }
+
+    if (detail && objectRows.length > 0) return <MissingValue />;
+    const listDepth = detail ? depth + 1 : depth;
+    const rows = renderedValue.slice(0, MAX_ITEMS);
     return (
-      <ol aria-label={label} style={css("display:flex;flex-direction:column;gap:6px;margin:0;padding-left:var(--space-5);")}>
+      <ol aria-label={detail ? "Structured list" : label} className="m-0 flex flex-col gap-1.5 pl-5">
         {rows.map((item, index) => (
-          <li key={index}><StructuredData value={item} label={`${label} item ${index + 1}`} depth={depth + 1} /></li>
+          <li key={index}>
+            <StructuredData
+              value={item}
+              label={detail ? `Structured list item ${index + 1}` : `${label} item ${index + 1}`}
+              depth={listDepth + 1}
+              detail={false}
+            />
+          </li>
         ))}
-        {renderedValue.length > MAX_ITEMS ? <li style={keyCss}>{renderedValue.length - MAX_ITEMS} more</li> : null}
+        {renderedValue.length > MAX_ITEMS ? <li className="text-muted-foreground">{renderedValue.length - MAX_ITEMS} more</li> : null}
       </ol>
     );
   }
 
   const allEntries = structuredEntries(record ?? {});
-  const entries = allEntries.slice(0, MAX_FIELDS);
-  if (entries.length === 0) return <span style={keyCss}>—</span>;
+  const entries = detail ? allEntries : allEntries.slice(0, MAX_FIELDS);
+  if (entries.length === 0) return <MissingValue />;
   return (
-    <dl aria-label={label} style={listCss}>
+    <dl
+      aria-label={label}
+      className={cn(
+        "m-0 grid min-w-0 content-start gap-x-3 gap-y-1 font-sans text-[13px] leading-snug",
+        detail
+          ? "grid-cols-[minmax(120px,150px)_minmax(0,1fr)]"
+          : "grid-cols-[minmax(110px,max-content)_minmax(0,1fr)]",
+      )}
+    >
       {entries.map(([key, item]) => {
         const nested = asRecord(item) !== null || Array.isArray(item);
         return (
-          <div key={key} style={{ display: "contents" }}>
-            <dt style={keyCss}>{structuredFieldLabel(key)}</dt>
-            <dd style={{ ...valueCss, ...(nested ? nestedCss : {}) }}>
-              <StructuredData value={item} label={`${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`} depth={depth + 1} />
+          <div key={key} className="contents">
+            <dt className={cn("break-words text-muted-foreground", detail && "text-xs tracking-wide")}>{structuredFieldLabel(key)}</dt>
+            <dd
+              className={cn(
+                "m-0 min-w-0 break-words text-foreground",
+                nested && "border-l border-border pl-2",
+                nested && detail && "rounded-r-md bg-muted/30 py-1.5 pr-2",
+              )}
+            >
+              <StructuredData
+                value={item}
+                label={`${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
+                depth={depth + 1}
+                detail={detail}
+              />
             </dd>
           </div>
         );
       })}
-      {allEntries.length > MAX_FIELDS ? <div style={{ display: "contents" }}><dt style={keyCss}>…</dt><dd style={valueCss}>{allEntries.length - MAX_FIELDS} more</dd></div> : null}
+      {!detail && allEntries.length > MAX_FIELDS ? (
+        <div className="contents"><dt className="text-muted-foreground">…</dt><dd className="m-0 text-foreground">{allEntries.length - MAX_FIELDS} more</dd></div>
+      ) : null}
     </dl>
   );
 }

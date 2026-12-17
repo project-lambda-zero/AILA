@@ -7,56 +7,31 @@
  * at 200 rows.
  */
 import { useMemo, useState } from "react";
-import type { CSSProperties, JSX } from "react";
-import { Button, InlineNotification } from "@carbon/react";
+import type { JSX } from "react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 
 import {
   BreakdownBars,
   SpendChart,
   StatCard,
   apiErrMessage,
-  btnGhost,
-  chipFaint,
-  emptyNote,
   fmtInt,
   fmtPct,
   fmtUsd,
   formatPricingExclusions,
   moduleOf,
   monthShort,
-  pad,
-  panelBox,
-  panelTitle,
-  dot,
-  scroll,
-  segButton,
-  stack,
 } from "./kit";
 import type { BreakdownItem, CostOverviewProps, Dim } from "./kit";
 import { useCostHistory, useCostRoi, useLlmLog } from "../../../api/cost";
 import type { LlmLogEntry } from "../../../api/cost";
 
 const WINDOWS: readonly number[] = [3, 6, 12, 24];
-
-const headerRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-};
-const segStrip: CSSProperties = { display: "flex", gap: "var(--space-2)", alignItems: "center" };
-const dimChipRow: CSSProperties = { display: "flex", gap: 8, alignItems: "center" };
-const roiRow: CSSProperties = { display: "flex", gap: 12, flexWrap: "wrap" };
-const gridRow: CSSProperties = { display: "flex", gap: 12, flexWrap: "wrap" };
-const gridCell: CSSProperties = { flex: "1 1 260px", minWidth: 240, display: "flex" };
-const noteLine: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 13,
-  color: "var(--text-faint)",
-  letterSpacing: "0.03em",
-  padding: "var(--space-2) var(--space-4) var(--space-3)",
-};
 
 function CostRequestError({ title, error, onRetry, retrying }: {
   title: string;
@@ -65,16 +40,12 @@ function CostRequestError({ title, error, onRetry, retrying }: {
   retrying: boolean;
 }): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, padding: "var(--space-3) var(--space-4)" }}>
-      <InlineNotification
-        kind="error"
-        role="alert"
-        lowContrast
-        hideCloseButton
-        title={title}
-        subtitle={apiErrMessage(error)}
-      />
-      <Button kind="ghost" size="sm" disabled={retrying} onClick={onRetry}>
+    <div className="flex flex-col items-start gap-2 p-3">
+      <Alert variant="destructive">
+        <AlertTitle>{title}</AlertTitle>
+        <AlertDescription>{apiErrMessage(error)}</AlertDescription>
+      </Alert>
+      <Button variant="outline" size="sm" disabled={retrying} onClick={onRetry}>
         {retrying ? "Retrying…" : "Retry"}
       </Button>
     </div>
@@ -83,13 +54,13 @@ function CostRequestError({ title, error, onRetry, retrying }: {
 
 function CostBreakdownError(props: { title: string; error: unknown; onRetry: () => void; retrying: boolean }): JSX.Element {
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={{ color: "var(--text-primary)" }}>{props.title}</span>
-      </div>
+    <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">{props.title}</span>
+      </header>
       <CostRequestError {...props} title={`Could not load ${props.title}`} />
-    </div>
+    </section>
   );
 }
 
@@ -245,39 +216,39 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
       : "no model activity";
 
   return (
-    <div style={{ ...stack, ...scroll, ...pad }}>
-      <div style={headerRow}>
-        <div style={segStrip}>
-          {WINDOWS.map((w) => (
-            <button
-              key={w}
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2" role="group" aria-label="Cost history window">
+          {WINDOWS.map((windowMonths) => (
+            <Button
+              key={windowMonths}
               type="button"
-              style={segButton(w === months)}
-              onClick={() => setMonths(w)}
+              size="sm"
+              variant={windowMonths === months ? "default" : "outline"}
+              aria-pressed={windowMonths === months}
+              onClick={() => setMonths(windowMonths)}
             >
-              {w}m
-            </button>
+              {windowMonths}m
+            </Button>
           ))}
         </div>
         {dim ? (
-          <div style={dimChipRow}>
-            <span style={chipFaint}>
-              filtered: {dim.kind} = {dim.value}
-            </span>
-            <button type="button" style={btnGhost} onClick={() => props.onDim(null)}>
-              clear
-            </button>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline">filtered: {dim.kind} = {dim.value}</Badge>
+            <Button variant="ghost" size="sm" onClick={() => props.onDim(null)}>clear</Button>
           </div>
         ) : null}
       </div>
 
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card">
+        <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+          <span className="size-2 rounded-sm bg-primary" />
           <span>spend over time ({months}m)</span>
-        </div>
+        </header>
         {hist.isLoading ? (
-          <div style={emptyNote}>loading cost history…</div>
+          <div className="flex items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+            <Spinner aria-hidden="true" /> <span>loading cost history…</span>
+          </div>
         ) : hist.isError ? (
           <CostRequestError
             title="Could not load cost history"
@@ -287,21 +258,21 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
           />
         ) : (
           <>
-            <div style={{ padding: "var(--space-3) var(--space-4) var(--space-1)" }}>
-              <SpendChart points={points} />
-            </div>
-            <div style={noteLine}>{chartSourceNote}</div>
+            <div className="px-4 pb-1 pt-3"><SpendChart points={points} /></div>
+            <p className="px-4 pb-3 pt-2 text-[13px] tracking-[0.03em] text-muted-foreground">{chartSourceNote}</p>
           </>
         )}
-      </div>
+      </section>
 
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card">
+        <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+          <span className="size-2 rounded-sm bg-primary" />
           <span>roi ({months}m)</span>
-        </div>
+        </header>
         {roi.isLoading ? (
-          <div style={emptyNote}>loading roi…</div>
+          <div className="flex items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+            <Spinner aria-hidden="true" /> <span>loading roi…</span>
+          </div>
         ) : roi.isError ? (
           <CostRequestError
             title="Could not load cost ROI"
@@ -310,7 +281,7 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
             onRetry={() => void roi.refetch()}
           />
         ) : roi.data ? (
-          <div style={{ ...roiRow, padding: "var(--space-3) var(--space-4)" }}>
+          <div className="flex flex-wrap gap-3 p-4">
             <StatCard
               label="known llm cost"
               value={fmtUsd(roi.data.known_cost_usd)}
@@ -330,12 +301,12 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
             />
           </div>
         ) : (
-          <div style={emptyNote}>no roi data</div>
+          <Empty><EmptyHeader><EmptyTitle>no roi data</EmptyTitle></EmptyHeader></Empty>
         )}
-      </div>
+      </section>
 
-      <div style={gridRow}>
-        <div style={gridCell}>
+      <div className="flex flex-wrap gap-3">
+        <div className="flex min-w-60 flex-[1_1_260px]">
           {hist.isError ? (
             <CostBreakdownError title="by model" error={hist.error} retrying={hist.isFetching} onRetry={() => void hist.refetch()} />
           ) : (
@@ -349,7 +320,7 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
             />
           )}
         </div>
-        <div style={gridCell}>
+        <div className="flex min-w-60 flex-[1_1_260px]">
           {win.isError ? (
             <CostBreakdownError title="by task type" error={win.error} retrying={win.isFetching} onRetry={() => void win.refetch()} />
           ) : (
@@ -363,7 +334,7 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
             />
           )}
         </div>
-        <div style={gridCell}>
+        <div className="flex min-w-60 flex-[1_1_260px]">
           {win.isError ? (
             <CostBreakdownError title="by module" error={win.error} retrying={win.isFetching} onRetry={() => void win.refetch()} />
           ) : (

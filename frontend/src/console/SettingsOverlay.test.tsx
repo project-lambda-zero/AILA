@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsOverlay from "./SettingsOverlay";
@@ -40,32 +41,29 @@ afterEach(() => {
 });
 
 describe("SettingsOverlay dialog behavior", () => {
-  it("focuses and names the dialog, traps Tab, and restores the invoker on Escape", () => {
+  it("focuses and names the dialog, traps Tab, and restores the invoker on Escape", async () => {
+    const user = userEvent.setup();
     render(<Harness />);
     const opener = screen.getByRole("button", { name: "open settings" });
     opener.focus();
     fireEvent.click(opener);
 
-    const dialog = screen.getByRole("dialog", { name: "User settings" });
+    const dialog = await screen.findByRole("dialog", { name: "User settings" });
     const close = screen.getByRole("button", { name: "Close settings" });
+    const theme = screen.getByRole("combobox", { name: "Color theme" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(close.style.position).toBe("fixed");
-    expect(document.activeElement).toBe(close);
-    expect(opener.inert).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(close));
+    expect(opener.closest("[inert]")).not.toBeNull();
 
-    const controls = Array.from(
-      dialog.querySelectorAll<HTMLElement>("button:not([disabled]), select:not([disabled])"),
-    );
-    const last = controls[controls.length - 1];
-    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(last);
-    fireEvent.keyDown(last, { key: "Tab" });
-    expect(document.activeElement).toBe(close);
+    await user.tab({ shift: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(theme));
+    await user.tab();
+    await vi.waitFor(() => expect(document.activeElement).toBe(close));
 
     fireEvent.keyDown(close, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(opener.inert).toBe(false);
-    expect(document.activeElement).toBe(opener);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opener.closest("[inert]")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
   });
 });
 
@@ -124,20 +122,24 @@ describe("SettingsOverlay identity and actions", () => {
     expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
     for (const name of ["Profile", "Sessions", "Connectors", "Appearance"]) {
       const region = screen.getByRole("region", { name });
-      expect(region.querySelectorAll(":scope > .settings-section__body")).toHaveLength(1);
-      expect(region.querySelector(".settings-section__body .settings-section__body")).toBeNull();
+      expect(within(region).getByRole("heading", { name, level: 2 })).toBeTruthy();
+      expect(within(region).queryAllByRole("region")).toHaveLength(0);
     }
     expect(screen.queryByRole("region", { name: "Administration" })).toBeNull();
   });
 });
 
 describe("SettingsOverlay AILA theme selection", () => {
-  it("lists every original palette and restores the selected display name on remount", () => {
+  it("lists every original palette and restores the selected display name on remount", async () => {
+    const user = userEvent.setup();
     const onClose = vi.fn();
     const first = render(<SettingsOverlay user={null} onClose={onClose} />);
-    const select = screen.getByRole("combobox", { name: "Color theme" }) as HTMLSelectElement;
+    const select = screen.getByRole("combobox", { name: "Color theme" });
 
-    expect(Array.from(select.querySelectorAll("option")).map((option) => option.textContent)).toEqual([
+    expect(select.textContent).toContain("Midnight Cloud 8");
+    await user.click(select);
+    const optionNames = await screen.findAllByRole("option");
+    expect(optionNames.map((option) => option.textContent)).toEqual([
       "Midnight Cloud 8",
       "Frutiger Aero",
       "Synthwave",
@@ -151,18 +153,17 @@ describe("SettingsOverlay AILA theme selection", () => {
       "Y2K Fever",
       "Vendetta",
     ]);
-    expect(select.value).toBe("Midnight Cloud 8");
 
-    fireEvent.change(select, { target: { value: "Frutiger Aero" } });
-    expect(select.value).toBe("Frutiger Aero");
-    expect(document.documentElement.classList.contains("cds--white")).toBe(true);
+    await user.click(screen.getByRole("option", { name: "Frutiger Aero" }));
+    await vi.waitFor(() => expect(select.textContent).toContain("Frutiger Aero"));
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(document.documentElement.getAttribute("data-theme")).toBe("frutiger-aero");
     expect(document.documentElement.getAttribute("data-mode")).toBe("light");
     expect(localStorage.getItem("aila-theme")).toBe("Frutiger Aero");
 
     first.unmount();
     render(<SettingsOverlay user={null} onClose={onClose} />);
-    const restored = screen.getByRole("combobox", { name: "Color theme" }) as HTMLSelectElement;
-    expect(restored.value).toBe("Frutiger Aero");
+    const restored = screen.getByRole("combobox", { name: "Color theme" });
+    expect(restored.textContent).toContain("Frutiger Aero");
   });
 });

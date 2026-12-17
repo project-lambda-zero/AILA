@@ -7,6 +7,15 @@ import {
   type FormEvent,
 } from "react";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "../../api/client";
 import {
   useConfirmOperationAction,
@@ -19,7 +28,6 @@ import {
 } from "../../api/operations";
 import { apiErrDetail } from "../../api/parse";
 import StructuredValue from "../pages/StructuredValue";
-import { QueryState } from "../pages/admin/kit";
 import OperationBinaryAttachments from "./OperationBinaryAttachments";
 import {
   binaryFilesMatchPlaceholders,
@@ -43,7 +51,7 @@ import {
 } from "./operationSecrets";
 import OperationDialogShell from "./OperationDialogShell";
 import OperationExactValue from "./OperationExactValue";
-import OperationResultView, { OperationStatusBadge } from "./OperationResultView";
+import OperationResultView, { OperationRiskBadge, OperationStatusBadge } from "./OperationResultView";
 import OperationSchemaForm, {
   OPERATION_SECURE_INPUT_HELP,
   validateOperationArguments,
@@ -213,68 +221,87 @@ export default function OperationActionDialog({
 
   return (
     <OperationDialogShell title={action.label || action.operation_id} onClose={onClose} busy={busy} wide>
-      <div className="operation-action">
-        <section className="operation-summary">
-          <div className="operation-summary__badges">
-            <OperationStatusBadge status={action.status} />
-            <span className={`operation-risk operation-risk--${action.risk}`}>{action.risk}</span>
-            <span className="operation-chip">{action.delivery}</span>
-          </div>
-          <p>{action.summary}</p>
-          <code>{action.operation_id}</code>
-          <small>fingerprint: {action.fingerprint}</small>
-        </section>
+      <div className="flex min-w-0 flex-col gap-4">
+        <Card size="sm">
+          <CardHeader>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <OperationStatusBadge status={action.status} />
+              <OperationRiskBadge risk={action.risk} />
+              <Badge variant="outline">{action.delivery}</Badge>
+            </div>
+            <CardTitle>{action.summary}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col items-start gap-2">
+            <code className="max-w-full break-all text-xs text-muted-foreground">{action.operation_id}</code>
+            <CardDescription>fingerprint: {action.fingerprint}</CardDescription>
+          </CardContent>
+        </Card>
 
-        <QueryState loading={actionQ.isFetching && !actionQ.data} error={actionQ.error} empty={false} emptyText="" />
+        {actionQ.isFetching && !actionQ.data ? (
+          <div role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner aria-hidden="true" />Refreshing operation action…</div>
+        ) : null}
+        {actionQ.error ? <Alert variant="destructive"><AlertDescription>{apiErrDetail(actionQ.error)}</AlertDescription></Alert> : null}
         {schemaConflict ? (
-          <div className="operation-error" role="alert">
-            The catalog fingerprint changed. Confirmation will require a fresh proposal.
-          </div>
+          <Alert variant="destructive">
+            <AlertDescription>The catalog fingerprint changed. Confirmation will require a fresh proposal.</AlertDescription>
+          </Alert>
         ) : null}
 
-        <details className="operation-exact-arguments" open={placeholders.length > 0 || secretPlaceholders.length > 0}>
-          <summary>exact server-stored arguments</summary>
-          <OperationExactValue value={action.arguments} />
-        </details>
+        <Accordion keepMounted defaultValue={placeholders.length > 0 || secretPlaceholders.length > 0 ? ["arguments"] : []}>
+          <AccordionItem value="arguments" className="border-0">
+            <AccordionTrigger>exact server-stored arguments</AccordionTrigger>
+            <AccordionContent className="rounded-lg bg-muted/40 p-3">
+              <OperationExactValue value={action.arguments} />
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
 
         {secretPlaceholders.length > 0 && !editing && canReject ? (
-          <section className="operation-secure-inputs" aria-label="Confirmation secrets">
-            <h3>confirmation secrets</h3>
-            <p>{OPERATION_SECURE_INPUT_HELP}</p>
-            {!secretsMatch ? (
-              <p role="status">Re-enter each secure value for this reloaded proposal. The stored salt and digest cannot be converted back to plaintext.</p>
-            ) : null}
-            {secretPlaceholders.map(({ path }, index) => {
-              const inputId = `${secureInputId}-${index}`;
-              return (
-                <div className="operation-field" key={path}>
-                  <label htmlFor={inputId}>secret {path}</label>
-                  <input
-                    id={inputId}
-                    type="password"
-                    autoComplete="off"
-                    required
-                    disabled={busy}
-                    value={currentSecrets[path] ?? ""}
-                    onChange={(event) => {
-                      onSecretsChange(action.id, { ...currentSecrets, [path]: event.target.value });
-                      setMutationError(null);
-                      setConfirmationConflict(false);
-                      confirm.reset();
-                    }}
-                  />
-                  <small>{path}</small>
-                </div>
-              );
-            })}
-          </section>
+          <Card size="sm" role="region" aria-label="Confirmation secrets">
+            <CardHeader>
+              <CardTitle>confirmation secrets</CardTitle>
+              <CardDescription>{OPERATION_SECURE_INPUT_HELP}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {!secretsMatch ? (
+                <Alert role="status" className="mb-3">
+                  <AlertDescription>Re-enter each secure value for this reloaded proposal. The stored salt and digest cannot be converted back to plaintext.</AlertDescription>
+                </Alert>
+              ) : null}
+              <FieldGroup>
+                {secretPlaceholders.map(({ path }, index) => {
+                  const inputId = `${secureInputId}-${index}`;
+                  return (
+                    <Field key={path}>
+                      <FieldLabel htmlFor={inputId}>secret {path}</FieldLabel>
+                      <Input
+                        id={inputId}
+                        type="password"
+                        autoComplete="off"
+                        required
+                        disabled={busy}
+                        value={currentSecrets[path] ?? ""}
+                        onChange={(event) => {
+                          onSecretsChange(action.id, { ...currentSecrets, [path]: event.target.value });
+                          setMutationError(null);
+                          setConfirmationConflict(false);
+                          confirm.reset();
+                        }}
+                      />
+                      <FieldDescription className="break-all">{path}</FieldDescription>
+                    </Field>
+                  );
+                })}
+              </FieldGroup>
+            </CardContent>
+          </Card>
         ) : null}
 
         {canEditArguments && !editing ? (
-          <div className="operation-dialog__actions">
-            <button
+          <div className="flex flex-wrap gap-2">
+            <Button
               type="button"
-              className="chat-message__action"
+              variant="outline"
               disabled={!descriptor || busy}
               onClick={() => {
                 try {
@@ -289,16 +316,21 @@ export default function OperationActionDialog({
                   setMutationError(error instanceof Error ? error.message : "The arguments cannot be edited.");
                 }
               }}
-            >edit arguments</button>
+            >edit arguments</Button>
           </div>
         ) : null}
-        {canEditArguments ? (
-          <QueryState loading={descriptorQ.isLoading} error={descriptorQ.error} empty={false} emptyText="" />
+        {canEditArguments && descriptorQ.isLoading ? (
+          <div role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner aria-hidden="true" />Loading operation descriptor…</div>
+        ) : null}
+        {canEditArguments && descriptorQ.error ? (
+          <Alert variant="destructive"><AlertDescription>{apiErrDetail(descriptorQ.error)}</AlertDescription></Alert>
         ) : null}
         {editing && descriptor ? (
-          <form noValidate className="operation-revision-form" onSubmit={submitEditedProposal}>
-            <h3>revise arguments in a fresh proposal</h3>
-            <p>The original action remains unchanged in session history.</p>
+          <form noValidate className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-muted/30 p-3" onSubmit={submitEditedProposal}>
+            <div>
+              <h3 className="font-medium">revise arguments in a fresh proposal</h3>
+              <p className="text-sm text-muted-foreground">The original action remains unchanged in session history.</p>
+            </div>
             <OperationSchemaForm
               root={descriptor.input_schema}
               value={editArguments}
@@ -309,18 +341,17 @@ export default function OperationActionDialog({
               disabled={freshInvocation.isPending}
               showErrors={showEditErrors}
             />
-            <div className="operation-dialog__actions">
-              <button
+            <div className="flex flex-wrap gap-2">
+              <Button
                 type="button"
-                className="chat-message__action"
+                variant="outline"
                 disabled={freshInvocation.isPending}
                 onClick={() => setEditing(false)}
-              >cancel editing</button>
-              <button
+              >cancel editing</Button>
+              <Button
                 type="submit"
-                className="chat-message__action chat-message__action--confirm"
                 disabled={freshInvocation.isPending}
-              >{freshInvocation.isPending ? "preparing…" : "create revised proposal"}</button>
+              >{freshInvocation.isPending ? "preparing…" : "create revised proposal"}</Button>
             </div>
           </form>
         ) : null}
@@ -334,44 +365,43 @@ export default function OperationActionDialog({
           />
         ) : null}
         {placeholders.length > 0 && freshProposalRequired && !editing && canPrepareReplacement ? (
-          <div className="operation-notice" role="status">
-            Reattachment changes the approved file scope. Prepare and confirm a fresh durable proposal.
-          </div>
+          <Alert role="status">
+            <AlertDescription>Reattachment changes the approved file scope. Prepare and confirm a fresh durable proposal.</AlertDescription>
+          </Alert>
         ) : null}
         {placeholders.length > 0 && (freshProposalRequired || !currentProposalUsable) && !editing && canPrepareReplacement ? (
-          <div className="operation-dialog__actions">
-            <button
+          <div className="flex flex-wrap gap-2">
+            <Button
               type="button"
-              className="chat-message__action chat-message__action--confirm"
               disabled={!descriptor || busy}
               onClick={prepareFreshProposal}
-            >{freshInvocation.isPending ? "preparing…" : "prepare fresh proposal"}</button>
+            >{freshInvocation.isPending ? "preparing…" : "prepare fresh proposal"}</Button>
           </div>
         ) : null}
 
-        {mutationError ? <div className="operation-error" role="alert">{mutationError}</div> : null}
+        {mutationError ? <Alert variant="destructive"><AlertDescription>{mutationError}</AlertDescription></Alert> : null}
         {confirmationConflict || action.status === "conflict" ? (
-          <div className="operation-error" role="alert">
-            Operation conflict: the schema, catalog, or authorization changed. Request a fresh proposal; nothing was executed by this attempt.
-          </div>
+          <Alert variant="destructive">
+            <AlertDescription>Operation conflict: the schema, catalog, or authorization changed. Request a fresh proposal; nothing was executed by this attempt.</AlertDescription>
+          </Alert>
         ) : null}
-        {reject.isError ? <div className="operation-error" role="alert">{apiErrDetail(reject.error)}</div> : null}
+        {reject.isError ? <Alert variant="destructive"><AlertDescription>{apiErrDetail(reject.error)}</AlertDescription></Alert> : null}
 
         {replacementResult ? (
-          <section className="operation-invoke-response">
-            <h3>revised invocation response</h3>
-            <p>The original action remains unchanged in session history.</p>
+          <section aria-label="Revised invocation response" className="flex flex-col gap-2">
+            <h3 className="text-xs font-medium uppercase text-muted-foreground">revised invocation response</h3>
+            <p className="text-sm text-muted-foreground">The original action remains unchanged in session history.</p>
             <OperationResultView result={replacementResult} />
           </section>
         ) : null}
         <OperationResultView result={action.result} error={action.error} />
 
         {!editing ? (
-          <div className="operation-dialog__actions">
+          <div className="flex flex-wrap gap-2">
             {canReject ? (
-              <button
+              <Button
                 type="button"
-                className="chat-message__action"
+                variant="destructive"
                 disabled={busy}
                 onClick={() => {
                   setMutationError(null);
@@ -383,12 +413,11 @@ export default function OperationActionDialog({
                     onError: (error) => setMutationError(apiErrDetail(error)),
                   });
                 }}
-              >{reject.isPending ? "rejecting…" : "reject proposal"}</button>
+              >{reject.isPending ? "rejecting…" : "reject proposal"}</Button>
             ) : null}
             {canConfirm ? (
-              <button
+              <Button
                 type="button"
-                className="chat-message__action chat-message__action--confirm"
                 disabled={busy || schemaConflict}
                 onClick={() => {
                   setMutationError(null);
@@ -408,64 +437,72 @@ export default function OperationActionDialog({
                     },
                   });
                 }}
-              >{confirm.isPending ? "confirming…" : action.risk === "read" ? "confirm and run" : "confirm operation"}</button>
+              >{confirm.isPending ? "confirming…" : action.risk === "read" ? "confirm and run" : "confirm operation"}</Button>
             ) : null}
           </div>
         ) : null}
 
         {action.status === "requires_ui" || action.status === "ready" ? (
-          <section className="operation-delivery">
-            <h3>browser delivery</h3>
-            <p>
-              Confirmation handed off this operation; it did not complete the
-              upload, download, stream, or task. The outcome below is local to
-              this browser request.
-            </p>
-            <QueryState loading={descriptorQ.isLoading} error={descriptorQ.error} empty={false} emptyText="" />
-            {descriptor && "wizard_id" in descriptor.binding ? (
-              <button
-                type="button"
-                className="chat-message__action chat-message__action--confirm"
-                disabled={!canDeliver}
-                onClick={() => onOpenWizard(descriptor.binding && "wizard_id" in descriptor.binding ? descriptor.binding.wizard_id : "")}
-              >open operation wizard</button>
-            ) : descriptor && "method" in descriptor.binding ? (
-              <div className="operation-dialog__actions">
-                <button
+          <Card size="sm" role="region" aria-label="Browser delivery">
+            <CardHeader>
+              <CardTitle>browser delivery</CardTitle>
+              <CardDescription>
+                Confirmation handed off this operation; it did not complete the
+                upload, download, stream, or task. The outcome below is local to
+                this browser request.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex min-w-0 flex-col gap-3">
+              {descriptorQ.isLoading ? (
+                <div role="status" className="flex items-center gap-2 text-muted-foreground"><Spinner aria-hidden="true" />Loading browser delivery…</div>
+              ) : null}
+              {descriptorQ.error ? <Alert variant="destructive"><AlertDescription>{apiErrDetail(descriptorQ.error)}</AlertDescription></Alert> : null}
+              {descriptor && "wizard_id" in descriptor.binding ? (
+                <Button
                   type="button"
-                  className="chat-message__action chat-message__action--confirm"
-                  disabled={!canDeliver || deliveryRunning || finishedNonRepeatableDelivery}
-                  onClick={startDelivery}
-                >{finishedNonRepeatableDelivery ? "browser request finished" : deliveryRunning ? "delivery in progress…" : deliveryLabel}</button>
-                {deliveryRunning ? (
-                  <button type="button" className="chat-message__action" onClick={() => deliveryController.current?.abort()}>
-                    cancel browser delivery
-                  </button>
-                ) : null}
-              </div>
-            ) : descriptor ? (
-              <div className="operation-error" role="alert">
-                This operation does not expose a supported browser delivery binding. No delivery was started.
-              </div>
-            ) : null}
-            {deliveryRunning && descriptor?.delivery === "stream" ? (
-              <div role="status" aria-live="polite">stream live · {streamEventCount} event(s) received</div>
-            ) : null}
-            {streamEvents.length > 0 ? (
-              <div className="operation-stream-events" aria-label="Stream events">
-                {streamEventCount > streamEvents.length ? (
-                  <p>Showing the latest {streamEvents.length} of {streamEventCount} received events.</p>
-                ) : null}
-                {streamEvents.map((event, index) => (
-                  <article key={`${streamEventCount}-${index}`}>
-                    <header>{event.event}{event.id ? ` · ${event.id}` : ""}</header>
-                    <StructuredValue value={event.data} />
-                  </article>
-                ))}
-              </div>
-            ) : null}
-            {browserOutcome ? <OperationResultView result={browserOutcome} /> : null}
-          </section>
+                  className="self-start"
+                  disabled={!canDeliver}
+                  onClick={() => onOpenWizard(descriptor.binding && "wizard_id" in descriptor.binding ? descriptor.binding.wizard_id : "")}
+                >open operation wizard</Button>
+              ) : descriptor && "method" in descriptor.binding ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    disabled={!canDeliver || deliveryRunning || finishedNonRepeatableDelivery}
+                    onClick={startDelivery}
+                  >{finishedNonRepeatableDelivery ? "browser request finished" : deliveryRunning ? "delivery in progress…" : deliveryLabel}</Button>
+                  {deliveryRunning ? (
+                    <Button type="button" variant="outline" onClick={() => deliveryController.current?.abort()}>
+                      cancel browser delivery
+                    </Button>
+                  ) : null}
+                </div>
+              ) : descriptor ? (
+                <Alert variant="destructive">
+                  <AlertDescription>This operation does not expose a supported browser delivery binding. No delivery was started.</AlertDescription>
+                </Alert>
+              ) : null}
+              {deliveryRunning && descriptor?.delivery === "stream" ? (
+                <Alert role="status" aria-live="polite"><AlertDescription>stream live · {streamEventCount} event(s) received</AlertDescription></Alert>
+              ) : null}
+              {streamEvents.length > 0 ? (
+                <ScrollArea role="region" aria-label="Stream events" className="max-h-80">
+                  <div className="grid gap-2">
+                    {streamEventCount > streamEvents.length ? (
+                      <p className="text-sm text-muted-foreground">Showing the latest {streamEvents.length} of {streamEventCount} received events.</p>
+                    ) : null}
+                    {streamEvents.map((event, index) => (
+                      <article key={`${streamEventCount}-${index}`} className="min-w-0 border-l-2 border-primary bg-muted/40 p-2">
+                        <header className="mb-1 text-xs text-muted-foreground">{event.event}{event.id ? ` · ${event.id}` : ""}</header>
+                        <StructuredValue value={event.data} />
+                      </article>
+                    ))}
+                  </div>
+                </ScrollArea>
+              ) : null}
+              {browserOutcome ? <OperationResultView result={browserOutcome} /> : null}
+            </CardContent>
+          </Card>
         ) : null}
       </div>
     </OperationDialogShell>

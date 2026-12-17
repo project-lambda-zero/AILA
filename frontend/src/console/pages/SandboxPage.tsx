@@ -8,7 +8,21 @@
 
 import { useState } from "react";
 import type { JSX } from "react";
-import { Button, InlineLoading, InlineNotification } from "@carbon/react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import {
   useBootstrapSandboxTooling,
@@ -19,24 +33,11 @@ import {
 } from "../../api/sandbox";
 import { useSystems } from "../../api/systems";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import { apiErrMessage } from "./sandbox/helpers";
 import { InteractiveSandboxTerminal } from "./sandbox/InteractiveSandboxTerminal";
 import { SandboxHistoryTab } from "./sandbox/SandboxHistoryTab";
 import { SandboxSettingsTab } from "./sandbox/SandboxSettingsTab";
-import {
-  btnGhost,
-  btnGhostActive,
-  btnPrimary,
-  btnPrimaryDisabled,
-  chipFaint,
-  chipOk,
-  chipWarn,
-  controlGroup,
-  selectStyle,
-  topBar,
-} from "./sandbox/styles";
 
 function SandboxRequestError({ title, error, onRetry, retrying, retryLabel = "Retry" }: {
   title: string;
@@ -46,16 +47,12 @@ function SandboxRequestError({ title, error, onRetry, retrying, retryLabel = "Re
   retryLabel?: string;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);padding:var(--space-3) 14px;")}>
-      <InlineNotification
-        kind="error"
-        role="alert"
-        lowContrast
-        hideCloseButton
-        title={title}
-        subtitle={apiErrMessage(error)}
-      />
-      <Button kind="ghost" size="sm" disabled={retrying} onClick={onRetry}>
+    <div className="flex flex-col items-start gap-2 p-3">
+      <Alert variant="destructive">
+        <AlertTitle>{title}</AlertTitle>
+        <AlertDescription>{apiErrMessage(error)}</AlertDescription>
+      </Alert>
+      <Button variant="outline" size="sm" disabled={retrying} onClick={onRetry}>
         {retrying ? "Retrying…" : retryLabel}
       </Button>
     </div>
@@ -146,176 +143,121 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      {/* Top Controls: Fleet Host Selector, Backend, Live Status */}
-      <div style={topBar}>
-        <div style={controlGroup}>
-          <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
-            fleet host:
-          </span>
-          <select
-            value={activeSys ? String(activeSys.id) : ""}
-            onChange={(e) => void handleSelectSystem(e.target.value)}
-            disabled={setTarget.isPending || systemsQ.isPending || systemsQ.isError || !status}
-            style={selectStyle}
-          >
-            <option value="" disabled>
-              {systemsQ.isPending
-                ? "Loading fleet systems..."
-                : systemsQ.isError
-                  ? "Fleet systems unavailable"
-                  : statusQ.isError
-                    ? "Fleet selection unavailable"
-                    : systemsList.length === 0
-                      ? "No fleet host available"
-                      : "-- select registered fleet system --"}
-            </option>
-            {systemsList.map((s) => (
-              <option key={s.id} value={String(s.id)}>
-                {s.name} ({s.host}:{s.port}{s.role ? ` \u00b7 ${s.role}` : ""})
-              </option>
-            ))}
-          </select>
-
-          <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
-            backend:
-          </span>
-          <select
-            aria-label="Sandbox backend"
-            value={status?.backend === "nsjail" || status?.backend === "firecracker" ? status.backend : ""}
-            onChange={(e) => void handleBackendChange(e.target.value)}
-            disabled={!status || statusQ.isError || updateConfig.isPending}
-            style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:var(--space-1) var(--space-2);min-height:var(--control-h);outline:none;")}
-          >
-            <option value="" disabled>
-              {statusQ.isPending ? "Loading backend..." : status ? "No supported backend configured" : "Backend unavailable"}
-            </option>
-            <option value="nsjail">nsjail</option>
-            <option value="firecracker">firecracker</option>
-          </select>
-
-          {/* Live Status Indicators */}
-          {setTarget.isPending || probe.isPending ? (
-            <span style={{ ...chipFaint, fontSize: 13 }}>probing&#8230;</span>
-          ) : probeData ? (
-            probeData.ok ? (
-              <span style={chipOk}>
-                {"\u2713"} {probeData.installed_path ? `${status?.backend || "nsjail"} ready` : "reachable"}
-              </span>
-            ) : probeData.tool_missing ? (
-              <span style={chipWarn}>
-                {"\u26a0"} {status?.backend || "nsjail"} missing
-              </span>
-            ) : (
-              <span style={chipWarn}>unreachable</span>
-            )
-          ) : status?.provisioned ? (
-            <span style={chipOk}>ready</span>
-          ) : (
-            <span style={chipFaint}>unprobed</span>
-          )}
-
-          {/* 1-Click Install Tooling Button in Top Toolbar */}
-          {isMissingTool ? (
-            <button
-              type="button"
-              onClick={handleInstallTooling}
-              disabled={bootstrapTool.isPending}
-              style={bootstrapTool.isPending ? btnPrimaryDisabled : btnPrimary}
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => setActiveTab(value as "terminal" | "history" | "settings")}
+        className="min-h-0 flex-1 gap-0"
+      >
+        <div className="flex flex-none flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/50 px-3.5 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="sandbox-fleet-host" className="text-xs uppercase tracking-[0.08em]">fleet host:</Label>
+            <Select
+              value={activeSys ? String(activeSys.id) : null}
+              onValueChange={(value) => { if (value) void handleSelectSystem(value); }}
+              disabled={setTarget.isPending || systemsQ.isPending || systemsQ.isError || !status}
             >
-              {bootstrapTool.isPending
-                ? "installing on host\u2026"
-                : `\u26a1 install ${targetTool} on host`}
-            </button>
-          ) : null}
+              <SelectTrigger id="sandbox-fleet-host" className="min-w-56" aria-label="Fleet host">
+                <SelectValue placeholder={
+                  systemsQ.isPending
+                    ? "Loading fleet systems..."
+                    : systemsQ.isError
+                      ? "Fleet systems unavailable"
+                      : statusQ.isError
+                        ? "Fleet selection unavailable"
+                        : systemsList.length === 0
+                          ? "No fleet host available"
+                          : "Select registered fleet system"
+                } />
+              </SelectTrigger>
+              <SelectContent>
+                {systemsList.map((system) => (
+                  <SelectItem key={system.id} value={String(system.id)}>
+                    {system.name} ({system.host}:{system.port}{system.role ? ` · ${system.role}` : ""})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <button
-            type="button"
-            onClick={() => void probe.mutate()}
-            disabled={!status || probe.isPending || setTarget.isPending}
-            style={btnGhost}
-          >
-            probe
-          </button>
-        </div>
+            <Label htmlFor="sandbox-backend" className="text-xs uppercase tracking-[0.08em]">backend:</Label>
+            <Select
+              value={status?.backend === "nsjail" || status?.backend === "firecracker" ? status.backend : null}
+              onValueChange={(value) => { if (value) void handleBackendChange(value); }}
+              disabled={!status || statusQ.isError || updateConfig.isPending}
+            >
+              <SelectTrigger id="sandbox-backend" aria-label="Sandbox backend">
+                <SelectValue placeholder={statusQ.isPending ? "Loading backend..." : status ? "No supported backend configured" : "Backend unavailable"} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="nsjail">nsjail</SelectItem>
+                <SelectItem value="firecracker">firecracker</SelectItem>
+              </SelectContent>
+            </Select>
 
-        {/* View Switcher Tabs */}
-        <div style={controlGroup}>
-          <button
-            type="button"
-            onClick={() => setActiveTab("terminal")}
-            style={activeTab === "terminal" ? btnGhostActive : btnGhost}
-          >
-            &gt;_ Terminal
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("history")}
-            style={activeTab === "history" ? btnGhostActive : btnGhost}
-          >
-            Recent Runs
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("settings")}
-            style={activeTab === "settings" ? btnGhostActive : btnGhost}
-          >
-            Settings &amp; Policy
-          </button>
+            {setTarget.isPending || probe.isPending ? (
+              <Badge variant="outline">probing…</Badge>
+            ) : probeData ? (
+              probeData.ok ? (
+                <Badge variant="secondary">{probeData.installed_path ? `${status?.backend || "nsjail"} ready` : "reachable"}</Badge>
+              ) : probeData.tool_missing ? (
+                <Badge variant="destructive">{status?.backend || "nsjail"} missing</Badge>
+              ) : (
+                <Badge variant="destructive">unreachable</Badge>
+              )
+            ) : status?.provisioned ? (
+              <Badge variant="secondary">ready</Badge>
+            ) : (
+              <Badge variant="outline">unprobed</Badge>
+            )}
+
+            {isMissingTool ? (
+              <Button size="sm" onClick={handleInstallTooling} disabled={bootstrapTool.isPending}>
+                {bootstrapTool.isPending ? "installing on host…" : `install ${targetTool} on host`}
+              </Button>
+            ) : null}
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void probe.mutate()}
+              disabled={!status || probe.isPending || setTarget.isPending}
+            >
+              probe
+            </Button>
+          </div>
+
+          <TabsList aria-label="Sandbox views">
+            <TabsTrigger value="terminal">&gt;_ Terminal</TabsTrigger>
+            <TabsTrigger value="history">Recent Runs</TabsTrigger>
+            <TabsTrigger value="settings">Settings &amp; Policy</TabsTrigger>
+          </TabsList>
         </div>
-      </div>
 
       {/* Target Binding Error Banner */}
       {targetError ? (
-        <div
-          style={css(
-            "flex:0 0 auto;padding:var(--space-2) 14px;background:color-mix(in srgb,var(--status-warn) 10%,transparent);border-bottom:1px solid var(--status-warn);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;display:flex;align-items:center;justify-content:space-between;",
-          )}
-        >
-          <span>{"\u26a0"} {targetError}</span>
-          <button type="button" onClick={() => setTargetError(null)} style={btnGhost}>
-            dismiss
-          </button>
-        </div>
+        <Alert variant="destructive" className="flex-none rounded-none border-x-0 border-t-0">
+          <AlertDescription className="flex items-center justify-between gap-2">
+            <span>{targetError}</span>
+            <Button variant="ghost" size="sm" onClick={() => setTargetError(null)}>dismiss</Button>
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       {/* Bootstrap Installer Log Output Banner */}
       {bootstrapOutput ? (
-        <div
-          style={css(
-            "flex:0 0 auto;padding:var(--space-2) 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border-faint);display:flex;flex-direction:column;gap:var(--space-1);",
-          )}
-        >
-          <div style={css("display:flex;align-items:center;justify-content:space-between;")}>
-            <span style={css("font-family:var(--font-mono);font-size:12px;font-weight:700;color:var(--accent);")}>
-              Installer Output:
-            </span>
-            <button type="button" onClick={() => setBootstrapOutput(null)} style={btnGhost}>
-              dismiss
-            </button>
+        <section className="flex flex-none flex-col gap-1 border-b border-border bg-muted/50 px-3.5 py-2" aria-label="Installer output">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-primary">Installer Output:</span>
+            <Button variant="ghost" size="sm" onClick={() => setBootstrapOutput(null)}>dismiss</Button>
           </div>
-          <pre
-            style={{
-              margin: 0,
-              padding: "6px var(--space-2)",
-              background: "var(--surface-sunk)",
-              border: "1px solid var(--border-faint)",
-              borderRadius: 2,
-              fontFamily: "var(--font-mono)",
-              fontSize: 13,
-              color: "var(--text-primary)",
-              maxHeight: 140,
-              overflow: "auto",
-              whiteSpace: "pre-wrap",
-            }}
-          >
+          <pre className="m-0 max-h-[140px] overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 font-mono text-[13px] text-foreground">
             {bootstrapOutput}
           </pre>
-        </div>
+        </section>
       ) : null}
 
       {/* Main Surface Body */}
       {statusQ.isError || systemsQ.isError ? (
-        <div style={css("flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:var(--space-2);")}>
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
           {statusQ.isError ? (
             <SandboxRequestError
               title="Could not load sandbox status"
@@ -336,21 +278,20 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
           ) : null}
         </div>
       ) : statusQ.isPending || systemsQ.isPending ? (
-        <InlineLoading status="active" description="Loading sandbox configuration…" />
+        <div className="flex items-center gap-2 p-4 text-muted-foreground" role="status">
+          <Spinner aria-hidden="true" /> <span>Loading sandbox configuration…</span>
+        </div>
       ) : !status ? (
-        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);padding:var(--space-3) 14px;")}>
-          <InlineNotification kind="info" lowContrast hideCloseButton title="No sandbox status returned." />
-          <Button kind="ghost" size="sm" onClick={() => void refetchStatus()}>Retry status query</Button>
+        <div className="flex flex-col items-start gap-2 p-3">
+          <Empty><EmptyHeader><EmptyTitle>No sandbox status returned.</EmptyTitle></EmptyHeader></Empty>
+          <Button variant="outline" size="sm" onClick={() => void refetchStatus()}>Retry status query</Button>
         </div>
       ) : (
         <>
           {systemsQ.isSuccess && systemsList.length === 0 ? (
-            <InlineNotification
-              kind="info"
-              lowContrast
-              hideCloseButton
-              title="No registered fleet systems. Register a system before binding a sandbox target."
-            />
+            <Alert className="flex-none rounded-none border-x-0 border-t-0" role="status">
+              <AlertTitle>No registered fleet systems. Register a system before binding a sandbox target.</AlertTitle>
+            </Alert>
           ) : null}
           {probe.isError ? (
             <SandboxRequestError
@@ -361,19 +302,22 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
               onRetry={() => probe.mutate()}
             />
           ) : null}
-          {activeTab === "terminal" ? (
+          <TabsContent value="terminal" className="flex min-h-0 flex-1 flex-col">
             <InteractiveSandboxTerminal
               status={status}
               onInstallTooling={handleInstallTooling}
               isInstalling={bootstrapTool.isPending}
             />
-          ) : activeTab === "history" ? (
+          </TabsContent>
+          <TabsContent value="history" className="flex min-h-0 flex-1 flex-col">
             <SandboxHistoryTab />
-          ) : (
+          </TabsContent>
+          <TabsContent value="settings" className="flex min-h-0 flex-1 flex-col">
             <SandboxSettingsTab />
-          )}
+          </TabsContent>
         </>
       )}
+      </Tabs>
     </ConsoleWindow>
   );
 }

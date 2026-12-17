@@ -17,7 +17,7 @@ const SPEC: FormSpec = {
 afterEach(cleanup);
 
 describe("FieldForm operational primitives", () => {
-  it("uses readable inputs, token-sized controls, and a semantic validation error", () => {
+  it("labels controls and exposes a semantic validation error", () => {
     const queryClient = new QueryClient();
     render(
       <QueryClientProvider client={queryClient}>
@@ -25,23 +25,15 @@ describe("FieldForm operational primitives", () => {
       </QueryClientProvider>,
     );
 
-    const input = screen.getByPlaceholderText("display name");
+    const input = screen.getByRole("textbox", { name: "Name" });
     const close = screen.getByRole("button", { name: "close" });
     const create = screen.getByRole("button", { name: "create" });
-    expect(input.style.fontSize).toBe("13px");
-    expect(input.style.minHeight).toBe("var(--control-h)");
-    expect(input.style.outline).toBe("");
-    expect(screen.getByText("Shown to operators").style.fontSize).toBe("12px");
-    expect(close.style.minHeight).toBe("var(--control-h)");
-    expect(close.style.minWidth).toBe("var(--control-h)");
-    expect(create.style.minHeight).toBe("var(--control-h)");
-    expect(create.style.fontSize).toBe("12px");
+    expect(input.getAttribute("aria-describedby")).toBe(screen.getByText("Shown to operators").id);
+    expect(close).toBeTruthy();
 
     fireEvent.click(create);
     const error = screen.getByRole("alert");
     expect(error.textContent).toBe("Name is required.");
-    expect(error.style.fontSize).toBe("12px");
-    expect(error.style.color).toBe("var(--status-err)");
     queryClient.clear();
   });
 });

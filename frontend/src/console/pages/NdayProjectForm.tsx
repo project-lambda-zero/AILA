@@ -14,7 +14,7 @@
  */
 
 import { Fragment, useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
 import type {
@@ -24,8 +24,17 @@ import type {
 import { useCreateVrProject, useVrCves, useWorkspaces } from "../../api/intake";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 
 /* -------------------------------------------------------------------------- *
  * Ingestion sub-form
@@ -100,39 +109,6 @@ function buildSpec(
 }
 
 /* -------------------------------------------------------------------------- *
- * Style helpers -- mirror UploadForm / DataPage
- * -------------------------------------------------------------------------- */
-
-const panelBox =
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);";
-const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const dot = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-const sectionLabel = css(
-  "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
-);
-const labelStyle = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const fieldCol = css("display:flex;flex-direction:column;gap:var(--space-1);");
-const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
-);
-const selectStyle = inputStyle;
-const chipRow = css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;");
-
-function modeButton(active: boolean): string {
-  return `padding:var(--space-2) 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
-    active ? "var(--accent)" : "var(--text-primary)"
-  };background:${
-    active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
-  };border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`;
-}
-
-/* -------------------------------------------------------------------------- *
  * Ingestion block (target + optional patched build)
  * -------------------------------------------------------------------------- */
 
@@ -145,85 +121,61 @@ function IngestBlock({
   set: (patch: Partial<IngestState>) => void;
   patched?: boolean;
 }): JSX.Element {
+  const prefix = patched ? "patched" : "vulnerable";
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <div style={chipRow}>
+    <FieldGroup>
+      <div className="grid grid-cols-3 gap-1.5">
         {MODE_LABELS.map(([m, lbl]) => (
-          <button
+          <Button
             key={m}
             type="button"
+            variant={st.mode === m ? "default" : "outline"}
+            aria-pressed={st.mode === m}
+            className="h-auto justify-start px-2 py-2 text-left font-mono text-[13px]"
             onClick={(): void => set({ mode: m })}
-            style={css(modeButton(st.mode === m))}
           >
             {lbl}
-          </button>
+          </Button>
         ))}
       </div>
       {st.mode === "binary" ? (
-        <label style={fieldCol}>
-          <span style={labelStyle}>binary id</span>
-          <input
-            style={inputStyle}
-            value={st.binaryId}
-            placeholder="already-ingested mcp binary id"
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => set({ binaryId: e.target.value })}
-          />
-        </label>
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-binary-id`}>binary id</FieldLabel>
+          <Input id={`${prefix}-binary-id`} value={st.binaryId} placeholder="already-ingested mcp binary id" onChange={(event) => set({ binaryId: event.target.value })} />
+        </Field>
       ) : st.mode === "git_repo" ? (
         <>
-          <label style={fieldCol}>
-            <span style={labelStyle}>repo url</span>
-            <input
-              style={inputStyle}
-              value={st.repoUrl}
-              placeholder="https://github.com/org/proj"
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => set({ repoUrl: e.target.value })}
-            />
-          </label>
-          <label style={fieldCol}>
-            <span style={labelStyle}>{patched ? "patched ref" : "vulnerable ref"}</span>
-            <input
-              style={inputStyle}
+          <Field>
+            <FieldLabel htmlFor={`${prefix}-repo-url`}>repo url</FieldLabel>
+            <Input id={`${prefix}-repo-url`} value={st.repoUrl} placeholder="https://github.com/org/proj" onChange={(event) => set({ repoUrl: event.target.value })} />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${prefix}-git-ref`}>{patched ? "patched ref" : "vulnerable ref"}</FieldLabel>
+            <Input
+              id={`${prefix}-git-ref`}
               value={patched ? st.patchedRef : st.vulnerableRef}
               placeholder="tag / branch / commit"
-              onChange={(e: ChangeEvent<HTMLInputElement>): void =>
-                set(patched ? { patchedRef: e.target.value } : { vulnerableRef: e.target.value })
-              }
+              onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })}
             />
-          </label>
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2);")}>
-            <label style={fieldCol}>
-              <span style={labelStyle}>build command</span>
-              <input
-                style={inputStyle}
-                value={st.buildCommand}
-                placeholder="optional"
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => set({ buildCommand: e.target.value })}
-              />
-            </label>
-            <label style={fieldCol}>
-              <span style={labelStyle}>build artifact</span>
-              <input
-                style={inputStyle}
-                value={st.buildArtifact}
-                placeholder="optional path"
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => set({ buildArtifact: e.target.value })}
-              />
-            </label>
+          </Field>
+          <div className="grid grid-cols-2 gap-2">
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-build-command`}>build command</FieldLabel>
+              <Input id={`${prefix}-build-command`} value={st.buildCommand} placeholder="optional" onChange={(event) => set({ buildCommand: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-build-artifact`}>build artifact</FieldLabel>
+              <Input id={`${prefix}-build-artifact`} value={st.buildArtifact} placeholder="optional path" onChange={(event) => set({ buildArtifact: event.target.value })} />
+            </Field>
           </div>
         </>
       ) : (
-        <label style={fieldCol}>
-          <span style={labelStyle}>download url</span>
-          <input
-            style={inputStyle}
-            value={st.downloadUrl}
-            placeholder="https://.../target"
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => set({ downloadUrl: e.target.value })}
-          />
-        </label>
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-download-url`}>download url</FieldLabel>
+          <Input id={`${prefix}-download-url`} value={st.downloadUrl} placeholder="https://.../target" onChange={(event) => set({ downloadUrl: event.target.value })} />
+        </Field>
       )}
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -341,59 +293,32 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
     allowNone: boolean,
   ): ReactNode => {
     if (systems.isLoading) {
-      return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
+      return <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading systems" /><span>loading systems…</span></div>;
     }
     if (noSystems) {
-      return (
-        <span style={css("font-size:13px;color:var(--status-warn);")}>
-          {"no systems registered -- add one from platform \u00b7 systems first"}
-        </span>
-      );
+      return <Empty className="gap-0 border-0 p-3"><EmptyDescription>no systems registered -- add one from platform · systems first</EmptyDescription></Empty>;
     }
+    const key = allowNone ? "poc-system" : "analysis-system";
     return (
-      <select
-        value={value}
-        onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange(e.target.value)}
-        style={selectStyle}
-      >
-        {allowNone ? <option value="">{"\u2014 none (uses analysis workstation) \u2014"}</option> : null}
-        {systemRows.map((s) => (
-          <option key={s.id} value={String(s.id)}>
-            {s.name} {"\u00b7"} {s.host}
-          </option>
-        ))}
-      </select>
+      <Select value={value || "__none__"} onValueChange={(selected) => onChange(selected === null || selected === "__none__" ? "" : selected)}>
+        <SelectTrigger id={key} className="w-full" aria-label={allowNone ? "poc executor host" : "analysis workstation"}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {allowNone || value === "" ? <SelectItem value="__none__">{allowNone ? "— none (uses analysis workstation) —" : "select a system"}</SelectItem> : null}
+          {systemRows.map((s) => <SelectItem key={s.id} value={String(s.id)}>{s.name} · {s.host}</SelectItem>)}
+        </SelectContent>
+      </Select>
     );
   };
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"vr \u00b7 n-day project"}
+      <span className="flex items-center bg-primary px-3 font-bold tracking-widest text-primary-foreground">
+        vr · n-day project
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        POST /vr/projects {"\u2192"} VR_INVESTIGATE_HUB
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
+        POST /vr/projects → VR_INVESTIGATE_HUB
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -410,254 +335,154 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", padding: "var(--space-3)" }}>
-        <div style={{ ...css(`flex:1;${panelBox}`) }}>
-          <div style={panelTitle}>
-            <span style={dot} />
-            <span style={css("color:var(--text-primary);")}>{created ? "created" : "reproduce a known cve"}</span>
-            <span style={css("flex:1;")} />
-            <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-              n-day
-            </span>
+      <main className="flex min-h-0 flex-1 p-3">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
+          <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-border bg-muted/50 px-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+            <span className="text-foreground">{created ? "created" : "reproduce a known cve"}</span>
+            <span className="flex-1" />
+            <span className="normal-case tracking-wide text-muted-foreground">n-day</span>
           </div>
-          <div
-            style={css(
-              "flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:var(--space-4);max-width:760px;",
-            )}
-          >
+          <div className="flex min-h-0 max-w-[760px] flex-1 flex-col gap-4 overflow-auto p-3.5">
             {created ? (
-              <div
-                style={css(
-                  "display:flex;flex-direction:column;gap:var(--space-3);padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-                )}
-              >
-                <div style={css("font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
-                  {"n-day project created \u00b7 VR_INVESTIGATE_HUB started"}
-                </div>
-                <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px var(--space-3);font-size:13px;")}>
-                  <span style={css("color:var(--text-faint);")}>id</span>
-                  <span style={css("color:var(--text-primary);word-break:break-all;")}>{created.id}</span>
-                  <span style={css("color:var(--text-faint);")}>name</span>
-                  <span style={css("color:var(--text-primary);")}>{created.name}</span>
-                  <span style={css("color:var(--text-faint);")}>status</span>
-                  <span style={css("color:var(--text-primary);")}>{created.status}</span>
-                  {created.cve_id ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>cve</span>
-                      <span style={css("color:var(--text-primary);")}>{created.cve_id}</span>
-                    </>
-                  ) : null}
-                </div>
-                {noPocExecutor ? (
-                  <div style={css("font-size:13px;color:var(--status-warn);word-break:break-word;")}>
-                    {"no poc executor host was bound: poc runs fall back to the analysis workstation."}
+              <Alert>
+                <AlertTitle>n-day project created · VR_INVESTIGATE_HUB started</AlertTitle>
+                <AlertDescription>
+                  <div className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-1 text-[13px]">
+                    <span className="text-muted-foreground">id</span><span className="break-all text-foreground">{created.id}</span>
+                    <span className="text-muted-foreground">name</span><span className="text-foreground">{created.name}</span>
+                    <span className="text-muted-foreground">status</span><span className="text-foreground">{created.status}</span>
+                    {created.cve_id ? <><span className="text-muted-foreground">cve</span><span className="text-foreground">{created.cve_id}</span></> : null}
                   </div>
-                ) : null}
-              </div>
+                  {noPocExecutor ? <div className="mt-2 break-words text-destructive">no poc executor host was bound: poc runs fall back to the analysis workstation.</div> : null}
+                </AlertDescription>
+              </Alert>
             ) : (
               <>
                 {/* project */}
-                <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <span style={sectionLabel}>project</span>
-                  <label style={fieldCol}>
-                    <span style={labelStyle}>name</span>
-                    <input
-                      style={inputStyle}
-                      value={name}
-                      placeholder="reproduction name"
-                      onChange={(e: ChangeEvent<HTMLInputElement>): void => setName(e.target.value)}
-                    />
-                  </label>
-                  <label style={fieldCol}>
-                    <span style={labelStyle}>workspace</span>
+                <FieldGroup>
+                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">project</span>
+                  <Field>
+                    <FieldLabel htmlFor="nday-project-name">name</FieldLabel>
+                    <Input id="nday-project-name" value={name} placeholder="reproduction name" onChange={(event) => setName(event.target.value)} />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="nday-workspace">workspace</FieldLabel>
                     {workspaces.isLoading ? (
-                      <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
+                      <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
                     ) : wsRows.length === 0 ? (
-                      <span style={css("font-size:13px;color:var(--text-faint);")}>
-                        {"no workspaces -- create one from vr \u00b7 workspaces first"}
-                      </span>
+                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from vr · workspaces first</EmptyDescription></Empty>
                     ) : (
-                      <select
-                        value={workspaceId}
-                        onChange={(e: ChangeEvent<HTMLSelectElement>): void => setWorkspaceId(e.target.value)}
-                        style={selectStyle}
-                      >
-                        {wsRows.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                            {w.slug ? ` \u00b7 ${w.slug}` : ""}
-                          </option>
-                        ))}
-                      </select>
+                      <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}>
+                        <SelectTrigger id="nday-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
+                          {wsRows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}{w.slug ? ` · ${w.slug}` : ""}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
                     )}
-                  </label>
-                </div>
+                  </Field>
+                </FieldGroup>
 
                 {/* cve */}
-                <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <span style={sectionLabel}>cve</span>
-                  <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:6px;")}>
-                    <button
-                      type="button"
-                      onClick={(): void => setCveMode("registry")}
-                      style={css(modeButton(cveMode === "registry"))}
-                    >
-                      from registry
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(): void => setCveMode("manual")}
-                      style={css(modeButton(cveMode === "manual"))}
-                    >
-                      manual entry
-                    </button>
+                <FieldGroup>
+                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">cve</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Button type="button" variant={cveMode === "registry" ? "default" : "outline"} aria-pressed={cveMode === "registry"} onClick={() => setCveMode("registry")}>from registry</Button>
+                    <Button type="button" variant={cveMode === "manual" ? "default" : "outline"} aria-pressed={cveMode === "manual"} onClick={() => setCveMode("manual")}>manual entry</Button>
                   </div>
                   {cveMode === "registry" ? (
                     cves.isLoading ? (
-                      <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading cves\u2026"}</span>
+                      <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading CVEs" /><span>loading cves…</span></div>
                     ) : cveOptions.length === 0 ? (
-                      <span style={css("font-size:13px;color:var(--text-faint);")}>
-                        {"registry empty -- switch to manual entry or ingest a cve from vr \u00b7 cves"}
-                      </span>
+                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>registry empty -- switch to manual entry or ingest a cve from vr · cves</EmptyDescription></Empty>
                     ) : (
-                      <select
-                        value={cveId}
-                        onChange={(e: ChangeEvent<HTMLSelectElement>): void => setCveId(e.target.value)}
-                        style={selectStyle}
-                      >
-                        <option value="">{"\u2014 select a cve \u2014"}</option>
-                        {cveOptions.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
+                      <Select value={cveId || "__none__"} onValueChange={(value) => setCveId(value === null || value === "__none__" ? "" : value)}>
+                        <SelectTrigger id="nday-cve" className="w-full" aria-label="CVE"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">— select a cve —</SelectItem>
+                          {cveOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
                     )
                   ) : (
-                    <input
-                      style={inputStyle}
-                      value={cveId}
-                      placeholder="CVE-2026-1234"
-                      onChange={(e: ChangeEvent<HTMLInputElement>): void => setCveId(e.target.value)}
-                    />
+                    <Input id="nday-cve" aria-label="CVE" value={cveId} placeholder="CVE-2026-1234" onChange={(event) => setCveId(event.target.value)} />
                   )}
-                </div>
+                </FieldGroup>
 
                 {/* target ingestion */}
-                <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <span style={sectionLabel}>vulnerable target</span>
+                <FieldGroup>
+                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">vulnerable target</span>
                   <IngestBlock st={target} set={setTargetField} />
-                  <div style={css("display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;")}>
-                    <label style={fieldCol}>
-                      <span style={labelStyle}>target class</span>
-                      <select
-                        value={targetClass}
-                        onChange={(e: ChangeEvent<HTMLSelectElement>): void => setTargetClass(e.target.value)}
-                        style={selectStyle}
-                      >
-                        {TARGET_CLASSES.map((tc) => (
-                          <option key={tc} value={tc}>
-                            {tc}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;padding-bottom:var(--space-2);")}>
-                      <input
-                        type="checkbox"
-                        checked={sourceAvailable}
-                        onChange={(e: ChangeEvent<HTMLInputElement>): void => setSourceAvailable(e.target.checked)}
-                      />
-                      source available
-                    </label>
+                  <div className="grid grid-cols-[1fr_auto] items-end gap-2.5">
+                    <Field>
+                      <FieldLabel htmlFor="nday-target-class">target class</FieldLabel>
+                      <Select value={targetClass} onValueChange={(value) => { if (value !== null) setTargetClass(value); }}>
+                        <SelectTrigger id="nday-target-class" className="w-full" aria-label="target class"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {TARGET_CLASSES.map((tc) => <SelectItem key={tc} value={tc}>{tc}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <div className="flex items-center gap-2 pb-2">
+                      <Checkbox id="nday-source-available" checked={sourceAvailable} onCheckedChange={setSourceAvailable} />
+                      <Label htmlFor="nday-source-available" className="text-[13px]">source available</Label>
+                    </div>
                   </div>
-                </div>
+                </FieldGroup>
 
                 {/* patched */}
-                <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
-                    <input
-                      type="checkbox"
-                      checked={patchedEnabled}
-                      onChange={(e: ChangeEvent<HTMLInputElement>): void => setPatchedEnabled(e.target.checked)}
-                    />
-                    <span style={sectionLabel}>bind patched build (differential poc)</span>
-                  </label>
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <Checkbox id="nday-patched-enabled" checked={patchedEnabled} onCheckedChange={setPatchedEnabled} />
+                    <Label htmlFor="nday-patched-enabled" className="text-xs uppercase tracking-widest">bind patched build (differential poc)</Label>
+                  </div>
                   {patchedEnabled ? <IngestBlock st={patched} set={setPatchedField} patched /> : null}
                 </div>
 
                 {/* execution hosts */}
-                <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-                  <span style={sectionLabel}>execution hosts</span>
-                  <label style={fieldCol}>
-                    <span style={labelStyle}>analysis workstation (required)</span>
+                <FieldGroup>
+                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">execution hosts</span>
+                  <Field>
+                    <FieldLabel htmlFor="analysis-system">analysis workstation (required)</FieldLabel>
                     {systemSelect(analysisSystemId, setAnalysisSystemId, false)}
-                  </label>
-                  <label style={fieldCol}>
-                    <span style={labelStyle}>poc executor host (optional)</span>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="poc-system">poc executor host (optional)</FieldLabel>
                     {systemSelect(pocSystemId, setPocSystemId, true)}
-                  </label>
+                  </Field>
                   {noPocExecutor && !noSystems ? (
-                    <div style={css("font-size:13px;color:var(--status-warn);word-break:break-word;")}>
-                      {"no poc executor host selected: poc runs fall back to the analysis workstation."}
-                    </div>
+                    <Alert><AlertDescription>no poc executor host selected: poc runs fall back to the analysis workstation.</AlertDescription></Alert>
                   ) : null}
-                </div>
+                </FieldGroup>
 
                 {/* notes */}
-                <label style={fieldCol}>
-                  <span style={labelStyle}>context notes (optional)</span>
-                  <textarea
-                    style={css(`${inputStyle};min-height:64px;resize:vertical;`)}
+                <Field>
+                  <FieldLabel htmlFor="nday-context-notes">context notes (optional)</FieldLabel>
+                  <Textarea
+                    id="nday-context-notes"
+                    className="min-h-16 resize-y"
                     value={notes}
                     placeholder="anything the agent should know about this target"
-                    onChange={(e: ChangeEvent<HTMLTextAreaElement>): void => setNotes(e.target.value)}
+                    onChange={(event) => setNotes(event.target.value)}
                   />
-                </label>
+                </Field>
               </>
             )}
 
             {error ? (
-              <div
-                style={css(
-                  "padding:var(--space-2) 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;",
-                )}
-              >
-                {error}
-              </div>
+              <Alert variant="destructive"><AlertTitle>Could not create project</AlertTitle><AlertDescription className="whitespace-pre-wrap break-words">{error}</AlertDescription></Alert>
             ) : null}
 
-            <div
-              style={css(
-                "display:flex;align-items:center;gap:9px;padding-top:10px;border-top:1px solid var(--border-soft);",
-              )}
-            >
-              <button
-                type="button"
-                onClick={onBack}
-                style={css(
-                  "padding:0 var(--space-3);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
-                )}
-              >
+            <div className="flex items-center gap-2 border-t border-border pt-2.5">
+              <Button type="button" variant="outline" onClick={onBack}>
                 {created ? "close" : "cancel"}
-              </button>
-              <span style={css("flex:1;")} />
-              {busy ? (
-                <span style={css("font-size:13px;color:var(--accent);letter-spacing:0.06em;")}>{"submitting\u2026"}</span>
-              ) : null}
+              </Button>
+              <span className="flex-1" />
+              {busy ? <span className="flex items-center gap-2 text-[13px] text-primary" role="status"><Spinner aria-label="Submitting project" /><span>submitting…</span></span> : null}
               {!created ? (
-                <button
-                  type="button"
-                  onClick={(): void => void onSubmit()}
-                  disabled={!canSubmit}
-                  style={css(
-                    `padding:0 var(--space-4);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:${
-                      canSubmit ? "pointer" : "not-allowed"
-                    };opacity:${canSubmit ? 1 : 0.5};`,
-                  )}
-                >
-                  {"start reproduction \u25b8"}
-                </button>
+                <Button type="button" onClick={(): void => void onSubmit()} disabled={!canSubmit}>
+                  start reproduction ▸
+                </Button>
               ) : null}
             </div>
           </div>
@@ -699,32 +524,24 @@ export function CveReproduceDetail({
     ["title", val("title")],
   ];
   return (
-    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
-      <button
-        type="button"
-        onClick={onReproduce}
-        style={css(
-          "align-self:flex-start;padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:3px;cursor:pointer;",
-        )}
-      >
-        {"reproduce \u25b8 start n-day project"}
-      </button>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px var(--space-3);font-size:13px;")}>
+    <div className="flex flex-col gap-3">
+      <Button type="button" className="self-start" onClick={onReproduce}>
+        reproduce ▸ start n-day project
+      </Button>
+      <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-[13px]">
         {fields
           .filter(([, v]) => v !== "")
           .map(([k, v]) => (
             <Fragment key={k}>
-              <span style={css("color:var(--text-faint);")}>{k}</span>
-              <span style={css("color:var(--text-primary);word-break:break-word;")}>{v}</span>
+              <span className="text-muted-foreground">{k}</span>
+              <span className="break-words text-foreground">{v}</span>
             </Fragment>
           ))}
       </div>
       {val("description") ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-          <span style={css("color:var(--text-faint);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;")}>
-            description
-          </span>
-          <p style={css("margin:0;font-size:13px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
+        <div className="flex flex-col gap-1">
+          <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">description</span>
+          <p className="m-0 whitespace-pre-wrap break-words text-[13px] text-foreground">
             {val("description")}
           </p>
         </div>

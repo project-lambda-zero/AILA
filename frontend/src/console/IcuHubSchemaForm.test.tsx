@@ -57,8 +57,8 @@ describe("ICUHUB schema optional presence", () => {
     expect(current).toEqual({});
     expect(validateConfig(schema, current)).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "set Verify TLS" }));
-    const verify = screen.getByLabelText("Verify TLS") as HTMLInputElement;
-    expect(verify.checked).toBe(true);
+    const verify = screen.getByRole("checkbox", { name: "Verify TLS" });
+    expect(verify.getAttribute("aria-checked")).toBe("true");
     expect(current).toEqual({ verify_tls: true });
     fireEvent.click(verify);
     expect(current.verify_tls).toBe(false);
@@ -69,8 +69,8 @@ describe("ICUHUB schema optional presence", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "set Nickname" }));
     expect(current).toHaveProperty("nickname", null);
-    const nullToggle = screen.getByLabelText("null") as HTMLInputElement;
-    expect(nullToggle.checked).toBe(true);
+    const nullToggle = screen.getByRole("checkbox", { name: "null" });
+    expect(nullToggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(nullToggle);
     fireEvent.change(screen.getByLabelText("Nickname"), { target: { value: "Alice" } });
     expect(current.nickname).toBe("Alice");

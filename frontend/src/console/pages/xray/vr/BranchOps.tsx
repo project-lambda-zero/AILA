@@ -1,6 +1,9 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useState, type JSX } from "react";
 
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSpawnStrategyBranch, type BranchOpRequest } from "../../../../api/hooks";
 import type { Branch } from "../../../../api/types";
 import { css } from "../../../css";
@@ -46,6 +49,11 @@ export function BranchActions({
   const busy = op.isPending && op.variables?.branchId === branch.id;
   const pendingOp = busy ? op.variables?.op : undefined;
   const mergeTargets = branchList.filter((b) => b.id !== branch.id && b.status.toLowerCase() === "active");
+  const voiceItems = [{ value: "", label: "inherit voice" }, ...PERSONA_VOICES.map((value) => ({ value, label: value }))];
+  const mergeItems = [
+    { value: "", label: "choose branch" },
+    ...mergeTargets.map((b) => ({ value: b.id, label: branchLabel(b) })),
+  ];
 
   const run = (req: BranchOpRequest): void => {
     op.mutate(req, {
@@ -76,17 +84,26 @@ export function BranchActions({
           <ActButton label="resume" tone="ok" disabled={op.isPending} pending={pendingOp === "resume"} onClick={() => simple("resume")} />
         )}
         <ConfirmButton label="abandon" confirmLabel="confirm abandon" disabled={op.isPending} pending={pendingOp === "abandon"} onConfirm={() => simple("abandon")} />
-        <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" className="xray-field" style={{ flex: "1 1 160px" }} />
+        <Field className="min-w-0 flex-[1_1_160px]">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" className="h-8 min-h-8 w-full font-mono text-xs" />
+        </Field>
       </div>
       {form === "fork" ? (
         <div style={actionRow}>
           <span style={formLabel}>fork as</span>
-          <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="fork persona" className="xray-field">
-            <option value="">inherit voice</option>
-            {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
+          <Field className="w-auto min-w-36">
+            <Select items={voiceItems} value={voice} onValueChange={(next) => setVoice(next ?? "")}>
+              <SelectTrigger aria-label="fork persona" size="sm" className="w-full font-mono text-xs"><SelectValue placeholder="inherit voice" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">inherit voice</SelectItem>
+                {PERSONA_VOICES.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
           <span style={formLabel}>at turn</span>
-          <input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="latest" aria-label="fork at turn" className="xray-field" style={{ width: 80 }} />
+          <Field className="w-20">
+            <Input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="latest" aria-label="fork at turn" className="h-8 min-h-8 w-full font-mono text-xs" />
+          </Field>
           <ActButton
             label="fork branch"
             tone="accent"
@@ -99,10 +116,15 @@ export function BranchActions({
       {form === "merge" ? (
         <div style={actionRow}>
           <span style={formLabel}>merge with</span>
-          <select value={other} onChange={(e) => setOther(e.target.value)} aria-label="merge target branch" className="xray-field">
-            <option value="">choose branch</option>
-            {mergeTargets.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
-          </select>
+          <Field className="w-auto min-w-44">
+            <Select items={mergeItems} value={other} onValueChange={(next) => setOther(next ?? "")}>
+              <SelectTrigger aria-label="merge target branch" size="sm" className="w-full font-mono text-xs"><SelectValue placeholder="choose branch" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">choose branch</SelectItem>
+                {mergeTargets.map((b) => <SelectItem key={b.id} value={b.id}>{branchLabel(b)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
           <ConfirmButton
             label="merge branches"
             confirmLabel="confirm merge"

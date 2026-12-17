@@ -39,7 +39,6 @@ describe("InvestigationSubView destructive actions", () => {
           : [];
       return new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
     }));
-    const confirmation = vi.spyOn(window, "confirm").mockReturnValue(false);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
@@ -49,17 +48,24 @@ describe("InvestigationSubView destructive actions", () => {
 
     const cancel = await screen.findByRole("button", { name: "cancel" });
     fireEvent.click(cancel);
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("How did it persist?"));
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining("inv-1"));
+    const cancelDialog = await screen.findByRole("alertdialog");
+    expect(cancelDialog.textContent).toContain("How did it persist?");
+    expect(cancelDialog.textContent).toContain("inv-1");
     expect(posts).toEqual([]);
 
-    confirmation.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(posts).toEqual([]);
+
     fireEvent.click(cancel);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm cancel" }));
     await waitFor(() => expect(posts.some((url) => url.endsWith("/cancel"))).toBe(true));
 
     fireEvent.click(screen.getByRole("button", { name: "reap" }));
+    const reapDialog = await screen.findByRole("alertdialog");
+    expect(reapDialog.textContent).toContain("How did it persist?");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm reap" }));
     await waitFor(() => expect(posts.some((url) => url.endsWith("/reap"))).toBe(true));
-    expect(confirmation).toHaveBeenLastCalledWith(expect.stringContaining("How did it persist?"));
     client.clear();
   });
 });

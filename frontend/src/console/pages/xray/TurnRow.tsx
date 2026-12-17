@@ -1,6 +1,9 @@
 import { Suspense, memo, useCallback } from "react";
 import type { Dispatch, JSX, ReactNode, SetStateAction } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { readStr } from "../../../api/parse";
 import type { Message } from "../../../api/types";
 import { css } from "../../css";
@@ -88,10 +91,12 @@ export const TurnRow = memo(function TurnRow({
         ) : null}
         {headerAction ? <div style={css("display:flex;align-items:center;")} onClick={stopClick}>{headerAction(group)}</div> : null}
         <span style={css("font-size:12px;color:var(--text-faint);letter-spacing:0.06em;")}>{turnNo}</span>
-        <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;padding:var(--space-1) var(--space-2);border:1px solid color-mix(in srgb,${badge} 40%,transparent);color:${badge};background:color-mix(in srgb,${badge} 8%,transparent);border-radius:2px;`)}>{type}</span>
-        <button
+        <Badge variant="outline" className="h-5 rounded-sm px-1.5 font-mono text-[10px] font-normal uppercase tracking-[0.1em]" style={{ color: badge, borderColor: `color-mix(in srgb, ${badge} 40%, transparent)`, background: `color-mix(in srgb, ${badge} 8%, transparent)` }}>{type}</Badge>
+        <Button
           type="button"
-          className="xray-icon-button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-7 rounded-sm"
           aria-label={`${open ? "Collapse" : "Expand"} ${name} ${type}${turnNo ? ` ${turnNo}` : ""}`}
           aria-expanded={open}
           onClick={(event) => {
@@ -99,8 +104,8 @@ export const TurnRow = memo(function TurnRow({
             onToggle(turnKey);
           }}
         >
-          {open ? "\u25be" : "\u25b8"}
-        </button>
+          {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        </Button>
       </div>
       {open ? (
         <div style={css("display:flex;flex-direction:column;")}>
@@ -119,10 +124,10 @@ export const TurnRow = memo(function TurnRow({
               ) : null}
               <Section label={view.tool ? "tool" : "action"} color={H.mint}>
                 {view.tool ? (
-                  <div style={css("display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:color-mix(in srgb,var(--status-ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 32%,transparent);border-radius:2px;")}>
-                    <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;border-radius:1px;")} />
-                    <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{view.tool}</span>
-                  </div>
+                  <Badge variant="outline" className="h-6 max-w-full gap-2 rounded-sm px-2 py-1 font-mono text-xs font-normal text-[var(--status-ok)]">
+                    <span aria-hidden="true" className="size-1.5 flex-none rounded-sm bg-[var(--status-ok)]" />
+                    <span className="break-all">{view.tool}</span>
+                  </Badge>
                 ) : null}
                 {view.args.length ? (
                   <div style={css("margin-top:var(--space-2);display:flex;flex-direction:column;gap:var(--space-1);")}>

@@ -7,21 +7,26 @@ import type { JSX } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+
 import { apiFetch } from "../../../api/client";
 import type { ScheduledReportTriggerResponse } from "../../../api/scheduledReports";
 import { TASK_TERMINAL, useScheduledReportTask } from "../../../api/scheduledReports";
-import { css } from "../../css";
 import { apiErrMessage } from "../../wizards";
 import { humanizeCron } from "../cronPreview";
 import { StructuredValue } from "../StructuredValue";
-
-const detailChip = css(
-  "display:inline-block;padding:calc(var(--space-1) / 4) calc(var(--space-1) * 1.5);border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
-);
-const detailLabel = css("color:var(--text-faint);font-size:12px;letter-spacing:0.04em;word-break:break-word;");
-const detailValue = css(
-  "color:var(--text-primary);word-break:break-word;min-width:0;display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);flex-wrap:wrap;",
-);
 
 export function ScheduledReportDetail({ row }: { row: Record<string, unknown> }): JSX.Element {
   const id = String(row["id"] ?? "");
@@ -37,6 +42,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
   const [manualQueued, setManualQueued] = useState<boolean>(false);
   const [runOutcome, setRunOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   // The caller keys this component per row; also guard in an effect so a new
   // selection never inherits the previous row's trigger/task state.
@@ -45,6 +51,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
     setManualQueued(false);
     setRunOutcome(null);
     setTriggerError(null);
+    setConfirmOpen(false);
   }, [id]);
 
   const triggerMut = useMutation({
@@ -86,7 +93,7 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
   }, [taskQ.data, taskId, qc]);
 
   const onTrigger = (): void => {
-    if (!window.confirm("Trigger this report now?")) return;
+    setConfirmOpen(false);
     setTriggerError(null);
     setManualQueued(false);
     setRunOutcome(null);
@@ -121,122 +128,60 @@ export function ScheduledReportDetail({ row }: { row: Record<string, unknown> })
   /* ---- render ----------------------------------------------------------- */
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;")}>
-      <div
-        style={css(
-          "padding:calc(var(--space-1) * 2.5) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:var(--space-1);",
-        )}
-      >
-        <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          last run
-        </span>
-        <span style={css("font-size:13px;color:var(--text-primary);font-family:var(--font-mono);")}>
-          {lastRunAt ?? "never"}
-        </span>
-      </div>
+    <div className="flex min-w-0 flex-col gap-3">
+      <section className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-3">
+        <h3 className="text-xs uppercase tracking-[0.14em] text-muted-foreground">last run</h3>
+        <span className="font-mono text-[13px]">{lastRunAt ?? "never"}</span>
+      </section>
 
-      <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
-        <button
-          type="button"
-          onClick={onTrigger}
-          disabled={id === "" || triggerMut.isPending}
-          style={css(
-            `align-self:flex-start;padding:0 calc(var(--space-1) * 3.5);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:${
-              id === "" || triggerMut.isPending ? "not-allowed" : "pointer"
-            };`,
-          )}
-        >
-          {"trigger now"}
-        </button>
-        {triggerError ? (
-          <span style={css("font-size:13px;color:var(--status-warn);")}>{triggerError}</span>
-        ) : null}
+      <div className="flex flex-col items-start gap-2">
+        <Button onClick={() => setConfirmOpen(true)} disabled={id === "" || triggerMut.isPending}>
+          trigger now
+        </Button>
+        <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Trigger this report now?</AlertDialogTitle>
+              <AlertDialogDescription>
+                The report will be queued for immediate execution in addition to its cron schedule.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={onTrigger}>Trigger report</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        {triggerError ? <Alert variant="destructive"><AlertDescription>{triggerError}</AlertDescription></Alert> : null}
         {manualQueued ? (
-          <span style={css("font-size:13px;color:var(--text-muted);")}>
-            {"queued -- no worker attached; the run happens on the next worker cycle"}
-          </span>
+          <Alert role="status"><AlertDescription>queued -- no worker attached; the run happens on the next worker cycle</AlertDescription></Alert>
         ) : null}
-        {pollStatus !== null ? (
-          <span style={css("font-size:13px;color:var(--text-muted);font-family:var(--font-mono);")}>
-            {pollStatus}
-          </span>
-        ) : null}
+        {pollStatus !== null ? <Badge variant="outline" role="status">{pollStatus}</Badge> : null}
         {runOutcome ? (
-          <span
-            style={css(
-              `font-size:13px;${runOutcome.ok ? "color:var(--status-ok);" : "color:var(--status-warn);"}`,
-            )}
-          >
-            {runOutcome.text}
-          </span>
+          <Alert variant={runOutcome.ok ? "default" : "destructive"} role={runOutcome.ok ? "status" : "alert"}>
+            <AlertDescription>{runOutcome.text}</AlertDescription>
+          </Alert>
         ) : null}
       </div>
 
-      <div
-        style={css(
-          "display:grid;grid-template-columns:140px 1fr;gap:calc(var(--space-1) * 1.5) var(--space-3);font-size:13px;align-content:start;",
-        )}
-      >
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>name</span>
-          <span style={detailValue}>{String(row["name"] ?? "\u2014")}</span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>report type</span>
-          <span style={detailValue}>
-            <span style={css("font-family:var(--font-mono);")}>{reportType || "\u2014"}</span>
-          </span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>recipients</span>
-          <span style={detailValue}>
-            {recipientList !== null ? (
-              recipientList.length > 0 ? (
-                recipientList.map((r) => (
-                  <span key={r} style={detailChip}>
-                    {r}
-                  </span>
-                ))
-              ) : (
-                "\u2014"
-              )
-            ) : (
-              recipientsRaw
-            )}
-          </span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>options</span>
-          <span style={detailValue}>
-            {configParsed !== null ? (
-              <StructuredValue value={configParsed} />
-            ) : (
-              (configRawStr || "\u2014")
-            )}
-          </span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>cron</span>
-          <span style={detailValue}>
-            <span style={css("font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
-            {cronExpr ? (
-              <span style={css("color:var(--text-faint);font-size:12px;")}>{humanizeCron(cronExpr)}</span>
-            ) : null}
-          </span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>active</span>
-          <span style={detailValue}>{isActive ? "yes" : "no"}</span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>created</span>
-          <span style={detailValue}>{createdAt}</span>
-        </span>
-        <span style={{ display: "contents" }}>
-          <span style={detailLabel}>updated</span>
-          <span style={detailValue}>{updatedAt}</span>
-        </span>
-      </div>
+      <dl className="grid grid-cols-[140px_1fr] content-start gap-x-3 gap-y-1.5 text-[13px]">
+        <dt className="text-xs text-muted-foreground">name</dt><dd className="min-w-0 break-words">{String(row["name"] ?? "—")}</dd>
+        <dt className="text-xs text-muted-foreground">report type</dt><dd className="min-w-0 font-mono break-words">{reportType || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">recipients</dt>
+        <dd className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+          {recipientList !== null ? recipientList.length > 0 ? recipientList.map((recipient) => <Badge key={recipient} variant="secondary">{recipient}</Badge>) : "—" : recipientsRaw}
+        </dd>
+        <dt className="text-xs text-muted-foreground">options</dt>
+        <dd className="min-w-0 break-words">{configParsed !== null ? <StructuredValue value={configParsed} /> : configRawStr || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">cron</dt>
+        <dd className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+          <span className="font-mono">{cronExpr || "—"}</span>
+          {cronExpr ? <span className="text-xs text-muted-foreground">{humanizeCron(cronExpr)}</span> : null}
+        </dd>
+        <dt className="text-xs text-muted-foreground">active</dt><dd>{isActive ? "yes" : "no"}</dd>
+        <dt className="text-xs text-muted-foreground">created</dt><dd className="break-words">{createdAt}</dd>
+        <dt className="text-xs text-muted-foreground">updated</dt><dd className="break-words">{updatedAt}</dd>
+      </dl>
     </div>
   );
 }

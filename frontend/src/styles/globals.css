@@ -5,7 +5,7 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* AILA product layout and Carbon components share the original palettes and
+/* AILA product layout and shadcn components share the original palettes and
    locally hosted typography. No remote font runtime is required. */
 
 @font-face {
@@ -117,132 +117,6 @@
   --micro-label-letter-spacing: 0.08em;
   --micro-label-text-transform: uppercase;
   --drawer-hidden-offset: calc(-100% - 8px);
-
-  /* Carbon core tokens resolve through the active AILA palette. */
-  --cds-background: var(--surface-page);
-  --cds-background-hover: var(--surface-hover);
-  --cds-background-active: var(--surface-chrome);
-  --cds-background-selected: color-mix(in srgb, var(--accent) 12%, var(--surface-card));
-  --cds-background-selected-hover: color-mix(in srgb, var(--accent) 20%, var(--surface-card));
-  --cds-background-inverse: var(--text-primary);
-  --cds-background-inverse-hover: var(--accent-hover);
-  --cds-background-brand: var(--accent);
-  --cds-layer: var(--surface-card);
-  --cds-layer-01: var(--surface-card);
-  --cds-layer-02: var(--surface-chrome);
-  --cds-layer-03: var(--surface-hover);
-  --cds-layer-background-01: var(--surface-page);
-  --cds-layer-background-02: var(--surface-page);
-  --cds-layer-background-03: var(--surface-page);
-  --cds-layer-hover-01: var(--surface-hover);
-  --cds-layer-hover-02: var(--surface-hover);
-  --cds-layer-hover-03: var(--surface-hover);
-  --cds-layer-active-01: var(--surface-hover);
-  --cds-layer-active-02: var(--surface-hover);
-  --cds-layer-active-03: var(--surface-chrome);
-  --cds-layer-selected: color-mix(in srgb, var(--accent) 14%, var(--surface-card));
-  --cds-layer-selected-01: var(--cds-layer-selected);
-  --cds-layer-selected-02: color-mix(in srgb, var(--accent) 14%, var(--surface-chrome));
-  --cds-layer-selected-03: color-mix(in srgb, var(--accent) 14%, var(--surface-hover));
-  --cds-layer-selected-hover-01: color-mix(in srgb, var(--accent) 22%, var(--surface-card));
-  --cds-layer-selected-hover-02: color-mix(in srgb, var(--accent) 22%, var(--surface-chrome));
-  --cds-layer-selected-hover-03: color-mix(in srgb, var(--accent) 22%, var(--surface-hover));
-  --cds-layer-selected-inverse: var(--accent);
-  --cds-layer-selected-disabled: var(--surface-sunk);
-  --cds-layer-accent: color-mix(in srgb, var(--accent) 8%, var(--surface-card));
-  --cds-layer-accent-01: var(--cds-layer-accent);
-  --cds-layer-accent-02: color-mix(in srgb, var(--accent) 8%, var(--surface-chrome));
-  --cds-layer-accent-03: color-mix(in srgb, var(--accent) 8%, var(--surface-hover));
-  --cds-layer-accent-hover-01: color-mix(in srgb, var(--accent) 14%, var(--surface-card));
-  --cds-layer-accent-hover-02: color-mix(in srgb, var(--accent) 14%, var(--surface-chrome));
-  --cds-layer-accent-hover-03: color-mix(in srgb, var(--accent) 14%, var(--surface-hover));
-  --cds-layer-accent-active-01: color-mix(in srgb, var(--accent) 20%, var(--surface-card));
-  --cds-layer-accent-active-02: color-mix(in srgb, var(--accent) 20%, var(--surface-chrome));
-  --cds-layer-accent-active-03: color-mix(in srgb, var(--accent) 20%, var(--surface-hover));
-  --cds-field: var(--surface-sunk);
-  --cds-field-01: var(--surface-sunk);
-  --cds-field-02: var(--surface-sunk);
-  --cds-field-03: var(--surface-sunk);
-  --cds-field-hover-01: var(--surface-hover);
-  --cds-field-hover-02: var(--surface-hover);
-  --cds-field-hover-03: var(--surface-hover);
-
-  --cds-text-primary: var(--text-primary);
-  --cds-text-secondary: var(--text-muted);
-  --cds-text-placeholder: var(--text-faint);
-  --cds-text-helper: var(--text-faint);
-  --cds-text-error: var(--status-err-text);
-  --cds-text-inverse: var(--surface-page);
-  --cds-text-on-color: var(--text-on-accent);
-  --cds-text-on-color-disabled: var(--text-faint);
-  --cds-text-disabled: var(--text-faint);
-  --cds-icon-primary: var(--text-primary);
-  --cds-icon-secondary: var(--text-muted);
-  --cds-icon-on-color: var(--text-on-accent);
-  --cds-icon-on-color-disabled: var(--text-faint);
-  --cds-icon-disabled: var(--text-faint);
-  --cds-icon-inverse: var(--surface-page);
-  --cds-icon-interactive: var(--accent);
-
-  --cds-border-subtle: var(--border-soft);
-  --cds-border-subtle-00: var(--border-faint);
-  --cds-border-subtle-01: var(--border-soft);
-  --cds-border-subtle-02: var(--border-soft);
-  --cds-border-subtle-03: var(--border-soft);
-  --cds-border-subtle-selected-01: var(--accent);
-  --cds-border-subtle-selected-02: var(--accent);
-  --cds-border-subtle-selected-03: var(--accent);
-  --cds-border-strong: var(--border);
-  --cds-border-strong-01: var(--border);
-  --cds-border-strong-02: var(--border);
-  --cds-border-strong-03: var(--border);
-  --cds-border-tile-01: var(--border-soft);
-  --cds-border-tile-02: var(--border-soft);
-  --cds-border-tile-03: var(--border-soft);
-  --cds-border-inverse: var(--text-primary);
-  --cds-border-interactive: var(--accent);
-  --cds-border-disabled: var(--border-faint);
-
-  --cds-interactive: var(--accent);
-  --cds-link-primary: var(--accent-interactive);
-  --cds-link-primary-hover: var(--accent-hover);
-  --cds-link-secondary: var(--text-muted);
-  --cds-link-inverse: var(--accent-hover);
-  --cds-link-visited: var(--aila-lavender);
-  --cds-link-inverse-hover: var(--text-primary);
-  --cds-link-inverse-active: var(--accent);
-  --cds-link-inverse-visited: var(--text-muted);
-  --cds-button-primary: var(--accent);
-  --cds-button-primary-hover: var(--accent-hover);
-  --cds-button-primary-active: var(--accent-active);
-  --cds-button-secondary: var(--surface-chrome);
-  --cds-button-secondary-hover: var(--surface-hover);
-  --cds-button-secondary-active: var(--surface-card);
-  --cds-button-tertiary: var(--accent);
-  --cds-button-tertiary-hover: var(--accent-hover);
-  --cds-button-tertiary-active: var(--accent-active);
-  --cds-button-danger-primary: var(--status-err);
-  --cds-button-danger-secondary: var(--status-err);
-  --cds-button-danger-hover: var(--accent-hover);
-  --cds-button-danger-active: var(--accent-active);
-  --cds-button-disabled: var(--surface-hover);
-  --cds-button-separator: var(--border-soft);
-  --cds-focus: var(--accent-hover);
-  --cds-focus-inset: var(--surface-page);
-  --cds-focus-inverse: var(--text-primary);
-  --cds-support-success: var(--status-ok);
-  --cds-support-error: var(--status-err);
-  --cds-support-warning: var(--status-warn);
-  --cds-support-info: var(--status-info);
-  --cds-support-error-inverse: var(--status-err);
-  --cds-support-success-inverse: var(--status-ok);
-  --cds-support-warning-inverse: var(--status-warn);
-  --cds-support-info-inverse: var(--status-info);
-  --cds-overlay: var(--scrim);
-  --cds-toggle-off: var(--text-faint);
-  --cds-highlight: color-mix(in srgb, var(--accent) 24%, var(--surface-card));
-  --cds-skeleton-background: var(--surface-chrome);
-  --cds-skeleton-element: var(--surface-hover);
 
   --weight-regular: 400;
   --weight-medium: 500;
@@ -514,7 +388,7 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--cds-focus);
+  outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
 }
 
@@ -1494,16 +1368,8 @@ button:disabled {
   border-radius: 0;
 }
 
-.settings-form-row,
-.settings-form-row .cds--form-item,
-.settings-form-row .cds--select,
-.settings-form-row .cds--select-input-wrapper {
+.settings-form-row {
   width: 100%;
-}
-
-.settings-form-row .cds--form-item,
-.settings-form-row .cds--select {
-  max-width: 360px;
 }
 
 /* Shared data pages, filtering, native tables, and record detail. */
@@ -1623,7 +1489,7 @@ button:disabled {
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--cds-field);
+  background: var(--surface-sunk);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
@@ -1632,16 +1498,16 @@ button:disabled {
 
 .data-filter-control:hover:not(:disabled) {
   border-color: var(--border-soft);
-  background: var(--cds-field-hover-01);
+  background: var(--surface-hover);
 }
 
 .data-filter-control:focus-visible {
-  border-color: var(--cds-focus);
+  border-color: var(--accent-hover);
 }
 
 .data-filter-control:disabled {
-  border-color: var(--cds-border-disabled);
-  color: var(--cds-text-disabled);
+  border-color: var(--border-faint);
+  color: var(--text-faint);
 }
 
 .data-filter-control.button-primary {
@@ -1737,7 +1603,6 @@ button:disabled {
   overscroll-behavior: contain;
 }
 
-.data-carbon-table-container,
 .structured-data-table-wrap {
   width: 100%;
   min-width: 0;
@@ -1745,22 +1610,6 @@ button:disabled {
   background: var(--surface-page);
 }
 
-.data-carbon-table-container .cds--data-table-header {
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-faint);
-  background: transparent;
-}
-
-.data-carbon-table-container .cds--data-table-header__description {
-  max-width: 72ch;
-  margin: 0;
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.data-carbon-row-table,
 .structured-data-table {
   width: 100%;
   background: transparent;
@@ -1768,8 +1617,7 @@ button:disabled {
   font-family: var(--font-sans);
 }
 
-:is(.data-carbon-row-table, .structured-data-table) thead th,
-.data-carbon-row-table thead .cds--table-sort {
+.structured-data-table thead th {
   border-bottom: 1px solid var(--border);
   background: var(--surface-page);
   color: var(--text-muted);
@@ -1778,45 +1626,13 @@ button:disabled {
   letter-spacing: 0;
 }
 
-.data-carbon-row-table thead .cds--table-sort:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-:is(.data-carbon-row-table, .structured-data-table) tbody td {
+.structured-data-table tbody td {
   min-height: var(--row-h);
   border-bottom: 1px solid var(--border-faint);
   background: transparent;
   color: var(--text-primary);
   font-size: 13px;
   line-height: 1.4;
-}
-
-.data-carbon-row-table tbody tr {
-  cursor: pointer;
-}
-
-.data-carbon-row-table tbody tr:hover > td {
-  background: var(--surface-hover);
-}
-
-.data-carbon-row-table tbody tr.is-active > td,
-.data-carbon-row-table tbody tr[aria-selected="true"] > td {
-  border-bottom-color: color-mix(in srgb, var(--accent) 45%, var(--border-faint));
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface-page));
-}
-
-.data-carbon-row-table tbody tr:focus-visible {
-  outline-offset: -2px;
-}
-
-.data-carbon-row-table .data-carbon-group-row > .data-carbon-group-cell,
-.data-carbon-group-cell {
-  background: var(--surface-chrome);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: var(--weight-semibold);
 }
 
 .structured-data-table-caption {
@@ -2652,7 +2468,7 @@ button:disabled {
   padding: 6px var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--cds-field);
+  background: var(--surface-sunk);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 13px;
@@ -2825,33 +2641,6 @@ button:disabled {
   font-size: 12px;
 }
 
-.window-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.window-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  min-width: 32px;
-  min-height: 32px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.window-control:hover {
-  border-color: var(--border);
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
 /* Authentication. */
 .login-screen {
   position: fixed;
@@ -2934,7 +2723,7 @@ button:disabled {
 }
 
 .login-field input:focus-visible {
-  outline: 2px solid var(--cds-focus);
+  outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
 }
 
@@ -2988,7 +2777,7 @@ button:disabled {
 }
 
 .vuln-crumb:focus-visible {
-  outline: 2px solid var(--cds-focus);
+  outline: 2px solid var(--accent-hover);
   outline-offset: 1px;
   color: var(--text-primary);
 }
@@ -2998,7 +2787,7 @@ button:disabled {
 }
 
 .shell-text-input:focus-visible {
-  outline: 2px solid var(--cds-focus);
+  outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
 }
 
@@ -3021,7 +2810,7 @@ button:disabled {
     display: none;
   }
 
-  .shell-rail {
+  .shell-rail.navigation-drawer {
     position: absolute;
     inset: 0 auto 0 0;
     z-index: 40;
@@ -3033,7 +2822,7 @@ button:disabled {
     transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
   }
 
-  .shell-rail.is-open {
+  .shell-rail.navigation-drawer.is-open {
     transform: translateX(0);
     visibility: visible;
     pointer-events: auto;
@@ -3133,15 +2922,6 @@ button:disabled {
 
   .settings-actions {
     align-items: stretch;
-  }
-
-  .settings-actions .cds--btn {
-    flex: 1 1 160px;
-  }
-
-  .settings-form-row .cds--form-item,
-  .settings-form-row .cds--select {
-    max-width: none;
   }
 
   .shell-topbar-spacer {
@@ -3296,7 +3076,6 @@ button:disabled {
   .forensics-dict-toggle,
   .forensics-section-button,
   .forensics-checkbox-label,
-  .window-control,
   .login-field input {
     min-height: 44px;
   }
@@ -3307,8 +3086,7 @@ button:disabled {
 
   .rail-row-pin,
   .shell-dock__close,
-  .forensics-icon-button,
-  .window-control {
+  .forensics-icon-button {
     width: 44px;
     min-width: 44px;
     min-height: 44px;
@@ -3353,8 +3131,6 @@ button:disabled {
   .data-panel-title,
   .data-filter-bar,
   .data-pagination,
-  .data-carbon-table-container,
-  .data-carbon-row-table,
   .structured-data-table-wrap,
   .structured-data-table,
   .data-action-modal-card,
@@ -3389,8 +3165,7 @@ button:disabled {
   .forensics-control,
   .forensics-icon-button,
   .forensics-dict-toggle,
-  .forensics-section-button,
-  .window-control {
+  .forensics-section-button {
     border-color: ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -3413,9 +3188,8 @@ button:disabled {
     color: FieldText;
   }
 
-  :is(.data-carbon-row-table, .structured-data-table) thead th,
-  :is(.data-carbon-row-table, .structured-data-table) tbody td,
-  .data-carbon-row-table thead .cds--table-sort,
+  .structured-data-table thead th,
+  .structured-data-table tbody td,
   .data-form-dialog-card > form,
   .data-form-dialog-card > form > header,
   .data-form-dialog-card > form > footer,
@@ -3430,11 +3204,6 @@ button:disabled {
     border-color: CanvasText;
     background: Canvas;
     color: CanvasText;
-  }
-
-  .data-carbon-row-table tbody tr[aria-selected="true"] {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
   }
 
   .status-badge,
@@ -3719,7 +3488,6 @@ button:disabled {
   .data-page-body,
   .data-list-panel,
   .data-detail-panel,
-  .data-carbon-table-container,
   .structured-data-table-wrap {
     position: static !important;
     inset: auto !important;
@@ -3743,7 +3511,6 @@ button:disabled {
   .shell-rail-backdrop,
   .shell-drawer-utilities,
   .workstream-tabs,
-  .window-controls,
   .window-footer,
   .toast-viewport,
   .no-print {

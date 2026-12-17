@@ -20,7 +20,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
 import {
@@ -38,10 +38,18 @@ import type {
   VRTargetKind,
 } from "../../api/intake";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import { WizardShell, FieldHelp } from "../wizards";
 import type { WizardFieldIssue, WizardStepDef } from "../wizards";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 /* -------------------------------------------------------------------------- *
  * Per-kind spec
@@ -274,26 +282,6 @@ export interface UploadFormProps extends WindowChromeProps {
    * parent shell also closes on onBack. */
   onDone?: (created: { id: string; display_name: string; kind: string }) => void;
 }
-
-/* -------------------------------------------------------------------------- *
- * Small style helpers -- mirrors XRayPage / DataPage / IntakeWizard
- * -------------------------------------------------------------------------- */
-
-const panelBox =
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised);";
-const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h);padding:0 var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const dot = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-const labelStyle = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
-);
-const selectStyle = inputStyle;
 
 /* -------------------------------------------------------------------------- *
  * Component
@@ -558,39 +546,27 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   /* ---- render blocks --------------------------------------------------- */
 
   const kindGrid: ReactNode = (
-    <div style={css("display:flex;flex-direction:column;gap:11px;")}>
+    <div className="flex flex-col gap-3">
       {groups.map(([g, gl]) => {
         const items = kinds.filter((k) => k.group === g);
         if (items.length === 0) return null;
         return (
           <div key={g}>
-            <div
-              style={css(
-                "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;",
-              )}
-            >
-              {gl}
-            </div>
-            <div style={css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;")}>
+            <div className="mb-1.5 text-xs uppercase tracking-widest text-muted-foreground">{gl}</div>
+            <div className="grid grid-cols-3 gap-1.5">
               {items.map((k) => {
                 const on = k.key === kindKey;
                 return (
-                  <button
+                  <Button
                     key={k.key}
                     type="button"
+                    variant={on ? "default" : "outline"}
+                    aria-pressed={on}
+                    className="h-auto justify-start px-2 py-2 text-left font-mono text-[13px]"
                     onClick={(): void => onPickKind(k.key)}
-                    style={css(
-                      `padding:var(--space-2) 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:${
-                        on ? "var(--accent)" : "var(--text-primary)"
-                      };background:${
-                        on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
-                      };border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };border-radius:2px;cursor:pointer;`,
-                    )}
                   >
                     {k.label}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -605,66 +581,46 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const wsError = workspaces.isError;
 
   const basicsBlock: ReactNode = (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-        <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>workspace</span>
+    <FieldGroup>
+      <Field>
+        <div className="flex items-center gap-1.5">
+          <FieldLabel htmlFor="upload-workspace">workspace</FieldLabel>
           <FieldHelp text="The workspace this target is filed under. Defaults to the first workspace on the account -- change it if a different team owns this target." />
-        </span>
+        </div>
         {wsLoading ? (
-          <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
+          <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
         ) : wsError ? (
-          <span style={css("font-size:13px;color:var(--status-warn);")}>
-            failed to load workspaces
-          </span>
+          <Alert variant="destructive"><AlertDescription>failed to load workspaces</AlertDescription></Alert>
         ) : wsRows.length === 0 ? (
-          <span style={css("font-size:13px;color:var(--text-faint);")}>
-            no workspaces -- create one from {module} {"\u00b7"} workspaces first
-          </span>
+          <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from {module} · workspaces first</EmptyDescription></Empty>
         ) : (
-          <select
-            value={workspaceId}
-            onChange={(e: ChangeEvent<HTMLSelectElement>): void =>
-              setWorkspaceId(e.target.value)
-            }
-            style={selectStyle}
-          >
-            {wsRows.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name} {w.slug ? ` \u00b7 ${w.slug}` : ""}
-              </option>
-            ))}
-          </select>
+          <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}>
+            <SelectTrigger id="upload-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
+              {wsRows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name} {w.slug ? ` · ${w.slug}` : ""}</SelectItem>)}
+            </SelectContent>
+          </Select>
         )}
-      </label>
-      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-        <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>display name</span>
+      </Field>
+      <Field>
+        <div className="flex items-center gap-1.5">
+          <FieldLabel htmlFor="upload-display-name">display name</FieldLabel>
           <FieldHelp text="How this target appears in target lists. Human-readable, no ids." />
-        </span>
-        <input
-          value={displayName}
-          onChange={(e): void => setDisplayName(e.target.value)}
-          placeholder="how the row appears in lists"
-          style={inputStyle}
-        />
-      </label>
-      <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-        <span style={labelStyle}>tags (comma-separated, optional)</span>
-        <input
-          value={tagsRaw}
-          onChange={(e): void => setTagsRaw(e.target.value)}
-          placeholder="e.g. triage, batch-2026-q3"
-          style={inputStyle}
-        />
-      </label>
-    </div>
+        </div>
+        <Input id="upload-display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="how the row appears in lists" />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="upload-tags">tags (comma-separated, optional)</FieldLabel>
+        <Input id="upload-tags" value={tagsRaw} onChange={(event) => setTagsRaw(event.target.value)} placeholder="e.g. triage, batch-2026-q3" />
+      </Field>
+    </FieldGroup>
   );
 
   const fileBlock: ReactNode = wantsFile ? (
-    <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-      <span style={css("display:flex;align-items:center;gap:6px;")}>
-        <span style={labelStyle}>{spec.mode === "vr-apk" ? "apk file" : "binary / sample"}</span>
+    <Field>
+      <div className="flex items-center gap-1.5">
+        <FieldLabel htmlFor="upload-sample-file">{spec.mode === "vr-apk" ? "apk file" : "binary / sample"}</FieldLabel>
         <FieldHelp
           text={
             spec.mode === "vr-apk"
@@ -674,40 +630,36 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
                 : "The sample file. Uploaded in a single request to the malware ingest endpoint."
           }
         />
-      </span>
-      <input
+      </div>
+      <Input
+        id="upload-sample-file"
         ref={fileInputRef}
         type="file"
         accept={spec.file?.accept ?? ""}
-        onChange={(e): void => setFile(e.target.files?.[0] ?? null)}
-        style={css(
-          "background:var(--surface-sunk);border:1px solid var(--border-soft);padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;",
-        )}
+        onChange={(event): void => setFile(event.target.files?.[0] ?? null)}
+        className="h-auto py-1.5"
       />
-      <span style={css("font-size:13px;color:var(--text-faint);")}>
+      <span className="text-[13px] text-muted-foreground">
         {spec.file?.hint ?? ""}
-        {file ? ` \u00b7 ${file.name} \u00b7 ${file.size.toLocaleString()} bytes` : ""}
+        {file ? ` · ${file.name} · ${file.size.toLocaleString()} bytes` : ""}
       </span>
-    </div>
+    </Field>
   ) : null;
 
   const descriptorBlock: ReactNode = spec.descriptor.length > 0 ? (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
+    <FieldGroup>
       {spec.descriptor.map((f) => (
-        <label key={f.name} style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-          <span style={labelStyle}>
-            {f.label}
-            {f.required ? " \u00b7 required" : ""}
-          </span>
-          <input
+        <Field key={f.name}>
+          <FieldLabel htmlFor={`descriptor-${f.name}`}>{f.label}{f.required ? " · required" : ""}</FieldLabel>
+          <Input
+            id={`descriptor-${f.name}`}
             value={descriptor[f.name] ?? ""}
-            onChange={(e): void => setDescField(f.name, e.target.value)}
+            onChange={(event): void => setDescField(f.name, event.target.value)}
             placeholder={f.placeholder}
-            style={inputStyle}
           />
-        </label>
+        </Field>
       ))}
-    </div>
+    </FieldGroup>
   ) : null;
 
   const onPickSource = (s: MalwareSource): void => {
@@ -721,81 +673,47 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
 
   const sourceBlock: ReactNode =
     module === "malware" ? (
-      <div role="radiogroup" aria-label="sample source" style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>sample source</span>
+      <Field>
+        <div className="flex items-center gap-1.5">
+          <FieldLabel>sample source</FieldLabel>
           <FieldHelp text="Upload sends the file to the malware ingest endpoint. Path descriptor creates the target from a sample already on the ingestion host: binary kinds name a path the IDA MCP can read, script and document kinds a path audit-mcp can read, APKs the .apk path." />
-        </span>
-        <div style={css("display:flex;gap:6px;")}>
-          {(["upload", "descriptor"] as const).map((s) => {
-            const on = malSource === s;
-            return (
-              <button
-                key={s}
-                type="button"
-                role="radio"
-                aria-checked={on}
-                disabled={busy}
-                onClick={(): void => onPickSource(s)}
-                style={css(
-                  `min-height:var(--control-h);padding:0 var(--space-3);font-family:var(--font-mono);font-size:13px;color:${
-                    on ? "var(--accent)" : "var(--text-primary)"
-                  };background:${
-                    on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
-                  };border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-                )}
-              >
-                {MAL_SOURCE_LABEL[s]}
-              </button>
-            );
-          })}
         </div>
-      </div>
+        <RadioGroup
+          aria-label="sample source"
+          className="flex gap-4"
+          value={malSource}
+          onValueChange={(value) => { if (value === "upload" || value === "descriptor") onPickSource(value); }}
+        >
+          {(["upload", "descriptor"] as const).map((s) => (
+            <div key={s} className="flex items-center gap-2">
+              <RadioGroupItem id={`sample-source-${s}`} value={s} disabled={busy} />
+              <Label htmlFor={`sample-source-${s}`}>{MAL_SOURCE_LABEL[s]}</Label>
+            </div>
+          ))}
+        </RadioGroup>
+      </Field>
     ) : null;
-
-  const doneStyle = css(
-    "padding:11px 13px;border:1px solid var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent);border-radius:3px;display:flex;flex-direction:column;gap:6px;",
-  );
 
   const kindLabel = spec.label;
   const title = `${module} \u00b7 upload target`;
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
+      <span className="flex items-center bg-primary px-3 font-bold tracking-widest text-primary-foreground">
         {title}
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
         {spec.mode === "vr-apk"
           ? "single-shot POST /vr/targets/upload-apk"
           : spec.mode === "vr-upload"
-            ? "POST /vr/targets \u2192 POST /vr/targets/{id}/upload"
+            ? "POST /vr/targets → POST /vr/targets/{id}/upload"
             : spec.mode === "vr-descriptor"
               ? "POST /vr/targets (descriptor only)"
               : spec.mode === "mal-descriptor"
                 ? "POST /malware/targets (path descriptor)"
                 : "single-shot POST /malware/targets/upload"}
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -829,107 +747,49 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         onRetry={(): void => void onSubmit()}
         showPrimary={!created}
       >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: "var(--space-3)" }}>
+      <main className="flex min-h-0 flex-1 gap-2.5 p-3">
         {/* LEFT: kind grid */}
-        <div style={{ ...css(`flex:1 1 44%;${panelBox}`) }}>
-          <div style={panelTitle}>
-            <span style={dot} />
-            <span style={css("color:var(--text-primary);")}>kind</span>
+        <div className="flex min-h-0 flex-1 basis-[44%] flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
+          <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-border bg-muted/50 px-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+            <span className="text-foreground">kind</span>
             <FieldHelp text="What shape of target this is. The kind picks the upload endpoint and which extra descriptor fields the form asks for." />
-            <span style={css("flex:1;")} />
-            <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-              {module}
-            </span>
+            <span className="flex-1" />
+            <span className="normal-case tracking-wide text-muted-foreground">{module}</span>
           </div>
-          <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-3) 14px;")}>
+          <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3">
             {kindGrid}
           </div>
         </div>
 
         {/* RIGHT: basics + kind-specific inputs + submit */}
-        <div style={{ ...css(`flex:1 1 56%;${panelBox}`) }}>
-          <div style={panelTitle}>
-            <span style={dot} />
-            <span style={css("color:var(--text-primary);")}>
-              {created ? "created" : "target"}
-            </span>
-            <span style={css("flex:1;")} />
-            <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-              {kindLabel}
-            </span>
+        <div className="flex min-h-0 flex-1 basis-[56%] flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
+          <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-border bg-muted/50 px-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+            <span className="text-foreground">{created ? "created" : "target"}</span>
+            <span className="flex-1" />
+            <span className="normal-case tracking-wide text-muted-foreground">{kindLabel}</span>
           </div>
-          <div
-            style={css(
-              "flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px;",
-            )}
-          >
+          <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto p-3.5">
             {sourceBlock}
             {basicsBlock}
             {fileBlock}
             {descriptorBlock}
 
             {created ? (
-              <div style={doneStyle}>
-                <div
-                  style={css(
-                    "font-size:13px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);",
-                  )}
-                >
-                  {"target created \u00b7 ingestion enqueued"}
-                </div>
-                <div
-                  style={css(
-                    "display:grid;grid-template-columns:120px 1fr;gap:5px 10px;font-size:13px;",
-                  )}
-                >
-                  <span style={css("color:var(--text-faint);")}>id</span>
-                  <span style={css("color:var(--text-primary);word-break:break-all;")}>{created.id}</span>
-                  <span style={css("color:var(--text-faint);")}>name</span>
-                  <span style={css("color:var(--text-primary);")}>{created.display_name}</span>
-                  <span style={css("color:var(--text-faint);")}>kind</span>
-                  <span style={css("color:var(--text-primary);")}>{created.kind}</span>
-                  {created.uploaded_filename ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>uploaded</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.uploaded_filename}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.sha256 ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>sha256</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.sha256}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.apk_path ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>apk path</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.apk_path}
-                      </span>
-                    </>
-                  ) : null}
-                  {typeof created.bytes_written === "number" ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>bytes</span>
-                      <span style={css("color:var(--text-primary);")}>
-                        {created.bytes_written.toLocaleString()}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.enqueue_error ? (
-                    <>
-                      <span style={css("color:var(--status-warn);")}>enqueue error</span>
-                      <span style={css("color:var(--status-warn);word-break:break-word;")}>
-                        {created.enqueue_error}
-                      </span>
-                    </>
-                  ) : null}
-                </div>
-              </div>
+              <Alert>
+                <AlertTitle>target created · ingestion enqueued</AlertTitle>
+                <AlertDescription>
+                  <div className="grid grid-cols-[120px_1fr] gap-x-2.5 gap-y-1 text-[13px]">
+                    <span className="text-muted-foreground">id</span><span className="break-all text-foreground">{created.id}</span>
+                    <span className="text-muted-foreground">name</span><span className="text-foreground">{created.display_name}</span>
+                    <span className="text-muted-foreground">kind</span><span className="text-foreground">{created.kind}</span>
+                    {created.uploaded_filename ? <><span className="text-muted-foreground">uploaded</span><span className="break-all text-foreground">{created.uploaded_filename}</span></> : null}
+                    {created.sha256 ? <><span className="text-muted-foreground">sha256</span><span className="break-all text-foreground">{created.sha256}</span></> : null}
+                    {created.apk_path ? <><span className="text-muted-foreground">apk path</span><span className="break-all text-foreground">{created.apk_path}</span></> : null}
+                    {typeof created.bytes_written === "number" ? <><span className="text-muted-foreground">bytes</span><span className="text-foreground">{created.bytes_written.toLocaleString()}</span></> : null}
+                    {created.enqueue_error ? <><span className="text-destructive">enqueue error</span><span className="break-words text-destructive">{created.enqueue_error}</span></> : null}
+                  </div>
+                </AlertDescription>
+              </Alert>
             ) : null}
 
           </div>

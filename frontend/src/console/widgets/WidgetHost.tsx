@@ -8,9 +8,11 @@
  * measured bounds. Resize observation updates each widget's React key so its
  * ConsoleWindow receives a fresh initialRect without preserving stale geometry. */
 
-import { useEffect, useMemo, useState, type CSSProperties, type JSX } from "react";
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { X } from "lucide-react";
 
-import { css } from "../css";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { ConsoleWindow, type WindowRect } from "../window";
 import { WIDGET_CATALOG } from "./catalog";
 import { DEFAULT_LAYOUT, useWidgetLayout } from "./useWidgetLayout";
@@ -186,19 +188,6 @@ export function computeRects(
   return out;
 }
 
-const chipStripStyle: CSSProperties = css(
-  "position:fixed;right:var(--space-3);top:calc(var(--aila-chrome-height, 48px) + var(--space-2));z-index:41;display:flex;flex-direction:column;gap:calc(var(--space-1) * 1.5);max-height:calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4));overflow:auto;pointer-events:none;",
-);
-const chipRowStyle: CSSProperties = css(
-  "pointer-events:auto;display:flex;align-items:center;gap:calc(var(--space-1) * 1.5);padding:calc(var(--space-1) * 0.75) calc(var(--space-1) * 1.5) calc(var(--space-1) * 0.75) calc(var(--space-1) * 2.25);background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-panel);",
-);
-const chipBtnStyle: CSSProperties = css(
-  "background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;",
-);
-const chipCloseStyle: CSSProperties = css(
-  "background:transparent;border:0;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;cursor:pointer;padding:0;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;",
-);
-
 export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
   const { moduleId, boundId, adv, onOpenPage } = props;
   const { data: layout } = useWidgetLayout();
@@ -321,31 +310,45 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
         );
       })}
       {minimizedEntries.length > 0 ? (
-        <div style={chipStripStyle}>
+        <div
+          className="pointer-events-none fixed right-3 z-41 flex flex-col gap-1.5 overflow-auto"
+          style={{
+            top: "calc(var(--aila-chrome-height, 48px) + var(--space-2))",
+            maxHeight: "calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4))",
+          }}
+        >
           {minimizedEntries.map((entry) => {
             const cat = WIDGET_CATALOG[entry.kind];
             const title = cat?.title ?? entry.kind;
             return (
-              <div key={entry.id} style={chipRowStyle}>
-                <button
+              <Card
+                key={entry.id}
+                size="sm"
+                className="pointer-events-auto flex-row items-center gap-1.5 rounded-lg p-1.5 pl-2 shadow-lg"
+              >
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 max-w-[180px] truncate font-mono text-[13px] font-normal uppercase tracking-[0.08em] pointer-coarse:h-11"
                   onClick={() => restore(entry.id)}
                   aria-label={`restore ${title}`}
                   title={`restore ${title}`}
-                  style={chipBtnStyle}
                 >
                   {title}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground pointer-coarse:size-11"
                   onClick={() => handleClose(entry.id)}
                   aria-label={`close ${title}`}
                   title={`close ${title}`}
-                  style={chipCloseStyle}
                 >
-                  {"\u2715"}
-                </button>
-              </div>
+                  <X />
+                </Button>
+              </Card>
             );
           })}
         </div>

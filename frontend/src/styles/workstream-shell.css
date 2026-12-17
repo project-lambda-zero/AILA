@@ -1,7 +1,7 @@
 /* Native 1400x880 reference: 22px inset, 1356x836 shell, 54px header, 70px rail. */
 body:has(.shell-root),
 #root:has(.shell-root) {
-  background: var(--surface-sunk);
+  background: var(--muted);
 }
 
 .shell-root {
@@ -16,9 +16,9 @@ body:has(.shell-root),
   height: auto;
   min-height: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: var(--font-sans);
-  background: var(--surface-page);
+  background: var(--background);
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: none;
@@ -37,9 +37,9 @@ body:has(.shell-root),
   min-height: 54px;
   padding: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: var(--font-sans);
-  background: var(--surface-page);
+  background: var(--background);
   border: 0;
   border-bottom: 1px solid var(--border);
   border-radius: 14px 14px 0 0;
@@ -47,29 +47,19 @@ body:has(.shell-root),
 }
 
 .shell-root .shell-menu-button {
-  display: block;
+  display: flex;
   flex: 0 0 70px;
+  align-items: center;
+  justify-content: flex-start;
   width: 70px;
   height: 54px;
   min-width: 70px;
   min-height: 54px;
   margin: 0;
   padding: 0 0 0 22px;
-  color: var(--text-muted);
-  text-align: left;
+  color: var(--muted-foreground);
   background: transparent;
-  border: 0;
   border-radius: 0;
-  cursor: pointer;
-}
-
-.shell-menu-glyph {
-  display: block;
-  height: 40px;
-  font-family: var(--font-sans);
-  font-size: 22px;
-  font-weight: 400;
-  line-height: 40px;
 }
 
 .shell-root .shell-brand {
@@ -80,7 +70,7 @@ body:has(.shell-root),
   height: 54px;
   margin: 0;
   padding: 0 0 0 26px;
-  color: var(--accent-interactive);
+  color: var(--primary);
   font-family: var(--font-display);
   font-size: 20px;
   font-weight: 700;
@@ -93,7 +83,7 @@ body:has(.shell-root),
 
 .shell-root .shell-brand > span {
   display: inline;
-  color: var(--accent-interactive);
+  color: var(--primary);
 }
 
 .shell-root .shell-topbar .workstream-tabs {
@@ -116,7 +106,12 @@ body:has(.shell-root),
   height: 42px;
   overflow-x: auto;
   overflow-y: hidden;
+  background: transparent;
   scrollbar-width: none;
+}
+
+.shell-root .shell-topbar .workstream-tabs__list {
+  height: 42px;
 }
 
 .workstream-tabs__list::-webkit-scrollbar {
@@ -129,8 +124,8 @@ body:has(.shell-root),
   width: 238px;
   height: 42px;
   overflow: hidden;
-  color: var(--text-muted);
-  background: var(--surface-card);
+  color: var(--muted-foreground);
+  background: var(--card);
   border: 0;
   border-radius: 6px;
 }
@@ -139,9 +134,9 @@ body:has(.shell-root),
   width: max-content;
   min-width: 286px;
   max-width: 306px;
-  color: var(--accent-interactive);
-  background: var(--surface-accent);
-  border: 1px solid var(--border-soft);
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--border);
 }
 
 .workstream-tab.is-active:not(.has-activity) {
@@ -175,6 +170,11 @@ body:has(.shell-root),
   line-height: 40px;
 }
 
+.shell-root .workstream-tab .workstream-tab__select {
+  background: transparent;
+  border: 0;
+}
+
 .workstream-tab.is-active.has-activity .workstream-tab__select {
   width: max-content;
   min-width: 100%;
@@ -202,7 +202,7 @@ body:has(.shell-root),
 .workstream-tab.is-active .workstream-tab__activity {
   top: 15px;
   right: 21px;
-  background: var(--accent-interactive);
+  background: var(--primary);
 }
 
 .workstream-tab__close {
@@ -210,21 +210,21 @@ body:has(.shell-root),
   top: 7px;
   right: 8px;
   z-index: 2;
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
   height: 28px;
   padding: 0;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: 18px;
-  line-height: 26px;
-  text-align: center;
-  background: var(--surface-accent);
-  border: 0;
+  color: var(--foreground);
+  background: var(--card);
   border-radius: 4px;
   opacity: 0;
   pointer-events: none;
-  cursor: pointer;
+}
+
+.workstream-tab.is-active .workstream-tab__close {
+  background: var(--accent);
 }
 
 .workstream-tab:hover .workstream-tab__close,
@@ -240,52 +240,46 @@ body:has(.shell-root),
 }
 
 .shell-root .shell-topbar .workstream-tabs__new {
-  display: block;
+  display: flex;
   flex: 0 0 42px;
+  align-items: center;
+  justify-content: center;
   width: 42px;
   height: 42px;
   min-width: 42px;
   min-height: 42px;
   margin: 0;
-  padding: 0 0 0 24px;
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 26px;
-  font-weight: 400;
-  line-height: 36px;
-  text-align: left;
+  padding: 0;
+  color: var(--muted-foreground);
   background: transparent;
-  border: 0;
   border-radius: 6px;
-  cursor: pointer;
 }
 
 .shell-root .shell-search {
   position: absolute;
   top: 0;
   right: 61px;
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: auto;
   height: 54px;
   margin: 0;
-  padding: 0;
-  color: var(--text-muted);
+  padding: 0 8px;
+  color: var(--muted-foreground);
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 400;
-  line-height: 64px;
   letter-spacing: 0;
   white-space: nowrap;
   background: transparent;
-  border: 0;
   border-radius: 0;
-  cursor: pointer;
 }
 
 .shell-root .shell-menu-button:hover,
 .shell-root .shell-search:hover,
 .shell-root .shell-topbar .workstream-tabs__new:hover {
-  color: var(--text-primary);
+  color: var(--foreground);
   background: transparent;
 }
 
@@ -294,7 +288,7 @@ body:has(.shell-root),
 .shell-root .shell-topbar .workstream-tabs__new:focus-visible,
 .workstream-tab__select:focus-visible,
 .workstream-tab__close:focus-visible {
-  outline: 2px solid var(--accent-interactive);
+  outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
 
@@ -305,7 +299,7 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface-page);
+  background: var(--background);
 }
 
 .shell-root .shell-rail.navigation-drawer {
@@ -319,8 +313,8 @@ body:has(.shell-root),
   width: 70px;
   min-height: 0;
   padding: 0;
-  color: var(--text-muted);
-  background: var(--surface-page);
+  color: var(--muted-foreground);
+  background: var(--background);
   border: 0;
 }
 
@@ -335,10 +329,6 @@ body:has(.shell-root),
   pointer-events: none;
 }
 
-.shell-rail-minimized__spacer {
-  display: none;
-}
-
 .shell-rail-minimized__admin,
 .shell-rail-minimized__user {
   position: absolute;
@@ -350,7 +340,7 @@ body:has(.shell-root),
   min-width: 70px;
   margin: 0;
   padding: 0;
-  color: var(--text-muted);
+  color: var(--muted-foreground);
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -367,29 +357,22 @@ body:has(.shell-root),
   height: 44px;
 }
 
-.shell-rail-minimized__admin svg {
-  display: block;
-  width: 24px;
-  height: 34px;
-  transform: translate(-1px, 1px);
-}
-
+.shell-rail-minimized__admin svg,
 .shell-rail-minimized__user svg {
   display: block;
-  width: 30px;
-  height: 28px;
-  transform: translateX(-1px);
+  width: 24px;
+  height: 24px;
 }
 
 .shell-rail-minimized__admin:hover,
 .shell-rail-minimized__user:hover {
-  color: var(--text-primary);
+  color: var(--foreground);
   background: transparent;
 }
 
 .shell-rail-minimized__admin:focus-visible,
 .shell-rail-minimized__user:focus-visible {
-  outline: 2px solid var(--accent-interactive);
+  outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
 
@@ -400,9 +383,9 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: var(--font-sans);
-  background: var(--surface-page);
+  background: var(--background);
 }
 
 .workstream-surface {
@@ -412,9 +395,9 @@ body:has(.shell-root),
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  color: var(--text-primary);
+  color: var(--foreground);
   font-family: var(--font-sans);
-  background: var(--surface-page);
+  background: var(--background);
 }
 
 .workstream-surface--empty {
@@ -434,31 +417,10 @@ body:has(.shell-root),
   gap: var(--space-1);
   min-width: 0;
   padding: 0 var(--space-2);
-  color: var(--text-muted);
+  color: var(--muted-foreground);
   font-family: var(--font-sans);
-  background: var(--surface-page);
+  background: var(--background);
   border-bottom: 1px solid var(--border);
-}
-
-.shell-drawer-utilities > button {
-  min-height: 32px;
-  padding: 0 var(--space-2);
-  color: var(--text-muted);
-  font: 13px var(--font-sans);
-  background: transparent;
-  border: 0;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.shell-drawer-utilities > button:hover {
-  color: var(--text-primary);
-  background: var(--surface-card);
-}
-
-.shell-drawer-utilities > button:focus-visible {
-  outline: 2px solid var(--accent-interactive);
-  outline-offset: -2px;
 }
 
 .workstream-page-unavailable {
@@ -467,7 +429,6 @@ body:has(.shell-root),
   justify-content: center;
   height: 100%;
   padding: var(--space-6);
-  color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: 12px;
   text-align: center;
@@ -479,17 +440,6 @@ body:has(.shell-root),
   align-items: center;
   justify-content: center;
   min-height: 0;
-}
-
-.workstream-empty__new {
-  min-height: 42px;
-  padding: 0 22px;
-  color: var(--accent-interactive);
-  font: 15px var(--font-sans);
-  background: var(--surface-accent);
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  cursor: pointer;
 }
 
 @media (max-width: 900px) {

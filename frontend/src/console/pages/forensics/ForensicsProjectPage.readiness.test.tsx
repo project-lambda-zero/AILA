@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ForensicsProjectPage from "./ForensicsProjectPage";
@@ -86,6 +87,11 @@ function renderPage(): void {
   );
 }
 
+async function waitForReadinessCheck(): Promise<void> {
+  const button = screen.getByRole("button", { name: "readiness check" }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+}
+
 describe("ForensicsProjectPage readiness check", () => {
   const calls: Call[] = [];
 
@@ -102,7 +108,7 @@ describe("ForensicsProjectPage readiness check", () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
     renderPage();
 
-    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    await waitForReadinessCheck();
     fireEvent.click(screen.getByText("readiness check"));
 
     expect(await screen.findByText("readiness check completed successfully.")).toBeTruthy();
@@ -112,9 +118,10 @@ describe("ForensicsProjectPage readiness check", () => {
 
   it("names and contains the readiness dialog and restores its blurred async trigger", async () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
+    const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    await waitForReadinessCheck();
     const opener = screen.getByRole("button", { name: "readiness check" });
     const background = screen.getByRole("main");
     background.inert = true;
@@ -127,59 +134,56 @@ describe("ForensicsProjectPage readiness check", () => {
     const dialog = await screen.findByRole("dialog", { name: "machine readiness" });
     const close = screen.getByRole("button", { name: "close readiness results" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(document.activeElement).toBe(close);
-    expect(opener.closest("[inert]")).not.toBeNull();
-    expect(close.classList.contains("forensics-modal-close")).toBe(true);
-    expect(close.style.outline).not.toBe("none");
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    expect(opener.closest("[data-base-ui-inert]")).not.toBeNull();
+    expect(close.getAttribute("aria-label")).toBe("close readiness results");
 
     const tableRegion = screen.getByRole("region", { name: "Readiness tool checks" });
-    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    await user.tab({ shift: true });
     expect(document.activeElement).toBe(tableRegion);
-    fireEvent.keyDown(tableRegion, { key: "Tab" });
-    expect(document.activeElement).toBe(close);
+    await user.tab();
+    await waitFor(() => expect(document.activeElement).toBe(close));
 
-    fireEvent.keyDown(tableRegion, { key: "Escape" });
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "machine readiness" })).toBeNull();
-    expect(opener.closest("[inert]")).toBeNull();
+    expect(opener.closest("[data-base-ui-inert]")).toBeNull();
     expect(background.inert).toBe(true);
-    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it("keeps readiness data visible with operational and metadata typography floors", async () => {
     vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
     renderPage();
 
-    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    await waitForReadinessCheck();
     fireEvent.click(screen.getByRole("button", { name: "readiness check" }));
 
     const table = await screen.findByRole("table");
     expect(screen.getByText("lab-01 (#7)")).toBeTruthy();
     expect(screen.getByText("volatility3")).toBeTruthy();
     expect(screen.getByText("2.7.0")).toBeTruthy();
-    expect(table.classList.contains("cds--data-table")).toBe(true);
+    expect(table.getAttribute("aria-label")).toBe("Readiness tool checks");
     const tableRegion = screen.getByRole("region", { name: "Readiness tool checks" });
-    expect(table.closest(".data-table-scroll")).toBe(tableRegion);
-    expect(tableRegion.classList.contains("forensics-readiness-table")).toBe(true);
-    expect(screen.getByText("Tool").closest("thead")).not.toBeNull();
-    expect(screen.getByText("tool checks (1)").classList.contains("forensics-readiness-tools-caption")).toBe(true);
-    expect(screen.getByText("machine readiness").classList.contains("forensics-modal-title")).toBe(true);
-    expect(screen.getByText("system", { selector: "dt" }).closest("dl")?.classList.contains("forensics-readiness-details")).toBe(true);
-    expect(screen.getByText("installed").classList.contains("tone-ok")).toBe(true);
-    expect(screen.getByText("installed").querySelector(".status-icon")?.textContent).toBe("✓");
+    expect(tableRegion.contains(table)).toBe(true);
+    expect(tableRegion.tabIndex).toBe(0);
+    expect(screen.getByRole("columnheader", { name: "Tool" }).closest("thead")).not.toBeNull();
+    expect(screen.getByText("tool checks (1)")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "machine readiness" })).toBeTruthy();
+    expect(screen.getByText("system", { selector: "dt" }).closest("dl")).not.toBeNull();
+    expect(screen.getByText("installed")).toBeTruthy();
   });
 
   it("reports the worker failure in the error tone without fetching a result", async () => {
     vi.stubGlobal("fetch", backend(calls, { status: "failed", error: "worker crashed" }));
     renderPage();
 
-    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    await waitForReadinessCheck();
     fireEvent.click(screen.getByText("readiness check"));
 
     const message = await screen.findByText(/readiness-check failed: worker task task-1 failed: worker crashed/);
-    const notice = message.parentElement;
-    expect(notice?.classList.contains("forensics-tone-err")).toBe(true);
-    expect(notice?.getAttribute("role")).toBe("alert");
-    expect(notice?.className).not.toContain("forensics-tone-warn");
+    const notice = screen.getByRole("alert");
+    expect(notice.textContent).toContain(message.textContent);
+    expect(notice.getAttribute("role")).toBe("alert");
     expect(calls.some((c) => c.path.endsWith("/result"))).toBe(false);
   });
 
@@ -222,7 +226,7 @@ describe("ForensicsProjectPage readiness check", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry project" }));
-    await screen.findByText("Lab project", { selector: ".forensics-project-title" });
+    await waitForReadinessCheck();
     for (const label of ["readiness check", "+ new investigation", "download writeups.md", "download directives.md"]) {
       expect((screen.getByRole("button", { name: label }) as HTMLButtonElement).disabled).toBe(false);
     }

@@ -9,11 +9,12 @@ import type { JSX } from "react";
 import { useEvalRuns, usePromptKeys, useRegisterBenchmark, useStartEvalRun } from "../../../api/admin";
 import type { BenchmarkCase, BenchmarkInfo, EvalRun } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
 import { toast } from "../../toast";
 import { StructuredData } from "../../StructuredData";
-import { ActButton, actionRow, fieldStyle, formLabel } from "../xray/actions";
-import { AdminWindow, FAINT, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
+import { Input } from "@/components/ui/input";
+import { ActButton } from "../xray/actions";
+import { StatusBadge } from "../badges";
+import { AdminWindow, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 interface CaseDraft {
   id: number;
@@ -96,7 +97,7 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
     {
       label: "verdict",
       cell: (r: EvalRun) => (
-        <span style={css(`color:${r.verdict === "pass" ? "var(--status-ok)" : r.verdict === "fail" ? "var(--status-warn)" : "var(--text-primary)"};`)}>{r.verdict}</span>
+        <StatusBadge value={r.verdict} tone={r.verdict === "pass" ? "ok" : r.verdict === "fail" ? "warn" : "muted"} />
       ),
     },
     { label: "actor", cell: (r: EvalRun) => r.actor },
@@ -113,28 +114,28 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
       </datalist>
 
       <Section title="register benchmark">
-        <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:8px;")}>
+        <div className="grid gap-2 md:grid-cols-2">
           <Field label="prompt key">
-            <input list="eval-keys" value={bKey} onChange={(e) => setBKey(e.target.value)} maxLength={256} style={fieldStyle} />
+            <Input list="eval-keys" value={bKey} onChange={(e) => setBKey(e.target.value)} maxLength={256} />
           </Field>
           <Field label="name">
-            <input value={bName} onChange={(e) => setBName(e.target.value)} maxLength={256} style={fieldStyle} />
+            <Input value={bName} onChange={(e) => setBName(e.target.value)} maxLength={256} />
           </Field>
         </div>
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
-          <span style={formLabel}>{`cases (${cases.length})`}</span>
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium text-muted-foreground">{`cases (${cases.length})`}</span>
           {cases.map((c) => (
-            <div key={c.id} style={css("display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;gap:var(--space-2);align-items:end;")}>
+            <div key={c.id} className="grid items-end gap-2 md:grid-cols-2 xl:grid-cols-[repeat(5,minmax(0,1fr))_auto]">
               {CASE_FIELDS.map(([field, label]) => (
                 <Field key={field} label={label}>
-                  <input
+                  <Input
                     type={field === "confidence" ? "number" : "text"}
                     min={field === "confidence" ? 0 : undefined}
                     max={field === "confidence" ? 1 : undefined}
                     step={field === "confidence" ? "0.01" : undefined}
                     value={c[field]}
                     onChange={(e) => setCase(c.id, field, e.target.value)}
-                    style={fieldStyle}
+                   
                   />
                 </Field>
               ))}
@@ -142,13 +143,13 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
             </div>
           ))}
         </div>
-        <div style={actionRow}>
+        <div className="flex flex-wrap items-center gap-2">
           <ActButton label="+ case" onClick={() => setCases((cur) => [...cur, blankCase()])} />
-          <span style={css("flex:1;")} />
+          <span className="flex-1" />
           <ActButton label="register" tone="accent" pending={register.isPending} disabled={!canRegister} onClick={submitBenchmark} />
         </div>
         {registered ? (
-          <div style={css("display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--border-soft);")}>
+          <div className="flex flex-col gap-2 border-t border-border pt-2">
             <KvGrid
               rows={[
                 ["benchmark id", registered.id],
@@ -158,7 +159,7 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
                 ["created", `${fmtTime(registered.created_at)} by ${registered.created_by}`],
               ]}
             />
-            <div style={actionRow}>
+            <div className="flex flex-wrap items-center gap-2">
               <ActButton
                 label="use for a run"
                 onClick={() => {
@@ -172,19 +173,19 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
       </Section>
 
       <Section title="start eval run">
-        <div style={css("display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;")}>
+        <div className="grid gap-2 lg:grid-cols-3">
           <Field label="prompt key">
-            <input list="eval-keys" value={rKey} onChange={(e) => setRKey(e.target.value)} maxLength={256} style={fieldStyle} />
+            <Input list="eval-keys" value={rKey} onChange={(e) => setRKey(e.target.value)} maxLength={256} />
           </Field>
           <Field label="candidate version">
-            <input value={rVersion} onChange={(e) => setRVersion(e.target.value)} maxLength={32} style={fieldStyle} />
+            <Input value={rVersion} onChange={(e) => setRVersion(e.target.value)} maxLength={32} />
           </Field>
           <Field label="benchmark id">
-            <input value={rBenchmark} onChange={(e) => setRBenchmark(e.target.value)} maxLength={64} style={fieldStyle} />
+            <Input value={rBenchmark} onChange={(e) => setRBenchmark(e.target.value)} maxLength={64} />
           </Field>
         </div>
-        <div style={actionRow}>
-          <span style={css("flex:1;")} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="flex-1" />
           <ActButton
             label="start run"
             tone="accent"
@@ -210,18 +211,18 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
 
       <Section title="runs">
         <form
-          style={actionRow}
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             setListKey(listDraft.trim());
             setOpenRun(null);
           }}
         >
-          <input list="eval-keys" value={listDraft} onChange={(e) => setListDraft(e.target.value)} placeholder="prompt key" style={{ ...fieldStyle, width: 340 }} />
+          <Input className="w-[min(340px,100%)]" aria-label="prompt key" list="eval-keys" value={listDraft} onChange={(e) => setListDraft(e.target.value)} placeholder="prompt key" />
           <SubmitButton label="list runs" disabled={listDraft.trim() === ""} pending={runsQ.isFetching} />
         </form>
         {listKey === "" ? (
-          <div style={css(FAINT + "font-size:13px;")}>Runs are listed per prompt key.</div>
+          <div className="text-sm text-muted-foreground">Runs are listed per prompt key.</div>
         ) : (
           <>
             <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={(runsQ.data ?? []).length === 0} emptyText="no eval runs for this key" />

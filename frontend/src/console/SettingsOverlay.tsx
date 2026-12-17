@@ -1,16 +1,57 @@
 import { lazy, Suspense, useId, useRef, useState } from "react";
-import { Button, Select, SelectItem } from "@carbon/react";
-import { Close } from "@carbon/icons-react";
+import type { ReactNode } from "react";
+import { X } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldLabel } from "@/components/ui/field";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { useAuth } from "../api/auth";
 import { currentApiSession } from "../api/client";
 import { THEMES, applyTheme, loadTheme } from "../theme";
 import type { SettingsOverlayProps } from "./contract";
-import { useDialogFocus } from "./useDialogFocus";
-
-/** User settings with Carbon controls and the existing dialog architecture. */
+import { useInertDialogPortal } from "./useDialogFocus";
 
 const IcuHubConnectors = lazy(() => import("./IcuHubConnectors"));
+const THEME_ITEMS = THEMES.map(([name]) => ({ label: name, value: name }));
+
+function SettingsSection({
+  id,
+  title,
+  children,
+}: {
+  id: string;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-labelledby={id}>
+      <Card className="gap-0 py-0">
+        <CardHeader className="border-b border-border py-4">
+          <CardTitle>
+            <h2 id={id} className="text-sm tracking-wide">{title}</h2>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="py-4">{children}</CardContent>
+      </Card>
+    </section>
+  );
+}
 
 export default function SettingsOverlay(props: SettingsOverlayProps) {
   const { user, onClose, onOpenPage, invokerRef } = props;
@@ -20,88 +61,74 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
   const [theme, setTheme] = useState<string>(() => loadTheme());
   const id = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: onClose,
-    initialFocusRef: closeRef,
-    invokerRef,
-  });
+  const [fallbackInvoker] = useState<HTMLElement | null>(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  const dialogRef = useInertDialogPortal<HTMLDivElement>(invokerRef, fallbackInvoker);
 
   const username = user?.username ?? "Not recorded";
   const role = user?.role ?? "Not recorded";
   const isGodTier = user?.role === "admin" && !user?.team_id;
 
   return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-label="User settings"
-      tabIndex={-1}
-      className="settings-overlay"
-    >
-      <Button
-        ref={closeRef}
-        type="button"
-        kind="ghost"
-        renderIcon={Close}
-        aria-label="Close settings"
-        title="Close settings"
-        onClick={onClose}
-        className="settings-overlay__close"
-        style={{ position: "fixed" }}
+    <Sheet open onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
+      <SheetContent
+        ref={dialogRef}
+        side="right"
+        showCloseButton={false}
+        initialFocus={closeRef}
+        finalFocus={false}
+        aria-modal="true"
+        className="w-full gap-0 overflow-y-auto border-l-border bg-background p-0 text-foreground sm:max-w-none"
       >
-        Close settings
-      </Button>
-      <div className="settings-overlay__content">
-        <header className="settings-overlay__header">
-          <h1>Settings</h1>
-          <p>Account, connections, and console preferences.</p>
-        </header>
+        <SheetTitle className="sr-only">User settings</SheetTitle>
+        <SheetClose
+          render={<Button ref={closeRef} type="button" variant="ghost" size="icon" />}
+          aria-label="Close settings"
+          title="Close settings"
+          className="fixed top-3 right-3 z-10"
+        >
+          <X aria-hidden="true" />
+        </SheetClose>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 sm:px-8">
+          <SheetHeader className="gap-1 p-0 pr-10 text-left">
+            <h1 className="font-heading text-xl font-medium">Settings</h1>
+            <SheetDescription>Account, connections, and console preferences.</SheetDescription>
+          </SheetHeader>
 
-        <section className="settings-section" aria-labelledby={`${id}-profile`}>
-          <h2 id={`${id}-profile`} className="settings-section__title">Profile</h2>
-          <div className="settings-section__body">
-            <dl className="settings-profile">
-              <div className="settings-row">
-                <dt>Username</dt>
-                <dd>{username}</dd>
-              </div>
-              <div className="settings-row">
-                <dt>Role</dt>
-                <dd><span className="settings-role">{role}</span></dd>
-              </div>
+          <SettingsSection id={`${id}-profile`} title="Profile">
+            <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-3">
+              <dt className="text-muted-foreground">Username</dt>
+              <dd className="m-0">{username}</dd>
+              <dt className="text-muted-foreground">Role</dt>
+              <dd className="m-0"><Badge variant="secondary">{role}</Badge></dd>
             </dl>
-            <p className="settings-note">
+            <p className="mt-4 mb-0 text-sm text-muted-foreground">
               Contact your administrator to change your role or username.
             </p>
-          </div>
-        </section>
+          </SettingsSection>
 
-        <section className="settings-section" aria-labelledby={`${id}-sessions`}>
-          <h2 id={`${id}-sessions`} className="settings-section__title">Sessions</h2>
-          <div className="settings-section__body settings-actions">
-            <Button
-              type="button"
-              kind="secondary"
-              onClick={() => {
-                onClose();
-                onOpenPage?.("admin", "sessions", "admin · sessions");
-              }}
-            >
-              manage active sessions →
-            </Button>
-            <Button type="button" kind="danger" onClick={() => logout()}>
-              sign out →
-            </Button>
-          </div>
-        </section>
+          <SettingsSection id={`${id}-sessions`} title="Sessions">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  onClose();
+                  onOpenPage?.("admin", "sessions", "admin · sessions");
+                }}
+              >
+                manage active sessions →
+              </Button>
+              <Button type="button" variant="destructive" onClick={() => logout()}>
+                sign out →
+              </Button>
+            </div>
+          </SettingsSection>
 
-        <section className="settings-section" aria-labelledby={`${id}-connectors`}>
-          <h2 id={`${id}-connectors`} className="settings-section__title">Connectors</h2>
-          <div className="settings-section__body settings-section__body--connectors">
+          <SettingsSection id={`${id}-connectors`} title="Connectors">
             {user?.id ? (
-              <Suspense fallback={<p role="status" className="settings-note">loading personal connectors…</p>}>
+              <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">loading personal connectors…</p>}>
                 <IcuHubConnectors
                   key={`${user.id}:${user.team_id ?? ""}:${authGeneration}`}
                   userId={user.id}
@@ -109,20 +136,17 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                 />
               </Suspense>
             ) : (
-              <p className="settings-note">
+              <p className="m-0 text-sm text-muted-foreground">
                 Personal connector settings require a signed-in user.
               </p>
             )}
-          </div>
-        </section>
+          </SettingsSection>
 
-        {isGodTier ? (
-          <section className="settings-section" aria-labelledby={`${id}-administration`}>
-            <h2 id={`${id}-administration`} className="settings-section__title">Administration</h2>
-            <div className="settings-section__body">
+          {isGodTier ? (
+            <SettingsSection id={`${id}-administration`} title="Administration">
               <Button
                 type="button"
-                kind="secondary"
+                variant="secondary"
                 onClick={() => {
                   onClose();
                   onOpenPage?.("admin", "onboarding", "onboarding");
@@ -130,33 +154,37 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
               >
                 open platform onboarding wizard →
               </Button>
-              <p className="settings-note">
+              <p className="mt-3 mb-0 text-sm text-muted-foreground">
                 Review and toggle opt-in platform capabilities and their prerequisites.
               </p>
-            </div>
-          </section>
-        ) : null}
+            </SettingsSection>
+          ) : null}
 
-        <section className="settings-section" aria-labelledby={`${id}-appearance`}>
-          <h2 id={`${id}-appearance`} className="settings-section__title">Appearance</h2>
-          <div className="settings-section__body settings-form-row">
-            <Select
-              id={`${id}-theme`}
-              labelText="Color theme"
-              value={theme}
-              onChange={(event) => {
-                const nextTheme = event.target.value;
-                setTheme(nextTheme);
-                applyTheme(nextTheme);
-              }}
-            >
-              {THEMES.map(([themeName]) => (
-                <SelectItem key={themeName} value={themeName} text={themeName} />
-              ))}
-            </Select>
-          </div>
-        </section>
-      </div>
-    </div>
+          <SettingsSection id={`${id}-appearance`} title="Appearance">
+            <Field className="max-w-sm">
+              <FieldLabel htmlFor={`${id}-theme`}>Color theme</FieldLabel>
+              <Select
+                items={THEME_ITEMS}
+                value={theme}
+                onValueChange={(nextTheme) => {
+                  if (nextTheme === null) return;
+                  setTheme(nextTheme);
+                  applyTheme(nextTheme);
+                }}
+              >
+                <SelectTrigger id={`${id}-theme`} aria-label="Color theme" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {THEMES.map(([themeName]) => (
+                    <SelectItem key={themeName} value={themeName}>{themeName}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </SettingsSection>
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

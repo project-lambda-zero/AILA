@@ -10,6 +10,8 @@ import {
   useForensicsQuery,
 } from "../../../../api/forensics";
 import type { Artifact } from "../../../../api/forensics";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Select, TextInput } from "../formControls";
 import { CtlBtn, DataTable, DictPanel, KV, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
@@ -64,9 +66,9 @@ function CarvedFileTypesStrip({ projectId }: { projectId: string }): JSX.Element
             {truncated ? ` (first ${items.length} captures)` : ""}
           </span>
           {agg.mimes.map((m) => (
-            <span key={m.mime_type} className="forensics-chip">
+            <Badge key={m.mime_type} variant="secondary" className="font-mono font-normal">
               {m.mime_type} {m.count}
-            </span>
+            </Badge>
           ))}
         </>
       )}
@@ -117,7 +119,7 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
       right={
         <>
           <CtlBtn
-            label={"\u25c0"}
+            label={<ChevronLeft aria-hidden="true" />}
             title="prev page"
             ariaLabel="Previous page"
             onClick={() => {
@@ -127,7 +129,7 @@ export function ArtifactsTab({ projectId }: TabProps): JSX.Element {
             disabled={page === 1}
           />
           <CtlBtn
-            label={"\u25b6"}
+            label={<ChevronRight aria-hidden="true" />}
             title="next page"
             ariaLabel="Next page"
             onClick={() => {

@@ -7,7 +7,7 @@ import { parseRows, parseWriteUp, useForensicsQuery } from "../../../../api/fore
 import type { WriteUp } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
-import { CtlBtn, DataTable, KV } from "../panels";
+import { ConfirmBtn, DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
 import { DownloadBtn, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
@@ -66,11 +66,12 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
             rowActions={(r) => (
               <div className="forensics-row-actions">
                 <DownloadBtn path={`/forensics/projects/${projectId}/writeups/${r.id}.md`} filename={`${r.title || r.id}.md`} label="download" />
-                <CtlBtn
-                  label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
+                <ConfirmBtn
+                  label={del.isPending && del.variables === r.id ? "deleting…" : "delete"}
                   tone="danger"
                   disabled={del.isPending}
-                  onClick={() => window.confirm(`Delete write-up "${r.title.trim() || r.id}" (ID ${r.id})? This cannot be undone.`) && del.mutate(r.id)}
+                  description={`Delete write-up "${r.title.trim() || r.id}" (ID ${r.id})? This cannot be undone.`}
+                  onConfirm={() => del.mutate(r.id)}
                 />
               </div>
             )}

@@ -1,15 +1,15 @@
-/* Drawer geometry only; Carbon owns its controls and interaction. */
+/* Resizable desktop rail geometry; compact navigation uses the stock Sheet. */
 .shell-rail.navigation-drawer {
   position: absolute;
   inset: 0 auto 0 0;
-  z-index: var(--cds-layer, 30);
+  z-index: 30;
   flex: 0 0 var(--navigation-drawer-width);
   width: var(--navigation-drawer-width);
   max-width: var(--navigation-drawer-width);
   transform: translateX(var(--drawer-hidden-offset));
   visibility: hidden;
   pointer-events: none;
-  background: var(--surface-page);
+  background: var(--background);
   border-right: 1px solid var(--border);
   box-shadow: none;
   transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
@@ -43,19 +43,40 @@
   position: absolute;
   inset: 0 4px;
   content: "";
-  background: var(--cds-border-subtle, var(--border-faint));
+  background: var(--border);
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 .navigation-resize-handle:hover::after,
 .navigation-resize-handle:focus-visible::after,
 .navigation-drawer--resizing .navigation-resize-handle::after {
-  background: var(--cds-focus, var(--accent-interactive));
+  background: var(--primary);
 }
 
 .navigation-resize-handle:focus-visible {
-  outline: 2px solid var(--cds-focus, var(--accent-interactive));
+  outline: 2px solid var(--primary);
   outline-offset: 1px;
+}
+
+.shell-rail.navigation-sheet {
+  position: fixed;
+  top: calc(22px + 53px);
+  right: auto;
+  bottom: 22px;
+  left: 22px;
+  z-index: 50;
+  display: flex;
+  gap: 0;
+  width: min(300px, 86vw);
+  max-width: calc(100vw - 32px);
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 0 0 0 14px;
 }
 
 @media (max-width: 900px) {
@@ -67,6 +88,15 @@
 
   .navigation-resize-handle {
     display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .shell-rail.navigation-sheet {
+    top: calc(8px + 53px);
+    bottom: 8px;
+    left: 8px;
+    border-radius: 0 0 0 12px;
   }
 }
 

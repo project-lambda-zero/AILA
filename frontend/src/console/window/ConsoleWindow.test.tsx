@@ -67,7 +67,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("ConsoleWindow Carbon chrome", () => {
+describe("ConsoleWindow chrome", () => {
   it("keeps maximize, restore, minimize, and close actions connected to window state callbacks", () => {
     const props = { ...windowProps("chrome"), onToggleFullscreen: vi.fn() };
     const { rerender } = render(

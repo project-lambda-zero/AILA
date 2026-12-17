@@ -215,12 +215,22 @@ function fillConnectionIdentity() {
   fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
 }
 
-function secretField(name: string): HTMLElement {
-  const source = document.getElementById(`icuhub-field-${name}-source`);
-  if (!(source instanceof HTMLSelectElement) || !(source.parentElement instanceof HTMLElement)) {
-    throw new Error(`Missing secret field ${name}`);
-  }
-  return source.parentElement;
+function secretField(label: string): HTMLElement {
+  return screen.getByRole("group", { name: `${label} credential` });
+}
+
+function openSavedCredential(label = "Credential"): void {
+  fireEvent.click(within(secretField(label)).getByRole("combobox", { name: "Saved credential" }));
+}
+
+function activateOption(option: HTMLElement): void {
+  fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
+  fireEvent.click(option, { detail: 1 });
+}
+
+async function chooseSavedCredential(label: string, optionName: string): Promise<void> {
+  openSavedCredential(label);
+  activateOption(await screen.findByRole("option", { name: optionName }));
 }
 
 function fillConnectionDetails() {
@@ -429,7 +439,7 @@ describe("manifest-driven personal connector settings", () => {
     renderWithClient();
     await selectManifest();
 
-    const source = await screen.findByRole("combobox", { name: "Saved credential" });
+    openSavedCredential();
     expect(screen.getByRole("option", { name: "Create new secret" })).toBeTruthy();
     expect(await screen.findByRole("option", {
       name: "Primary vendor token · Source GitLab",
@@ -439,7 +449,7 @@ describe("manifest-driven personal connector settings", () => {
     expect(document.body.textContent).not.toContain(savedCredential.connectionId);
     expect(screen.queryByLabelText(/store id|secret ref|credential id/i)).toBeNull();
 
-    fireEvent.change(source, { target: { value: savedCredential.id } });
+    activateOption(screen.getByRole("option", { name: "Primary vendor token · Source GitLab" }));
     expect(screen.queryByLabelText("Credential")).toBeNull();
     expect(screen.queryByLabelText("Secret name")).toBeNull();
     fillConnectionDetails();
@@ -474,12 +484,12 @@ describe("manifest-driven personal connector settings", () => {
 
     expect(screen.getByRole("button", { name: "set Authentication method" })).toBeTruthy();
     expect((screen.getByLabelText("API token") as HTMLInputElement).required).toBe(true);
-    for (const [field, label] of [
+    for (const [, label] of [
       ["api_token", "API token"],
       ["access_token", "Access token"],
       ["client_secret", "Client secret"],
     ] as const) {
-      const group = secretField(field);
+      const group = secretField(label);
       expect(within(group).getByLabelText(label)).toBeTruthy();
       expect(within(group).getByLabelText("Saved credential")).toBeTruthy();
       expect(within(group).getByLabelText("Secret name")).toBeTruthy();
@@ -505,20 +515,18 @@ describe("manifest-driven personal connector settings", () => {
 
     const error = await screen.findByText("API token: choose a saved credential or enter a new secret.");
     expect(error.textContent).not.toMatch(/api_token|auth_method|basic|SecretRef|broker/i);
-    expect(secretField("api_token").textContent).not.toContain("The API token used for Jira basic authentication.");
+    expect(secretField("API token").textContent).not.toContain("The API token used for Jira basic authentication.");
     expect(api.createConnection).not.toHaveBeenCalled();
   });
 
   it.each([
-    { method: "basic", optionValue: "0", field: "api_token", label: "API token", optionalFields: ["access_token", "client_secret"], optionalLabels: ["Access token", "Client secret"] },
-    { method: "bearer", optionValue: "1", field: "access_token", label: "Access token", optionalFields: ["api_token", "client_secret"], optionalLabels: ["API token", "Client secret"] },
-    { method: "oauth2_3lo", optionValue: "2", field: "client_secret", label: "Client secret", optionalFields: ["api_token", "access_token"], optionalLabels: ["API token", "Access token"] },
+    { method: "basic", field: "api_token", label: "API token", optionalLabels: ["Access token", "Client secret"] },
+    { method: "bearer", field: "access_token", label: "Access token", optionalLabels: ["API token", "Client secret"] },
+    { method: "oauth2_3lo", field: "client_secret", label: "Client secret", optionalLabels: ["API token", "Access token"] },
   ])("requires $field for $method and leaves nonmatching secrets optional", async ({
     method,
-    optionValue,
     field,
     label,
-    optionalFields,
     optionalLabels,
   }) => {
     api.getManifest.mockResolvedValue(conditionalSecretManifest);
@@ -531,16 +539,16 @@ describe("manifest-driven personal connector settings", () => {
     await selectConditionalManifest();
     if (method !== "basic") {
       fireEvent.click(screen.getByRole("button", { name: "set Authentication method" }));
-      fireEvent.change(screen.getByLabelText("Authentication method"), { target: { value: optionValue } });
+      fireEvent.click(screen.getByRole("radio", { name: method }));
     }
 
-    const group = secretField(field);
+    const group = secretField(label);
     const secret = within(group).getByLabelText(label) as HTMLInputElement;
     const secretName = within(group).getByLabelText("Secret name") as HTMLInputElement;
     expect(secret.required).toBe(true);
     expect(secretName.required).toBe(true);
-    for (const [index, optionalLabel] of optionalLabels.entries()) {
-      const optionalGroup = secretField(optionalFields[index]);
+    for (const optionalLabel of optionalLabels) {
+      const optionalGroup = secretField(optionalLabel);
       expect((within(optionalGroup).getByLabelText(optionalLabel) as HTMLInputElement).required).toBe(false);
       expect((within(optionalGroup).getByLabelText("Secret name") as HTMLInputElement).required).toBe(false);
     }
@@ -578,12 +586,9 @@ describe("manifest-driven personal connector settings", () => {
     renderWithClient();
     await selectConditionalManifest();
 
-    const group = secretField("api_token");
+    const group = secretField("API token");
     expect((within(group).getByLabelText("API token") as HTMLInputElement).required).toBe(true);
-    await screen.findByRole("option", { name: "Existing API token · Source GitLab" });
-    fireEvent.change(within(group).getByRole("combobox", { name: "Saved credential" }), {
-      target: { value: existing.id },
-    });
+    await chooseSavedCredential("API token", "Existing API token · Source GitLab");
     expect(within(group).queryByLabelText("API token")).toBeNull();
     expect(within(group).queryByLabelText("Secret name")).toBeNull();
     fillConnectionIdentity();
@@ -618,7 +623,9 @@ describe("manifest-driven personal connector settings", () => {
     await selectManifest();
 
     expect(await screen.findByText("No saved secrets are available. You can create new secrets below.")).toBeTruthy();
+    openSavedCredential();
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Create new secret"]);
+    activateOption(screen.getByRole("option", { name: "Create new secret" }));
     expect(screen.getByLabelText("Credential")).toBeTruthy();
     expect(screen.getByLabelText("Secret name")).toBeTruthy();
   });
@@ -635,11 +642,13 @@ describe("manifest-driven personal connector settings", () => {
     expect((screen.getByLabelText("Secret name") as HTMLInputElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Retry saved secrets" }));
 
+    openSavedCredential();
     expect(await screen.findByRole("option", {
       name: "Primary vendor token · Source GitLab",
     })).toBeTruthy();
     expect(api.listCredentials).toHaveBeenCalledTimes(2);
-    expect((screen.getByRole("combobox", { name: "Saved credential" }) as HTMLSelectElement).value).toBe("");
+    activateOption(screen.getByRole("option", { name: "Create new secret" }));
+    expect(screen.getByRole("combobox", { name: "Saved credential" }).textContent).toContain("Create new secret");
   });
 
   it("shows unsupported-schema instead of a raw JSON fallback for ambiguous variants", async () => {
@@ -752,10 +761,7 @@ describe("manifest-driven personal connector settings", () => {
     fireEvent.change(teamASecret, { target: { value: "team-a-secret" } });
     fireEvent.change(teamASecretName, { target: { value: "Team A token" } });
     fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "team-a-slug" } });
-    await screen.findByRole("option", { name: "Primary vendor token · Source GitLab" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Saved credential" }), {
-      target: { value: savedCredential.id },
-    });
+    await chooseSavedCredential("Credential", "Primary vendor token · Source GitLab");
     expect(teamASecret.value).toBe("");
     expect(teamASecretName.value).toBe("");
 
@@ -771,8 +777,10 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.queryByLabelText("Credential")).toBeNull();
 
     await selectManifest();
+    openSavedCredential();
     await screen.findByRole("option", { name: "Primary vendor token · Source GitLab" });
-    expect((screen.getByRole("combobox", { name: "Saved credential" }) as HTMLSelectElement).value).toBe("");
+    activateOption(screen.getByRole("option", { name: "Create new secret" }));
+    expect(screen.getByRole("combobox", { name: "Saved credential" }).textContent).toContain("Create new secret");
     expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Secret name") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("");

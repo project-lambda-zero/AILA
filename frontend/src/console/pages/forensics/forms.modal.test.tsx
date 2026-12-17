@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JSX } from "react";
 
@@ -65,7 +65,7 @@ afterEach(() => {
 });
 
 describe("forensics modal family", () => {
-  it.each(FORM_CASES)("$title is named, modal, and initially focused", ({ title, renderForm }) => {
+  it.each(FORM_CASES)("$title is named, modal, and initially focused", async ({ title, renderForm }) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
@@ -73,9 +73,9 @@ describe("forensics modal family", () => {
       </QueryClientProvider>,
     );
 
-    const dialog = screen.getByRole("dialog", { name: title });
+    const dialog = await screen.findByRole("dialog", { name: title });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: `Close ${title}` }));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: `Close ${title}` })));
     client.clear();
   });
 });

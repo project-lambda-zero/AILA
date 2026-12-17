@@ -15,26 +15,30 @@
  * gets a 403, surfaced verbatim rather than pretending the trigger worked.
  */
 
-import {
-  Button,
-  InlineLoading,
-  InlineNotification,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@carbon/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ApiError, apiFetch } from "../../api/client";
 import { fetchTaskStatus } from "../../api/tasks";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { MODULES } from "../nav";
 import { ConsoleWindow } from "../window";
 
@@ -72,79 +76,14 @@ const POLL_INTERVAL_MS = 2000;
 
 /* ------------------------------- styles ---------------------------------- */
 
-const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:var(--space-4);");
-const sectionTitle: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
-);
-const prose: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:13px;line-height:1.6;color:var(--text-muted);max-width:78ch;",
-);
-const cardGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:var(--space-3);",
-);
-const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
-);
-const cardLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
-);
-const bigNumber: CSSProperties = css(
-  "font-family:var(--font-display);font-size:30px;line-height:1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
-);
-const caption: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-faint);",
-);
-const panel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3) var(--space-4);border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
-);
-const wizardPanel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:12px;padding:var(--space-4);border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 92%,transparent);",
-);
-const kvGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:var(--space-1) var(--space-4);font-family:var(--font-mono);font-size:13px;align-content:start;",
-);
-const kvLabel: CSSProperties = css("color:var(--text-faint);letter-spacing:0.04em;");
-const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;font-variant-numeric:tabular-nums;");
-const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-2);");
-const chip: CSSProperties = css(
-  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
-);
-const chipBtn: CSSProperties = css(
-  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
-);
-const chipBtnOn: CSSProperties = css(
-  "padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
-);
-const textInput: CSSProperties = css(
-  "padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;min-width:180px;",
-);
-const btnPrimary: CSSProperties = css(
-  "padding:var(--space-1) var(--space-4);border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const btnGhost: CSSProperties = css(
-  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const refreshBtn: CSSProperties = css(
-  "padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const detailNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-muted);",
-);
-const errorNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;",
-);
-const runningNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);letter-spacing:0.04em;",
-);
-const stepLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const rowBetween: CSSProperties = css("display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);");
-const rowGap: CSSProperties = css("display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;");
-const footerLine: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:var(--space-3);",
-);
+const sectionTitle = "font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground";
+const cardGrid = "grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3";
+const card = "min-w-0 gap-1 rounded-md bg-card/85 py-3";
+const cardLabel = "font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
+const bigNumber = "font-[var(--font-display)] text-3xl leading-none tabular-nums text-foreground";
+const caption = "font-mono text-sm leading-relaxed text-muted-foreground";
+const panel = "gap-3 rounded-md bg-card/85 py-3";
+const footerLine = "border-t border-border pt-3 font-mono text-sm leading-relaxed tracking-[0.03em] text-muted-foreground";
 
 /* ------------------------------ helpers ---------------------------------- */
 
@@ -159,6 +98,40 @@ function fmtInt(n: number): string {
 }
 
 /* ---------------------------- sub-renderers ------------------------------ */
+
+function Panel({ title, children }: { title: string; children: ReactNode }): JSX.Element {
+  return (
+    <Card className={panel}>
+      <CardHeader className="px-4"><CardTitle className={sectionTitle}>{title}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-3 px-4">{children}</CardContent>
+    </Card>
+  );
+}
+
+function MetricCard({ label, value, children }: { label: string; value: ReactNode; children: ReactNode }): JSX.Element {
+  return (
+    <Card className={card}>
+      <CardHeader className="px-4"><CardTitle className={cardLabel}>{label}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-1 px-4">
+        <span className={bigNumber}>{value}</span>
+        <span className={caption}>{children}</span>
+      </CardContent>
+    </Card>
+  );
+}
+
+function KvRows({ rows }: { rows: readonly (readonly [string, ReactNode])[] }): JSX.Element {
+  return (
+    <dl className="grid grid-cols-[minmax(140px,180px)_minmax(0,1fr)] content-start gap-x-4 gap-y-1 font-mono text-sm">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="tracking-[0.04em] text-muted-foreground">{label}</dt>
+          <dd className="m-0 break-words tabular-nums text-foreground">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
   // manifest_path / sft_path / dpo_path are absent (null) until an export runs;
@@ -177,73 +150,48 @@ function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
   rows.push({ label: "skipped short branches", value: fmtInt(stats.skipped_short_branches) });
   rows.push({ label: "skipped unparseable", value: fmtInt(stats.skipped_unparseable_decisions) });
   return (
-    <div style={panel}>
-      <span style={sectionTitle}>manifest metadata</span>
-      <div style={kvGrid}>
-        {rows.map((r) => (
-          <div key={r.label} style={{ display: "contents" }}>
-            <span style={kvLabel}>{r.label}</span>
-            <span style={kvVal}>{r.value}</span>
-          </div>
-        ))}
-      </div>
+    <Panel title="manifest metadata">
+      <KvRows rows={rows.map((r) => [r.label, r.value] as const)} />
       {stats.modules.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
-          <span style={stepLabel}>modules in last export</span>
-          <div style={chipRow}>
-            {stats.modules.map((m) => (
-              <span key={m} style={chip}>
-                {m}
-              </span>
-            ))}
+        <div className="flex flex-col gap-2">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">modules in last export</span>
+          <div className="flex flex-wrap gap-2">
+            {stats.modules.map((m) => <Badge key={m} variant="secondary" className="font-mono">{m}</Badge>)}
           </div>
         </div>
       ) : null}
-    </div>
+    </Panel>
   );
 }
 
 function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): JSX.Element {
   const rows = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
   return (
-    <div style={panel}>
-      <span style={sectionTitle}>module breakdown</span>
+    <Panel title="module breakdown">
       {rows.length === 0 ? (
-        <InlineNotification
-          kind="info"
-          lowContrast
-          hideCloseButton
-          title="No per-module rows recorded in this manifest."
-        />
+        <Empty className="min-h-24 p-4"><EmptyHeader><EmptyTitle>No per-module rows recorded in this manifest.</EmptyTitle></EmptyHeader></Empty>
       ) : (
-        <TableContainer
-          title="Corpus module breakdown"
-          role="region"
-          aria-label="Corpus module breakdown"
-          tabIndex={0}
-          style={{ maxWidth: 520, minWidth: 0, overflowX: "auto" }}
-        >
-          <Table size="sm">
-            <TableHead>
+        <div role="region" aria-label="Corpus module breakdown" tabIndex={0} className="min-w-0 max-w-[520px] overflow-x-auto rounded-md border border-border">
+          <Table>
+            <TableCaption className="mb-2 mt-0 text-left">Corpus module breakdown</TableCaption>
+            <TableHeader>
               <TableRow>
-                <TableHeader scope="col">Module</TableHeader>
-                <TableHeader scope="col" style={{ textAlign: "right" }}>Rows</TableHeader>
+                <TableHead scope="col">Module</TableHead>
+                <TableHead scope="col" className="text-right">Rows</TableHead>
               </TableRow>
-            </TableHead>
+            </TableHeader>
             <TableBody>
               {rows.map(([mod, count]) => (
                 <TableRow key={mod}>
                   <TableCell>{mod}</TableCell>
-                  <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                    {fmtInt(count)}
-                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{fmtInt(count)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-        </TableContainer>
+        </div>
       )}
-    </div>
+    </Panel>
   );
 }
 
@@ -344,68 +292,45 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 var(--space-3)",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        admin &middot; platform
-      </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 var(--space-3)",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        GET /platform/eval/corpus/stats
-      </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">admin &middot; platform</span>
+      <span className="flex items-center px-3 tracking-[0.03em] text-muted-foreground normal-case">GET /platform/eval/corpus/stats</span>
+      <span className="flex-1" />
     </>
   );
 
   const wizard = wizardOpen ? (
-    <div style={wizardPanel}>
-      <div style={rowBetween}>
-        <span style={sectionTitle}>build corpus</span>
-        <span style={stepLabel}>step {step + 1} / 3</span>
+    <Card className="gap-3 rounded-md border-primary bg-card p-4">
+      <div className="flex items-center justify-between gap-3">
+        <span className={sectionTitle}>build corpus</span>
+        <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">step {step + 1} / 3</span>
       </div>
 
       {step === 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
-          <span style={stepLabel}>modules</span>
-          <span style={caption}>
-            select modules to export, or leave all off to use the configured platform.corpus_modules default.
-          </span>
-          <div style={chipRow}>
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">modules</span>
+          <span className={caption}>select modules to export, or leave all off to use the configured platform.corpus_modules default.</span>
+          <div className="flex flex-wrap gap-2">
             {candidateModules.map((m) => {
               const on = selectedModules.includes(m);
               return (
-                <button
+                <Button
                   key={m}
                   type="button"
-                  style={on ? chipBtnOn : chipBtn}
-                  onClick={() =>
-                    setSelectedModules((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))
-                  }
+                  size="sm"
+                  variant={on ? "default" : "outline"}
+                  aria-pressed={on}
+                  className="font-mono"
+                  onClick={() => setSelectedModules((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))}
                 >
                   {m}
-                </button>
+                </Button>
               );
             })}
           </div>
-          <div style={rowGap}>
-            <input
-              style={textInput}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="w-48 font-mono"
+              aria-label="add module id"
               placeholder="add module id"
               value={customModule}
               onChange={(e) => setCustomModule(e.target.value)}
@@ -416,160 +341,117 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
                 }
               }}
             />
-            <button type="button" style={btnGhost} onClick={addCustomModule} disabled={!customModule.trim()}>
-              add
-            </button>
+            <Button type="button" variant="outline" onClick={addCustomModule} disabled={!customModule.trim()}>add</Button>
           </div>
         </div>
       ) : null}
 
       {step === 1 ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
-          <span style={stepLabel}>lookback window</span>
-          <label style={rowGap}>
-            <input type="checkbox" checked={fullHistory} onChange={(e) => setFullHistory(e.target.checked)} />
-            <span style={caption}>full history (scan everything the outcome tables carry)</span>
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">lookback window</span>
+          <label className="flex flex-wrap items-center gap-2">
+            <Checkbox checked={fullHistory} onCheckedChange={(checked) => setFullHistory(checked === true)} />
+            <span className={caption}>full history (scan everything the outcome tables carry)</span>
           </label>
           {!fullHistory ? (
-            <div style={rowGap}>
-              <input
-                style={{ ...textInput, minWidth: 120 }}
+            <div className="flex flex-wrap items-center gap-3">
+              <Input
+                className="w-32 font-mono"
+                aria-label="lookback days"
                 type="number"
                 min={1}
                 max={3650}
                 value={Number.isFinite(lookbackDays) ? String(lookbackDays) : ""}
                 onChange={(e) => setLookbackDays(e.target.value === "" ? Number.NaN : Number(e.target.value))}
               />
-              <span style={caption}>days back from now (1..3650)</span>
+              <span className={caption}>days back from now (1..3650)</span>
             </div>
           ) : null}
           {!lookbackValid ? (
-            <span style={errorNote}>lookback window must be an integer between 1 and 3650 days.</span>
+            <Alert variant="destructive"><AlertTitle>lookback window must be an integer between 1 and 3650 days.</AlertTitle></Alert>
           ) : null}
         </div>
       ) : null}
 
       {step === 2 ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-3);")}>
-          <span style={stepLabel}>review</span>
-          <div style={kvGrid}>
-            <span style={kvLabel}>modules</span>
-            <span style={kvVal}>
-              {selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"}
-            </span>
-            <span style={kvLabel}>lookback</span>
-            <span style={kvVal}>
-              {fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`}
-            </span>
-          </div>
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">review</span>
+          <KvRows rows={[
+            ["modules", selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"],
+            ["lookback", fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`],
+          ]} />
           {running ? (
-            <span style={runningNote}>export task {pollStatus ?? "queued"}&#8230;</span>
+            <div className="flex items-center gap-2 font-mono text-sm tracking-[0.04em] text-foreground" aria-busy="true">
+              <Spinner /><span>export task {pollStatus ?? "queued"}…</span>
+            </div>
           ) : null}
-          {submitError ? <span style={errorNote}>{submitError}</span> : null}
+          {submitError ? <Alert variant="destructive"><AlertTitle>Corpus export failed</AlertTitle><AlertDescription className="whitespace-pre-wrap break-words">{submitError}</AlertDescription></Alert> : null}
         </div>
       ) : null}
 
-      <div style={rowBetween}>
-        <button type="button" style={btnGhost} onClick={closeWizard} disabled={running}>
-          cancel
-        </button>
-        <div style={rowGap}>
-          <button type="button" style={btnGhost} onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>
-            back
-          </button>
+      <div className="flex items-center justify-between gap-3">
+        <Button type="button" variant="outline" onClick={closeWizard} disabled={running}>cancel</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>back</Button>
           {step < 2 ? (
-            <button
-              type="button"
-              style={btnPrimary}
-              onClick={() => setStep((s) => s + 1)}
-              disabled={step === 1 && !lookbackValid}
-            >
-              next
-            </button>
+            <Button type="button" onClick={() => setStep((s) => s + 1)} disabled={step === 1 && !lookbackValid}>next</Button>
           ) : (
-            <button
-              type="button"
-              style={btnPrimary}
-              onClick={() => exportMut.mutate()}
-              disabled={running || !lookbackValid}
-            >
-              {running ? "building\u2026" : "build corpus"}
-            </button>
+            <Button type="button" onClick={() => exportMut.mutate()} disabled={running || !lookbackValid}>
+              {running ? <Spinner aria-hidden="true" /> : null}
+              {running ? "building…" : "build corpus"}
+            </Button>
           )}
         </div>
       </div>
-    </div>
+    </Card>
   ) : null;
 
   let content: JSX.Element;
   if (q.isPending) {
-    content = <InlineLoading status="active" description="Loading corpus stats…" />;
-  } else if (q.isError) {
     content = (
-      <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
-        <InlineNotification
-          kind="error"
-          lowContrast
-          hideCloseButton
-          title="Could not load corpus stats"
-          subtitle={apiErrMessage(q.error)}
-        />
-        <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground" aria-busy="true">
+        <Spinner /><span>Loading corpus stats…</span>
       </div>
     );
+  } else if (q.isError) {
+    content = (
+      <Alert variant="destructive" className="m-4">
+        <AlertTitle>Could not load corpus stats</AlertTitle>
+        <AlertDescription>{apiErrMessage(q.error)}</AlertDescription>
+        <Button className="mt-2 w-fit" type="button" variant="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+      </Alert>
+    );
   } else if (!q.data) {
-    content = <InlineNotification kind="info" lowContrast hideCloseButton title="No corpus stats returned." />;
+    content = <Empty className="m-4"><EmptyHeader><EmptyTitle>No corpus stats returned.</EmptyTitle></EmptyHeader></Empty>;
   } else {
     const stats = q.data;
     content = (
-      <div style={scroll}>
-        <div style={body}>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="flex flex-col gap-4 p-4">
           {wizard}
 
           {stats.has_corpus ? (
             <>
-              <div style={cardGrid}>
-                <div style={card}>
-                  <span style={cardLabel}>sft rows</span>
-                  <span style={bigNumber}>{fmtInt(stats.sft_count)}</span>
-                  <span style={caption}>supervised fine-tune examples</span>
-                </div>
-                <div style={card}>
-                  <span style={cardLabel}>dpo rows</span>
-                  <span style={bigNumber}>{fmtInt(stats.dpo_count)}</span>
-                  <span style={caption}>preference-pair examples</span>
-                </div>
-                <div style={card}>
-                  <span style={cardLabel}>investigations</span>
-                  <span style={bigNumber}>{fmtInt(stats.investigations)}</span>
-                  <span style={caption}>trajectories exported</span>
-                </div>
+              <div className={cardGrid}>
+                <MetricCard label="sft rows" value={fmtInt(stats.sft_count)}>supervised fine-tune examples</MetricCard>
+                <MetricCard label="dpo rows" value={fmtInt(stats.dpo_count)}>preference-pair examples</MetricCard>
+                <MetricCard label="investigations" value={fmtInt(stats.investigations)}>trajectories exported</MetricCard>
               </div>
 
               <ModuleBreakdown breakdown={stats.module_breakdown} />
               <CorpusMetadata stats={stats} />
             </>
           ) : (
-            <div style={panel}>
-              <span style={sectionTitle}>no corpus yet</span>
-              <span style={detailNote}>
+            <Panel title="no corpus yet">
+              <span className="font-mono text-sm leading-relaxed text-muted-foreground">
                 {stats.detail ?? "no corpus yet -- build one from the header button."}
               </span>
-              <div style={kvGrid}>
-                <span style={kvLabel}>corpus dir</span>
-                <span style={kvVal}>{stats.corpus_dir}</span>
-              </div>
-              <div>
-                <button type="button" style={btnPrimary} onClick={() => setWizardOpen(true)} disabled={wizardOpen}>
-                  build corpus
-                </button>
-              </div>
-            </div>
+              <KvRows rows={[["corpus dir", stats.corpus_dir]]} />
+              <div><Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button></div>
+            </Panel>
           )}
 
-          <div style={footerLine}>
-            corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only
-          </div>
+          <div className={footerLine}>corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only</div>
         </div>
       </div>
     );
@@ -588,51 +470,19 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: "var(--space-3)",
-          padding: "var(--space-2) var(--space-4)",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 13,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)", fontWeight: 400, letterSpacing: "0.16em" }}>
-          admin &middot; platform corpus
-        </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          trajectory &rarr; SFT/DPO export
-        </span>
-        <span style={{ flex: 1 }} />
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          disabled={wizardOpen}
-          style={{ ...refreshBtn, borderColor: "var(--accent)", color: "var(--accent)" }}
-        >
-          build corpus
-        </button>
-        <button type="button" onClick={() => void q.refetch()} disabled={q.isFetching} style={refreshBtn}>
-          {q.isFetching ? "refreshing\u2026" : "refresh"}
-        </button>
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
+        <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">admin &middot; platform corpus</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">trajectory &rarr; SFT/DPO export</span>
+        <span className="flex-1" />
+        <Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button>
+        <Button type="button" variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching}>
+          {q.isFetching ? <Spinner aria-hidden="true" /> : null}
+          {q.isFetching ? "refreshing…" : "refresh"}
+        </Button>
       </header>
 
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>{content}</main>
+      <main className="flex min-h-0 flex-1 flex-col">{content}</main>
     </ConsoleWindow>
   );
 }

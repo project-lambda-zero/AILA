@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { parseInvestigationSummary, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { InvestigationSummary } from "../../../../api/forensics";
+import { Plus } from "lucide-react";
 import { InvestigateForm } from "../forms";
 import { CtlBtn, DataTable, Panel, StatusBadge } from "../panels";
 import type { TableColumn } from "../panels";
@@ -50,7 +51,7 @@ export function InvestigationsTab({ projectId, onOpenInvestigation }: TabProps):
       <Panel
         title="investigations"
         tag={`${rows.length}`}
-        right={<CtlBtn label="+ ask a question" tone="accent" onClick={() => setOpenForm(true)} />}
+        right={<CtlBtn label={<><Plus aria-hidden="true" />ask a question</>} ariaLabel="+ ask a question" tone="accent" onClick={() => setOpenForm(true)} />}
       >
         {state ?? (
           <DataTable rows={rows} columns={COLS} idOf={(row) => row.id} onSelect={(r) => onOpenInvestigation(r.id)} empty="no investigations yet." />

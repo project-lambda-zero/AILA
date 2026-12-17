@@ -11,14 +11,23 @@
  *   text / textarea / password / number / checkbox / select / tags / keyval
  *   json-array-tags / json-object-keyval / steps (playbook step sub-form)
  */
-import { useMemo, useState } from "react";
-import type { ChangeEvent, JSX, KeyboardEvent } from "react";
+import { useId, useMemo, useState } from "react";
+import type { JSX, KeyboardEvent } from "react";
 import type { QueryKey } from "@tanstack/react-query";
+import { Plus, X } from "lucide-react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 import { ApiError } from "../../api/client";
 import { useFieldOptions, useResourceMutation } from "../../api/mutations";
 import { asRecord, readNum, readStr } from "../../api/parse";
-import { css } from "../css";
 
 export type FieldType =
   | "text"
@@ -322,51 +331,20 @@ function coerceScalar(v: string): unknown {
   return v;
 }
 
-// ---------- styling ---------------------------------------------------------
-
-const label = css(
-  "display:flex;flex-direction:column;gap:var(--space-1);font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);",
-);
-const help = css(
-  "font-family:var(--font-mono);font-size:12px;color:var(--text-faint);letter-spacing:0.02em;text-transform:none;",
-);
-const inputStyle = css(
-  "box-sizing:border-box;min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px var(--space-2);letter-spacing:0.02em;text-transform:none;",
-);
-const textareaStyle = css(
-  "box-sizing:border-box;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:7px var(--space-2);letter-spacing:0.02em;text-transform:none;min-height:max(72px,var(--control-h));resize:vertical;",
-);
-const chipRow = css("display:flex;flex-wrap:wrap;gap:var(--space-1);align-items:center;padding:5px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
-const chip = css(
-  "display:inline-flex;align-items:center;gap:var(--space-1);padding:2px 6px;border:1px solid var(--border-soft);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;",
-);
-const chipInput = css(
-  "flex:1;min-width:80px;min-height:var(--control-h);background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:2px var(--space-1);text-transform:none;letter-spacing:0.02em;",
-);
-const kvRow = css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;");
-const kvBox = css("display:flex;flex-direction:column;gap:6px;padding:6px;background:color-mix(in srgb,var(--surface-sunk) 50%,transparent);border:1px solid var(--border-soft);border-radius:2px;");
-const rowBtn = css(
-  "box-sizing:border-box;min-height:var(--control-h);padding:2px var(--space-2);border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:12px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
-);
-const stepCard = css("display:flex;flex-direction:column;gap:var(--space-2);padding:9px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
-const primaryBtn = css(
-  "box-sizing:border-box;min-height:var(--control-h);padding:6px 14px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
-);
-const ghostBtn = css(
-  "box-sizing:border-box;min-height:var(--control-h);padding:6px 14px;border:1px solid var(--border);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
-);
-const errBox = css(
-  "border:1px solid var(--status-err);border-radius:2px;padding:var(--space-2) 10px;background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err);font-family:var(--font-mono);font-size:12px;letter-spacing:0.02em;text-transform:none;white-space:pre-wrap;",
-);
-
 // ---------- widgets ---------------------------------------------------------
+
+const controlClass = "h-8 min-h-8 rounded-md border-input bg-background font-mono text-[13px] font-normal normal-case tracking-normal text-foreground";
+const fieldLabelClass = "w-full font-mono text-xs font-normal uppercase tracking-wider text-muted-foreground";
+const fieldHelpClass = "font-mono text-xs font-normal normal-case tracking-normal text-muted-foreground";
 
 /** Chip / tag input. Empty string, Enter, comma, or blur commits the chip. */
 function TagInput({
+  id,
   value,
   onChange,
   placeholder,
 }: {
+  id: string;
   value: string[];
   onChange: (next: string[]) => void;
   placeholder?: string;
@@ -389,27 +367,29 @@ function TagInput({
     }
   };
   return (
-    <div style={chipRow}>
+    <div className="flex flex-wrap items-center gap-1 rounded-md border border-input bg-background p-1.5">
       {value.map((v, i) => (
-        <span key={v + i} style={chip}>
+        <Badge key={v + i} variant="secondary" className="h-7 gap-1 rounded-md px-1.5 font-mono text-xs font-normal">
           <span>{v}</span>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={() => onChange(value.filter((_, j) => j !== i))}
-            style={css("box-sizing:border-box;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;padding:0;font-size:12px;line-height:1;")}
             aria-label={`remove ${v}`}
           >
-            {"\u2715"}
-          </button>
-        </span>
+            <X aria-hidden="true" />
+          </Button>
+        </Badge>
       ))}
-      <input
-        style={chipInput}
+      <Input
+        id={id}
+        className="h-7 min-h-7 min-w-20 flex-1 border-0 bg-transparent px-1 font-mono text-[13px] shadow-none focus-visible:ring-0"
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKey}
         onBlur={commit}
-        placeholder={placeholder ?? "add\u2026"}
+        placeholder={placeholder ?? "add…"}
       />
     </div>
   );
@@ -452,30 +432,30 @@ function KeyValRows({
     onChange({ ...value, [base]: "" });
   };
   return (
-    <div style={kvBox}>
-      {rows.length === 0 ? (
-        <div style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);text-transform:none;letter-spacing:0.02em;padding:2px;")}>
-          no entries
-        </div>
-      ) : null}
+    <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted/20 p-1.5">
+      {rows.length === 0 ? <p className="m-0 p-0.5 font-mono text-xs text-muted-foreground">no entries</p> : null}
       {rows.map(([k, v], i) => (
-        <div key={i} style={kvRow}>
-          <input
-            style={inputStyle}
+        <div key={i} className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5">
+          <Input
+            aria-label={`key ${i + 1}`}
+            className={controlClass}
             value={k}
             placeholder="key"
             onChange={(e) => setRow(i, e.target.value, v)}
           />
-          <input
-            style={inputStyle}
+          <Input
+            aria-label={`value ${i + 1}`}
+            className={controlClass}
             value={v}
             placeholder="value"
             onChange={(e) => setRow(i, k, e.target.value)}
           />
-          <button type="button" style={rowBtn} onClick={() => remove(i)}>remove</button>
+          <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)}>remove</Button>
         </div>
       ))}
-      <button type="button" style={rowBtn} onClick={add}>+ entry</button>
+      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ entry">
+        <Plus aria-hidden="true" /> entry
+      </Button>
     </div>
   );
 }
@@ -487,6 +467,7 @@ function StepsEditor({
   value: PlaybookStep[];
   onChange: (next: PlaybookStep[]) => void;
 }): JSX.Element {
+  const idBase = useId();
   const setStep = (idx: number, patch: Partial<PlaybookStep>) => {
     onChange(value.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
   };
@@ -500,59 +481,99 @@ function StepsEditor({
     ]);
   };
   return (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-      {value.length === 0 ? (
-        <div style={css("font-family:var(--font-mono);font-size:12px;color:var(--text-faint);text-transform:none;letter-spacing:0.02em;padding:2px;")}>
-          no steps yet -- add at least one.
-        </div>
-      ) : null}
-      {value.map((step, i) => (
-        <div key={i} style={stepCard}>
-          <div style={css("display:flex;align-items:center;gap:var(--space-2);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.1em;color:var(--text-muted);")}>
-            <span>step {i + 1}</span>
-            <span style={css("flex:1;")} />
-            <button type="button" style={rowBtn} onClick={() => remove(i)}>remove step</button>
-          </div>
-          <label style={label}>
-            <span>tool</span>
-            <input
-              style={inputStyle}
-              value={step.tool}
-              placeholder="re_analytics.capa_scan"
-              onChange={(e) => setStep(i, { tool: e.target.value })}
-            />
-          </label>
-          <label style={label}>
-            <span>args</span>
-            <KeyValRows value={step.args} onChange={(next) => setStep(i, { args: next })} />
-          </label>
-          <label style={label}>
-            <span>expects (optional)</span>
-            <KeyValRows value={step.expects} onChange={(next) => setStep(i, { expects: next })} />
-          </label>
-          <label style={label}>
-            <span>on failure</span>
-            <select
-              style={inputStyle}
-              value={step.on_failure}
-              onChange={(e) => setStep(i, { on_failure: e.target.value })}
-            >
-              <option value="continue">continue</option>
-              <option value="abort">abort</option>
-            </select>
-          </label>
-        </div>
-      ))}
-      <button type="button" style={rowBtn} onClick={add}>+ step</button>
+    <div className="flex flex-col items-start gap-2">
+      {value.length === 0 ? <p className="m-0 p-0.5 font-mono text-xs text-muted-foreground">no steps yet -- add at least one.</p> : null}
+      {value.map((step, i) => {
+        const toolId = `${idBase}-tool-${i}`;
+        const failureId = `${idBase}-failure-${i}`;
+        return (
+          <FieldGroup key={i} className="w-full gap-2 rounded-md border border-border bg-muted/20 p-2.5">
+            <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-muted-foreground">
+              <span>step {i + 1}</span>
+              <span className="flex-1" />
+              <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)}>remove step</Button>
+            </div>
+            <Field>
+              <FieldLabel htmlFor={toolId} className={fieldLabelClass}>tool</FieldLabel>
+              <Input
+                id={toolId}
+                className={controlClass}
+                value={step.tool}
+                placeholder="re_analytics.capa_scan"
+                onChange={(e) => setStep(i, { tool: e.target.value })}
+              />
+            </Field>
+            <Field>
+              <FieldTitle className={fieldLabelClass}>args</FieldTitle>
+              <KeyValRows value={step.args} onChange={(next) => setStep(i, { args: next })} />
+            </Field>
+            <Field>
+              <FieldTitle className={fieldLabelClass}>expects (optional)</FieldTitle>
+              <KeyValRows value={step.expects} onChange={(next) => setStep(i, { expects: next })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={failureId} className={fieldLabelClass}>on failure</FieldLabel>
+              <ChoiceSelect
+                id={failureId}
+                label="on failure"
+                value={step.on_failure}
+                options={[{ value: "continue", label: "continue" }, { value: "abort", label: "abort" }]}
+                onChange={(next) => setStep(i, { on_failure: next })}
+              />
+            </Field>
+          </FieldGroup>
+        );
+      })}
+      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ step">
+        <Plus aria-hidden="true" /> step
+      </Button>
     </div>
   );
 }
 
+function ChoiceSelect({
+  id,
+  label,
+  value,
+  options,
+  onChange,
+  emptyLabel,
+  loading = false,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+  emptyLabel?: string;
+  loading?: boolean;
+}): JSX.Element {
+  const items = emptyLabel === undefined ? options : [{ value: null, label: emptyLabel }, ...options];
+  return (
+    <Select
+      items={items}
+      value={value || null}
+      disabled={loading}
+      onValueChange={(next) => onChange(next === null ? "" : String(next))}
+    >
+      <SelectTrigger id={id} aria-label={label} className={`${controlClass} w-full justify-between`}>
+        <SelectValue placeholder={emptyLabel} />
+      </SelectTrigger>
+      <SelectContent className="font-mono text-[13px]">
+        {emptyLabel !== undefined ? <SelectItem value={null} disabled={loading}>{emptyLabel}</SelectItem> : null}
+        {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
 function SelectField({
+  id,
   field,
   value,
   onChange,
 }: {
+  id: string;
   field: FieldSpec;
   value: string;
   onChange: (v: string) => void;
@@ -567,17 +588,15 @@ function SelectField({
   if (opts.data) combined.push(...opts.data);
   const loading = Boolean(field.optionsFrom) && opts.isLoading;
   return (
-    <select
-      style={inputStyle}
+    <ChoiceSelect
+      id={id}
+      label={field.label}
       value={value}
-      onChange={(e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value)}
-      disabled={loading}
-    >
-      <option value="">{loading ? "loading\u2026" : field.required ? "select\u2026" : "(none)"}</option>
-      {combined.map((o) => (
-        <option key={o.value} value={o.value}>{o.label}</option>
-      ))}
-    </select>
+      options={combined}
+      onChange={onChange}
+      loading={loading}
+      emptyLabel={loading ? "loading…" : field.required ? "select…" : "(none)"}
+    />
   );
 }
 
@@ -590,6 +609,7 @@ export default function FieldForm({
   onCancel,
   invalidateKey,
 }: FieldFormProps): JSX.Element {
+  const idBase = useId();
   const editMode = spec.method === "PATCH" || spec.method === "PUT";
   // Seed working state from initial. For POST, initial is null and every
   // field starts empty.
@@ -684,146 +704,162 @@ export default function FieldForm({
         e.preventDefault();
         submit();
       }}
-      style={css("display:flex;flex-direction:column;min-height:0;max-height:100%;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-window);")}
+      className="flex max-h-full min-h-0 flex-col rounded-lg border border-border bg-card text-card-foreground shadow-lg"
     >
-      <header style={css("flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
-        <span style={css("width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);")} />
+      <header className="flex shrink-0 items-center gap-2.5 border-b border-border bg-muted/40 px-3.5 py-2.5 font-mono text-xs uppercase tracking-widest text-card-foreground">
+        <span aria-hidden="true" className="size-2 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]" />
         <span>{spec.title}</span>
-        <span style={css("flex:1;")} />
-        <button
-          type="button"
-          onClick={onCancel}
-          style={css("box-sizing:border-box;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:14px;line-height:1;")}
-          aria-label="close"
-        >
-          {"\u2715"}
-        </button>
+        <span className="flex-1" />
+        <Button type="button" variant="ghost" size="icon-sm" onClick={onCancel} aria-label="close">
+          <X aria-hidden="true" />
+        </Button>
       </header>
-      <div style={css("flex:1;min-height:0;overflow:auto;padding:var(--space-4) 18px;display:flex;flex-direction:column;gap:14px;")}>
-        {spec.fields.map((f) => {
-          const v = state[f.name];
-          const key = f.name;
-          const type = effectiveFieldType(f, initial);
-          switch (type) {
-            case "text":
-            case "password":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <input
-                    type={f.type === "password" ? "password" : "text"}
-                    style={inputStyle}
-                    value={typeof v === "string" ? v : ""}
-                    placeholder={f.placeholder}
-                    onChange={(e) => setField(key, e.target.value)}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "textarea":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <textarea
-                    style={textareaStyle}
-                    value={typeof v === "string" ? v : ""}
-                    placeholder={f.placeholder}
-                    onChange={(e) => setField(key, e.target.value)}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "number":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <input
-                    type="number"
-                    style={inputStyle}
-                    value={v === undefined || v === null ? "" : String(v)}
-                    placeholder={f.placeholder}
-                    min={f.min}
-                    max={f.max}
-                    step={f.step ?? (f.typeFrom && String(initial?.[f.typeFrom] ?? "") === "float" ? "any" : 1)}
-                    onChange={(e) => setField(key, e.target.value === "" ? "" : Number(e.target.value))}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "checkbox":
-              return (
-                <label key={key} style={css("display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);letter-spacing:0.02em;text-transform:none;")}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(v)}
-                    onChange={(e) => setField(key, e.target.checked)}
-                  />
-                  <span>{f.label}</span>
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "select":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <SelectField
-                    field={f}
-                    value={typeof v === "string" ? v : ""}
-                    onChange={(val) => setField(key, val)}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "tags":
-            case "json-array-tags":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <TagInput
-                    value={Array.isArray(v) ? (v as string[]) : []}
-                    onChange={(next) => setField(key, next)}
-                    placeholder={f.placeholder}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "keyval":
-            case "json-object-keyval":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <KeyValRows
-                    value={(asRecord(v) ?? {}) as Record<string, string>}
-                    onChange={(next) => setField(key, next)}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            case "steps":
-              return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
-                  <StepsEditor
-                    value={Array.isArray(v) ? (v as PlaybookStep[]) : []}
-                    onChange={(next) => setField(key, next)}
-                  />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
-              );
-            default:
-              return null;
-          }
-        })}
-        {errMessage ? <div role="alert" style={errBox}>{errMessage}</div> : null}
+      <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
+        <FieldGroup className="gap-3.5">
+          {spec.fields.map((f) => {
+            const v = state[f.name];
+            const key = f.name;
+            const type = effectiveFieldType(f, initial);
+            const inputId = `${idBase}-${key}`;
+            const helpId = `${inputId}-help`;
+            const labelContent = <>{f.label}{f.required ? <span aria-hidden="true"> *</span> : null}</>;
+            const helpContent = f.help ? <FieldDescription id={helpId} className={fieldHelpClass}>{f.help}</FieldDescription> : null;
+            const describedBy = f.help ? helpId : undefined;
+            switch (type) {
+              case "text":
+              case "password":
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
+                    <Input
+                      id={inputId}
+                      type={type}
+                      className={controlClass}
+                      value={typeof v === "string" ? v : ""}
+                      placeholder={f.placeholder}
+                      aria-describedby={describedBy}
+                      onChange={(e) => setField(key, e.target.value)}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "textarea":
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
+                    <Textarea
+                      id={inputId}
+                      className="min-h-20 resize-y rounded-md border-input bg-background font-mono text-[13px] font-normal normal-case tracking-normal text-foreground"
+                      value={typeof v === "string" ? v : ""}
+                      placeholder={f.placeholder}
+                      aria-describedby={describedBy}
+                      onChange={(e) => setField(key, e.target.value)}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "number":
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
+                    <Input
+                      id={inputId}
+                      type="number"
+                      className={controlClass}
+                      value={v === undefined || v === null ? "" : String(v)}
+                      placeholder={f.placeholder}
+                      min={f.min}
+                      max={f.max}
+                      step={f.step ?? (f.typeFrom && String(initial?.[f.typeFrom] ?? "") === "float" ? "any" : 1)}
+                      aria-describedby={describedBy}
+                      onChange={(e) => setField(key, e.target.value === "" ? "" : Number(e.target.value))}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "checkbox":
+                return (
+                  <Field key={key} orientation="horizontal" className="items-center">
+                    <Checkbox
+                      id={inputId}
+                      checked={Boolean(v)}
+                      aria-describedby={describedBy}
+                      onCheckedChange={(checked) => setField(key, checked)}
+                    />
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <FieldLabel htmlFor={inputId} className="font-mono text-[13px] font-normal text-foreground">{f.label}</FieldLabel>
+                      {helpContent}
+                    </div>
+                  </Field>
+                );
+              case "select":
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
+                    <SelectField
+                      id={inputId}
+                      field={f}
+                      value={typeof v === "string" ? v : ""}
+                      onChange={(val) => setField(key, val)}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "tags":
+              case "json-array-tags":
+                return (
+                  <Field key={key}>
+                    <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
+                    <TagInput
+                      id={inputId}
+                      value={Array.isArray(v) ? (v as string[]) : []}
+                      onChange={(next) => setField(key, next)}
+                      placeholder={f.placeholder}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "keyval":
+              case "json-object-keyval":
+                return (
+                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                    <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
+                    <KeyValRows
+                      value={(asRecord(v) ?? {}) as Record<string, string>}
+                      onChange={(next) => setField(key, next)}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              case "steps":
+                return (
+                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                    <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
+                    <StepsEditor
+                      value={Array.isArray(v) ? (v as PlaybookStep[]) : []}
+                      onChange={(next) => setField(key, next)}
+                    />
+                    {helpContent}
+                  </Field>
+                );
+              default:
+                return null;
+            }
+          })}
+          {errMessage ? (
+            <Alert variant="destructive" aria-atomic="true" className="font-mono text-xs">
+              <AlertDescription className="whitespace-pre-wrap text-destructive">{errMessage}</AlertDescription>
+            </Alert>
+          ) : null}
+        </FieldGroup>
       </div>
-      <footer style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:11px 14px;background:var(--surface-chrome);border-top:1px solid var(--border);")}>
-        <span style={css("flex:1;")} />
-        <button type="button" style={ghostBtn} onClick={onCancel} disabled={mutation.isPending}>
+      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-muted/40 px-3.5 py-2.5">
+        <Button type="button" variant="outline" className="font-mono text-xs uppercase" onClick={onCancel} disabled={mutation.isPending}>
           cancel
-        </button>
-        <button type="submit" style={primaryBtn} disabled={mutation.isPending}>
-          {mutation.isPending ? "submitting\u2026" : editMode ? "save" : "create"}
-        </button>
+        </Button>
+        <Button type="submit" className="font-mono text-xs uppercase" disabled={mutation.isPending}>
+          {mutation.isPending ? "submitting…" : editMode ? "save" : "create"}
+        </Button>
       </footer>
     </form>
   );

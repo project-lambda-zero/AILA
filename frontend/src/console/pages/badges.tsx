@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import { Check, Info, Minus, Play, TriangleAlert, X, type LucideIcon } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 /**
  * Shared status / severity badge rendering for DataPage columns and bespoke
@@ -19,13 +23,22 @@ const TONE_COLOR: Record<Tone, string> = {
   info: "var(--status-info)",
 };
 
-const TONE_ICON: Record<Tone, string> = {
-  ok: "\u2713",
-  live: "\u25b6",
-  warn: "!",
-  err: "\u00d7",
-  muted: "\u2013",
-  info: "i",
+const TONE_ICON: Record<Tone, LucideIcon> = {
+  ok: Check,
+  live: Play,
+  warn: TriangleAlert,
+  err: X,
+  muted: Minus,
+  info: Info,
+};
+
+const TONE_BADGE_CLASS: Record<Tone, string> = {
+  ok: "border-[var(--status-ok)] text-[var(--status-ok)]",
+  live: "border-[var(--status-info)] text-[var(--status-info)]",
+  warn: "border-[var(--status-warn)] text-[var(--status-warn)]",
+  err: "border-destructive text-destructive",
+  muted: "border-border text-muted-foreground",
+  info: "border-[var(--status-info)] text-[var(--status-info)]",
 };
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -74,11 +87,12 @@ function toneFor(map: Record<string, Tone>, raw: unknown): Tone {
 
 export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Tone; label?: string }): ReactNode {
   const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
+  const Icon = TONE_ICON[resolvedTone];
   return (
-    <span className={`status-badge tone-${resolvedTone}`} style={{ fontSize: 13 }}>
-      <span className="status-icon" aria-hidden="true">{TONE_ICON[resolvedTone]}</span>
+    <Badge variant="outline" className={cn("font-mono text-[13px] font-normal", TONE_BADGE_CLASS[resolvedTone])}>
+      <Icon aria-hidden="true" />
       {label ?? String(value ?? "")}
-    </span>
+    </Badge>
   );
 }
 

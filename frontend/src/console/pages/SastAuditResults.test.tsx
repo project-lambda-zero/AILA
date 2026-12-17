@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import SastAuditResults from "./SastAuditResults";
@@ -20,7 +20,7 @@ function visibleRowValues(attribute: "data-skill-id" | "data-investigation-id"):
 
 function visibleSkillTitles(): string[] {
   const table = screen.getByRole("table", { name: "SAST prepared skill results" });
-  return Array.from(table.querySelectorAll<HTMLTableRowElement>("tbody tr"), (row) => row.querySelector(".sast-audit-results__link")?.textContent ?? "");
+  return Array.from(table.querySelectorAll<HTMLTableRowElement>("tbody tr"), (row) => within(row).getAllByRole("button")[0]?.textContent ?? "");
 }
 
 const SORT_ROWS = [
@@ -68,7 +68,6 @@ describe("SastAuditResults", () => {
     render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={onOpen} /></QueryClientProvider>);
     expect(await screen.findByText("Architecture mapped")).toBeTruthy();
     expect(screen.getByText("3 skills · 1 detectors")).toBeTruthy();
-    expect(screen.getByRole("table", { name: "SAST prepared skill results" }).classList.contains("cds--data-table")).toBe(true);
     expect(screen.getByRole("region", { name: "SAST prepared skill results" }).tabIndex).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "SQL injection" }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "sqli-1", target_id: "source-1" }));
@@ -168,9 +167,7 @@ describe("SastAuditResults", () => {
     const fetchMock = renderSortableResults();
     await screen.findByRole("button", { name: "Zulu" });
     const table = screen.getByRole("table", { name: "SAST prepared skill results" });
-    expect(table.classList.contains("cds--data-table")).toBe(true);
     const sortButton = screen.getByRole("button", { name: `Sort by ${label}` });
-    expect(sortButton.classList.contains("cds--table-sort")).toBe(true);
     const header = sortButton.closest("th");
     const requestCount = fetchMock.mock.calls.length;
 

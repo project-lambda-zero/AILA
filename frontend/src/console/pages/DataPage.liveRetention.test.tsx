@@ -8,6 +8,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import DataPage from "./DataPage";
@@ -122,17 +123,15 @@ function renderedNames(): string[] {
   });
 }
 
-function nextButton(): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === NEXT);
-  if (!found) throw new Error(`pager button ${NEXT} is not rendered`);
-  return found;
+function nextLink(): HTMLElement {
+  return screen.getByRole("link", { name: NEXT });
 }
 
 function lastRequest(): URL | undefined {
   return requested[requested.length - 1];
 }
 
-async function click(button: HTMLButtonElement): Promise<void> {
+async function click(button: HTMLElement): Promise<void> {
   await act(async () => {
     button.click();
   });
@@ -153,7 +152,7 @@ describe("DataPage live retention (real PAGE_CONFIGS entry)", () => {
     await renderTargets();
     await until(() => renderedNames().length === PAGE_SIZE && renderedNames()[0] === targetName(1), "page 1");
 
-    await click(nextButton());
+    await click(nextLink());
     await until(() => lastRequest()?.searchParams.get("offset") === String(PAGE_SIZE), "page 2 request");
 
     expect(renderedNames()).toEqual(expectedNames(1, PAGE_SIZE));

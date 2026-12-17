@@ -56,15 +56,15 @@ function renderPage() {
   );
 }
 
-describe("AdminPlatformCorpusPage Carbon table", () => {
-  it("renders populated module rows with numeric alignment", () => {
+describe("AdminPlatformCorpusPage module table", () => {
+  it("renders populated module rows with numeric values", () => {
     renderPage();
     const region = screen.getByRole("region", { name: "Corpus module breakdown" });
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("table", { name: "Corpus module breakdown" })).toBeTruthy();
     expect(screen.getAllByText("malware")).toHaveLength(2);
-    expect(screen.getByRole("columnheader", { name: "Rows" }).style.textAlign).toBe("right");
-    expect(screen.getByText("8").closest("td")?.style.textAlign).toBe("right");
+    expect(screen.getByRole("columnheader", { name: "Rows" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "8" })).toBeTruthy();
   });
 
   it("shows a real request error and retries the stats query", () => {

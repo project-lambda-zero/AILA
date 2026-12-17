@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type JSX } from "react";
 
+import { Card, CardContent } from "@/components/ui/card";
 import { useCreateSession } from "../../api/sessions";
 import type { SessionOperationAction } from "../../api/operations";
 import OperationActionDialog from "../chat/OperationActionDialog";
@@ -9,7 +10,6 @@ import type { OperationSecretMap } from "../chat/operationSecrets";
 import type { ModulePageProps } from "../contract";
 import { resolveWizard } from "../wizards";
 import { ConsoleWindow } from "../window";
-import "../ChatConsole.css";
 
 /** Operator-owned discovery surface. Browsing is session-free; a durable session
  * is allocated only when a valid operation invocation is submitted. */
@@ -67,9 +67,11 @@ export default function OperationsPage(props: ModulePageProps): JSX.Element {
       isFullscreen={props.isFullscreen}
       onToggleFullscreen={props.onToggleFullscreen}
     >
-      <section aria-label="Operations" style={{ padding: 16, color: "var(--text-muted)", fontSize: 13 }}>
-        Discover and run platform operations. A durable session is created only when an operation is submitted.
-      </section>
+      <Card size="sm" role="region" aria-label="Operations" className="m-4">
+        <CardContent className="text-sm text-muted-foreground">
+          Discover and run platform operations. A durable session is created only when an operation is submitted.
+        </CardContent>
+      </Card>
       {catalogVisible ? (
         <OperationCatalog
           sessionId={sessionId}

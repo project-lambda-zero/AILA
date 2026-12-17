@@ -22,7 +22,13 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import type {
   AutomationSchedule,
@@ -32,16 +38,11 @@ import { useAutomationActions, useCreateAutomationSchedule } from "../../api/aut
 import { requireCurrentIcuHubGrantId } from "../../api/icuhubGrant";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import { StructuredData } from "../StructuredData";
 import {
   apiErrMessage,
-  fieldCol,
-  helpText,
-  labelStyle,
   SchedulePicker,
-  selectStyle,
   WizardShell,
   cronFromSchedule,
   initialSchedule,
@@ -55,7 +56,7 @@ import { nextRuns } from "./cronPreview";
 
 /* -------------------------------------------------------------------------- *
  * step chrome -- the five steps as WizardStepDefs the shared WizardShell reads
- * for its `step N of M` strip, purpose line, and progress segments.
+ * for its `step N of M` strip, purpose line, and progress bar.
  * -------------------------------------------------------------------------- */
 
 const WIZARD_STEPS: WizardStepDef[] = [
@@ -233,35 +234,41 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
 
   const step2 = (() => {
     if (systemsQ.isLoading) {
-      return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
+      return (
+        <div className="flex items-center gap-2 text-[13px] text-muted-foreground">
+          <Spinner aria-label="loading systems" />
+          <span>loading systems…</span>
+        </div>
+      );
     }
     if (systemRows.length === 0) {
       return (
-        <span style={css("font-size:13px;color:var(--status-warn);")}>
-          {"no systems registered -- add one from admin \u00b7 systems first, then return here."}
-        </span>
+        <Alert>
+          <AlertDescription>no systems registered -- add one from admin · systems first, then return here.</AlertDescription>
+        </Alert>
       );
     }
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <p style={helpText}>
-          {"the target is the system the action runs against. picking a row fills `target_name` with that system's registered name so the server-side ownership check succeeds; the server rejects unowned names with 403."}
-        </p>
-        <label style={fieldCol}>
-          <span style={labelStyle}>target system</span>
-          <select
-            value={targetName}
-            onChange={(e: ChangeEvent<HTMLSelectElement>): void => setTargetName(e.target.value)}
-            style={selectStyle}
-          >
-            {systemRows.map((s) => (
-              <option key={s.id} value={s.name}>
-                {`${s.name} \u2014 ${s.host}${s.distro ? ` (${s.distro})` : ""}`}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      <FieldGroup>
+        <FieldDescription>
+          the target is the system the action runs against. picking a row fills `target_name` with that system's registered name so the server-side ownership check succeeds; the server rejects unowned names with 403.
+        </FieldDescription>
+        <Field>
+          <FieldLabel htmlFor="automation-target-system">target system</FieldLabel>
+          <Select value={targetName} onValueChange={(value) => setTargetName(value ?? "")}>
+            <SelectTrigger id="automation-target-system" aria-label="target system" className="w-full font-mono text-[13px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {systemRows.map((system) => (
+                <SelectItem key={system.id} value={system.name}>
+                  {`${system.name} — ${system.host}${system.distro ? ` (${system.distro})` : ""}`}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </FieldGroup>
     );
   })();
 
@@ -303,32 +310,13 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 var(--space-3)",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"admin \u00b7 new automation"}
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">
+        admin · new automation
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 var(--space-3)",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
         POST /automation/schedules
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -346,33 +334,17 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       footerExtras={statusStrip}
     >
       {created ? (
-        <main
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: "var(--space-4)",
-            overflow: "auto",
-            padding: "var(--space-5)",
-          }}
-        >
+        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
           <CreatedSchedulePanel created={created} />
           <div>
-            <button
-              type="button"
-              onClick={onBack}
-              style={css(
-                "padding:0 var(--space-4);min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
-              )}
-            >
+            <Button type="button" variant="outline" className="min-h-8 px-4 font-mono text-[13px] uppercase" onClick={onBack}>
               close
-            </button>
+            </Button>
           </div>
         </main>
       ) : (
-        <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <div style={{ flex: 1, minHeight: 0 }}>
+        <main className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
             <WizardShell
               heading="new automation"
               steps={WIZARD_STEPS}

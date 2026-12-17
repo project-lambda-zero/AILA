@@ -9,9 +9,9 @@ import type { JSX } from "react";
 import { useGlobalSearch } from "../../../api/admin";
 import type { SearchResult } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
-import { actionRow, fieldStyle, formLabel } from "../xray/actions";
-import { AdminWindow, FAINT, MONO, QueryState, Section, SubmitButton } from "./kit";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { AdminWindow, QueryState, Section, SubmitButton } from "./kit";
 
 /** Entity types the backend emits (search.py): system rows, session rows,
  * per-module findings, malware targets (module_id `malware`), and VR
@@ -68,57 +68,56 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
   return (
     <AdminWindow page={props}>
       <form
-        style={actionRow}
+        className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           setQ(draft.trim());
         }}
       >
-        <span style={formLabel}>query</span>
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search systems, sessions, findings" maxLength={200} style={{ ...fieldStyle, width: 380 }} />
+        <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">
+          <span>query</span>
+          <Input className="w-[min(380px,100%)]" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search systems, sessions, findings" maxLength={200} />
+        </label>
         <SubmitButton label="search" disabled={draft.trim() === ""} pending={search.isFetching} />
       </form>
 
       {q === "" ? (
-        <div style={css(FAINT + "font-size:13px;")}>Search across platform entities. Results group by type; click a result to open its window.</div>
+        <div className="text-sm text-muted-foreground">Search across platform entities. Results group by type; click a result to open its window.</div>
       ) : (
         <>
           <QueryState loading={search.isLoading} error={search.error} empty={results.length === 0} emptyText={`no results for "${q}"`} />
           {search.data ? (
-            <span style={css(FAINT + MONO + "font-size:12px;")}>
+            <span className="font-mono text-xs text-muted-foreground">
               {search.data.total} result{search.data.total === 1 ? "" : "s"}
             </span>
           ) : null}
           {[...grouped.entries()].map(([type, rows]) => (
             <Section key={type} title={`${isKnownType(type) ? TYPE_LABELS[type] : type} (${rows.length})`}>
-              <div style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
+              <div className="flex flex-col gap-1">
                 {rows.map((r) => {
                   const route = routeFor(r);
                   return (
-                    <button
+                    <Button
                       key={`${r.entity_type}:${r.entity_id}`}
                       type="button"
+                      variant="ghost"
                       disabled={route === null}
                       onClick={() => {
                         if (route) props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
                       }}
-                      style={css(
-                        `display:flex;align-items:baseline;gap:var(--space-3);width:100%;text-align:left;border:0;border-bottom:1px solid var(--border-soft);background:transparent;padding:var(--space-2) var(--space-1);min-height:var(--control-h);cursor:${route ? "pointer" : "default"};min-width:0;`,
-                      )}
+                      className="h-auto min-h-8 w-full min-w-0 justify-start gap-3 whitespace-normal rounded-none border-b border-border px-1 py-2 text-left"
                     >
-                      <span style={css(MONO + "font-size:13px;color:var(--text-primary);flex:0 0 auto;")}>{r.title || r.entity_id}</span>
-                      {r.snippet ? <span style={css("font-size:13px;color:var(--text-muted);min-width:0;word-break:break-word;")}>{r.snippet}</span> : null}
-                      <span style={css("flex:1;")} />
-                      {r.module_id ? <span style={css(FAINT + MONO + "font-size:12px;flex:0 0 auto;")}>{r.module_id}</span> : null}
-                    </button>
+                      <span className="shrink-0 font-mono text-sm text-foreground">{r.title || r.entity_id}</span>
+                      {r.snippet ? <span className="min-w-0 break-words text-sm text-muted-foreground">{r.snippet}</span> : null}
+                      <span className="flex-1" />
+                      {r.module_id ? <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.module_id}</span> : null}
+                    </Button>
                   );
                 })}
               </div>
             </Section>
           ))}
-          <div style={actionRow}>
-            <span style={css(FAINT + "font-size:13px;")}>First 100 results shown; narrow the query for more precision.</span>
-          </div>
+          <div className="text-sm text-muted-foreground">First 100 results shown; narrow the query for more precision.</div>
         </>
       )}
     </AdminWindow>

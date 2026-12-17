@@ -1,8 +1,9 @@
 import type { JSX } from "react";
 
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 import type { DispatchState } from "../../../api/types";
 import { css } from "../../css";
-import { H, emptyNote, kLabel, kVal, kv } from "./theme";
+import { H, kLabel, kVal, kv } from "./theme";
 
 export type NodeState = "active" | "done" | "eligible";
 
@@ -74,7 +75,7 @@ export function DispatchHubState({
           );
         })
       ) : (
-        <div style={emptyNote}>dispatch state unavailable.</div>
+        <Empty className="gap-0 border-0 p-4"><EmptyDescription>dispatch state unavailable.</EmptyDescription></Empty>
       )}
       {dispatchState ? (
         <>

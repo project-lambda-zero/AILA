@@ -8,10 +8,11 @@ import type { JSX } from "react";
 import { usePromptAliases, usePromptBody, usePromptKeys, usePromptVersions, useSetPromptAlias } from "../../../api/admin";
 import type { PromptVersion } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Input } from "@/components/ui/input";
+import { cn } from "cn";
 import { toast } from "../../toast";
-import { ActButton, actionRow, fieldStyle } from "../xray/actions";
-import { AdminWindow, FAINT, Field, KvGrid, MONO, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
+import { ActButton } from "../xray/actions";
+import { AdminWindow, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 /** One row of a unified line diff between two prompt bodies. */
 interface DiffLine {
@@ -54,23 +55,23 @@ function diffBodies(a: string, b: string): DiffLine[] {
   return out;
 }
 
-const DIFF_COLORS = {
-  same: "color:var(--text-muted);",
-  add: "color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-  del: "color:var(--status-warn);background:color-mix(in srgb,var(--status-warn) 8%,transparent);",
+const DIFF_TONES = {
+  same: "text-muted-foreground",
+  add: "bg-[color-mix(in_srgb,var(--status-ok)_8%,transparent)] text-[var(--status-ok-text)]",
+  del: "bg-[color-mix(in_srgb,var(--status-warn)_8%,transparent)] text-[var(--status-warn-text)]",
 } as const satisfies Record<DiffLine["kind"], string>;
 
 function DiffView({ a, b }: { a: string; b: string }): JSX.Element {
   const rows = diffBodies(a, b);
   const changed = rows.filter((r) => r.kind !== "same").length;
   return (
-    <div style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
-      <span style={css(FAINT + MONO + "font-size:12px;")}>
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="font-mono text-xs text-muted-foreground">
         {rows.length} lines · {changed} changed
       </span>
-      <pre style={css(MONO + "font-size:13px;margin:0;padding:8px;background:var(--surface-sunk);border:1px solid var(--border-soft);overflow:auto;max-height:420px;")}>
+      <pre className="m-0 max-h-[420px] overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-sm">
         {rows.map((r, idx) => (
-          <div key={idx} style={css(`${DIFF_COLORS[r.kind]}white-space:pre-wrap;word-break:break-word;`)}>
+          <div key={idx} className={cn("whitespace-pre-wrap break-words", DIFF_TONES[r.kind])}>
             {r.kind === "add" ? "+ " : r.kind === "del" ? "- " : "  "}
             {r.text}
           </div>
@@ -112,7 +113,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
   return (
     <AdminWindow page={props}>
       <form
-        style={actionRow}
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           setKey(keyDraft.trim());
@@ -120,12 +121,13 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
           setDiffB("");
         }}
       >
-        <input
+        <Input
+          aria-label="prompt key"
           list="alias-keys"
           value={keyDraft}
           onChange={(e) => setKeyDraft(e.target.value)}
           placeholder="prompt key"
-          style={{ ...fieldStyle, width: 340 }}
+          className="w-[min(340px,100%)]"
         />
         <datalist id="alias-keys">
           {(keysQ.data ?? []).map((k) => (
@@ -136,7 +138,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:13px;")}>Load a prompt key to inspect its aliases and versions.</div>
+        <div className="text-sm text-muted-foreground">Load a prompt key to inspect its aliases and versions.</div>
       ) : (
         <>
           <Section title={`aliases · ${key}`}>
@@ -147,12 +149,12 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
           </Section>
 
           <Section title="set alias">
-            <div style={css("display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;")}>
+            <div className="grid gap-2 lg:grid-cols-3">
               <Field label="alias (e.g. production)">
-                <input value={aliasName} onChange={(e) => setAliasName(e.target.value)} maxLength={32} style={fieldStyle} />
+                <Input value={aliasName} onChange={(e) => setAliasName(e.target.value)} maxLength={32} />
               </Field>
               <Field label="version">
-                <input list="alias-versions" value={aliasVersion} onChange={(e) => setAliasVersion(e.target.value)} maxLength={32} style={fieldStyle} />
+                <Input list="alias-versions" value={aliasVersion} onChange={(e) => setAliasVersion(e.target.value)} maxLength={32} />
                 <datalist id="alias-versions">
                   {versionOptions.map((v) => (
                     <option key={v} value={v} />
@@ -160,11 +162,11 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
                 </datalist>
               </Field>
               <Field label="reason">
-                <input value={aliasReason} onChange={(e) => setAliasReason(e.target.value)} maxLength={4096} style={fieldStyle} />
+                <Input value={aliasReason} onChange={(e) => setAliasReason(e.target.value)} maxLength={4096} />
               </Field>
             </div>
-            <div style={actionRow}>
-              <span style={css("flex:1;")} />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex-1" />
               <ActButton
                 label="set alias"
                 tone="accent"
@@ -191,12 +193,12 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
           </Section>
 
           <Section title="version diff">
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:8px;")}>
+            <div className="grid gap-2 md:grid-cols-2">
               <Field label="from version">
-                <input list="alias-versions" value={diffA} onChange={(e) => setDiffA(e.target.value)} placeholder="e.g. v1" style={fieldStyle} />
+                <Input list="alias-versions" value={diffA} onChange={(e) => setDiffA(e.target.value)} placeholder="e.g. v1" />
               </Field>
               <Field label="to version">
-                <input list="alias-versions" value={diffB} onChange={(e) => setDiffB(e.target.value)} placeholder="e.g. v2" style={fieldStyle} />
+                <Input list="alias-versions" value={diffB} onChange={(e) => setDiffB(e.target.value)} placeholder="e.g. v2" />
               </Field>
             </div>
             {diffA !== "" && diffB !== "" ? (
@@ -205,7 +207,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
                 {bodyA.data && bodyB.data ? <DiffView a={bodyA.data.body} b={bodyB.data.body} /> : null}
               </>
             ) : (
-              <div style={css(FAINT + "font-size:13px;")}>Pick two registered versions to diff their bodies.</div>
+              <div className="text-sm text-muted-foreground">Pick two registered versions to diff their bodies.</div>
             )}
           </Section>
         </>

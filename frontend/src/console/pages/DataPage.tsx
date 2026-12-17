@@ -5,10 +5,30 @@
  * parts (see data/types.ts). */
 
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, DataTableSkeleton, InlineLoading, InlineNotification, Tile } from "@carbon/react";
+import { Plus } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
 
 import { useAuth } from "../../api/auth";
 import { apiFetch, API_BASE } from "../../api/client";
@@ -16,8 +36,8 @@ import { withOptionalIcuHubGrant } from "../../api/icuhubGrant";
 import { apiErrDetail, asRecord } from "../../api/parse";
 import type { EntityBindingProps, WindowChromeProps, PageOpenerProps } from "../contract";
 import { errorText } from "../toast";
-import { useDialogFocus } from "../useDialogFocus";
 import { ConsoleWindow } from "../window";
+import { inertOutside } from "../useDialogFocus";
 import { ActionModals } from "./data/ActionModals";
 import type { ActionFormState, RevealState } from "./data/ActionModals";
 import { BulkBar } from "./data/BulkBar";
@@ -73,19 +93,12 @@ function existingRecordName(row: DataRow): string | null {
   return null;
 }
 
-const FORM_FOCUSABLE = [
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "a[href]",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
-function formFocusableElements(dialog: HTMLElement): HTMLElement[] {
-  return Array.from(dialog.querySelectorAll<HTMLElement>(FORM_FOCUSABLE)).filter(
-    (element) => element.tabIndex >= 0 && element.closest("[hidden], [aria-hidden='true']") === null,
-  );
+interface ConfirmationState {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  destructive: boolean;
+  run: () => void;
 }
 
 export default function DataPage(props: DataPageProps): JSX.Element {
@@ -113,13 +126,11 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   // Which form is open (if any); the edit form targets the selected row.
   const [formMode, setFormMode] = useState<"create" | "edit" | null>(null);
   const formDialogRef = useRef<HTMLDivElement | null>(null);
-  const formInitialFocusRef = useRef<HTMLElement | null>(null);
-  const formInvokerRef = useRef<HTMLElement | null>(null);
-  const openForm = (mode: "create" | "edit", invoker?: HTMLElement): void => {
-    const active = document.activeElement;
-    formInvokerRef.current = invoker ?? (active instanceof HTMLElement ? active : null);
-    setFormMode(mode);
-  };
+  useEffect(() => {
+    if (formMode === null || !formDialogRef.current) return;
+    return inertOutside(formDialogRef.current);
+  }, [formMode]);
+  const openForm = (mode: "create" | "edit"): void => setFormMode(mode);
   const closeForm = (): void => setFormMode(null);
   // config.selectCreatedRow: flag set on create-success; the effect below
   // consumes it once the next fetched dataset lands and auto-selects the
@@ -201,6 +212,12 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   };
 
   // ---- delete only (create/update belong in real typed wizards) --------
+  const [confirmation, setConfirmation] = useState<ConfirmationState | null>(null);
+  const confirmationDialogRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!confirmation || !confirmationDialogRef.current) return;
+    return inertOutside(confirmationDialogRef.current);
+  }, [confirmation]);
   const del = useMutation({
     mutationFn: (path: string) => apiFetch<unknown>(path, { method: "DELETE" }),
     onSuccess: () => {
@@ -213,11 +230,17 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     const id = stableRowId(row, idField);
     const name = existingRecordName(row);
     const label = name ? (id ? `${name} (${id})` : name) : (id ?? "this record");
-    if (!window.confirm(
-      `Delete ${label}? Record ID: ${id ?? "Not recorded"}. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.`,
-    )) return;
-    action.reset();
-    del.mutate(fillTemplate(config.delete, activeScope, id ?? ""));
+    const path = fillTemplate(config.delete, activeScope, id ?? "");
+    setConfirmation({
+      title: `Delete ${label}?`,
+      description: `Record ID: ${id ?? "Not recorded"}. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.`,
+      confirmLabel: "delete",
+      destructive: true,
+      run: () => {
+        action.reset();
+        del.mutate(path);
+      },
+    });
   };
 
   // ---- row + page + bulk actions (PageAction) ---------------------------
@@ -296,7 +319,16 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       setActionForm({ action: a, row });
       return;
     }
-    if (a.confirm && !window.confirm(a.confirm)) return;
+    if (a.confirm) {
+      setConfirmation({
+        title: a.label,
+        description: a.confirm,
+        confirmLabel: a.label,
+        destructive: Boolean(a.destructive),
+        run: () => fireAction(a, row),
+      });
+      return;
+    }
     fireAction(a, row);
   };
 
@@ -398,28 +430,14 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   }
   const bulkPreview = bulkPreviews.length > 0 ? bulkPreviews.join(" · ") : null;
 
-  const doBulk = async (a: PageAction): Promise<void> => {
-    if (selected.size === 0 || bulkRunning.current) return;
-    del.reset();
-    action.reset();
-    const plan = bulkPlan(a);
-    const skippedIds = [...plan.ineligible, ...plan.skipped];
-    if (plan.eligible.length === 0) {
-      setBulkResults(`0 succeeded, 0 failed, ${skippedIds.length} skipped`);
-      return;
-    }
-    if (a.confirm) {
-      const message = `${a.confirm} (${plan.eligible.length} eligible, ${plan.ineligible.length} ineligible, ${plan.skipped.length} skipped)`;
-      if (!window.confirm(message)) return;
-    }
-
+  const executeBulk = async (a: PageAction, eligible: string[], skippedIds: string[]): Promise<void> => {
     bulkRunning.current = true;
     setBulkPending(true);
     setBulkResults(null);
     const succeededIds: string[] = [];
     const failedIds: string[] = [];
     try {
-      for (const id of plan.eligible) {
+      for (const id of eligible) {
         try {
           await action.mutateAsync({ path: a.endpoint.replace("{id}", encodeURIComponent(id)), method: a.method, body: a.body, includeIcuHubGrant: a.includeIcuHubGrant });
           succeededIds.push(id);
@@ -444,43 +462,67 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     setBulkResults(`${succeededIds.length} succeeded, ${failedIds.length} failed, ${skippedIds.length} skipped`);
   };
 
-  // Keep retained rows visible during page/filter requests. Carbon's inline
-  // indicator and aria-busy announce the update without replacing live data.
+  const doBulk = (a: PageAction): void => {
+    if (selected.size === 0 || bulkRunning.current) return;
+    del.reset();
+    action.reset();
+    const plan = bulkPlan(a);
+    const skippedIds = [...plan.ineligible, ...plan.skipped];
+    if (plan.eligible.length === 0) {
+      setBulkResults(`0 succeeded, 0 failed, ${skippedIds.length} skipped`);
+      return;
+    }
+    if (a.confirm) {
+      const message = `${a.confirm} (${plan.eligible.length} eligible, ${plan.ineligible.length} ineligible, ${plan.skipped.length} skipped)`;
+      setConfirmation({
+        title: a.label,
+        description: message,
+        confirmLabel: a.label,
+        destructive: Boolean(a.destructive),
+        run: () => executeBulk(a, plan.eligible, skippedIds),
+      });
+      return;
+    }
+    void executeBulk(a, plan.eligible, skippedIds);
+  };
+
+  // Keep retained rows visible during page/filter requests. The status and
+  // aria-busy indicator announce the update without replacing live data.
   const retainingRows = rows.length > 0 && isFetching && isPlaceholderData;
   const loadError = (
-    <div className="data-query-error">
-      <InlineNotification
-        kind="error"
-        lowContrast
-        hideCloseButton
-        role="alert"
-        title={`Could not load ${config.title}.`}
-        subtitle={apiErrDetail(error)}
-      />
-      <Button type="button" kind="ghost" size="sm" onClick={invalidateList}>
-        Retry
-      </Button>
-    </div>
+    <Alert className="data-query-error" variant="destructive">
+      <AlertTitle>Could not load {config.title}.</AlertTitle>
+      <AlertDescription>{apiErrDetail(error)}</AlertDescription>
+      <AlertAction>
+        <Button type="button" variant="ghost" size="sm" onClick={invalidateList}>Retry</Button>
+      </AlertAction>
+    </Alert>
   );
   const listInner: JSX.Element = isLoading && rows.length === 0 ? (
     <div className="data-state" role="status" aria-live="polite">
-      <span>Loading {config.title.replace(/\s*\u00b7\s*/g, " ")}…</span>
-      <div aria-hidden="true">
-        <DataTableSkeleton
-          rowCount={8}
-          columnCount={Math.max(1, columns.length)}
-          showHeader={false}
-          showToolbar={false}
-          size="md"
-        />
+      <span>Loading {config.title.replace(/\s*·\s*/g, " ")}…</span>
+      <div aria-hidden="true" className="mt-3">
+        <Table>
+          <TableBody>
+            {Array.from({ length: 8 }, (_, rowIndex) => (
+              <TableRow key={rowIndex}>
+                {Array.from({ length: Math.max(1, columns.length) }, (_, columnIndex) => (
+                  <TableCell key={columnIndex}><Skeleton className="h-4 w-full" /></TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </div>
     </div>
   ) : isError && rows.length === 0 ? (
     loadError
   ) : rows.length === 0 ? (
-    <Tile className="data-state" role="status" aria-live="polite">
-      {config.empty ?? "No records."}
-    </Tile>
+    <Empty className="data-state border-0" role="status" aria-live="polite">
+      <EmptyHeader>
+        <EmptyTitle>{config.empty ?? "No records."}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
   ) : (
     <>
       {isError ? loadError : null}
@@ -504,6 +546,14 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   );
 
   const scopeIdField = config.scopeFrom?.idField ?? "id";
+  const scopeOptions = scopeParents.map((parent, index) => {
+    const id = String(parent[scopeIdField] ?? "");
+    return {
+      key: id + index,
+      value: id,
+      label: String(parent[config.scopeFrom?.labelField ?? scopeIdField] ?? id),
+    };
+  });
   const mutationError = action.error ?? del.error;
   const mutationErrorLabel = action.error ? "Action failed" : "Delete failed";
   const body: JSX.Element = (
@@ -513,40 +563,39 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           <span className="status-icon tone-live" aria-hidden="true" />
           <h2 className="data-panel-heading">{config.title}</h2>
           {config.scopeFrom && scopeParents.length ? (
-            <label className="data-filter-label">
-              Scope
-              <select
-                className="data-filter-control"
-                value={activeScope}
-                onChange={(e: ChangeEvent<HTMLSelectElement>) => setScope(e.target.value)}
-              >
-                {scopeParents.map((p, i) => {
-                  const id = String(p[scopeIdField] ?? "");
-                  const label = String(p[config.scopeFrom?.labelField ?? scopeIdField] ?? id);
-                  return (
-                    <option key={id + i} value={id}>
-                      {label}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
+            <div className="data-filter-label flex items-center gap-2">
+              <Label htmlFor={`${windowId}-scope`}>Scope</Label>
+              <Select items={scopeOptions} value={activeScope} onValueChange={(value: string | null) => setScope(value ?? "")}>
+                <SelectTrigger id={`${windowId}-scope`} aria-label="Scope" className="data-filter-control min-w-40">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {scopeOptions.map((option) => (
+                    <SelectItem key={option.key} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           ) : null}
           {onNewClick || createSpec ? (
-            <button
+            <Button
               type="button"
-              className="button-primary"
-              onClick={(event) => (onNewClick ? onNewClick() : openForm("create", event.currentTarget))}
+              aria-label="+ new"
+              onClick={() => (onNewClick ? onNewClick() : openForm("create"))}
               title="create a new record"
             >
-              + new
-            </button>
+              <Plus aria-hidden="true" />
+              new
+            </Button>
           ) : null}
           {config.showRecordCount !== false ? (
             <span className="data-panel-count">{total} {total === 1 ? "record" : "records"}</span>
           ) : null}
           {retainingRows ? (
-            <InlineLoading className="data-updating-indicator" status="active" description="Updating…" />
+            <span className="data-updating-indicator inline-flex items-center gap-2 text-sm text-muted-foreground" role="status">
+              <Spinner aria-hidden="true" />
+              Updating…
+            </span>
           ) : null}
         </div>
         <FilterBar
@@ -565,7 +614,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           selectedCount={selected.size}
           bulkActions={bulkActions}
           actionPending={action.isPending || bulkPending}
-          onBulk={(a) => void doBulk(a)}
+          onBulk={doBulk}
           onClear={() => {
             setSelected(new Set());
             setBulkResults(null);
@@ -607,39 +656,11 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   const activeSpec: FormSpec | null =
     formMode === "create" ? createSpec ?? null : formMode === "edit" ? editSpec ?? null : null;
 
-  useEffect(() => {
-    if (activeSpec) return;
-    const invoker = formInvokerRef.current;
-    if (!invoker) return;
-    formInvokerRef.current = null;
-    const timer = window.setTimeout(() => {
-      const fallback = pageRef.current?.querySelector<HTMLElement>(".data-list-panel");
-      (invoker.isConnected ? invoker : fallback)?.focus();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [activeSpec]);
-
   const closeFormIfNotPending = (): void => {
     // FieldForm disables its submit while a mutation is in flight. Keep both
     // dismissal paths from discarding that pending typed write.
     const submit = formDialogRef.current?.querySelector<HTMLButtonElement>("button[type='submit']");
     if (!submit?.disabled) closeForm();
-  };
-  const managedFormDialogRef = useDialogFocus<HTMLDivElement>({
-    active: activeSpec !== null,
-    onEscape: closeFormIfNotPending,
-    initialFocusRef: formInitialFocusRef,
-  });
-  const setFormDialogRef = (dialog: HTMLDivElement | null): void => {
-    formDialogRef.current = dialog;
-    managedFormDialogRef.current = dialog;
-    if (!dialog) {
-      formInitialFocusRef.current = null;
-      return;
-    }
-    const focusable = formFocusableElements(dialog);
-    formInitialFocusRef.current =
-      focusable.find((element) => element.matches("input, textarea, select")) ?? focusable[0] ?? dialog;
   };
 
   const statusStrip = (
@@ -666,30 +687,33 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     >
       <main ref={pageRef} className="data-page">
         {mutationError ? (
-          <div
-            className="data-mutation-error tone-err"
-            role="alert"
-            aria-atomic="true"
-          >
-            <strong>{mutationErrorLabel}: </strong>
-            {errorText(mutationError)}
-          </div>
+          <Alert className="data-mutation-error" variant="destructive" aria-atomic="true">
+            <AlertTitle>{mutationErrorLabel}</AlertTitle>
+            <AlertDescription>{errorText(mutationError)}</AlertDescription>
+          </Alert>
         ) : null}
         {body}
       </main>
-      {activeSpec ? (
-        <div
-          ref={setFormDialogRef}
-          className="data-form-dialog"
-          role="dialog"
+      <Dialog
+        open={activeSpec !== null}
+        onOpenChange={(open) => {
+          if (!open) closeFormIfNotPending();
+        }}
+      >
+        <DialogContent
+          ref={formDialogRef}
+          showCloseButton={false}
           aria-modal="true"
-          aria-label={activeSpec.title}
-          tabIndex={-1}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) closeFormIfNotPending();
+          aria-label={activeSpec?.title}
+          initialFocus={() => {
+            const controls = Array.from(formDialogRef.current?.querySelectorAll<HTMLElement>(
+              "input:not([type='hidden']), textarea, select, [role='combobox'], [role='checkbox']",
+            ) ?? []);
+            return controls.find((element) => element.tabIndex >= 0 && element.closest("[hidden], [aria-hidden='true']") === null) ?? null;
           }}
+          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
         >
-          <div className="data-form-dialog-card" onClick={(e) => e.stopPropagation()}>
+          {activeSpec ? (
             <FieldForm
               spec={activeSpec}
               initial={formMode === "edit" ? sel : null}
@@ -702,9 +726,9 @@ export default function DataPage(props: DataPageProps): JSX.Element {
               onCancel={closeForm}
               invalidateKey={["datapage", endpoint]}
             />
-          </div>
-        </div>
-      ) : null}
+          ) : null}
+        </DialogContent>
+      </Dialog>
       <ActionModals
         actionForm={actionForm}
         actionVals={actionVals}
@@ -717,6 +741,32 @@ export default function DataPage(props: DataPageProps): JSX.Element {
         reveal={reveal}
         onRevealClose={() => setReveal(null)}
       />
+      <AlertDialog
+        open={confirmation !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmation(null);
+        }}
+      >
+        <AlertDialogContent ref={confirmationDialogRef} aria-modal="true">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmation?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>cancel</AlertDialogCancel>
+            <AlertDialogAction
+              variant={confirmation?.destructive ? "destructive" : "default"}
+              onClick={() => {
+                const pending = confirmation;
+                setConfirmation(null);
+                pending?.run();
+              }}
+            >
+              {confirmation?.confirmLabel}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {config.rowViewer && viewerRow ? (
         <RowViewerWindow viewer={config.rowViewer} row={viewerRow} windowId={windowId} onClose={closeViewer} />
       ) : null}

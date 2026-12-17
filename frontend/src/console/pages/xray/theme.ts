@@ -24,9 +24,6 @@ export const PV_ZOOM: CSSProperties = { gridColumn: "1 / -1", gridRow: "1 / -1",
 
 export const panelHatch = "height:2px;background-image:repeating-linear-gradient(135deg,var(--border) 0 1px,transparent 1px 3px);";
 
-export const emptyNote = css(
-  "padding:var(--space-5);font-family:var(--font-mono);font-size:13px;line-height:1.45;color:var(--text-muted);letter-spacing:0.04em;text-align:center;",
-);
 export const kv = css("padding:var(--space-3) var(--space-3);display:grid;grid-template-columns:96px minmax(0,1fr);gap:var(--space-2) var(--space-3);font-size:13px;line-height:1.45;");
 export const kLabel = css("color:var(--text-muted);font-size:12px;letter-spacing:0.06em;");
 export const kVal = css("color:var(--text-primary);font-size:13px;overflow-wrap:anywhere;word-break:break-word;");

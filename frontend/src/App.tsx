@@ -1,6 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { ArrowLeft, BookOpen, Maximize2, Menu, Minimize2, Search, Shield, User, X } from "lucide-react";
 
-import "./styles/carbon-shell.css";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
 import { LiveEventsProvider } from "./api/liveEvents";
@@ -33,19 +45,15 @@ const SettingsOverlay = lazy(() => import("./console/SettingsOverlay"));
 const IntakeWizard = lazy(() => import("./console/IntakeWizard"));
 const CommandPalette = lazy(() => import("./console/CommandPalette"));
 
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-  "[contenteditable='true']",
-].join(",");
-
-function focusableElements(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) => !element.closest("[hidden],[inert]") && element.getAttribute("aria-hidden") !== "true",
+function AsyncStatus({ children, fixed = false }: { children: ReactNode; fixed?: boolean }) {
+  return (
+    <Alert
+      role="status"
+      className={`async-overlay-loading${fixed ? " async-overlay-loading--fixed" : ""} flex items-center justify-center gap-2`}
+    >
+      <Spinner role="presentation" aria-hidden="true" />
+      <AlertDescription>{children}</AlertDescription>
+    </Alert>
   );
 }
 
@@ -136,11 +144,9 @@ function Console() {
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches,
   );
   const navigation = useNavigationGeometry({ userId, compact: compactNav });
-  const railRef = useRef<HTMLElement>(null);
-  const railBackdropRef = useRef<HTMLButtonElement>(null);
+  const [railDialog, setRailDialog] = useState<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const userSettingsButtonRef = useRef<HTMLButtonElement>(null);
-  const railWasOpen = useRef(false);
   const railReturnFocus = useRef(true);
   const railModal = navigation.isModal;
 
@@ -152,66 +158,27 @@ function Console() {
     return () => query.removeEventListener("change", update);
   }, []);
 
+  const openRail = useCallback(() => {
+    railReturnFocus.current = true;
+    navigation.openDrawer();
+  }, [navigation.openDrawer]);
+
   const closeRail = useCallback((returnFocus = true) => {
     railReturnFocus.current = returnFocus;
     navigation.closeDrawer();
   }, [navigation.closeDrawer]);
 
   useEffect(() => {
-    if (!railModal) {
-      if (!railWasOpen.current) return;
-      railWasOpen.current = false;
-      if (compactNav && railReturnFocus.current) menuButtonRef.current?.focus({ preventScroll: true });
-      return;
-    }
-    railWasOpen.current = true;
-    const rail = railRef.current;
-    if (!rail) return;
-    const backdrop = railBackdropRef.current;
-    const backdropWasInert = backdrop?.inert ?? false;
-    const restoreInert = inertOutside(rail);
-    if (backdrop) backdrop.inert = backdropWasInert;
-    const focusTimer = window.setTimeout(() => {
-      (focusableElements(rail)[0] ?? rail).focus({ preventScroll: true });
-    }, 0);
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      const target = event.target instanceof HTMLElement
-        ? event.target
-        : document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const owningModal = target?.closest('[aria-modal="true"]');
-      if (owningModal && owningModal !== rail) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeRail();
-        return;
-      }
-      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
-      const items = focusableElements(rail);
-      if (items.length === 0) {
-        event.preventDefault();
-        rail.focus({ preventScroll: true });
-        return;
-      }
-      const first = items[0]!;
-      const last = items[items.length - 1]!;
-      const active = document.activeElement;
-      if (event.shiftKey && (active === first || active === rail || !rail.contains(active))) {
-        event.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!event.shiftKey && (active === last || !rail.contains(active))) {
-        event.preventDefault();
-        first.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
+    if (!railModal || !railDialog) return;
+    const portal = railDialog.closest<HTMLElement>("[data-base-ui-portal]") ?? railDialog;
+    const invoker = menuButtonRef.current
+      ?? document.getElementById("console-navigation-trigger") as HTMLButtonElement | null;
+    const restoreInert = inertOutside(portal);
     return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener("keydown", onKey, true);
       restoreInert();
+      if (railReturnFocus.current && invoker?.isConnected) invoker.focus({ preventScroll: true });
     };
-  }, [railModal, compactNav, closeRail]);
+  }, [railModal, railDialog]);
 
   const moduleId = activeWorkstream?.moduleId ?? initialRoute?.module ?? "vr";
   const bound = activeWorkstream?.bound ?? null;
@@ -491,7 +458,7 @@ function Console() {
           onMinimize={() => activeWorkstream && showChat(activeWorkstream.id)}
           onToggleFullscreen={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !page.fullscreen })}
         >
-          <Suspense fallback={<div className="async-overlay-loading" role="status">loading intake…</div>}>
+          <Suspense fallback={<AsyncStatus>loading intake…</AsyncStatus>}>
             <IntakeWizard
               moduleId={page.moduleId}
               prefill={{ targetId: page.investigationId ?? undefined }}
@@ -503,7 +470,11 @@ function Console() {
       );
     }
     const entry = resolvePage(page.registryKey);
-    if (!entry) return <div className="workstream-page-unavailable">page not available: {page.registryKey}</div>;
+    if (!entry) return (
+      <Alert variant="destructive" className="workstream-page-unavailable">
+        <AlertDescription>page not available: {page.registryKey}</AlertDescription>
+      </Alert>
+    );
     const shared: ModulePageProps = {
       section: page.section,
       investigationId: page.investigationId,
@@ -526,156 +497,211 @@ function Console() {
     setSettingsOpen(true);
   };
   const emptyChat = activeWorkstream?.activeSurface === "chat" && !activeWorkstream.sessionId;
+  const menuButton = (
+    <Button
+      ref={menuButtonRef}
+      id="console-navigation-trigger"
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="shell-menu-button"
+      aria-label={navigation.isOpen ? "Close navigation" : "Open navigation"}
+      aria-expanded={navigation.isOpen}
+      aria-controls="console-navigation"
+      onClick={compactNav ? undefined : navigation.toggleDrawer}
+    >
+      {navigation.isOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+    </Button>
+  );
+  const railContents = navigation.isOpen ? (
+    <>
+      <div className="shell-drawer-utilities" aria-label="Console utilities">
+        <Button type="button" variant="ghost" size="sm" aria-label="docs" onClick={() => openNamedPage("platform", "docs", "docs")}>
+          <BookOpen aria-hidden="true" />
+          docs
+        </Button>
+        <NotificationsCenter />
+        {activePage ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="back"
+            onClick={() => {
+              if (activeWorkstream) showChat(activeWorkstream.id);
+              closeRail(false);
+            }}
+          >
+            <ArrowLeft aria-hidden="true" />
+            back
+          </Button>
+        ) : null}
+        {activePage ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={activePage.fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            onClick={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !activePage.fullscreen })}
+          >
+            {activePage.fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+            {activePage.fullscreen ? "exit fullscreen" : "enter fullscreen"}
+          </Button>
+        ) : null}
+        {compactNav ? (
+          <SheetClose
+            render={(
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="ml-auto"
+                aria-label="Dismiss navigation"
+                title="Close navigation"
+              />
+            )}
+          >
+            <X aria-hidden="true" />
+          </SheetClose>
+        ) : null}
+      </div>
+      <LeftRail
+        moduleId={moduleId}
+        activeRegistryKey={activePage?.registryKey ?? null}
+        onSelectModule={(selectedModule) => {
+          const target = workstreams.selectModule(selectedModule, newWorkstreamTitle(selectedModule));
+          closeRail();
+          writeWorkstreamHistory(target);
+        }}
+        bound={bound}
+        onBind={(investigation) => {
+          if (investigation) openInvestigation(investigation);
+          else if (activeWorkstream) {
+            workstreams.updateBound(activeWorkstream.id, null);
+            closeRail();
+          }
+        }}
+        pagesOpen={pagesOpen}
+        onTogglePages={() => setPagesOpen((value) => !value)}
+        adminOpen={adminOpen}
+        onToggleAdmin={() => setAdminOpen((value) => !value)}
+        onOpenIntake={requestIntake}
+        onOpenSettings={openSettings}
+        onOpenPage={openNamedPage}
+      />
+    </>
+  ) : null;
 
   return (
-    <div className="shell-root">
-      <header className="shell-topbar" aria-label="AILA console">
-        <button
-          ref={menuButtonRef}
-          type="button"
-          className={`shell-menu-button${navigation.isOpen ? " is-active" : ""}`}
-          aria-label={navigation.isOpen ? "Close navigation" : "Open navigation"}
-          aria-expanded={navigation.isOpen}
-          aria-controls="console-navigation"
-          onClick={navigation.toggleDrawer}
-        >
-          <span className="shell-menu-glyph" aria-hidden="true">{navigation.isOpen ? "×" : "☰"}</span>
-        </button>
-        <div className="shell-brand"><span>AILA</span></div>
-        <WorkstreamTabs
-          workstreams={workstreams.workstreams}
-          activeWorkstreamId={workstreams.activeWorkstreamId}
-          onSelect={selectWorkstreamTab}
-          onNew={createWorkstreamTab}
-          onClose={closeWorkstreamTab}
-          onRename={workstreams.renameWorkstream}
-        />
-        <div className="shell-global-bar">
-          <button
-            type="button"
-            className="shell-search"
-            aria-label="Search"
-            onClick={() => setCommandPaletteRequest((request) => request + 1)}
-          >
-            SEARCH
-          </button>
-        </div>
-      </header>
+    <Sheet
+      open={railModal}
+      onOpenChange={(open) => {
+        if (open) openRail();
+        else closeRail();
+      }}
+    >
+      <div className="shell-root">
+        <header className="shell-topbar" aria-label="AILA console">
+          {compactNav ? <SheetTrigger render={menuButton} /> : menuButton}
+          <div className="shell-brand"><span>AILA</span></div>
+          <WorkstreamTabs
+            workstreams={workstreams.workstreams}
+            activeWorkstreamId={workstreams.activeWorkstreamId}
+            onSelect={selectWorkstreamTab}
+            onNew={createWorkstreamTab}
+            onClose={closeWorkstreamTab}
+            onRename={workstreams.renameWorkstream}
+          />
+          <div className="shell-global-bar">
+            <Button
+              type="button"
+              variant="ghost"
+              className="shell-search"
+              aria-label="Search"
+              onClick={() => setCommandPaletteRequest((request) => request + 1)}
+            >
+              <Search aria-hidden="true" />
+              SEARCH
+            </Button>
+          </div>
+        </header>
 
       <main className="shell-main">
-        {railModal ? (
-          <button
-            ref={railBackdropRef}
-            type="button"
-            className="shell-rail-backdrop"
-            aria-label="Dismiss navigation"
-            tabIndex={-1}
-            onClick={() => closeRail()}
-          />
-        ) : null}
-        <aside
-          ref={railRef}
-          id="console-navigation"
-          className={navigation.railClassName}
-          style={navigation.railStyle}
-          role={railModal ? "dialog" : undefined}
-          aria-label="Console navigation"
-          aria-modal={railModal ? true : undefined}
-          aria-hidden={!navigation.isOpen}
-          inert={!navigation.isOpen}
-          tabIndex={railModal ? -1 : undefined}
-        >
-          {navigation.isOpen ? (
-            <div className="shell-drawer-utilities" aria-label="Console utilities">
-              <button type="button" aria-label="docs" onClick={() => openNamedPage("platform", "docs", "docs")}>docs</button>
-              <NotificationsCenter />
-              {activePage ? (
-                <button
-                  type="button"
-                  aria-label="back"
-                  onClick={() => {
-                    if (activeWorkstream) showChat(activeWorkstream.id);
-                    closeRail(false);
-                  }}
-                >
-                  back
-                </button>
-              ) : null}
-              {activePage ? (
-                <button
-                  type="button"
-                  aria-label={activePage.fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-                  onClick={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !activePage.fullscreen })}
-                >
-                  {activePage.fullscreen ? "exit fullscreen" : "enter fullscreen"}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {navigation.isOpen ? (
-            <LeftRail
-              moduleId={moduleId}
-              activeRegistryKey={activePage?.registryKey ?? null}
-              onSelectModule={(selectedModule) => {
-                const target = workstreams.selectModule(selectedModule, newWorkstreamTitle(selectedModule));
-                closeRail();
-                writeWorkstreamHistory(target);
-              }}
-              bound={bound}
-              onBind={(investigation) => {
-                if (investigation) openInvestigation(investigation);
-                else if (activeWorkstream) {
-                  workstreams.updateBound(activeWorkstream.id, null);
-                  closeRail();
-                }
-              }}
-              pagesOpen={pagesOpen}
-              onTogglePages={() => setPagesOpen((value) => !value)}
-              adminOpen={adminOpen}
-              onToggleAdmin={() => setAdminOpen((value) => !value)}
-              onOpenIntake={requestIntake}
-              onOpenSettings={openSettings}
-              onOpenPage={openNamedPage}
-            />
-          ) : null}
-          {navigation.isOpen && !compactNav ? <span {...navigation.resizeHandleProps} /> : null}
-        </aside>
+        {compactNav ? (
+          <SheetContent
+            ref={setRailDialog}
+            id="console-navigation"
+            side="left"
+            showCloseButton={false}
+            className="shell-rail navigation-sheet"
+            style={navigation.railStyle}
+            aria-label="Console navigation"
+            aria-modal
+            finalFocus={false}
+          >
+            <SheetTitle className="sr-only">Console navigation</SheetTitle>
+            {railContents}
+          </SheetContent>
+        ) : (
+          <aside
+            id="console-navigation"
+            className={navigation.railClassName}
+            style={navigation.railStyle}
+            aria-label="Console navigation"
+            aria-hidden={!navigation.isOpen}
+            inert={!navigation.isOpen}
+          >
+            {railContents}
+            {navigation.isOpen ? <span {...navigation.resizeHandleProps} /> : null}
+          </aside>
+        )}
 
         {!compactNav && !navigation.isOpen ? (
           <aside className="shell-rail-minimized" aria-label="Quick settings">
-            <button
-              type="button"
-              className="shell-rail-minimized__admin"
-              aria-label="Admin settings"
-              title="Admin settings"
-              onClick={() => {
-                setAdminOpen(true);
-                navigation.openDrawer();
-              }}
-            >
-              <svg viewBox="0 0 24 34" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <path d="M12 0l12 5v10c0 9-5 15-12 19-7-4-12-10-12-19V5z" />
-              </svg>
-            </button>
-            <button
-              ref={userSettingsButtonRef}
-              type="button"
-              className="shell-rail-minimized__user"
-              aria-label="User settings"
-              title="User settings"
-              onClick={openSettings}
-            >
-              <svg viewBox="0 0 30 28" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-                <circle cx="15" cy="6" r="6" />
-                <path d="M1 28c2-9 8-13 14-13s12 4 14 13" />
-              </svg>
-            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="shell-rail-minimized__admin"
+                    aria-label="Admin settings"
+                    onClick={() => {
+                      setAdminOpen(true);
+                      openRail();
+                    }}
+                  />
+                )}
+              >
+                <Shield aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="right">Admin settings</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <Button
+                    ref={userSettingsButtonRef}
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="shell-rail-minimized__user"
+                    aria-label="User settings"
+                    onClick={openSettings}
+                  />
+                )}
+              >
+                <User aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="right">User settings</TooltipContent>
+            </Tooltip>
           </aside>
         ) : null}
 
         <section className="shell-workspace" aria-label="Console workspace">
           {settingsOpen ? (
-            <Suspense fallback={<div className="async-overlay-loading async-overlay-loading--fixed" role="status">loading settings…</div>}>
+            <Suspense fallback={<AsyncStatus fixed>loading settings…</AsyncStatus>}>
               <SettingsOverlay
                 user={user}
                 invokerRef={compactNav ? menuButtonRef : userSettingsButtonRef}
@@ -697,7 +723,7 @@ function Console() {
               data-surface={activeWorkstream.activeSurface}
             >
               {activePage ? renderPage(activePage) : (
-                <Suspense fallback={<div className="async-overlay-loading" role="status">loading chat…</div>}>
+                <Suspense fallback={<AsyncStatus>loading chat…</AsyncStatus>}>
                   <WorkstreamChat
                     workstream={activeWorkstream}
                     specialist={activeSpecialist}
@@ -714,7 +740,7 @@ function Console() {
             </section>
           ) : (
             <div className="workstream-empty">
-              <button type="button" className="workstream-empty__new" onClick={createWorkstreamTab}>New workstream</button>
+              <Button type="button" className="h-[42px] px-5" onClick={createWorkstreamTab}>New workstream</Button>
             </div>
           )}
           {activeWorkstream && !activePage ? (
@@ -733,6 +759,7 @@ function Console() {
         <CommandPalette openRequest={commandPaletteRequest} onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
       </Suspense>
       <ToastViewport />
-    </div>
+      </div>
+    </Sheet>
   );
 }

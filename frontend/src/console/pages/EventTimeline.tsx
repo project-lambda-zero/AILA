@@ -1,8 +1,11 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
+
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
 import { StatusBadge } from "./badges";
 
 interface TimelineEvent {
@@ -48,32 +51,51 @@ export function EventTimeline({
     retry: false,
   });
 
-  if (q.isLoading) return <div style={evNote}>loading events&#8230;</div>;
-  if (q.isError) return <div style={evNote}>could not load events</div>;
+  if (q.isLoading) {
+    return (
+      <div role="status" className="flex flex-col gap-2 border-t border-border pt-2 text-[13px] text-muted-foreground">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+        <span>loading events…</span>
+      </div>
+    );
+  }
+  if (q.isError) {
+    return <Alert variant="destructive"><AlertDescription className="text-destructive">could not load events</AlertDescription></Alert>;
+  }
   const events = q.data ?? [];
-  if (events.length === 0) return <div style={evNote}>no events.</div>;
+  if (events.length === 0) {
+    return (
+      <Empty className="min-h-28 border border-dashed border-border">
+        <EmptyHeader><EmptyTitle className="font-mono text-sm font-normal">no events.</EmptyTitle></EmptyHeader>
+      </Empty>
+    );
+  }
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:5px;padding-top:var(--space-2);border-top:1px solid var(--border-faint);")}>
-      <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>activity</div>
-      {events.map((ev, i) => (
-        <div
-          key={`${ev.created_at ?? ""}-${ev.stage ?? ""}-${i}`}
-          style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) 6px;border:1px solid var(--border-faint);border-radius:2px;background:var(--surface-sunk);font-size:13px;")}
-        >
-          <span style={css("color:var(--text-faint);white-space:nowrap;font-variant-numeric:tabular-nums;")}>
-            {typeof ev.created_at === "string" ? ev.created_at.replace("T", " ").slice(0, 19) : ""}
-          </span>
-          <span style={css("color:var(--text-muted);text-transform:uppercase;letter-spacing:0.06em;font-size:13px;")}>{ev.stage ?? ""}</span>
-          <span style={css("color:var(--text-primary);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;")}>
-            {ev.action ?? ev.target ?? ""}
-          </span>
-          <StatusBadge value={ev.status} />
-          {ev.user_id ? <span style={css("color:var(--text-faint);white-space:nowrap;")}>{ev.user_id.slice(0, 8)}</span> : null}
-        </div>
-      ))}
-    </div>
+    <section aria-label="Activity" className="flex flex-col gap-1.5 border-t border-border pt-2">
+      <h3 className="m-0 text-xs font-normal uppercase tracking-widest text-muted-foreground">activity</h3>
+      <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {events.map((ev, i) => {
+          const timestamp = typeof ev.created_at === "string" ? ev.created_at.replace("T", " ").slice(0, 19) : "";
+          return (
+            <li
+              key={`${ev.created_at ?? ""}-${ev.stage ?? ""}-${i}`}
+              className="flex items-center gap-2 rounded-md border border-border bg-card px-1.5 py-1 text-[13px] text-card-foreground"
+            >
+              <time dateTime={typeof ev.created_at === "string" ? ev.created_at : undefined} className="whitespace-nowrap text-muted-foreground tabular-nums">
+                {timestamp}
+              </time>
+              <span className="text-[13px] uppercase tracking-wider text-muted-foreground">{ev.stage ?? ""}</span>
+              <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-foreground">
+                {ev.action ?? ev.target ?? ""}
+              </span>
+              <StatusBadge value={ev.status} />
+              {ev.user_id ? <span className="whitespace-nowrap text-muted-foreground">{ev.user_id.slice(0, 8)}</span> : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
-
-const evNote = css("padding:6px var(--space-1);font-size:13px;color:var(--text-faint);");

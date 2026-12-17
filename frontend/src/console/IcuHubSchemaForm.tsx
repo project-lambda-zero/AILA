@@ -1,6 +1,25 @@
 import { useId } from "react";
 import type { RefObject } from "react";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+
 import type { IcuHubCredential, JsonSchema } from "../api/icuhub";
 
 export type SecretInputMap = Map<string, HTMLInputElement | null>;
@@ -310,6 +329,7 @@ interface FieldProps {
   onSecretSelectionChange: (field: string, credentialId: string) => void;
   onChange: (value: unknown) => void;
   onUnset?: () => void;
+  disabled?: boolean;
 }
 
 function SchemaField(props: FieldProps) {
@@ -327,26 +347,36 @@ function SchemaField(props: FieldProps) {
     const selectedCredentialId = props.secretSelections[name] ?? "";
     const availableCredentials = props.credentials.filter((credential) => credential.fieldName === name);
     return (
-      <div className="icuhub-field">
-        <label htmlFor={`${id}-source`}>Saved credential</label>
-        <select
-          id={`${id}-source`}
-          value={selectedCredentialId}
-          aria-describedby={requirementId}
-          onChange={(event) => props.onSecretSelectionChange(name, event.target.value)}
+      <Field className="rounded-lg border border-border p-3" aria-label={`${secretLabel} credential`}>
+        <FieldLabel htmlFor={`${id}-source`}>Saved credential</FieldLabel>
+        <Select
+          disabled={props.disabled}
+          value={selectedCredentialId || null}
+          onValueChange={(credentialId: string | null) => props.onSecretSelectionChange(name, credentialId ?? "")}
         >
-          <option value="">Create new secret</option>
-          {availableCredentials.map((credential) => (
-            <option key={credential.id} value={credential.id}>
-              {credential.name} · {credential.connectionName}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            id={`${id}-source`}
+            className="w-full justify-between"
+            aria-label="Saved credential"
+            aria-describedby={requirementId}
+          >
+            <SelectValue placeholder="Create new secret" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={null}>Create new secret</SelectItem>
+            {availableCredentials.map((credential) => (
+              <SelectItem key={credential.id} value={credential.id}>
+                {credential.name} · {credential.connectionName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         {selectedCredentialId ? null : (
           <>
-            <label htmlFor={id}>{secretLabel}</label>
-            <input
+            <FieldLabel htmlFor={id}>{secretLabel}</FieldLabel>
+            <Input
               id={id}
+              disabled={props.disabled}
               type="password"
               autoComplete="new-password"
               required={required}
@@ -362,9 +392,10 @@ function SchemaField(props: FieldProps) {
                 props.secretInputs.current.set(name, element);
               }}
             />
-            <label htmlFor={`${id}-name`}>Secret name</label>
-            <input
+            <FieldLabel htmlFor={`${id}-name`}>Secret name</FieldLabel>
+            <Input
               id={`${id}-name`}
+              disabled={props.disabled}
               type="text"
               autoComplete="off"
               required={required}
@@ -375,115 +406,170 @@ function SchemaField(props: FieldProps) {
             />
           </>
         )}
-        {requiredWhen ? <small id={requirementId}>Required for the selected authentication method.</small> : null}
-      </div>
+        {requiredWhen ? <FieldDescription id={requirementId}>Required for the selected authentication method.</FieldDescription> : null}
+      </Field>
     );
   }
 
+  const nullToggleId = `${id}-null`;
   const nullToggle = normalized.nullable ? (
-    <label className="icuhub-null-toggle">
-      <input
-        type="checkbox"
+    <Field orientation="horizontal" className="w-fit">
+      <Checkbox
+        id={nullToggleId}
+        disabled={props.disabled}
         checked={value === null}
-        onChange={(event) => onChange(event.target.checked ? null : defaultFor(root, schema, true))}
+        onCheckedChange={(checked) => onChange(checked ? null : defaultFor(root, schema, true))}
       />
-      null
-    </label>
+      <FieldLabel htmlFor={nullToggleId}>null</FieldLabel>
+    </Field>
   ) : null;
   const unsetToggle = !required && onUnset ? (
-    <button type="button" onClick={onUnset}>unset {label}</button>
+    <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0" disabled={props.disabled} onClick={onUnset}>unset {label}</Button>
   ) : null;
   if (!required && !present) {
     return (
-      <div className="icuhub-field">
-        <span>{label}</span>
-        <button type="button" onClick={() => onChange(defaultFor(root, props.schema, true))}>set {label}</button>
+      <Field>
+        <div className="flex flex-wrap items-center gap-2">
+          <FieldTitle>{label}</FieldTitle>
+          <Button type="button" variant="outline" size="sm" disabled={props.disabled} onClick={() => onChange(defaultFor(root, props.schema, true))}>set {label}</Button>
+        </div>
         {nullToggle}
-      </div>
+      </Field>
     );
   }
   if (value === null) {
-    return <div className="icuhub-field"><span>{label}</span>{nullToggle}{unsetToggle}</div>;
+    return <Field><FieldTitle>{label}</FieldTitle>{nullToggle}{unsetToggle}</Field>;
   }
 
   if (schema.const !== undefined) {
     return (
-      <div className="icuhub-field">
-        <span>{label}</span>
-        <code>{String(schema.const)}</code>
+      <Field>
+        <div className="flex flex-wrap items-center gap-2">
+          <FieldTitle>{label}</FieldTitle>
+          <Badge variant="outline"><code>{String(schema.const)}</code></Badge>
+        </div>
         {unsetToggle}
-      </div>
+      </Field>
     );
   }
 
   if (schema.enum) {
     const selected = schema.enum.findIndex((option) => Object.is(option, value));
+    if (schema.enum.length <= 4) {
+      const labelId = `${id}-label`;
+      return (
+        <Field>
+          <FieldLabel id={labelId}>{label}</FieldLabel>
+          <RadioGroup
+            aria-labelledby={labelId}
+            disabled={props.disabled}
+            required={required}
+            value={selected >= 0 ? String(selected) : undefined}
+            onValueChange={(next: string) => onChange(schema.enum?.[Number(next)])}
+          >
+            {schema.enum.map((option, index) => {
+              const optionId = `${id}-${index}`;
+              return (
+                <Field orientation="horizontal" key={index}>
+                  <RadioGroupItem id={optionId} value={String(index)} aria-label={String(option)} />
+                  <FieldLabel htmlFor={optionId}>{String(option)}</FieldLabel>
+                </Field>
+              );
+            })}
+          </RadioGroup>
+          {nullToggle}
+          {unsetToggle}
+        </Field>
+      );
+    }
     return (
-      <div className="icuhub-field">
-        <label htmlFor={id}>{label}</label>
-        <select
-          id={id}
+      <Field>
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <Select
           required={required}
-          value={selected}
-          onChange={(event) => onChange(schema.enum?.[Number(event.target.value)])}
+          disabled={props.disabled}
+          value={selected >= 0 ? String(selected) : null}
+          onValueChange={(next: string | null) => {
+            if (next !== null) onChange(schema.enum?.[Number(next)]);
+          }}
         >
-          {schema.enum.map((option, index) => <option key={index} value={index}>{String(option)}</option>)}
-        </select>
+          <SelectTrigger id={id} className="w-full justify-between" aria-label={label}>
+            <SelectValue placeholder={`Select ${label}`} />
+          </SelectTrigger>
+          <SelectContent>
+            {schema.enum.map((option, index) => <SelectItem key={index} value={String(index)}>{String(option)}</SelectItem>)}
+          </SelectContent>
+        </Select>
         {nullToggle}
         {unsetToggle}
-      </div>
+      </Field>
     );
   }
 
   if (schema.type === "boolean") {
     return (
-      <div className="icuhub-field icuhub-field--boolean">
-        <label htmlFor={id}>
-          <input id={id} type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} />
-          {label}
-        </label>
-        {schema.description ? <small>{schema.description}</small> : null}
+      <Field>
+        <Field orientation="horizontal">
+          <Checkbox
+            id={id}
+            disabled={props.disabled}
+            checked={value === true}
+            required={required}
+            aria-describedby={descriptionId}
+            onCheckedChange={(checked) => onChange(checked)}
+          />
+          <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        </Field>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         {nullToggle}
         {unsetToggle}
-      </div>
+      </Field>
     );
   }
 
   if (schema.type === "array") {
     const items = Array.isArray(value) ? value : [];
     return (
-      <fieldset className="icuhub-fieldset">
-        <legend>{label}</legend>
-        {schema.description ? <small>{schema.description}</small> : null}
+      <FieldSet className="rounded-lg border border-border p-3">
+        <FieldLegend>{label}</FieldLegend>
+        {schema.description ? <FieldDescription>{schema.description}</FieldDescription> : null}
         {items.map((item, index) => (
-          <div className="icuhub-array-row" key={index}>
-            <SchemaField
-              {...props}
-              schema={schema.items ?? {}}
-              path={[...path, index]}
-              name={`${name} ${index + 1}`}
-              value={item}
-              present
-              required
-              onChange={(next) => onChange(updateAt(items, [index], next))}
-            />
-            <button
+          <div className="flex flex-col gap-2 rounded-lg bg-muted/30 p-3 sm:flex-row sm:items-start" key={index}>
+            <div className="min-w-0 flex-1">
+              <SchemaField
+                {...props}
+                schema={schema.items ?? {}}
+                path={[...path, index]}
+                name={`${name} ${index + 1}`}
+                value={item}
+                present
+                required
+                onChange={(next) => onChange(updateAt(items, [index], next))}
+              />
+            </div>
+            <Button
               type="button"
-              disabled={schema.minItems !== undefined && items.length <= schema.minItems}
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              disabled={props.disabled || (schema.minItems !== undefined && items.length <= schema.minItems)}
               onClick={() => onChange(items.filter((_, at) => at !== index))}
-            >remove</button>
+            >remove</Button>
           </div>
         ))}
-        <button
+        <Button
           type="button"
-          disabled={schema.maxItems !== undefined && items.length >= schema.maxItems}
+          variant="outline"
+          size="sm"
+          className="w-fit"
+          disabled={props.disabled || (schema.maxItems !== undefined && items.length >= schema.maxItems)}
           onClick={() => onChange([...items, defaultFor(root, schema.items ?? {}, true)])}
         >
           add {label}
-        </button>
+        </Button>
         {nullToggle}
         {unsetToggle}
-      </fieldset>
+      </FieldSet>
     );
   }
 
@@ -494,78 +580,91 @@ function SchemaField(props: FieldProps) {
     const dynamicSchema = typeof schema.additionalProperties === "object" ? schema.additionalProperties : null;
     const fixedNames = new Set(Object.keys(schema.properties ?? {}));
     const dynamicKeys = dynamicSchema ? Object.keys(object).filter((key) => !fixedNames.has(key)) : [];
+    const accordionValue = `${id}-details`;
     return (
-      <fieldset className="icuhub-fieldset">
-        <legend>{label}</legend>
-        {schema.description ? <small>{schema.description}</small> : null}
-        {Object.entries(schema.properties ?? {}).map(([childName, childSchema]) => (
-          <SchemaField
-            key={childName}
-            {...props}
-            schema={childSchema}
-            path={[...path, childName]}
-            name={childName}
-            value={object[childName]}
-            present={Object.prototype.hasOwnProperty.call(object, childName)}
-            required={schema.required?.includes(childName) ?? false}
-            onChange={(next) => onChange(updateAt(object, [childName], next))}
-            onUnset={() => onChange(unsetAt(object, [childName]))}
-          />
-        ))}
-        {dynamicKeys.map((key) => (
-          <div className="icuhub-map-row" key={key}>
-            <label>
-              key
-              <input
-                defaultValue={key}
-                required
-                onBlur={(event) => {
-                  const nextKey = event.target.value;
-                  if (nextKey === key) return;
-                  if (!nextKey || nextKey in object) {
-                    event.target.value = key;
-                    return;
-                  }
-                  const renamed = { ...object };
-                  renamed[nextKey] = renamed[key];
-                  delete renamed[key];
-                  onChange(renamed);
-                }}
-              />
-            </label>
-            <SchemaField
-              {...props}
-              schema={dynamicSchema ?? {}}
-              path={[...path, key]}
-              name={key}
-              value={object[key]}
-              present
-              required
-              onChange={(next) => onChange(updateAt(object, [key], next))}
-            />
-            <button type="button" onClick={() => {
-              const removed = { ...object };
-              delete removed[key];
-              onChange(removed);
-            }}>remove</button>
-          </div>
-        ))}
-        {dynamicSchema ? (
-          <button type="button" onClick={() => {
-            let index = dynamicKeys.length + 1;
-            while (`key-${index}` in object) index += 1;
-            onChange({ ...object, [`key-${index}`]: defaultFor(root, dynamicSchema, true) });
-          }}>add {label}</button>
-        ) : null}
+      <FieldSet className="rounded-lg border border-border p-3">
+        <FieldLegend className="sr-only">{label}</FieldLegend>
+        <Accordion defaultValue={[accordionValue]}>
+          <AccordionItem value={accordionValue} className="border-b-0">
+            <AccordionTrigger className="py-0 hover:no-underline">{label}</AccordionTrigger>
+            <AccordionContent className="pt-3">
+              <FieldGroup>
+                {schema.description ? <FieldDescription>{schema.description}</FieldDescription> : null}
+                {Object.entries(schema.properties ?? {}).map(([childName, childSchema]) => (
+                  <SchemaField
+                    key={childName}
+                    {...props}
+                    schema={childSchema}
+                    path={[...path, childName]}
+                    name={childName}
+                    value={object[childName]}
+                    present={Object.prototype.hasOwnProperty.call(object, childName)}
+                    required={schema.required?.includes(childName) ?? false}
+                    onChange={(next) => onChange(updateAt(object, [childName], next))}
+                    onUnset={() => onChange(unsetAt(object, [childName]))}
+                  />
+                ))}
+                {dynamicKeys.map((key) => (
+                  <div className="grid gap-3 rounded-lg bg-muted/30 p-3" key={key}>
+                    <Field>
+                      <FieldLabel htmlFor={`${id}-${key}-key`}>key</FieldLabel>
+                      <Input
+                        id={`${id}-${key}-key`}
+                        disabled={props.disabled}
+                        defaultValue={key}
+                        required
+                        onBlur={(event) => {
+                          const nextKey = event.target.value;
+                          if (nextKey === key) return;
+                          if (!nextKey || nextKey in object) {
+                            event.target.value = key;
+                            return;
+                          }
+                          const renamed = { ...object };
+                          renamed[nextKey] = renamed[key];
+                          delete renamed[key];
+                          onChange(renamed);
+                        }}
+                      />
+                    </Field>
+                    <SchemaField
+                      {...props}
+                      schema={dynamicSchema ?? {}}
+                      path={[...path, key]}
+                      name={key}
+                      value={object[key]}
+                      present
+                      required
+                      onChange={(next) => onChange(updateAt(object, [key], next))}
+                    />
+                    <Button type="button" variant="outline" size="sm" className="w-fit" disabled={props.disabled} onClick={() => {
+                      const removed = { ...object };
+                      delete removed[key];
+                      onChange(removed);
+                    }}>remove</Button>
+                  </div>
+                ))}
+                {dynamicSchema ? (
+                  <Button type="button" variant="outline" size="sm" className="w-fit" disabled={props.disabled} onClick={() => {
+                    let index = dynamicKeys.length + 1;
+                    while (`key-${index}` in object) index += 1;
+                    onChange({ ...object, [`key-${index}`]: defaultFor(root, dynamicSchema, true) });
+                  }}>add {label}</Button>
+                ) : null}
+              </FieldGroup>
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
         {nullToggle}
         {unsetToggle}
-      </fieldset>
+      </FieldSet>
     );
   }
 
   const numeric = schema.type === "integer" || schema.type === "number";
   const common = {
     id,
+    disabled: props.disabled,
     required,
     minLength: schema.minLength,
     maxLength: schema.maxLength,
@@ -573,10 +672,10 @@ function SchemaField(props: FieldProps) {
     "aria-describedby": descriptionId,
   };
   return (
-    <div className="icuhub-field">
-      <label htmlFor={id}>{label}</label>
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
       {numeric ? (
-        <input
+        <Input
           {...common}
           type="number"
           step={schema.type === "integer" ? 1 : "any"}
@@ -586,25 +685,25 @@ function SchemaField(props: FieldProps) {
           onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.valueAsNumber)}
         />
       ) : (schema.maxLength ?? 0) > 1000 ? (
-        <textarea
+        <Textarea
           {...common}
           value={typeof value === "string" ? value : ""}
           onChange={(event) => onChange(event.target.value)}
         />
       ) : (
-        <input
+        <Input
           {...common}
           type="text"
           value={typeof value === "string" ? value : ""}
           onChange={(event) => onChange(event.target.value)}
         />
       )}
-      {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
-      {schema.exclusiveMinimum !== undefined ? <small>Value must be greater than {schema.exclusiveMinimum}.</small> : null}
-      {schema.exclusiveMaximum !== undefined ? <small>Value must be less than {schema.exclusiveMaximum}.</small> : null}
+      {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
+      {schema.exclusiveMinimum !== undefined ? <FieldDescription>Value must be greater than {schema.exclusiveMinimum}.</FieldDescription> : null}
+      {schema.exclusiveMaximum !== undefined ? <FieldDescription>Value must be less than {schema.exclusiveMaximum}.</FieldDescription> : null}
       {nullToggle}
       {unsetToggle}
-    </div>
+    </Field>
   );
 }
 
@@ -617,16 +716,17 @@ export default function IcuHubSchemaForm(props: {
   credentials: IcuHubCredential[];
   secretSelections: Readonly<Record<string, string>>;
   onSecretSelectionChange: (field: string, credentialId: string) => void;
+  disabled?: boolean;
 }) {
   const id = useId();
   let errors: string[];
   try {
     errors = validateConfig(props.root, props.value);
   } catch (error) {
-    return <div role="alert">{error instanceof Error ? error.message : "unsupported-schema"}</div>;
+    return <Alert variant="destructive"><AlertDescription>{error instanceof Error ? error.message : "unsupported-schema"}</AlertDescription></Alert>;
   }
   return (
-    <div className="icuhub-schema-form" id={id}>
+    <FieldGroup id={id}>
       {Object.entries(props.root.properties ?? {}).map(([name, schema]) => (
         <SchemaField
           key={name}
@@ -642,15 +742,20 @@ export default function IcuHubSchemaForm(props: {
           credentials={props.credentials}
           secretSelections={props.secretSelections}
           onSecretSelectionChange={props.onSecretSelectionChange}
+          disabled={props.disabled}
           onChange={(next) => props.onChange(updateAt(props.value, [name], next) as Record<string, unknown>)}
           onUnset={() => props.onChange(unsetAt(props.value, [name]) as Record<string, unknown>)}
         />
       ))}
       {errors.length ? (
-        <div role="alert">
-          {errors.map((error) => <p key={error}>{error}</p>)}
-        </div>
+        <Alert variant="destructive">
+          <AlertDescription>
+            <div className="grid gap-1">
+              {errors.map((error) => <p key={error}>{error}</p>)}
+            </div>
+          </AlertDescription>
+        </Alert>
       ) : null}
-    </div>
+    </FieldGroup>
   );
 }

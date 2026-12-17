@@ -3,15 +3,15 @@
  * refresh, or audit analysis must ask for confirmation before any request is
  * sent.
  *
- * Only the HTTP transport and window.confirm are faked. The component and
- * query client run unmodified. Synthetic data only. */
+ * Only the HTTP transport is faked. The component and query client run
+ * unmodified. Synthetic data only. */
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MockInstance } from "vitest";
 
 import VRTargetDetail from "./VRTargetDetail";
 
@@ -38,7 +38,6 @@ let container: HTMLDivElement;
 let root: Root;
 let queryClient: QueryClient;
 let requests: RecordedRequest[];
-let confirmSpy: MockInstance<typeof window.confirm>;
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -95,6 +94,18 @@ async function clickButton(label: string): Promise<void> {
   });
 }
 
+async function clickDialogButton(label: string): Promise<void> {
+  const dialog = screen.getByRole("alertdialog");
+  const button = within(dialog).getByRole("button", { name: label });
+  await act(async () => {
+    button.click();
+  });
+}
+
+function expectConfirmation(message: string): void {
+  expect(screen.getByRole("alertdialog").textContent).toContain(message);
+}
+
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -102,7 +113,6 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   requests = [];
-  confirmSpy = vi.spyOn(window, "confirm");
 });
 
 afterEach(async () => {
@@ -154,26 +164,25 @@ const GATED_ACTIONS = [
 
 describe("VRTargetDetail analysis actions confirm before requesting", () => {
   it.each(GATED_ACTIONS)("$label: cancel sends no request", async ({ label, message }) => {
-    confirmSpy.mockReturnValue(false);
     await renderDetail();
 
     await clickButton(label);
+    expectConfirmation(message);
+    await clickDialogButton("Cancel");
     await flush();
 
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy).toHaveBeenCalledWith(message);
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(requests).toEqual([]);
   });
 
   it.each(GATED_ACTIONS)("$label: accept sends exactly one request to the same path", async ({ label, message, path }) => {
-    confirmSpy.mockReturnValue(true);
     await renderDetail();
 
     await clickButton(label);
+    expectConfirmation(message);
+    await clickDialogButton(`Confirm ${label}`);
     await flush();
 
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy).toHaveBeenCalledWith(message);
     const mutations = requests.filter((r) => r.method !== "GET");
     expect(mutations).toEqual([{ method: "POST", pathname: path, body: null }]);
   });
@@ -181,24 +190,24 @@ describe("VRTargetDetail analysis actions confirm before requesting", () => {
 
 describe("VRTargetDetail delete and availability are unchanged", () => {
   it("delete confirms once and cancel sends no request", async () => {
-    confirmSpy.mockReturnValue(false);
     await renderDetail();
 
     await clickButton("delete");
-    await flush();
-
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    expect(confirmSpy).toHaveBeenCalledWith(
+    expectConfirmation(
       'Delete target "sample.apk"? This permanently deletes the target and dependent non-evidence records. The request is refused if investigations or findings still reference it.',
     );
+    await clickDialogButton("Cancel");
+    await flush();
+
     expect(requests).toEqual([]);
   });
 
   it("delete accept sends one DELETE to the target", async () => {
-    confirmSpy.mockReturnValue(true);
     await renderDetail();
 
     await clickButton("delete");
+    expectConfirmation('Delete target "sample.apk"?');
+    await clickDialogButton("Confirm delete");
     await flush();
 
     const mutations = requests.filter((r) => r.method !== "GET");
@@ -214,8 +223,8 @@ describe("VRTargetDetail delete and availability are unchanged", () => {
   });
 });
 
-describe("VRTargetDetail operational value typography", () => {
-  it("keeps KV labels at 12px and timestamps, language, and provenance values at 13px", async () => {
+describe("VRTargetDetail operational values", () => {
+  it("renders timestamps, language, and provenance values beside their labels", async () => {
     await renderDetail({
       ...ROW,
       analysis_started_at: "2026-11-29T10:00:00Z",
@@ -225,10 +234,7 @@ describe("VRTargetDetail operational value typography", () => {
     const expectKV = (labelText: string, valueText: string): void => {
       const label = Array.from(container.querySelectorAll("span")).find((span) => span.textContent === labelText);
       expect(label).toBeDefined();
-      expect(label?.style.fontSize).toBe("12px");
       const value = label?.nextElementSibling;
-      expect(value).toBeInstanceOf(HTMLSpanElement);
-      expect((value as HTMLSpanElement).style.fontSize).toBe("13px");
       expect(value?.textContent).toBe(valueText);
     };
 

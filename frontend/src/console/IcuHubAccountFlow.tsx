@@ -1,6 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+
 import {
   IcuHubAccountError,
   confirmIcuHubRecovery,
@@ -21,7 +40,6 @@ import type {
   IcuHubConsentRequired,
   IcuHubIdentity,
 } from "../api/icuhub";
-import "./IcuHubAccountFlow.css";
 
 export interface IcuHubEmailCapability {
   kind: "verify" | "recover";
@@ -375,22 +393,24 @@ export default function IcuHubAccountFlow({
 
   function formLinks(form: FormView, current: FormViewName) {
     return (
-      <div className="icuhub-account-flow__links">
+      <div className="flex flex-wrap items-center gap-2">
         {current !== "signin" ? (
-          <button type="button" disabled={busy} onClick={() => switchForm(form, "signin")}>Back to sign in</button>
+          <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "signin")}>Back to sign in</Button>
         ) : null}
         {form.capabilities.signup && current === "signin" ? (
-          <button type="button" disabled={busy} onClick={() => switchForm(form, "signup")}>Create an ICUHUB account</button>
+          <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "signup")}>Create an ICUHUB account</Button>
         ) : null}
         {form.capabilities.signup && ["signin", "verificationRequired"].includes(current) ? (
-          <button type="button" disabled={busy} onClick={() => switchForm(form, "resend")}>Resend verification email</button>
+          <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "resend")}>Resend verification email</Button>
         ) : null}
         {form.capabilities.recovery && current === "signin" ? (
-          <button type="button" disabled={busy} onClick={() => switchForm(form, "recover")}>Recover password</button>
+          <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "recover")}>Recover password</Button>
         ) : null}
         {form.capabilities.enterpriseSsoUrl && current === "signin" ? (
-          <button
+          <Button
             type="button"
+            variant="link"
+            className="px-0"
             disabled={busy}
             onClick={() => {
               const url = form.capabilities.enterpriseSsoUrl;
@@ -398,7 +418,7 @@ export default function IcuHubAccountFlow({
             }}
           >
             Continue with enterprise single sign-on
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -425,246 +445,268 @@ export default function IcuHubAccountFlow({
                     : "ICUHUB account authorization";
 
   return (
-    <section className="icuhub-account-flow" aria-label="ICUHUB account authorization">
-      <div className="icuhub-account-flow__header">
-        <h3>{heading}</h3>
-        <button type="button" onClick={onClose} aria-label="Close ICUHUB authorization">Close</button>
-      </div>
-      {error ? <p role="alert">{error}</p> : null}
-      {view.name === "loading" ? (
-        <>
-          <p role="status">Loading ICUHUB account authorization…</p>
-          {error && !capability ? (
-            <button type="button" disabled={busy} onClick={() => void perform(initialize)}>Try again</button>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+      >
+        <section className="grid gap-4" aria-label="ICUHUB account authorization">
+          <DialogHeader>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <DialogTitle>{heading}</DialogTitle>
+              <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close ICUHUB authorization">Close</Button>
+            </div>
+          </DialogHeader>
+          {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+          {view.name === "loading" ? (
+            <>
+              <Alert role="status" aria-live="polite"><AlertDescription>Loading ICUHUB account authorization…</AlertDescription></Alert>
+              {error && !capability ? (
+                <Button type="button" variant="outline" className="w-fit" disabled={busy} onClick={() => void perform(initialize)}>Try again</Button>
+              ) : null}
+            </>
           ) : null}
-        </>
-      ) : null}
 
-      {view.name === "signin" ? (
-        <>
-          {view.notice ? <p role="status">{view.notice}</p> : null}
-          {view.capabilities.localAuth ? (
-            <form className="icuhub-account-flow__form" onSubmit={(event) => submitSignin(event, view)}>
-              <div className="icuhub-field">
-                <label htmlFor="icuhub-signin-email">Email</label>
-                <input id="icuhub-signin-email" name="email" type="email" autoComplete="username" required />
-              </div>
-              <div className="icuhub-field">
-                <label htmlFor="icuhub-signin-password">Password</label>
-                <input
-                  ref={passwordInput}
-                  id="icuhub-signin-password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  maxLength={512}
-                  required
-                />
-              </div>
-              <button type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-            </form>
-          ) : (
-            <p>Local ICUHUB sign-in is disabled for this deployment.</p>
-          )}
-          {formLinks(view, "signin")}
-        </>
-      ) : null}
-
-      {view.name === "signup" ? (
-        <>
-          <form className="icuhub-account-flow__form" onSubmit={(event) => submitSignup(event, view)}>
-            <div className="icuhub-field">
-              <label htmlFor="icuhub-signup-email">Email</label>
-              <input id="icuhub-signup-email" name="email" type="email" autoComplete="email" required />
-            </div>
-            <div className="icuhub-field">
-              <label htmlFor="icuhub-signup-name">Display name</label>
-              <input id="icuhub-signup-name" name="display_name" type="text" autoComplete="name" required />
-            </div>
-            <div className="icuhub-field">
-              <label htmlFor="icuhub-signup-password">Password</label>
-              <input
-                ref={passwordInput}
-                id="icuhub-signup-password"
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                minLength={15}
-                maxLength={512}
-                required
-              />
-            </div>
-            <button type="submit" disabled={busy}>{busy ? "Creating account…" : "Create account"}</button>
-          </form>
-          {formLinks(view, "signup")}
-        </>
-      ) : null}
-
-      {view.name === "resend" || view.name === "recover" ? (
-        <>
-          <form
-            className="icuhub-account-flow__form"
-            onSubmit={(event) => submitEmailRequest(event, view, view.name === "resend" ? "resend" : "recover")}
-          >
-            <div className="icuhub-field">
-              <label htmlFor={`icuhub-${view.name}-email`}>Email</label>
-              <input id={`icuhub-${view.name}-email`} name="email" type="email" autoComplete="email" required />
-            </div>
-            <button type="submit" disabled={busy}>
-              {view.name === "resend" ? "Send verification email" : "Send recovery email"}
-            </button>
-          </form>
-          {formLinks(view, view.name)}
-        </>
-      ) : null}
-
-      {view.name === "verificationRequired" ? (
-        <>
-          <p role="status">If the request is permitted, an email with verification steps has been sent.</p>
-          {formLinks(view, "verificationRequired")}
-        </>
-      ) : null}
-
-      {view.name === "recoverySent" ? (
-        <>
-          <p role="status">If the request is permitted, an email with recovery steps has been sent.</p>
-          {formLinks(view, "recoverySent")}
-        </>
-      ) : null}
-
-      {view.name === "verify" ? (
-        <>
-          <p>Use the emailed capability once to verify this ICUHUB account.</p>
-          <div className="icuhub-account-flow__actions">
-            <button type="button" disabled={busy} onClick={() => submitVerification(view)}>
-              {busy ? "Verifying…" : "Verify email"}
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void perform((operation) => loadForm("signin", view.requestId, operation))}
-            >
-              Back to sign in
-            </button>
-          </div>
-        </>
-      ) : null}
-
-      {view.name === "reset" ? (
-        <>
-          <form className="icuhub-account-flow__form" onSubmit={(event) => submitReset(event, view)}>
-            <div className="icuhub-field">
-              <label htmlFor="icuhub-reset-password">New password</label>
-              <input
-                ref={passwordInput}
-                id="icuhub-reset-password"
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                minLength={15}
-                maxLength={512}
-                required
-              />
-            </div>
-            <div className="icuhub-field">
-              <label htmlFor="icuhub-reset-confirmation">Confirm new password</label>
-              <input
-                ref={confirmationInput}
-                id="icuhub-reset-confirmation"
-                name="password_confirmation"
-                type="password"
-                autoComplete="new-password"
-                minLength={15}
-                maxLength={512}
-                required
-              />
-            </div>
-            <button type="submit" disabled={busy}>{busy ? "Updating password…" : "Set new password"}</button>
-          </form>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void perform((operation) => loadForm("signin", view.requestId, operation))}
-          >
-            Back to sign in
-          </button>
-        </>
-      ) : null}
-
-      {view.name === "consent" ? (
-        <>
-          <div className="icuhub-account-flow__consent-metadata">
-            <span>Application: {view.consent.clientName}</span>
-            <span>Account: {view.consent.userName}</span>
-            <span>Expires: {view.consent.expiresAt}</span>
-          </div>
-          <div>
-            <strong>Requested scopes</strong>
-            <ul className="icuhub-account-flow__scopes">
-              {view.consent.scopes.map((scope) => <li key={scope}>{scope}</li>)}
-            </ul>
-          </div>
-          <fieldset>
-            <legend>{view.consent.authorizationMode === "bootstrap" ? "Existing personal connections" : "Connections available to AILA"}</legend>
-            <p>
-              {view.consent.authorizationMode === "bootstrap"
-                ? "Existing connections are informational during bootstrap. Approve now and authorize connections later through full authorization."
-                : "Select the exact personal connections this grant may use. Connections created later are not included."}
-            </p>
-            {view.consent.connections.length === 0 ? (
-              <p>
-                {view.consent.authorizationMode === "bootstrap"
-                  ? "No personal connection exists yet. Approve bootstrap, create a connection, and authorize it later through full authorization."
-                  : "No active personal connections are available. Create one before approving."}
-              </p>
-            ) : view.consent.authorizationMode === "bootstrap" ? (
-              <ul className="icuhub-account-flow__connections">
-                {view.consent.connections.map((connection) => (
-                  <li key={connection.connectionId}>
-                    <span>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <ul className="icuhub-account-flow__connections">
-                {view.consent.connections.map((connection) => (
-                  <li key={connection.connectionId}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={selectedConnectionIds.includes(connection.connectionId)}
-                        disabled={busy}
-                        onChange={(event) => setSelectedConnectionIds((current) => event.target.checked
-                          ? [...current, connection.connectionId]
-                          : current.filter((id) => id !== connection.connectionId))}
+          {view.name === "signin" ? (
+            <>
+              {view.notice ? <Alert role="status" aria-live="polite"><AlertDescription>{view.notice}</AlertDescription></Alert> : null}
+              {view.capabilities.localAuth ? (
+                <form onSubmit={(event) => submitSignin(event, view)}>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor="icuhub-signin-email">Email</FieldLabel>
+                      <Input id="icuhub-signin-email" name="email" type="email" autoComplete="username" required />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="icuhub-signin-password">Password</FieldLabel>
+                      <Input
+                        ref={passwordInput}
+                        id="icuhub-signin-password"
+                        name="password"
+                        type="password"
+                        autoComplete="current-password"
+                        maxLength={512}
+                        required
                       />
-                      <span>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </fieldset>
-          <div className="icuhub-account-flow__actions">
-            <button
-              type="button"
-              disabled={busy || (view.consent.authorizationMode === "full" && selectedConnectionIds.length === 0)}
-              onClick={() => decide(view, "approve")}
-            >
-              {busy ? "Submitting authorization…" : "Approve authorization"}
-            </button>
-            <button type="button" className="danger" disabled={busy} onClick={() => decide(view, "deny")}>
-              Deny authorization
-            </button>
-          </div>
-        </>
-      ) : null}
+                    </Field>
+                    <Button type="submit" className="w-fit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
+                  </FieldGroup>
+                </form>
+              ) : (
+                <p className="text-sm text-muted-foreground">Local ICUHUB sign-in is disabled for this deployment.</p>
+              )}
+              {formLinks(view, "signin")}
+            </>
+          ) : null}
 
-      {view.name === "complete" ? (
-        <p role="status">
-          {view.decision === "approved" ? "Authorization approved." : "Authorization denied."} Returning to AILA…
-        </p>
-      ) : null}
-    </section>
+          {view.name === "signup" ? (
+            <>
+              <form onSubmit={(event) => submitSignup(event, view)}>
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel htmlFor="icuhub-signup-email">Email</FieldLabel>
+                    <Input id="icuhub-signup-email" name="email" type="email" autoComplete="email" required />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="icuhub-signup-name">Display name</FieldLabel>
+                    <Input id="icuhub-signup-name" name="display_name" type="text" autoComplete="name" required />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="icuhub-signup-password">Password</FieldLabel>
+                    <Input
+                      ref={passwordInput}
+                      id="icuhub-signup-password"
+                      name="password"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={15}
+                      maxLength={512}
+                      required
+                    />
+                  </Field>
+                  <Button type="submit" className="w-fit" disabled={busy}>{busy ? "Creating account…" : "Create account"}</Button>
+                </FieldGroup>
+              </form>
+              {formLinks(view, "signup")}
+            </>
+          ) : null}
+
+          {view.name === "resend" || view.name === "recover" ? (
+            <>
+              <form onSubmit={(event) => submitEmailRequest(event, view, view.name === "resend" ? "resend" : "recover")}>
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel htmlFor={`icuhub-${view.name}-email`}>Email</FieldLabel>
+                    <Input id={`icuhub-${view.name}-email`} name="email" type="email" autoComplete="email" required />
+                  </Field>
+                  <Button type="submit" className="w-fit" disabled={busy}>
+                    {view.name === "resend" ? "Send verification email" : "Send recovery email"}
+                  </Button>
+                </FieldGroup>
+              </form>
+              {formLinks(view, view.name)}
+            </>
+          ) : null}
+
+          {view.name === "verificationRequired" ? (
+            <>
+              <Alert role="status" aria-live="polite"><AlertDescription>If the request is permitted, an email with verification steps has been sent.</AlertDescription></Alert>
+              {formLinks(view, "verificationRequired")}
+            </>
+          ) : null}
+
+          {view.name === "recoverySent" ? (
+            <>
+              <Alert role="status" aria-live="polite"><AlertDescription>If the request is permitted, an email with recovery steps has been sent.</AlertDescription></Alert>
+              {formLinks(view, "recoverySent")}
+            </>
+          ) : null}
+
+          {view.name === "verify" ? (
+            <>
+              <p className="text-sm text-muted-foreground">Use the emailed capability once to verify this ICUHUB account.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={busy} onClick={() => submitVerification(view)}>
+                  {busy ? "Verifying…" : "Verify email"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void perform((operation) => loadForm("signin", view.requestId, operation))}
+                >
+                  Back to sign in
+                </Button>
+              </div>
+            </>
+          ) : null}
+
+          {view.name === "reset" ? (
+            <>
+              <form onSubmit={(event) => submitReset(event, view)}>
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel htmlFor="icuhub-reset-password">New password</FieldLabel>
+                    <Input
+                      ref={passwordInput}
+                      id="icuhub-reset-password"
+                      name="password"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={15}
+                      maxLength={512}
+                      required
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="icuhub-reset-confirmation">Confirm new password</FieldLabel>
+                    <Input
+                      ref={confirmationInput}
+                      id="icuhub-reset-confirmation"
+                      name="password_confirmation"
+                      type="password"
+                      autoComplete="new-password"
+                      minLength={15}
+                      maxLength={512}
+                      required
+                    />
+                  </Field>
+                  <Button type="submit" className="w-fit" disabled={busy}>{busy ? "Updating password…" : "Set new password"}</Button>
+                </FieldGroup>
+              </form>
+              <Button
+                type="button"
+                variant="link"
+                className="w-fit px-0"
+                disabled={busy}
+                onClick={() => void perform((operation) => loadForm("signin", view.requestId, operation))}
+              >
+                Back to sign in
+              </Button>
+            </>
+          ) : null}
+
+          {view.name === "consent" ? (
+            <>
+              <dl className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-3">
+                <div><dt className="font-medium text-foreground">Application</dt><dd>{view.consent.clientName}</dd></div>
+                <div><dt className="font-medium text-foreground">Account</dt><dd>{view.consent.userName}</dd></div>
+                <div><dt className="font-medium text-foreground">Expires</dt><dd>{view.consent.expiresAt}</dd></div>
+              </dl>
+              <div className="grid gap-2">
+                <strong>Requested scopes</strong>
+                <ul className="ml-5 list-disc space-y-1 text-sm">
+                  {view.consent.scopes.map((scope) => <li key={scope}>{scope}</li>)}
+                </ul>
+              </div>
+              <FieldSet className="rounded-lg border border-border p-3">
+                <FieldLegend>{view.consent.authorizationMode === "bootstrap" ? "Existing personal connections" : "Connections available to AILA"}</FieldLegend>
+                <FieldDescription>
+                  {view.consent.authorizationMode === "bootstrap"
+                    ? "Existing connections are informational during bootstrap. Approve now and authorize connections later through full authorization."
+                    : "Select the exact personal connections this grant may use. Connections created later are not included."}
+                </FieldDescription>
+                {view.consent.connections.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    {view.consent.authorizationMode === "bootstrap"
+                      ? "No personal connection exists yet. Approve bootstrap, create a connection, and authorize it later through full authorization."
+                      : "No active personal connections are available. Create one before approving."}
+                  </p>
+                ) : view.consent.authorizationMode === "bootstrap" ? (
+                  <ul className="grid gap-2 text-sm">
+                    {view.consent.connections.map((connection) => (
+                      <li key={connection.connectionId}>
+                        <span>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <ul className="grid gap-2">
+                    {view.consent.connections.map((connection) => {
+                      const checkboxId = `icuhub-consent-${connection.connectionId}`;
+                      return (
+                        <li key={connection.connectionId}>
+                          <Field orientation="horizontal">
+                            <Checkbox
+                              id={checkboxId}
+                              checked={selectedConnectionIds.includes(connection.connectionId)}
+                              disabled={busy}
+                              onCheckedChange={(checked) => setSelectedConnectionIds((current) => checked
+                                ? [...current, connection.connectionId]
+                                : current.filter((id) => id !== connection.connectionId))}
+                            />
+                            <FieldLabel htmlFor={checkboxId}>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</FieldLabel>
+                          </Field>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </FieldSet>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  disabled={busy || (view.consent.authorizationMode === "full" && selectedConnectionIds.length === 0)}
+                  onClick={() => decide(view, "approve")}
+                >
+                  {busy ? "Submitting authorization…" : "Approve authorization"}
+                </Button>
+                <Button type="button" variant="destructive" disabled={busy} onClick={() => decide(view, "deny")}>
+                  Deny authorization
+                </Button>
+              </div>
+            </>
+          ) : null}
+
+          {view.name === "complete" ? (
+            <Alert role="status" aria-live="polite">
+              <AlertDescription>
+                {view.decision === "approved" ? "Authorization approved." : "Authorization denied."} Returning to AILA…
+              </AlertDescription>
+            </Alert>
+          ) : null}
+        </section>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,6 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+
 import {
   IcuHubDirectError,
   captureIcuHubIdentity,
@@ -547,19 +570,26 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }, [manifest, schemaSupport.error, config]);
 
   return (
-    <section className="icuhub-connectors" aria-label="ICUHUB connectors">
-      <div className="icuhub-account-header">
-        <div>
-          <strong>Personal connections</strong>
-          <p>Credentials are sent directly from this browser to ICUHUB. AILA stores only account-link and nonsecret connection metadata.</p>
-        </div>
-        {account ? <span className={`icuhub-status icuhub-status--${account.status}`}>{account.status.replaceAll("_", " ")}</span> : null}
-      </div>
+    <section className="flex flex-col gap-6" aria-label="ICUHUB connectors">
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>Personal connections</CardTitle>
+          <CardDescription>Credentials are sent directly from this browser to ICUHUB. AILA stores only account-link and nonsecret connection metadata.</CardDescription>
+          {account ? <CardAction><Badge variant="outline">{account.status.replaceAll("_", " ")}</Badge></CardAction> : null}
+        </CardHeader>
+        {account ? (
+          <CardContent className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+            {account.accountLabel ? <span>Account: {account.accountLabel}</span> : null}
+            {account.lastVerifiedAt ? <span>Last verified: {account.lastVerifiedAt}</span> : null}
+            {account.statusReason ? <span>Reason: {account.statusReason}</span> : null}
+          </CardContent>
+        ) : null}
+      </Card>
 
-      {accountQuery.isLoading ? <p role="status">Loading personal ICUHUB settings…</p> : null}
-      {accountQuery.isError ? <p role="alert">ICUHUB account status is unavailable.</p> : null}
-      {error ? <p role="alert">{error}</p> : null}
-      {notice ? <p role="status">{notice}</p> : null}
+      {accountQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading personal ICUHUB settings…</AlertDescription></Alert> : null}
+      {accountQuery.isError ? <Alert variant="destructive"><AlertDescription>ICUHUB account status is unavailable.</AlertDescription></Alert> : null}
+      {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+      {notice ? <Alert role="status" aria-live="polite"><AlertDescription>{notice}</AlertDescription></Alert> : null}
 
       {accountFlow ? (
         <IcuHubAccountFlow
@@ -575,230 +605,260 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       ) : null}
 
       {account?.status === "not_configured" ? (
-        <p>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</p>
+        <Alert role="note"><AlertDescription>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</AlertDescription></Alert>
       ) : null}
       {account && ["unlinked", "revoked"].includes(account.status) ? (
-        <button type="button" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
+        <Button type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
           {operation.kind === "linking" ? "Preparing authorization…" : "Connect ICUHUB account"}
-        </button>
+        </Button>
       ) : null}
       {account?.status === "reauthorization_required" ? (
-        <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
+        <Button type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking", "full")}>
           {operation.kind === "linking" ? "Preparing authorization…" : "Reauthorize ICUHUB account"}
-        </button>
+        </Button>
       ) : null}
       {account?.status === "unavailable" ? (
-        <button type="button" onClick={() => void accountQuery.refetch()}>Retry account status</button>
-      ) : null}
-
-      {account ? (
-        <div className="icuhub-account-metadata">
-          {account.accountLabel ? <span>Account: {account.accountLabel}</span> : null}
-          {account.lastVerifiedAt ? <span>Last verified: {account.lastVerifiedAt}</span> : null}
-          {account.statusReason ? <span>Reason: {account.statusReason}</span> : null}
-        </div>
+        <Button type="button" variant="outline" className="w-fit" onClick={() => void accountQuery.refetch()}>Retry account status</Button>
       ) : null}
 
       {active ? (
         <>
-          <div className="icuhub-account-actions">
-            <button type="button" disabled={busy} onClick={() => void accountAction("linking", "full")}>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void accountAction("linking", "full")}>
               {operation.kind === "linking" ? "Preparing authorization…" : "Reauthorize connections"}
-            </button>
-            <button type="button" disabled={busy} onClick={() => void accountAction("resyncing")}>
+            </Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void accountAction("resyncing")}>
               {operation.kind === "resyncing" ? "Resyncing…" : "Resync metadata"}
-            </button>
-            <button type="button" className="danger" disabled={busy} onClick={() => void accountAction("revoking")}>
+            </Button>
+            <Button type="button" variant="destructive" disabled={busy} onClick={() => void accountAction("revoking")}>
               {operation.kind === "revoking" ? "Revoking…" : "Revoke ICUHUB grant"}
-            </button>
+            </Button>
           </div>
 
-          <section aria-label="Existing connections">
-            <h3>Your connections</h3>
-            {connectionsQuery.isLoading ? <p role="status">Loading connections…</p> : null}
-            {connectionsQuery.isError ? <p role="alert">Connections could not be loaded.</p> : null}
-            {connectionsQuery.data?.length === 0 ? <p>No personal connections are selected by this grant.</p> : null}
+          <section className="grid gap-4" aria-label="Existing connections">
+            <h3 className="text-base font-medium">Your connections</h3>
+            {connectionsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connections…</AlertDescription></Alert> : null}
+            {connectionsQuery.isError ? <Alert variant="destructive"><AlertDescription>Connections could not be loaded.</AlertDescription></Alert> : null}
+            {connectionsQuery.data?.length === 0 ? <p className="text-sm text-muted-foreground">No personal connections are selected by this grant.</p> : null}
             {connectionsQuery.data?.map((connection) => {
               const connectionBusy = busy && "connectionId" in operation && operation.connectionId === connection.id;
               const healthReport = health[connection.id];
               return (
-                <article className="icuhub-connection" key={connection.id}>
-                  <div>
-                    <strong>{connection.displayName}</strong>
-                    <span>{connection.kind} · {connection.slug}</span>
-                    <span>
-                      status: {connection.status}
-                      {connection.healthStatus || healthReport ? ` · health: ${healthReport?.status ?? connection.healthStatus}` : ""}
-                      {connection.enrollmentStatus ? ` · enrollment: ${connection.enrollmentStatus}` : ""}
-                    </span>
-                  </div>
-                  <button type="button" disabled={busy} onClick={() => {
-                    setSelectedConnectionId(connection.id);
-                    setSelectedKind(connection.kind);
-                    setConfirmDelete("");
-                  }}>Manage</button>
-                  {selectedConnection?.id === connection.id && manifest?.kind === connection.kind ? (
-                    <div className="icuhub-connection-management">
-                      <button type="button" disabled={busy} onClick={() => void connectionAction("validating", connection)}>
-                        {connectionBusy && operation.kind === "validating" ? "Checking…" : "Check health"}
-                      </button>
-                      {connection.status === "paused" ? (
-                        <button type="button" disabled={busy} onClick={() => void connectionAction("resuming", connection)}>Resume</button>
-                      ) : (
-                        <button type="button" disabled={busy || connection.status === "disabled"} onClick={() => void connectionAction("pausing", connection)}>Pause</button>
-                      )}
-                      {manifest.enrollment?.oauth.supported ? (
-                        <button type="button" disabled={busy} onClick={() => void launchOauth(connection.id)}>
-                          {operation.kind === "awaiting_oauth" ? "Opening vendor authorization…" : "Authorize with vendor"}
-                        </button>
-                      ) : null}
-                      {confirmDelete === connection.id ? (
-                        <>
-                          <span>Delete this connection and its stored credentials?</span>
-                          <button type="button" className="danger" disabled={busy} onClick={() => void connectionAction("deleting", connection)}>Confirm delete</button>
-                          <button type="button" disabled={busy} onClick={() => setConfirmDelete("")}>Cancel</button>
-                        </>
-                      ) : (
-                        <button type="button" className="danger" disabled={busy} onClick={() => setConfirmDelete(connection.id)}>Delete</button>
-                      )}
-                      {manifestSecretFields.length ? (
-                        <fieldset>
-                          <legend>Rotate credentials</legend>
-                          {manifestSecretFields.map((field) => (
-                            <div className="icuhub-rotate-row" key={field}>
-                              <label htmlFor={`rotate-${connection.id}-${field}`}>New {secretFieldLabel(manifest.configSchema, field)} value</label>
-                              <input
-                                id={`rotate-${connection.id}-${field}`}
-                                type="password"
-                                autoComplete="new-password"
-                                ref={(element) => {
-                                  rotationInputs.current.set(field, element);
-                                }}
-                              />
-                              <button type="button" disabled={busy} onClick={() => void rotate(connection.id, field)}>Rotate {secretFieldLabel(manifest.configSchema, field)}</button>
-                            </div>
-                          ))}
-                        </fieldset>
-                      ) : null}
+                <Card size="sm" key={connection.id}>
+                  <CardHeader>
+                    <CardTitle>{connection.displayName}</CardTitle>
+                    <CardDescription>{connection.kind} · {connection.slug}</CardDescription>
+                    <CardAction>
+                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
+                        setSelectedConnectionId(connection.id);
+                        setSelectedKind(connection.kind);
+                        setConfirmDelete("");
+                      }}>Manage</Button>
+                    </CardAction>
+                  </CardHeader>
+                  <CardContent className="grid gap-4">
+                    <div className="flex flex-wrap gap-2">
+                      <Badge variant="outline">status: {connection.status}</Badge>
+                      {connection.healthStatus || healthReport ? <Badge variant="outline">health: {healthReport?.status ?? connection.healthStatus}</Badge> : null}
+                      {connection.enrollmentStatus ? <Badge variant="outline">enrollment: {connection.enrollmentStatus}</Badge> : null}
                     </div>
-                  ) : null}
-                </article>
+                    {selectedConnection?.id === connection.id && manifest?.kind === connection.kind ? (
+                      <div className="grid gap-4 rounded-lg border border-border p-3">
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void connectionAction("validating", connection)}>
+                            {connectionBusy && operation.kind === "validating" ? "Checking…" : "Check health"}
+                          </Button>
+                          {connection.status === "paused" ? (
+                            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void connectionAction("resuming", connection)}>Resume</Button>
+                          ) : (
+                            <Button type="button" variant="outline" size="sm" disabled={busy || connection.status === "disabled"} onClick={() => void connectionAction("pausing", connection)}>Pause</Button>
+                          )}
+                          {manifest.enrollment?.oauth.supported ? (
+                            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void launchOauth(connection.id)}>
+                              {operation.kind === "awaiting_oauth" ? "Opening vendor authorization…" : "Authorize with vendor"}
+                            </Button>
+                          ) : null}
+                          {confirmDelete !== connection.id ? (
+                            <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => setConfirmDelete(connection.id)}>Delete</Button>
+                          ) : null}
+                        </div>
+                        {confirmDelete === connection.id ? (
+                          <Alert variant="destructive">
+                            <AlertDescription>Delete this connection and its stored credentials?</AlertDescription>
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void connectionAction("deleting", connection)}>Confirm delete</Button>
+                              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirmDelete("")}>Cancel</Button>
+                            </div>
+                          </Alert>
+                        ) : null}
+                        {manifestSecretFields.length ? (
+                          <FieldSet className="rounded-lg border border-border p-3">
+                            <FieldLegend>Rotate credentials</FieldLegend>
+                            {manifestSecretFields.map((field) => (
+                              <Field key={field}>
+                                <FieldLabel htmlFor={`rotate-${connection.id}-${field}`}>New {secretFieldLabel(manifest.configSchema, field)} value</FieldLabel>
+                                <div className="flex flex-col gap-2 sm:flex-row">
+                                  <Input
+                                    id={`rotate-${connection.id}-${field}`}
+                                    type="password"
+                                    autoComplete="new-password"
+                                    ref={(element) => {
+                                      rotationInputs.current.set(field, element);
+                                    }}
+                                  />
+                                  <Button type="button" variant="outline" disabled={busy} onClick={() => void rotate(connection.id, field)}>Rotate {secretFieldLabel(manifest.configSchema, field)}</Button>
+                                </div>
+                              </Field>
+                            ))}
+                          </FieldSet>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
               );
             })}
           </section>
         </>
       ) : null}
 
-      <section aria-label="ICUHUB connector catalog">
-        <h3>Connector catalog</h3>
-        <p>Browse connector capabilities and configuration schemas without linking an ICUHUB account.</p>
-        {account && !serviceUrl ? <p>The connector catalog is unavailable because the ICUHUB service URL is not configured.</p> : null}
-        {connectorsQuery.isLoading ? <p role="status">Loading connector catalog…</p> : null}
-        {connectorsQuery.isError ? <p role="alert">The connector catalog could not be loaded.</p> : null}
-        {connectorsQuery.data?.length === 0 ? <p>No connectors are registered.</p> : null}
+      <section className="grid gap-4" aria-label="ICUHUB connector catalog">
+        <div className="grid gap-1">
+          <h3 className="text-base font-medium">Connector catalog</h3>
+          <p className="text-sm text-muted-foreground">Browse connector capabilities and configuration schemas without linking an ICUHUB account.</p>
+        </div>
+        {account && !serviceUrl ? <Alert role="note"><AlertDescription>The connector catalog is unavailable because the ICUHUB service URL is not configured.</AlertDescription></Alert> : null}
+        {connectorsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connector catalog…</AlertDescription></Alert> : null}
+        {connectorsQuery.isError ? <Alert variant="destructive"><AlertDescription>The connector catalog could not be loaded.</AlertDescription></Alert> : null}
+        {connectorsQuery.data?.length === 0 ? <p className="text-sm text-muted-foreground">No connectors are registered.</p> : null}
         {connectorsQuery.data?.length ? (
-          <div className="icuhub-catalog">
+          <div className="grid gap-4 md:grid-cols-2">
             {connectorsQuery.data.map((connector) => {
               const operations = Object.keys(connector.operations);
               const actions = Object.keys(connector.actions);
               return (
-                <article className="icuhub-connection" key={connector.kind}>
-                  <div>
-                    <strong>{connector.kind}</strong>
-                    {connector.capabilities.length ? <span>Capabilities: {connector.capabilities.join(", ")}</span> : null}
-                    {operations.length ? <span>Operations: {operations.join(", ")}</span> : null}
-                    {actions.length ? <span>Actions: {actions.join(", ")}</span> : null}
-                  </div>
-                  <button
-                    type="button"
-                    aria-pressed={selectedKind === connector.kind}
-                    disabled={busy || selectedKind === connector.kind}
-                    onClick={() => {
-                      setSelectedKind(connector.kind);
-                      setSelectedConnectionId("");
-                      setConfig({});
-                      setSecretSelections({});
-                      clearSecrets();
-                    }}
-                  >
-                    Select {connector.kind}
-                  </button>
-                </article>
+                <Card size="sm" key={connector.kind}>
+                  <CardHeader>
+                    <CardTitle>{connector.kind}</CardTitle>
+                    {connector.capabilities.length ? <CardDescription>Capabilities: {connector.capabilities.join(", ")}</CardDescription> : null}
+                    {operations.length ? <CardDescription>Operations: {operations.join(", ")}</CardDescription> : null}
+                    {actions.length ? <CardDescription>Actions: {actions.join(", ")}</CardDescription> : null}
+                    <CardAction>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        aria-pressed={selectedKind === connector.kind}
+                        disabled={busy || selectedKind === connector.kind}
+                        onClick={() => {
+                          setSelectedKind(connector.kind);
+                          setSelectedConnectionId("");
+                          setConfig({});
+                          setSecretSelections({});
+                          clearSecrets();
+                        }}
+                      >
+                        Select {connector.kind}
+                      </Button>
+                    </CardAction>
+                  </CardHeader>
+                </Card>
               );
             })}
           </div>
         ) : null}
-        {selectedKind && manifestQuery.isLoading ? <p role="status">Loading full manifest…</p> : null}
-        {manifestQuery.isError ? <p role="alert">The connector manifest could not be loaded.</p> : null}
+        {selectedKind && manifestQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading full manifest…</AlertDescription></Alert> : null}
+        {manifestQuery.isError ? <Alert variant="destructive"><AlertDescription>The connector manifest could not be loaded.</AlertDescription></Alert> : null}
         {manifest ? (
-          <div className="icuhub-manifest-metadata">
-            {manifest.displayName ? <strong>{manifest.displayName}</strong> : null}
-            {manifest.description ? <p>{manifest.description}</p> : null}
-            <span>Version {manifest.version}</span>
-            <span>Authentication: {manifest.auth.join(", ")}</span>
-            {manifest.scopes.length ? (
-              <details>
-                <summary>Required vendor scopes and probes</summary>
-                <ul>{manifest.scopes.map((scope) => <li key={scope.name}><strong>{scope.name}</strong>: {scope.probe}</li>)}</ul>
-              </details>
-            ) : null}
-          </div>
+          <Card size="sm">
+            <CardHeader>
+              {manifest.displayName ? <CardTitle>{manifest.displayName}</CardTitle> : null}
+              {manifest.description ? <CardDescription>{manifest.description}</CardDescription> : null}
+            </CardHeader>
+            <CardContent className="grid gap-3">
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="outline">Version {manifest.version}</Badge>
+                <Badge variant="outline">Authentication: {manifest.auth.join(", ")}</Badge>
+              </div>
+              {manifest.scopes.length ? (
+                <Accordion>
+                  <AccordionItem value="vendor-scopes">
+                    <AccordionTrigger>Required vendor scopes and probes</AccordionTrigger>
+                    <AccordionContent>
+                      <ul className="ml-5 list-disc space-y-1">
+                        {manifest.scopes.map((scope) => <li key={scope.name}><strong>{scope.name}</strong>: {scope.probe}</li>)}
+                      </ul>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              ) : null}
+            </CardContent>
+          </Card>
         ) : null}
         {manifest && !active ? (
-          <p>Connect or reauthorize your ICUHUB account to create or manage personal connections. This manifest remains read-only.</p>
+          <Alert role="note"><AlertDescription>Connect or reauthorize your ICUHUB account to create or manage personal connections. This manifest remains read-only.</AlertDescription></Alert>
         ) : null}
         {manifest ? (
           <form onSubmit={(event) => void submitConnection(event)}>
-            <fieldset disabled={!active || busy}>
-              <legend>Personal connection details</legend>
-              <div className="icuhub-field">
-                <label htmlFor="icuhub-connection-slug">Slug</label>
-                <input id="icuhub-connection-slug" required minLength={1} maxLength={64} value={slug} onChange={(event) => setSlug(event.target.value)} />
-              </div>
-              <div className="icuhub-field">
-                <label htmlFor="icuhub-connection-name">Display name</label>
-                <input id="icuhub-connection-name" required minLength={1} maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-              </div>
-              {active && credentialsQuery.isLoading ? <p role="status">Loading saved secrets…</p> : null}
-              {active && credentialsQuery.isError ? (
-                <div role="alert">
-                  <p>Saved secrets could not be loaded. You can still create new secrets.</p>
-                  <button type="button" onClick={() => void credentialsQuery.refetch()}>Retry saved secrets</button>
-                </div>
-              ) : null}
-              {active && credentialsQuery.isSuccess && credentialsQuery.data.length === 0 ? (
-                <p>No saved secrets are available. You can create new secrets below.</p>
-              ) : null}
-              <IcuHubSchemaForm
-                root={manifest.configSchema}
-                value={config}
-                onChange={setConfig}
-                secretInputs={secretInputs}
-                secretNameInputs={secretNameInputs}
-                credentials={credentialsQuery.data ?? []}
-                secretSelections={secretSelections}
-                onSecretSelectionChange={changeSecretSelection}
-              />
-              <fieldset>
-                <legend>Allowed operations</legend>
-                <p>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</p>
-                {[...manifest.operations, ...manifest.actions].map((item) => (
-                  <label key={item.name}>
-                    <input
-                      type="checkbox"
-                      checked={allowedOperations.includes(item.name)}
-                      onChange={(event) => setAllowedOperations((current) => event.target.checked
-                        ? [...current, item.name]
-                        : current.filter((name) => name !== item.name))}
-                    />
-                    {item.name} ({item.classification})
-                  </label>
-                ))}
-              </fieldset>
-              <button type="submit" disabled={!active || busy || Boolean(schemaSupport.error) || configErrors.length > 0 || !slug || !displayName}>
-                {operation.kind === "creating" ? "Creating…" : "Create personal connection"}
-              </button>
-            </fieldset>
+            <FieldSet disabled={!active || busy} className="rounded-lg border border-border p-4">
+              <FieldLegend>Personal connection details</FieldLegend>
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="icuhub-connection-slug">Slug</FieldLabel>
+                  <Input id="icuhub-connection-slug" required minLength={1} maxLength={64} value={slug} onChange={(event) => setSlug(event.target.value)} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="icuhub-connection-name">Display name</FieldLabel>
+                  <Input id="icuhub-connection-name" required minLength={1} maxLength={200} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+                </Field>
+                {active && credentialsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading saved secrets…</AlertDescription></Alert> : null}
+                {active && credentialsQuery.isError ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      <p>Saved secrets could not be loaded. You can still create new secrets.</p>
+                      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void credentialsQuery.refetch()}>Retry saved secrets</Button>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+                {active && credentialsQuery.isSuccess && credentialsQuery.data.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No saved secrets are available. You can create new secrets below.</p>
+                ) : null}
+                <IcuHubSchemaForm
+                  root={manifest.configSchema}
+                  value={config}
+                  onChange={setConfig}
+                  secretInputs={secretInputs}
+                  secretNameInputs={secretNameInputs}
+                  credentials={credentialsQuery.data ?? []}
+                  secretSelections={secretSelections}
+                  onSecretSelectionChange={changeSecretSelection}
+                  disabled={!active || busy}
+                />
+                <FieldSet className="rounded-lg border border-border p-3">
+                  <FieldLegend>Allowed operations</FieldLegend>
+                  <FieldDescription>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</FieldDescription>
+                  {[...manifest.operations, ...manifest.actions].map((item) => {
+                    const checkboxId = `icuhub-operation-${item.name}`;
+                    return (
+                      <Field orientation="horizontal" key={item.name}>
+                        <Checkbox
+                          id={checkboxId}
+                          disabled={!active || busy}
+                          checked={allowedOperations.includes(item.name)}
+                          onCheckedChange={(checked) => setAllowedOperations((current) => checked
+                            ? [...current, item.name]
+                            : current.filter((name) => name !== item.name))}
+                        />
+                        <FieldLabel htmlFor={checkboxId}>{item.name} ({item.classification})</FieldLabel>
+                      </Field>
+                    );
+                  })}
+                </FieldSet>
+                <Button type="submit" className="w-fit" disabled={!active || busy || Boolean(schemaSupport.error) || configErrors.length > 0 || !slug || !displayName}>
+                  {operation.kind === "creating" ? "Creating…" : "Create personal connection"}
+                </Button>
+              </FieldGroup>
+            </FieldSet>
           </form>
         ) : null}
       </section>

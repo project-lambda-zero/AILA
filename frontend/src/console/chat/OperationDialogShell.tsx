@@ -1,10 +1,17 @@
-import { useId, useRef, type JSX, type ReactNode, type RefObject } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, type JSX, type ReactNode, type RefObject } from "react";
+import { X } from "lucide-react";
 
-import { useDialogFocus } from "../useDialogFocus";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
 
-/** Shared operation dialog: native form controls inside the console's existing
- * focus-trapped, background-inert dialog convention. */
+/** Shared operation dialog with stock modal focus, Escape, and dismissal behavior. */
 export default function OperationDialogShell({
   title,
   children,
@@ -20,45 +27,53 @@ export default function OperationDialogShell({
   initialFocusRef?: RefObject<HTMLElement | null>;
   wide?: boolean;
 }): JSX.Element {
-  const titleId = useId();
   const closeRef = useRef<HTMLButtonElement | null>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: onClose,
-    initialFocusRef: initialFocusRef ?? closeRef,
-    escapeDisabled: busy,
-  });
+  const focusTargetRef = initialFocusRef ?? closeRef;
 
-  return createPortal(
-    <div
-      className="operation-dialog-scrim"
-      onMouseDown={(event) => {
-        if (!busy && event.target === event.currentTarget) onClose();
+  useEffect(() => {
+    const timer = setTimeout(() => focusTargetRef.current?.focus(), 0);
+    return () => clearTimeout(timer);
+  }, [focusTargetRef]);
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open, details) => {
+        if (open) return;
+        if (busy) {
+          details.cancel();
+          return;
+        }
+        onClose();
       }}
     >
-      <section
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
+      <DialogContent
+        showCloseButton={false}
+        initialFocus={initialFocusRef ?? closeRef}
         aria-busy={busy}
-        tabIndex={-1}
-        className={`operation-dialog${wide ? " operation-dialog--wide" : ""}`}
+        className={`flex max-h-[94vh] flex-col gap-0 overflow-hidden p-0 ${wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}
       >
-        <header className="operation-dialog__header">
-          <h2 id={titleId}>{title}</h2>
-          <button
-            ref={closeRef}
-            type="button"
-            aria-label="close operation dialog"
-            className="chat-message__action"
-            disabled={busy}
-            onClick={onClose}
-          >{"\u2715"}</button>
-        </header>
-        <div className="operation-dialog__body">{children}</div>
-      </section>
-    </div>,
-    document.body,
+        <DialogHeader className="flex-row items-center gap-3 border-b bg-muted/50 px-4 py-3 pr-12">
+          <DialogTitle className="min-w-0 flex-1 break-words">{title}</DialogTitle>
+        </DialogHeader>
+        <DialogClose
+          ref={closeRef}
+          render={(
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="close operation dialog"
+              disabled={busy}
+              className="absolute top-2 right-2"
+            />
+          )}
+        >
+          <X aria-hidden="true" />
+        </DialogClose>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="p-4">{children}</div>
+        </ScrollArea>
+      </DialogContent>
+    </Dialog>
   );
 }

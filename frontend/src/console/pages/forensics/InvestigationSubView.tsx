@@ -16,6 +16,18 @@ import type { JSX, ReactNode } from "react";
 import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
+
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { apiFetch } from "../../../api/client";
 import {
@@ -25,6 +37,7 @@ import {
 } from "../../../api/forensics";
 import { useReasoningGraphs } from "../../../api/forensicsReasoning";
 import {
+  ConfirmBtn,
   CtlBtn,
   DictPanel,
   KV,
@@ -129,33 +142,38 @@ export function InvestigationSubView({
     },
   });
 
-  if (detail.isLoading) return <div className="forensics-empty-note">{"loading investigation\u2026"}</div>;
+  if (detail.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading investigation…"}</span>
+    </div>
+  );
   if (detail.isError) {
     const msg = detail.error instanceof Error ? detail.error.message : "request failed";
     return (
-      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-        <span className="forensics-query-error-message">could not load investigation {investigationId}: {msg}</span>
-        <CtlBtn label="Retry" ariaLabel="Retry investigation" tone="accent" onClick={() => void detail.refetch()} />
-      </div>
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load investigation {investigationId}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel="Retry investigation" tone="accent" onClick={() => void detail.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
   const d = detail.data;
-  if (!d) return <div className="forensics-empty-note">investigation not found.</div>;
-
-  const running = d.status === "running" || d.status === "pending";
-  const paneBtn = (id: "steps" | "graphs" | "panel", label: string): JSX.Element => (
-    <button
-      key={id}
-      type="button"
-      className={`forensics-project-tab${pane === id ? " is-active" : ""}`}
-      aria-pressed={pane === id}
-      onClick={() => setPane(id)}
-    >
-      {label}
-    </button>
+  if (!d) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>investigation not found.</EmptyTitle></EmptyHeader>
+    </Empty>
   );
 
+  const running = d.status === "running" || d.status === "pending";
+
   return (
+    <Tabs
+      value={pane}
+      onValueChange={(next) => setPane(next as "steps" | "graphs" | "panel")}
+      className="contents"
+    >
     <div className="forensics-investigation">
       {/* HEADER --------------------------------------------------- */}
       <Panel
@@ -163,7 +181,7 @@ export function InvestigationSubView({
         tag={`#${d.id.slice(0, 12)}`}
         right={
           <>
-            <CtlBtn label={"\u2190 back to tabs"} tone="muted" onClick={onBackToTabs} />
+            <CtlBtn label={<><ArrowLeft aria-hidden="true" />back to tabs</>} ariaLabel="← back to tabs" tone="muted" onClick={onBackToTabs} />
           </>
         }
       >
@@ -187,39 +205,51 @@ export function InvestigationSubView({
               ]}
             />
             {d.needs_reap ? (
-              <div className="forensics-reap-note" role="alert">
-                zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
-              </div>
+              <Alert variant="destructive" className="forensics-reap-note mt-2">
+                <AlertDescription>
+                  zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
+                </AlertDescription>
+              </Alert>
             ) : null}
           </div>
         </div>
         <div className="forensics-investigation-actions">
           <CtlBtn label="rerun" tone="accent" onClick={() => setRerunOpen(true)} />
-          <CtlBtn
-            label={cancel.isPending ? "cancelling\u2026" : "cancel"}
+          <ConfirmBtn
+            label={cancel.isPending ? "cancelling…" : "cancel"}
             tone="warn"
-            onClick={() => window.confirm(`Cancel investigation "${d.question || d.id}" (${d.id})?`) && cancel.mutate()}
+            description={`Cancel investigation "${d.question || d.id}" (${d.id})?`}
+            onConfirm={() => cancel.mutate()}
             disabled={!running || cancel.isPending}
           />
-          <CtlBtn
-            label={reap.isPending ? "reaping\u2026" : "reap"}
+          <ConfirmBtn
+            label={reap.isPending ? "reaping…" : "reap"}
             tone="danger"
-            onClick={() => window.confirm(`Reap investigation "${d.question || d.id}" (${d.id}) and mark it failed?`) && reap.mutate()}
+            description={`Reap investigation "${d.question || d.id}" (${d.id}) and mark it failed?`}
+            onConfirm={() => reap.mutate()}
             disabled={!d.needs_reap || reap.isPending}
           />
           <CtlBtn label="tag" tone="accent" onClick={() => setTagOpen(true)} />
           <span className="forensics-panel-spacer" />
-          {paneBtn("steps", "steps")}
-          {paneBtn("graphs", `reasoning graphs${graphs.data ? ` \u00b7 ${graphs.data.length}` : ""}`)}
-          {(panelQ.data?.branches.length ?? 0) > 0 ? paneBtn("panel", "panel") : null}
+          <TabsList variant="line" aria-label="Investigation views" className="h-auto min-h-8">
+            <TabsTrigger value="steps" className="forensics-project-tab min-h-8">steps</TabsTrigger>
+            <TabsTrigger value="graphs" className="forensics-project-tab min-h-8">
+              reasoning graphs{graphs.data ? ` · ${graphs.data.length}` : ""}
+            </TabsTrigger>
+            {(panelQ.data?.branches.length ?? 0) > 0 ? (
+              <TabsTrigger value="panel" className="forensics-project-tab min-h-8">panel</TabsTrigger>
+            ) : null}
+          </TabsList>
         </div>
       </Panel>
 
-      {/* BODY: STEPS or GRAPHS ------------------------------------- */}
-      {pane === "steps" ? (
+      {/* BODY: STEPS, GRAPHS, OR PANEL ----------------------------- */}
+      <TabsContent value="steps" className="contents">
         <Panel title="agent steps" tag={`${d.steps.length}`}>
           {d.steps.length === 0 ? (
-            <div className="forensics-empty-note">no steps recorded yet.</div>
+            <Empty className="forensics-empty-note border-0">
+              <EmptyHeader><EmptyTitle>no steps recorded yet.</EmptyTitle></EmptyHeader>
+            </Empty>
           ) : (
             <div className="forensics-step-list">
               {d.steps.map((s) => (
@@ -240,13 +270,20 @@ export function InvestigationSubView({
             </div>
           )}
         </Panel>
-      ) : pane === "graphs" ? (
+      </TabsContent>
+      <TabsContent value="graphs" className="contents">
         <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
-      ) : panelQ.data ? (
-        <PanelSection view={panelQ.data} />
-      ) : (
-        <div className="forensics-empty-note">loading panel deliberation...</div>
-      )}
+      </TabsContent>
+      <TabsContent value="panel" className="contents">
+        {panelQ.data ? (
+          <PanelSection view={panelQ.data} />
+        ) : (
+          <div className="forensics-empty-note gap-2" role="status">
+            <Spinner aria-hidden="true" />
+            <span>loading panel deliberation...</span>
+          </div>
+        )}
+      </TabsContent>
 
       {rerunOpen ? (
         <RerunForm projectId={projectId} investigationId={investigationId} onClose={() => setRerunOpen(false)} />
@@ -255,6 +292,7 @@ export function InvestigationSubView({
         <TagInvestigationForm projectId={projectId} investigationId={investigationId} onClose={() => setTagOpen(false)} />
       ) : null}
     </div>
+    </Tabs>
   );
 }
 
@@ -263,14 +301,15 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
   const rej = step.rejected ?? [];
   const observables = step.observables ?? null;
   return (
-    <div className="forensics-step">
-      <button
-        type="button"
-        className="forensics-step-toggle"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <span className="forensics-step-chevron" aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
+    <Accordion
+      className="forensics-step"
+      value={open ? ["step"] : []}
+      onValueChange={(values) => {
+        if (values.includes("step") !== open) onToggle();
+      }}
+    >
+      <AccordionItem value="step" className="border-0">
+      <AccordionTrigger className="forensics-step-toggle">
         <span className="forensics-step-number">step {step.step_number}</span>
         <span className="forensics-step-action">{step.action}</span>
         <span className="forensics-step-summary">
@@ -280,9 +319,8 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
         {step.exit_code != null ? (
           <BadgeTag tone={step.exit_code === 0 ? "ok" : "err"} label={`exit ${step.exit_code}`} />
         ) : null}
-      </button>
-      {open ? (
-        <div className="forensics-step-body">
+      </AccordionTrigger>
+      <AccordionContent className="forensics-step-body">
           <StepSection label="reasoning" tone="accent">
             <p className="forensics-prose">{step.reasoning || "Not recorded"}</p>
           </StepSection>
@@ -331,9 +369,9 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
           {step.created_at ? (
             <div className="forensics-step-timestamp">{step.created_at}</div>
           ) : null}
-        </div>
-      ) : null}
-    </div>
+      </AccordionContent>
+      </AccordionItem>
+    </Accordion>
   );
 }
 
@@ -355,5 +393,5 @@ function CodeSection({ label, body, tone = "ok" }: { label: string; body: string
 }
 
 function BadgeTag({ tone, label }: { tone: ForensicsTone; label: string }): JSX.Element {
-  return <span className={`forensics-badge-tag forensics-tone-${tone}`}>{label}</span>;
+  return <StatusBadge value={label} tone={tone} />;
 }

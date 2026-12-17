@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -89,7 +90,8 @@ describe("compact primary navigation", () => {
     expect(screen.getByRole("button", { name: "Exit fullscreen" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen" }));
     expect(screen.getByRole("button", { name: "Enter fullscreen" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss navigation" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByRole("dialog", { name: "command palette" })).toBeTruthy();
   });
@@ -124,17 +126,17 @@ describe("compact primary navigation", () => {
     const dialog = await screen.findByRole("dialog", { name: "User settings" });
     const close = within(dialog).getByRole("button", { name: "Close settings" });
     await waitFor(() => expect(document.activeElement).toBe(close));
-    expect(document.getElementById("console-navigation")?.getAttribute("aria-hidden")).toBe("true");
-    expect((document.getElementById("console-navigation") as HTMLElement).inert).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
 
     fireEvent.click(close);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "User settings" })).toBeNull());
-    expect(document.activeElement).toBe(menu);
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 });
 
 describe("command palette accessibility", () => {
   it("exposes keyboard and pointer selection while retaining input focus", async () => {
+    const user = userEvent.setup();
     render(<App />);
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
 
@@ -168,12 +170,12 @@ describe("command palette accessibility", () => {
     fireEvent.mouseEnter(options[2]);
     expect(document.activeElement).toBe(input);
     expect(options[2].getAttribute("aria-selected")).toBe("true");
-    expect(input.getAttribute("aria-activedescendant")).toBe(options[2].id);
-    fireEvent.click(options[2]);
-    expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull();
+    await waitFor(() => expect(input.getAttribute("aria-activedescendant")).toBe(options[2].id));
+    await user.click(options[2]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull());
   });
 
-  it("clears through Carbon Search and closes on Escape even with a query", async () => {
+  it("clears the command filter and closes on Escape even with a query", async () => {
     render(<App />);
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
 
@@ -188,7 +190,7 @@ describe("command palette accessibility", () => {
 
     fireEvent.change(input, { target: { value: "systems" } });
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull());
   });
 
   it("uses a whitespace-free active descendant for an admin label with spaces", async () => {
@@ -216,6 +218,7 @@ describe("command palette accessibility", () => {
 
 describe("compact navigation drawer isolation", () => {
   it("inerts every outer branch, restores prior states, and contains keyboard focus", async () => {
+    const user = userEvent.setup();
     render(
       <>
         <button type="button">outside action</button>
@@ -233,37 +236,35 @@ describe("compact navigation drawer isolation", () => {
     const first = screen.getByRole("button", { name: "docs" });
     const last = screen.getByRole("button", { name: "rail last" });
     await waitFor(() => expect(document.activeElement).toBe(first));
-    expect((document.querySelector(".shell-topbar") as HTMLElement).inert).toBe(true);
-    expect((screen.getByLabelText("Console workspace") as HTMLElement).inert).toBe(true);
-    expect(outside.inert).toBe(true);
+    expect(menu.closest("[inert]")).not.toBeNull();
+    expect(screen.getByLabelText("Console workspace").closest("[inert]")).not.toBeNull();
+    expect(outside.closest("[inert]")).not.toBeNull();
     expect(previouslyInert.inert).toBe(true);
     expect(drawer.getAttribute("aria-modal")).toBe("true");
 
-    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(last);
-    fireEvent.keyDown(last, { key: "Tab" });
-    expect(document.activeElement).toBe(first);
+    await user.tab({ shift: true });
+    await waitFor(() => expect(document.activeElement).toBe(last));
+    await user.tab();
+    await waitFor(() => expect(document.activeElement).toBe(first));
     fireEvent.keyDown(first, { key: "Escape" });
 
-    expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull();
-    expect(outside.inert).toBe(false);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
+    expect(outside.closest("[inert]")).toBeNull();
     expect(previouslyInert.inert).toBe(true);
-    expect((document.querySelector(".shell-topbar") as HTMLElement).inert).toBe(false);
-    expect((screen.getByLabelText("Console workspace") as HTMLElement).inert).toBe(false);
-    expect(document.activeElement).toBe(menu);
+    expect(menu.closest("[inert]")).toBeNull();
+    expect(screen.getByLabelText("Console workspace").closest("[inert]")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 
-  it("retains a deliberate non-inert backdrop close and restores the menu invoker", async () => {
-    const { container } = render(<App />);
+  it("retains an explicit close control and restores the menu invoker", async () => {
+    render(<App />);
     const menu = screen.getByRole("button", { name: "Open navigation" });
     fireEvent.click(menu);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "docs" })));
-    const backdrop = container.querySelector(".shell-rail-backdrop") as HTMLButtonElement;
-    expect(backdrop.inert).toBe(false);
 
-    fireEvent.click(backdrop);
-    expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull();
-    expect(document.activeElement).toBe(menu);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss navigation" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 
   it("lets a nested command dialog own Escape and Tab without closing the drawer", async () => {
@@ -279,19 +280,18 @@ describe("compact navigation drawer isolation", () => {
     const input = within(palette).getByRole("combobox", { name: "filter commands" });
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(document.getElementById("console-navigation")).not.toBeNull();
-    expect((document.querySelector(".shell-main") as HTMLElement).inert).toBe(true);
+    expect(menu.closest("[inert]")).not.toBeNull();
 
     fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
     expect(palette.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(input, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "command palette" })).toBeNull());
     expect(document.getElementById("console-navigation")).not.toBeNull();
-    expect((document.querySelector(".shell-main") as HTMLElement).inert).toBe(false);
-    expect((document.querySelector(".shell-topbar") as HTMLElement).inert).toBe(true);
+    expect(menu.closest("[inert]")).not.toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(first));
 
     fireEvent.keyDown(first, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull();
-    expect(document.activeElement).toBe(menu);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 });

@@ -31,3 +31,8 @@ Object.defineProperty(HTMLElement.prototype, "inert", {
     this.toggleAttribute("inert", value);
   },
 });
+
+Object.defineProperties(Element.prototype, {
+  getAnimations: { configurable: true, value: () => [] },
+  scrollIntoView: { configurable: true, value: () => undefined },
+});

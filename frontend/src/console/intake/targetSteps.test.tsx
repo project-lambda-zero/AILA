@@ -5,12 +5,13 @@
  * Renders the real TargetSteps step body with the real malware intake config.
  * Only callbacks are stubbed. Synthetic fixtures only. */
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TargetRow } from "../../api/intake";
 import { INTAKE } from "./config";
 import { TargetSteps } from "./targetSteps";
+import type { TargetStepsProps } from "./targetSteps";
 
 const FAILURE_MESSAGE = "synthetic sandbox timed out after 300s";
 
@@ -27,7 +28,7 @@ function row(overrides: Partial<TargetRow>): TargetRow {
   };
 }
 
-function renderPicker(matches: TargetRow[]) {
+function renderPicker(matches: TargetRow[], overrides: Partial<TargetStepsProps> = {}) {
   const cfg = INTAKE.malware;
 
   return render(
@@ -54,9 +55,9 @@ function renderPicker(matches: TargetRow[]) {
       targetsState={{ isLoading: false, isError: false, matches }}
       onPickKind={vi.fn()}
       onPickTarget={vi.fn()}
-      autoStyle={{}}
       launchError={null}
       stage={0}
+      {...overrides}
     />,
   );
 }
@@ -100,5 +101,29 @@ describe("intake target picker failure reason", () => {
     expect(screen.getByText(/synthetic-workspace · pending/)).not.toBeNull();
     expect(screen.queryByText(FAILURE_MESSAGE)).toBeNull();
     expect(screen.queryByTestId("intake-target-failure-reason")).toBeNull();
+  });
+});
+
+describe("intake target step interactions", () => {
+  it("keeps source cards and the upload handoff actionable", () => {
+    const onPickKind = vi.fn();
+    const onRequestUpload = vi.fn();
+    renderPicker([], { step: 0, onPickKind });
+    fireEvent.click(screen.getByRole("button", { name: "pe sample" }));
+    expect(onPickKind).toHaveBeenCalledWith("pe_sample");
+
+    cleanup();
+    renderPicker([], { onRequestUpload });
+    fireEvent.click(screen.getByRole("button", { name: "upload new target" }));
+    expect(onRequestUpload).toHaveBeenCalledOnce();
+  });
+
+  it("preserves investigation-kind selection through the radio group", () => {
+    const setInvKind = vi.fn();
+    renderPicker([], { step: 2, hasInv: true, invKind: "full_analysis", setInvKind });
+
+    expect(screen.getByRole("radio", { name: "full_analysis" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "triage" }));
+    expect(setInvKind).toHaveBeenCalledWith("triage");
   });
 });

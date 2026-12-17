@@ -6,6 +6,8 @@ import type { Lead } from "../../../../api/forensics";
 import { Select } from "../formControls";
 import { DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Card } from "@/components/ui/card";
 import { FilterField, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
@@ -70,17 +72,19 @@ export function LeadsTab({ projectId }: TabProps): JSX.Element {
           <div>
             <div className={detailCaption}>evidence</div>
             {row.evidence.length === 0 ? (
-              <div className="forensics-empty-note">none.</div>
+              <Empty className="forensics-empty-note min-h-16 border-0 p-3">
+                <EmptyHeader><EmptyTitle>none.</EmptyTitle></EmptyHeader>
+              </Empty>
             ) : (
               <div className="forensics-lead-evidence">
                 {row.evidence.map((e, i) => (
-                  <div key={`${e.keyword}:${e.path}:${i}`} className="forensics-lead-evidence-card">
+                  <Card key={`${e.keyword}:${e.path}:${i}`} size="sm" className="forensics-lead-evidence-card gap-1 py-2">
                     <div className="forensics-lead-evidence-meta">
                       <span className="forensics-lead-keyword">{e.keyword}</span>
                       <span>{e.path}</span>
                     </div>
                     <div className="forensics-lead-excerpt">{e.excerpt}</div>
-                  </div>
+                  </Card>
                 ))}
               </div>
             )}
