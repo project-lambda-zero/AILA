@@ -50,6 +50,7 @@ class ApiKeyListItem(APIModel):
     role: str
     label: str
     created_by: str
+    created_by_name: str | None = None
     created_at: datetime
     revoked_at: datetime | None = None
 

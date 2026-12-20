@@ -22,9 +22,9 @@ vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>cha
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
-    if (!["platform:docs", "pentest:assessments", "xray"].includes(key)) return null;
+    if (!["platform:docs", "platform:not-found", "pentest:assessments", "xray"].includes(key)) return null;
     return {
-      title: key === "platform:docs" ? "docs" : key === "xray" ? "x-ray" : "Agent Endpoint Test",
+      title: key === "platform:docs" ? "docs" : key === "platform:not-found" ? "Page Not Found" : key === "xray" ? "x-ray" : "Agent Endpoint Test",
       render: (props: ModulePageProps) => (
         <div
           data-testid="page-fixture"
@@ -159,7 +159,7 @@ describe("console page browser history", () => {
     expect(window.location.search).toContain("page=pentest%3Aassessments");
   });
 
-  it("replaces a phantom investigation deep link with Docs instead of rendering its cockpit", async () => {
+  it("replaces a phantom investigation deep link with Page Not Found instead of rendering its cockpit", async () => {
     window.history.replaceState(
       null,
       "",
@@ -168,20 +168,22 @@ describe("console page browser history", () => {
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs"));
+    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:not-found"));
     expect(window.location.search).not.toContain("00000000");
-    expect(window.location.search).toContain("page=platform%3Adocs");
+    expect(window.location.search).toContain("page=platform%3Anot-found");
+    expect(screen.queryByText("chat fixture")).toBeNull();
   });
 
-  it("replaces an unknown page key with docs in the UI and URL", async () => {
+  it("replaces an unknown page key with Page Not Found in the UI and URL", async () => {
     window.history.replaceState(null, "", "/?module=vr&page=not-a-real-page&section=bogus");
 
     render(<App />);
 
-    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs"));
-    expect(window.location.search).toContain("page=platform%3Adocs");
+    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:not-found"));
+    expect(window.location.search).toContain("page=platform%3Anot-found");
     expect(window.location.search).not.toContain("not-a-real-page");
     expect(window.location.search).not.toContain("bogus");
+    expect(screen.queryByText("chat fixture")).toBeNull();
   });
 
   it("pushes section selections and browser back restores the attempt and selected run", async () => {

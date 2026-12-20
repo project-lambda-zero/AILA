@@ -290,12 +290,12 @@ def _get_task_queue(request: Request):  # type: ignore[return]
     return TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
 
 
-@limiter.limit("10/minute")
 @router.get(
     "/queue-depth",
     response_model=DataEnvelope[dict[str, int]],
     summary="Get queue depth by status",
 )
+@limiter.limit("10/minute")
 async def get_queue_depth(
     request: Request,
     auth: AuthContext = Depends(_require_platform_admin),
@@ -306,12 +306,12 @@ async def get_queue_depth(
     return DataEnvelope(data=depth)
 
 
-@limiter.limit("5/minute")
 @router.post(
     "/drain",
     response_model=DataEnvelope[DrainQueueResponse],
     summary="Drain queue - stop new submissions",
 )
+@limiter.limit("5/minute")
 async def drain_queue(
     request: Request,
     auth: AuthContext = Depends(_require_platform_admin),
@@ -323,12 +323,12 @@ async def drain_queue(
     return DataEnvelope(data=DrainQueueResponse(pending=pending, draining=True))
 
 
-@limiter.limit("5/minute")
 @router.post(
     "/undrain",
     response_model=DataEnvelope[DrainQueueResponse],
     summary="Lift a drain - accept new submissions again",
 )
+@limiter.limit("5/minute")
 async def undrain_queue(
     request: Request,
     auth: AuthContext = Depends(_require_platform_admin),
@@ -339,12 +339,12 @@ async def undrain_queue(
     return DataEnvelope(data=DrainQueueResponse(pending=pending, draining=False))
 
 
-@limiter.limit("5/minute")
 @router.post(
     "/requeue-failed",
     response_model=DataEnvelope[dict[str, int]],
     summary="Requeue recently failed tasks",
 )
+@limiter.limit("5/minute")
 async def requeue_failed_tasks(
     request: Request,
     auth: AuthContext = Depends(_require_platform_admin),
@@ -437,12 +437,12 @@ async def get_task(
     )
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{task_id}/cancel",
     response_model=DataEnvelope[TaskActionResponse],
     summary="Cancel a non-terminal task",
 )
+@limiter.limit("60/minute")
 async def cancel_task(
     request: Request,
     task_id: str,
@@ -523,12 +523,12 @@ async def cancel_task(
     )
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{task_id}/resume",
     response_model=DataEnvelope[TaskActionResponse],
     summary="Resume a paused task (MOD-09)",
 )
+@limiter.limit("60/minute")
 async def resume_task(
     request: Request,
     task_id: str,
@@ -599,12 +599,12 @@ async def resume_task(
     )
 
 
-@limiter.limit("60/minute")
 @router.get(
     "/{task_id}/transitions",
     response_model=DataEnvelope[list[TransitionView]],
     summary="List workflow state transitions for a task (Phase 181)",
 )
+@limiter.limit("60/minute")
 async def list_task_transitions(
     request: Request,
     task_id: str,
@@ -661,12 +661,12 @@ def _confined_task_pdf_path(stored_path: str) -> Path | None:
     return candidate if available else None
 
 
-@limiter.limit("60/minute")
 @router.get(
     "/{task_id}/result",
     response_model=DataEnvelope[dict[str, Any]],
     summary="Return the durable JSON result of a task",
 )
+@limiter.limit("60/minute")
 async def get_task_result(
     request: Request,
     task_id: str,
@@ -702,12 +702,12 @@ async def get_task_result(
     return DataEnvelope(data=json.loads(artifact.body))
 
 
-@limiter.limit("60/minute")
 @router.get(
     "/{task_id}/artifact",
     response_class=FileResponse,
     summary="Download the durable PDF artifact of a task",
 )
+@limiter.limit("60/minute")
 async def get_task_artifact(
     request: Request,
     task_id: str,

@@ -28,7 +28,7 @@ from aila.api.schemas.audit import (
 )
 from aila.api.schemas.envelope import DataEnvelope
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import AuditEventRecord, AuditSealRecord
+from aila.storage.db_models import AuditEventRecord, AuditSealRecord, UserRecord
 
 __all__ = ["router"]
 
@@ -58,7 +58,22 @@ def _flatten(values: list[str] | None) -> list[str] | None:
     return out or None
 
 
-def _audit_event_to_response(record: AuditEventRecord) -> AuditEventResponse:
+async def _actor_names(records: list[AuditEventRecord]) -> dict[str, str]:
+    actor_ids = {record.user_id for record in records if record.user_id}
+    if not actor_ids:
+        return {}
+    async with async_session_scope() as session:
+        users = await session.exec(
+            select(UserRecord.id, UserRecord.username).where(UserRecord.id.in_(actor_ids))
+        )
+        return {user_id: username for user_id, username in users.all()}
+
+
+def _audit_event_to_response(
+    record: AuditEventRecord,
+    *,
+    user_name: str | None = None,
+) -> AuditEventResponse:
     try:
         details = json.loads(record.details_json) if record.details_json else {}
     except (json.JSONDecodeError, TypeError):
@@ -71,6 +86,7 @@ def _audit_event_to_response(record: AuditEventRecord) -> AuditEventResponse:
         status=record.status,
         target=record.target,
         user_id=record.user_id,
+        user_name=user_name,
         details=details,
         created_at=record.created_at,
     )
@@ -135,12 +151,16 @@ async def list_audit_events(
     offset = (page - 1) * page_size
     page_rows = rows[offset : offset + page_size]
     pages = math.ceil(total / page_size) if total > 0 else 0
+    actor_names = await _actor_names(page_rows)
     response = AuditListResponse(
         total=total,
         page=page,
         page_size=page_size,
         pages=pages,
-        items=[_audit_event_to_response(r) for r in page_rows],
+        items=[
+            _audit_event_to_response(r, user_name=actor_names.get(r.user_id))
+            for r in page_rows
+        ],
     )
     return DataEnvelope(data=response)
 
@@ -172,7 +192,11 @@ async def get_run_audit_events(
             return list((await session.exec(stmt)).all())
 
     rows = await _query()
-    items = [_audit_event_to_response(r) for r in rows]
+    actor_names = await _actor_names(rows)
+    items = [
+        _audit_event_to_response(r, user_name=actor_names.get(r.user_id))
+        for r in rows
+    ]
     response = AuditListResponse(
         total=len(items),
         page=1,

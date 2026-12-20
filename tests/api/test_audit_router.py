@@ -12,8 +12,10 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import event
 
-from aila.storage.db_models import AuditEventRecord
+from aila.storage.database import async_session_scope, get_async_engine
+from aila.storage.db_models import AuditEventRecord, UserRecord
 
 
 def _utc_now() -> datetime:
@@ -449,3 +451,77 @@ async def test_run_events_nonexistent_run_returns_empty(
     data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_actor_usernames_use_one_batched_lookup(
+    async_client: AsyncClient, admin_token: str, seeded_run
+) -> None:
+    actor = UserRecord(username="audit-actor")
+    events = [
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="auth",
+            action="create_api_key",
+            user_id=actor.id,
+            created_at=_utc_now(),
+        ),
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="system",
+            action="reconcile_state",
+            user_id="system",
+            created_at=_utc_now(),
+        ),
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="auth",
+            action="removed_actor_event",
+            user_id="removed-user",
+            created_at=_utc_now(),
+        ),
+    ]
+    async with async_session_scope() as session:
+        session.add(actor)
+        session.add_all(events)
+        await session.commit()
+
+    statements: list[str] = []
+    engine = get_async_engine()
+
+    def _capture(_conn, _cursor, statement, _params, _context, _executemany) -> None:
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        response = await async_client.get(
+            "/audit/events",
+            params={"run_id": seeded_run.id},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert response.status_code == 200
+        user_selects = [
+            statement for statement in statements
+            if statement.lstrip().upper().startswith("SELECT") and "FROM user_records" in statement
+        ]
+        assert len(user_selects) == 1
+        by_action = {item["action"]: item for item in response.json()["data"]["items"]}
+        assert by_action["create_api_key"]["user_name"] == "audit-actor"
+        assert by_action["reconcile_state"]["user_name"] is None
+        assert by_action["removed_actor_event"]["user_name"] is None
+
+        run_response = await async_client.get(
+            f"/audit/events/{seeded_run.id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert run_response.status_code == 200
+        assert {
+            item["action"]: item["user_name"] for item in run_response.json()["data"]["items"]
+        }["create_api_key"] == "audit-actor"
+        user_selects = [
+            statement for statement in statements
+            if statement.lstrip().upper().startswith("SELECT") and "FROM user_records" in statement
+        ]
+        assert len(user_selects) == 2
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _capture)

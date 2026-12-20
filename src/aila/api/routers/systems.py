@@ -915,8 +915,8 @@ async def import_systems_csv(
     return SystemCSVImportResponse(created=created, errors=errors)
 
 
-@limiter.limit("60/minute")
 @router.post("", response_model=SystemResponse, status_code=status.HTTP_201_CREATED, summary="Register a system")
+@limiter.limit("60/minute")
 async def create_system(
     request: Request,
     req: SystemCreateRequest,
@@ -1028,8 +1028,8 @@ async def create_system(
     return _system_to_response(record)
 
 
-@limiter.limit("60/minute")
 @router.put("/{system_id}", response_model=SystemResponse, summary="Update a system")
+@limiter.limit("60/minute")
 async def update_system(
     request: Request,
     system_id: int,
@@ -1157,8 +1157,8 @@ async def update_system(
     return _system_to_response(record)
 
 
-@limiter.limit("60/minute")
 @router.delete("/{system_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a system")
+@limiter.limit("60/minute")
 async def delete_system(
     request: Request,
     system_id: int,

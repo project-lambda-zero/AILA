@@ -12,6 +12,7 @@ vi.mock("./pages/registry", () => ({
   resolvePage: (key: string) => [
     "pentest:assessments",
     "platform:docs",
+    "platform:not-found",
     "xray",
     "vr:xray",
     "malware:xray",
@@ -73,10 +74,10 @@ describe("console page history codec", () => {
     "?module=vr&page=xray",
     "?module=vr&page=xray&entity=not-a-uuid",
     "?module=vr&page=xray&entity=00000000-0000-0000-0000-000000000000",
-  ])("replaces an invalid deep link with Docs: %s", (search) => {
+  ])("routes an invalid deep link to Page Not Found: %s", (search) => {
     expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toEqual({
       module: "platform",
-      registryKey: "platform:docs",
+      registryKey: "platform:not-found",
       section: null,
       investigationId: null,
     });

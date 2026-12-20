@@ -808,13 +808,13 @@ async def list_providers() -> DataEnvelope[list[OIDCProviderResponse]]:
     return DataEnvelope(data=[_provider_to_response(p) for p in providers])
 
 
-@limiter.limit("60/minute")
 @_admin_router.post(
     "/providers",
     response_model=DataEnvelope[OIDCProviderResponse],
     status_code=status.HTTP_201_CREATED,
     summary="Create an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def create_provider(
     request: Request, body: OIDCProviderCreateRequest
 ) -> DataEnvelope[OIDCProviderResponse]:
@@ -858,12 +858,12 @@ async def create_provider(
     return DataEnvelope(data=_provider_to_response(provider))
 
 
-@limiter.limit("60/minute")
 @_admin_router.put(
     "/providers/{provider_id}",
     response_model=DataEnvelope[OIDCProviderResponse],
     summary="Update an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def update_provider(
     request: Request,
     provider_id: str,
@@ -911,12 +911,12 @@ async def update_provider(
     return DataEnvelope(data=_provider_to_response(provider))
 
 
-@limiter.limit("60/minute")
 @_admin_router.delete(
     "/providers/{provider_id}",
     response_model=DataEnvelope[dict],
     summary="Delete an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def delete_provider(
     request: Request, provider_id: str
 ) -> DataEnvelope[dict]:

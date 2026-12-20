@@ -5,6 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.170] - 2026-12-21 -- Security and console issue corrections
+
+### Added
+
+- VR now exposes a paginated global fuzz-proposal queue with investigation, target, and status filters.
+- Invalid console and investigation links now render an explicit Page Not Found surface with a return action.
+- Secondary admin table columns can yield space at 1280px while identity, state, and primary values remain visible.
+
+### Changed
+
+- API-key and audit projections resolve creator and actor usernames in batched queries, and audit actions and timestamps use consistent human-readable formatting.
+- Configuration responses label stored secret references without exposing their identifiers; update payloads and stored values remain unchanged.
+- Expanded desktop navigation remains open after module and page selection, while compact navigation still closes and restores focus.
+
+### Fixed
+
+- Dissect analyzer commands quote caller-controlled evidence and query arguments for POSIX and Windows shells and reject invalid input before SSH execution.
+- Every declared API rate limit now wraps the endpoint registered by FastAPI, with a static guard preventing decorator-order regressions.
+- Team-less non-admin principals now fail closed instead of receiving unscoped team context; god-tier and team-scoped behavior remains intact.
+- Patch differ routes ranked function changes through the configured reverser bridge instead of an undefined attribute.
+
+### Upgrade notes
+
+- No database migration is required. Apply the backend update and rebuild the frontend to receive all corrections.
+
 ## [0.6.169] - 2026-12-21 -- Console usability, TLS controls, and dependency hygiene
 
 ### Added

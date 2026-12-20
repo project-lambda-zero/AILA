@@ -29,6 +29,7 @@ class AuditEventResponse(APIModel):
     status: str = Field(default="completed", description="Event outcome status")
     target: str = Field(default="", description="Target system or resource affected")
     user_id: str = Field(default="system", description="User or service that triggered the action")
+    user_name: str | None = Field(default=None, description="Username of the actor, when the actor is a known user")
     details: dict[str, Any] = Field(
         default_factory=dict,
         description="Structured event details (deserialized from details_json)",

@@ -2,7 +2,7 @@ import { createElement } from "react";
 
 import { css } from "../css";
 import { AuditEventDetail } from "./AuditEventDetail";
-import { SeverityBadge, StatusBadge, WorkflowStateBadge } from "./badges";
+import { SeverityBadge, StatusBadge, WorkflowStateBadge, humanizeAction } from "./badges";
 import { formatFireTime, humanizeCron, nextRuns } from "./cronPreview";
 import type { PageAction, PageColumn, PageConfig } from "./data/types";
 import { LlmLogViewer } from "./LlmLogViewer";
@@ -440,6 +440,33 @@ export const PAGE_CONFIGS = {
       },
     ],
   },
+  "vr:fuzz-proposals": {
+    title: "vr \u00b7 fuzz proposals",
+    endpoint: "/vr/fuzz/proposals",
+    pagination: true,
+    paginationParams: "offset",
+    columns: [
+      c("profile"),
+      c("confidence"),
+      c("status"),
+      c("suggested_engine_id", "suggested engine"),
+      c("suggested_strategy_id", "suggested strategy"),
+      c("suggested_duration_hours", "suggested duration h", true),
+      c("target_id", "target"),
+      c("investigation_id", "investigation"),
+      c("created_at", "created"),
+    ],
+    filters: [
+      { name: "status", label: "status", type: "select", server: true, options: [
+        { value: "pending", label: "pending" },
+        { value: "accepted", label: "accepted" },
+        { value: "rejected", label: "rejected" },
+        { value: "superseded", label: "superseded" },
+      ] },
+      { name: "investigation_id", label: "investigation", type: "select", server: true, optionsFrom: "/vr/investigations", optionsValueField: "id", optionsLabelField: "title" },
+      { name: "target_id", label: "target", type: "select", server: true, optionsFrom: "/vr/targets", optionsValueField: "id", optionsLabelField: "display_name" },
+    ],
+  },
   // ---- Malware (prefix /malware) ---------------------------------------
   "malware:workspaces": {
     title: "malware \u00b7 workspaces",
@@ -650,7 +677,7 @@ export const PAGE_CONFIGS = {
   "admin:users": {
     title: "admin \u00b7 users",
     endpoint: "/users",
-    columns: [c("username"), c("email"), c("role"), c("team_name", "team"), c("is_active", "active"), c("last_login_at", "last login"), c("created_at", "created")],
+    columns: [c("username"), c("email"), c("role"), c("team_name", "team"), c("is_active", "active"), { ...c("last_login_at", "last login"), priority: "low" }, { ...c("created_at", "created"), priority: "low" }],
     filters: [{ name: "username", label: "username", type: "text" }, { name: "role", label: "role", type: "select" }, { name: "last_login_at", label: "last login", type: "date-range" }],
     actions: [
       {
@@ -673,7 +700,7 @@ export const PAGE_CONFIGS = {
   "admin:teams": {
     title: "admin \u00b7 teams",
     endpoint: "/admin/teams",
-    columns: [c("name"), c("description"), c("member_count", "members"), c("created_at", "created"), c("updated_at", "updated")],
+    columns: [c("name"), c("description"), c("member_count", "members"), { ...c("created_at", "created"), priority: "low" }, { ...c("updated_at", "updated"), priority: "low" }],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "admin:api-keys": {
@@ -681,7 +708,7 @@ export const PAGE_CONFIGS = {
     endpoint: "/auth/keys",
     itemsKey: "keys",
     idField: "key_id",
-    columns: [c("key_prefix", "prefix"), c("role"), c("label"), c("created_by", "by"), c("created_at", "created"), c("revoked_at", "revoked")],
+    columns: [c("key_prefix", "prefix"), c("role"), c("label"), { ...c("created_by_name", "by"), priority: "low" }, { ...c("created_at", "created"), priority: "low" }, c("revoked_at", "revoked")],
     filters: [
       { name: "role", label: "role", type: "multi-select" },
       {
@@ -1003,7 +1030,7 @@ export const PAGE_CONFIGS = {
     // Each config PUT records an audit event with run_id="{namespace}/{key}"
     // (config.py:169-214); the detail panel shows that trail.
     detailEvents: { endpoint: "/audit/events?run_id={namespace}/{key}" },
-    columns: [c("namespace"), c("key"), c("value_type", "type"), c("effective_value", "value"), c("effective_source", "source"), c("overridden_by_env", "env override"), c("updated_at", "updated")],
+    columns: [c("namespace"), c("key"), c("value_type", "type"), c("effective_value", "value"), c("effective_source", "source"), c("overridden_by_env", "env override"), { ...c("updated_at", "updated"), priority: "low" }],
   },
   "admin:tools": {
     title: "admin \u00b7 tools",
@@ -1029,7 +1056,7 @@ export const PAGE_CONFIGS = {
     columns: [
       c("created_at", "when"),
       c("stage"),
-      c("action"),
+      { ...c("action"), render: (value) => humanizeAction(value) },
       c("status"),
       {
         field: "severity",
@@ -1038,8 +1065,8 @@ export const PAGE_CONFIGS = {
         render: (_v, row) => createElement(SeverityBadge, { value: auditSeverity(row) }),
       },
       c("target"),
-      c("user_id", "user"),
-      c("run_id", "run"),
+      c("user_name", "user"),
+      { ...c("run_id", "run"), priority: "low" },
     ],
     filters: [
       { name: "stage", label: "stage", type: "multi-select", server: true },
@@ -1119,7 +1146,7 @@ export const PAGE_CONFIGS = {
           return typeof row["user_id"] === "string" && row["user_id"] ? row["user_id"] : "Not recorded";
         },
       },
-      c("id", "session"), c("ip_address", "IP address"), c("user_agent", "user agent"), c("created_at", "created"), c("expires_at", "expires"),
+      { ...c("id", "session"), priority: "low" }, c("ip_address", "IP address"), c("user_agent", "user agent"), { ...c("created_at", "created"), priority: "low" }, c("expires_at", "expires"),
     ],
     filters: [{ name: "user_agent", label: "user agent", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
     pageActions: [

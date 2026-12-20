@@ -19,9 +19,10 @@ from __future__ import annotations
 import logging
 
 import jwt
+from fastapi import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from aila.api.auth import TeamContext
 from aila.api.constants import (
@@ -61,9 +62,9 @@ def _team_context_from_token(token: str, requested_team_id: str | None = None) -
     """Decode ``token`` and return its :class:`TeamContext`, or ``None``.
 
     Decoding is best-effort -- this middleware runs before auth deps, so
-    any failure means the real auth layer will reject the request with
-    401 anyway. Only the ``team_id`` claim is consulted; role, blacklist,
-    and typ validation are the auth dependency's job.
+    malformed tokens are left for the real auth layer to reject with 401.
+    Valid team-less non-admin tokens are refused here, before downstream
+    dependencies can open an unscoped session.
     """
     settings = get_settings()
     try:
@@ -81,15 +82,19 @@ def _team_context_from_token(token: str, requested_team_id: str | None = None) -
     if typ not in (JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS):
         return None
     team_id = payload.get("team_id")
-    # Normalize an empty-string team_id to None (god-tier bypass).
+    # Normalize an empty-string team_id to None so it cannot bypass the
+    # team-membership requirement with a falsey non-admin claim.
     if isinstance(team_id, str) and not team_id.strip():
         team_id = None
     if team_id is not None and not isinstance(team_id, str):
         # Malformed claim -- fall through unscoped; the auth dep will 401.
         return None
-    if team_id is None and payload.get("role") == ROLE_ADMIN and requested_team_id:
+    role = payload.get("role")
+    if not isinstance(role, str):
+        role = ""
+    if team_id is None and role == ROLE_ADMIN and requested_team_id:
         team_id = requested_team_id.strip() or None
-    return TeamContext(team_id=team_id, is_admin=team_id is None)
+    return TeamContext.from_claims(role=role, team_id=team_id)
 
 
 class TeamContextMiddleware(BaseHTTPMiddleware):
@@ -103,7 +108,10 @@ class TeamContextMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[override]
         token = _extract_bearer_token(request)
-        ctx = _team_context_from_token(token, request.headers.get("X-AILA-Team-ID")) if token else None
+        try:
+            ctx = _team_context_from_token(token, request.headers.get("X-AILA-Team-ID")) if token else None
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
         # team_context_scope handles the None case correctly: it explicitly
         # binds ``None`` for the duration of the scope, restoring whatever
         # was there before. This matters for tests that construct an

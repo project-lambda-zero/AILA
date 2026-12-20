@@ -6,7 +6,7 @@ import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 
 import { apiFetch } from "../../api/client";
-import { StatusBadge } from "./badges";
+import { displayAuditActor, formatTimestamp, humanizeAction, StatusBadge } from "./badges";
 
 interface TimelineEvent {
   created_at?: string;
@@ -15,6 +15,7 @@ interface TimelineEvent {
   status?: string;
   target?: string;
   user_id?: string;
+  user_name?: string | null;
   run_id?: string;
   details?: Record<string, unknown> | null;
   [key: string]: unknown;
@@ -77,7 +78,8 @@ export function EventTimeline({
       <h3 className="m-0 text-xs font-normal uppercase tracking-widest text-muted-foreground">activity</h3>
       <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
         {events.map((ev, i) => {
-          const timestamp = typeof ev.created_at === "string" ? ev.created_at.replace("T", " ").slice(0, 19) : "";
+          const timestamp = typeof ev.created_at === "string" ? formatTimestamp(ev.created_at) : "";
+          const action = ev.action ? humanizeAction(ev.action) : ev.target ?? "";
           return (
             <li
               key={`${ev.created_at ?? ""}-${ev.stage ?? ""}-${i}`}
@@ -88,10 +90,10 @@ export function EventTimeline({
               </time>
               <span className="text-[13px] uppercase tracking-wider text-muted-foreground">{ev.stage ?? ""}</span>
               <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-foreground">
-                {ev.action ?? ev.target ?? ""}
+                {action}
               </span>
               <StatusBadge value={ev.status} />
-              {ev.user_id ? <span className="whitespace-nowrap text-muted-foreground">{ev.user_id.slice(0, 8)}</span> : null}
+              <span className="whitespace-nowrap text-muted-foreground">{displayAuditActor(ev)}</span>
             </li>
           );
         })}

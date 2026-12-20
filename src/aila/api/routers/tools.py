@@ -123,8 +123,8 @@ async def get_tool(
     return DataEnvelope(data=result)
 
 
-@limiter.limit("60/minute")
 @router.post("/{tool_key:path}", response_model=DataEnvelope[ToolInvokeResponse], summary="Invoke a tool directly")
+@limiter.limit("60/minute")
 async def invoke_tool(
     tool_key: str,
     body: ToolInvokeRequest,

@@ -1603,6 +1603,20 @@ button:disabled {
   overscroll-behavior: contain;
 }
 
+/* DataPage owns the only table scrollbar. Keeping the table primitive's
+ * container visible also lets its sticky headers track this outer scroller. */
+.data-table-scroll [data-slot="table-container"] {
+  overflow: visible;
+}
+
+/* Column hiding is strictly opt-in through PageColumn.priority. Identity,
+ * status, and primary-value columns stay visible at the audit viewport. */
+@media (max-width: 1280px) {
+  .data-table-scroll .data-table-column-low {
+    display: none;
+  }
+}
+
 .structured-data-table-wrap {
   width: 100%;
   min-width: 0;

@@ -34,6 +34,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 from uuid import uuid4
 
 import jwt
@@ -73,6 +74,7 @@ __all__ = [
     "issue_refresh_token",
     "issue_user_jwt",
     "issue_user_refresh_token",
+    "is_god_tier",
     "require_api_key",
     "require_role",
     "require_user_or_api_key",
@@ -109,6 +111,11 @@ async def _requested_team_scope(request: Request, token_team_id: str | None, rol
 _USER_PH: _ArgonPH = _ArgonPH()
 
 
+def is_god_tier(role: str, team_id: str | None) -> bool:
+    """Return whether a principal is an unscoped platform administrator."""
+    return role == ROLE_ADMIN and team_id is None
+
+
 @dataclass(frozen=True, slots=True)
 class AuthContext:
     """Unified auth context returned by require_user_or_api_key.
@@ -126,19 +133,29 @@ class AuthContext:
 
 @dataclass(frozen=True, slots=True)
 class TeamContext:
-    """Team isolation context extracted from JWT claims (D-02).
+    """Team isolation context extracted from authenticated role and team claims.
 
-    team_id is None for admin tokens (TEAM-06: god tier).
-    is_admin is derived from team_id being None.
+    Only an admin without a team receives the god-tier unfiltered view.
     """
 
     team_id: str | None
     is_admin: bool
 
     @classmethod
-    def from_auth(cls, auth: AuthContext) -> TeamContext:
+    def from_claims(cls, *, role: str, team_id: str | None) -> TeamContext:
+        """Construct a context, refusing team-less non-admin principals."""
+        god_tier = is_god_tier(role, team_id)
+        if team_id is None and not god_tier:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Team membership required.")
+        return cls(team_id=team_id, is_admin=god_tier)
+
+    @classmethod
+    def from_auth(
+        cls,
+        auth: Annotated[AuthContext, Depends(require_user_or_api_key)],
+    ) -> TeamContext:
         """Construct TeamContext from AuthContext."""
-        return cls(team_id=auth.team_id, is_admin=auth.team_id is None)
+        return cls.from_claims(role=auth.role, team_id=auth.team_id)
 
 _ACCESS_EXPIRY_DEFAULT: int = 2_592_000   # 30 days in seconds
 _REFRESH_EXPIRY_DEFAULT: int = 7_776_000  # 90 days in seconds
@@ -782,6 +799,7 @@ async def get_team_context(
 ) -> TeamContext:
     """FastAPI dependency: extract TeamContext from authenticated request (D-02).
 
-    Returns TeamContext with team_id from JWT and is_admin derived from team_id=None.
+    Returns TeamContext with team_id from JWT and god-tier access derived
+    from both the admin role and the absence of a team scope.
     """
     return TeamContext.from_auth(auth)

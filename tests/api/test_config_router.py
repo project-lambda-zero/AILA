@@ -115,6 +115,7 @@ async def test_put_admin_returns_200(
     assert data["namespace"] == "testmod"
     assert data["key"] == "max_items"
     assert data["value"] == "200"
+    assert data["effective_value"] == "200"
 
 
 @pytest.mark.asyncio
@@ -462,12 +463,12 @@ async def test_get_config_key_no_token_returns_401(
 @pytest.mark.asyncio
 async def test_reader_can_get_config(
     config_client_with_schema: AsyncClient,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
-    """Test 18: Reader can GET config values (read access for all authenticated roles)."""
+    """Test 18: A team-scoped reader can GET config values."""
     resp = await config_client_with_schema.get(
         "/config/testmod/max_items",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 200
     data = resp.json()

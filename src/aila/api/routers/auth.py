@@ -58,7 +58,7 @@ from aila.platform.contracts import utc_now
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import ApiKeyRecord
+from aila.storage.db_models import ApiKeyRecord, UserRecord
 
 __all__ = ["router"]
 
@@ -73,8 +73,8 @@ protected_router = APIRouter(
 )
 
 
-@limiter.limit("5/minute")
 @public_router.post("/token", response_model=TokenResponse)
+@limiter.limit("5/minute")
 async def login(request: Request, body: TokenRequest) -> TokenResponse:
     """Exchange a raw API key for JWT access and refresh tokens.
 
@@ -149,8 +149,8 @@ async def login(request: Request, body: TokenRequest) -> TokenResponse:
     )
 
 
-@limiter.limit("5/minute")
 @public_router.post("/refresh", response_model=RefreshResponse)
+@limiter.limit("5/minute")
 async def refresh_token(request: Request, body: RefreshRequest) -> RefreshResponse:
     """Exchange a refresh token for a new access token.
 
@@ -193,8 +193,8 @@ async def refresh_token(request: Request, body: RefreshRequest) -> RefreshRespon
     )
 
 
-@limiter.limit("60/minute")
 @protected_router.post("/keys", response_model=ApiKeyCreateResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("60/minute")
 async def create_api_key(
     request: Request,
     body: ApiKeyCreateRequest,
@@ -309,6 +309,14 @@ async def list_api_keys(
             return list((await session.exec(stmt)).all())
 
     records = await _query()
+    creator_ids = {r.created_by for r in records if r.created_by}
+    creator_names: dict[str, str] = {}
+    if creator_ids:
+        async with async_session_scope() as session:
+            users = await session.exec(
+                select(UserRecord.id, UserRecord.username).where(UserRecord.id.in_(creator_ids))
+            )
+            creator_names = {user_id: username for user_id, username in users.all()}
 
     return ApiKeyListResponse(
         keys=[
@@ -318,6 +326,7 @@ async def list_api_keys(
                 role=r.role,
                 label=r.label,
                 created_by=r.created_by,
+                created_by_name=creator_names.get(r.created_by),
                 created_at=r.created_at,
                 revoked_at=r.revoked_at,
             )
@@ -326,8 +335,8 @@ async def list_api_keys(
     )
 
 
-@limiter.limit("60/minute")
 @protected_router.delete("/keys/{key_id}", response_model=ApiKeyRevokeResponse)
+@limiter.limit("60/minute")
 async def revoke_api_key(
     request: Request,
     key_id: str,

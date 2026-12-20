@@ -165,6 +165,17 @@ export function formatTimestamp(value: number | string): string {
     + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
 }
 
+export function humanizeAction(value: unknown): string {
+  return String(value ?? "").trim().replace(/_/g, " ");
+}
+
+export function displayAuditActor(row: Record<string, unknown>): string {
+  const username = String(row["user_name"] ?? "").trim();
+  if (username) return username;
+  const actorId = String(row["user_id"] ?? "").trim();
+  return actorId === "system" || actorId === "__system__" ? "System" : "Unknown actor";
+}
+
 export function formatCost(value: number | null | undefined): string {
   if (value === null || value === undefined) return "Unpriced";
   if (!Number.isFinite(value)) return "Unknown";

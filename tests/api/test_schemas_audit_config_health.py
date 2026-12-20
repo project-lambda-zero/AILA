@@ -38,6 +38,7 @@ class TestAuditEventResponse:
         assert event.details == {}
         assert event.id is None
         assert event.created_at is None
+        assert event.user_name is None
 
     def test_all_fields_round_trip(self) -> None:
         """All fields serialize and deserialize correctly."""
@@ -50,6 +51,7 @@ class TestAuditEventResponse:
             status="failed",
             target="web-01",
             user_id="admin-1",
+            user_name="admin",
             details={"count": 5, "nested": {"ok": True}},
             created_at=now,
         )
@@ -61,6 +63,7 @@ class TestAuditEventResponse:
         assert data["status"] == "failed"
         assert data["target"] == "web-01"
         assert data["user_id"] == "admin-1"
+        assert data["user_name"] == "admin"
         assert data["details"]["count"] == 5
         assert data["details"]["nested"]["ok"] is True
         assert data["created_at"] == now

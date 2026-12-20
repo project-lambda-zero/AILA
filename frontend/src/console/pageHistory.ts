@@ -34,19 +34,19 @@ export function parseConsolePageRoute(location: Pick<Location, "search">): Conso
   const module = params.get("module");
   const registryKey = params.get("page");
   if (!registryKey) return null;
-  const docsRoute: ConsolePageRoute = {
+  const notFoundRoute: ConsolePageRoute = {
     module: "platform",
-    registryKey: "platform:docs",
+    registryKey: "platform:not-found",
     section: null,
     investigationId: null,
   };
-  if (!module || !resolvePage(registryKey)) return docsRoute;
-  if (registryKey === "xray" ? module !== "vr" : !registryKey.startsWith(`${module}:`)) return docsRoute;
+  if (!module || !resolvePage(registryKey)) return notFoundRoute;
+  if (registryKey === "xray" ? module !== "vr" : !registryKey.startsWith(`${module}:`)) return notFoundRoute;
   const investigationId = params.get("entity") || null;
   if (
     INVESTIGATION_PAGES[registryKey]
     && (!investigationId || !ENTITY_UUID.test(investigationId) || NIL_UUID.test(investigationId))
-  ) return docsRoute;
+  ) return notFoundRoute;
   return {
     module,
     registryKey,

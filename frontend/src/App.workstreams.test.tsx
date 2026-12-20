@@ -141,23 +141,26 @@ describe("single-surface workstream shell", () => {
 
   it("replaces the focused page instead of stacking panes and retains its identity", async () => {
     render(<App />);
-    const workstreamId = activeId();
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
+    const docsWorkstreamId = activeId();
     const docsId = screen.getByTestId("page-platform:docs").getAttribute("data-window-id");
+    const rail = document.getElementById("console-navigation") as HTMLElement;
+    expect(rail.getAttribute("aria-hidden")).toBe("false");
+    expect(rail.inert).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "open targets" }));
     expect(screen.queryByTestId("page-platform:docs")).toBeNull();
     expect(screen.getByTestId("page-vr:targets")).toBeTruthy();
     expect(document.querySelectorAll(".workstream-surface")).toHaveLength(1);
+    expect(rail.getAttribute("aria-hidden")).toBe("false");
 
     fireEvent.click(screen.getByRole("button", { name: "minimize vr:targets" }));
     expect(await screen.findByTestId("focused-chat")).toBeTruthy();
     expect(document.querySelector(".shell-dock")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    expect(rail.getAttribute("aria-hidden")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-platform:docs").getAttribute("data-window-id")).toBe(docsId);
-    expect(docsId).toBe(`${workstreamId}:page`);
+    expect(docsId).toBe(`${docsWorkstreamId}:page`);
   });
 });

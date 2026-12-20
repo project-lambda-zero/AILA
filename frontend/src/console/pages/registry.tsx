@@ -17,6 +17,7 @@ export interface PageEntry {
 // Detail bodies used inside DataPage render props are lazy too; the shared
 // Suspense fallback below covers both the page and its drill-down bodies.
 const DocsPage = lazy(() => import("./DocsPage"));
+const NotFoundPage = lazy(() => import("./NotFoundPage"));
 const XRayPage = lazy(() => import("./XRayPage"));
 const MalwareXRayPage = lazy(() => import("./MalwareXRayPage"));
 const MalwareHealthPanel = lazy(() => import("./MalwareHealthPanel"));
@@ -77,6 +78,7 @@ function PageLoading(): JSX.Element {
 // target-upload wizards, the forensics project-detail window, and the designed
 // Vulnerability sub-views. Everything else is a declarative DataPage.
 const BESPOKE = {
+  "platform:not-found": { title: "Page Not Found", render: (p) => <NotFoundPage {...p} /> },
   "platform:docs": { title: "docs", render: (p) => <DocsPage {...p} /> },
   xray: { title: "x-ray", render: (p) => <XRayPage {...p} /> },
   // Registry alias so `onOpenPage("vr", "xray", ...)` (row-activate from the
@@ -389,7 +391,7 @@ const BESPOKE = {
 } satisfies Record<string, PageEntry>;
 
 const DATA_PAGE_KEYS = [
-  "vr:workspaces", "vr:targets", "vr:investigations", "vr:patterns", "vr:findings", "vr:disclosures", "vr:fuzz-campaigns",
+  "vr:workspaces", "vr:targets", "vr:investigations", "vr:patterns", "vr:findings", "vr:disclosures", "vr:fuzz-campaigns", "vr:fuzz-proposals",
   "malware:workspaces", "malware:targets", "malware:projects", "malware:investigations", "malware:observations",
   "malware:patterns", "malware:findings", "malware:families", "malware:playbooks", "forensics:projects",
   "admin:users", "admin:teams", "admin:api-keys", "admin:oidc-providers", "admin:task-queue", "admin:dead-letter",

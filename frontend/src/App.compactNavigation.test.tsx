@@ -22,13 +22,27 @@ vi.mock("./api/liveEvents", () => ({
 vi.mock("./console/workstreams/WorkstreamChat", () => ({ default: () => <div>chat fixture</div> }));
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
-  resolvePage: (key: string) => key === "platform:docs" ? { render: () => <div>docs fixture</div> } : null,
+  resolvePage: (key: string) => {
+    if (key === "platform:docs") return { title: "docs", render: () => <div>docs fixture</div> };
+    if (key === "admin:global-search") return { title: "global search", render: () => <div>admin global search fixture</div> };
+    return null;
+  },
 }));
 vi.mock("./console/IntakeWizard", () => ({ default: () => <div>intake fixture</div> }));
 vi.mock("./console/LeftRail", () => ({
-  default: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
+  default: ({
+    onOpenSettings,
+    onSelectModule,
+    onOpenPage,
+  }: {
+    onOpenSettings: () => void;
+    onSelectModule: (moduleId: string) => void;
+    onOpenPage: (moduleKey: string, section: string, label: string) => void;
+  }) => (
     <>
       <button type="button">rail first</button>
+      <button type="button" onClick={() => onSelectModule("malware")}>select malware module</button>
+      <button type="button" onClick={() => onOpenPage("admin", "global-search", "global search")}>admin global search</button>
       <button type="button" onClick={onOpenSettings}>user settings</button>
       <button type="button">rail last</button>
     </>
@@ -131,6 +145,42 @@ describe("compact primary navigation", () => {
     fireEvent.click(close);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "User settings" })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(menu));
+  });
+});
+
+describe("navigation selection lifecycle", () => {
+  it("keeps the expanded desktop rail open after module and admin page selection", () => {
+    vi.stubGlobal("innerWidth", 901);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    const rail = document.getElementById("console-navigation") as HTMLElement;
+
+    fireEvent.click(screen.getByRole("button", { name: "select malware module" }));
+    expect(rail.getAttribute("aria-hidden")).toBe("false");
+    expect(rail.inert).toBe(false);
+    expect(screen.getByRole("button", { name: "Close navigation" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "admin global search" }));
+    expect(screen.getByText("admin global search fixture")).toBeTruthy();
+    expect(rail.getAttribute("aria-hidden")).toBe("false");
+    expect(rail.inert).toBe(false);
+    expect(screen.getByRole("button", { name: "select malware module" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
+    expect(rail.getAttribute("aria-hidden")).toBe("true");
+    expect(rail.inert).toBe(true);
+    expect(screen.getByRole("button", { name: "Open navigation" })).toBeTruthy();
+  });
+
+  it("closes the compact drawer after module selection and restores menu focus", async () => {
+    render(<App />);
+    const menu = screen.getByRole("button", { name: "Open navigation" });
+    fireEvent.click(menu);
+    fireEvent.click(screen.getByRole("button", { name: "select malware module" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(menu));
+    expect(screen.getByRole("tab", { name: "New · malware analysis" })).toBeTruthy();
   });
 });
 

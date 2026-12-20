@@ -56,8 +56,8 @@ router = APIRouter(
 )
 
 
-@limiter.limit("10/hour")
 @router.post("/analyze", status_code=status.HTTP_202_ACCEPTED, summary="Submit vulnerability scan")
+@limiter.limit("10/hour")
 async def submit_scan(
     req: ScanSubmissionRequest,
     request: Request,
@@ -174,13 +174,13 @@ _TERMINAL_TASK_STATUSES: frozenset[str] = frozenset({
 })
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/scans/{run_id}/cancel",
     response_model=ScanCancelResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Cancel a submitted scan",
 )
+@limiter.limit("60/minute")
 async def cancel_scan(
     run_id: str,
     request: Request,

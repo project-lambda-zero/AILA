@@ -524,9 +524,9 @@ async def list_sessions(
     return DataEnvelope(data=SessionListResponse(total=total, items=items))
 
 
-@limiter.limit("30/minute")
 @router.post("", response_model=DataEnvelope[SessionResponse], status_code=status.HTTP_201_CREATED,
              summary="Create conversation session")
+@limiter.limit("30/minute")
 async def create_session(
     request: Request,
     req: SessionCreateRequest,
@@ -656,7 +656,6 @@ async def delete_session(
         return DataEnvelope(data={"deleted": session_id})
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{session_id}/messages",
     response_model=DataEnvelope[SessionMessageResponse],
@@ -682,6 +681,7 @@ async def delete_session(
         },
     },
 )
+@limiter.limit("60/minute")
 async def post_message(
     session_id: str,
     req: SessionMessageRequest,
@@ -1154,12 +1154,12 @@ async def _operation_replay_response(
         )
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{session_id}/operations/{operation_id}/invoke",
     response_model=DataEnvelope[OperationInvocationResponse],
     summary="Invoke a generic operation from an owned chat session",
 )
+@limiter.limit("60/minute")
 async def invoke_session_operation(
     session_id: str,
     operation_id: str,
@@ -1302,12 +1302,12 @@ async def get_session_action(
     return DataEnvelope(data=_action_to_response(record))
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{session_id}/actions/{action_id}/reject",
     response_model=DataEnvelope[OperationInvocationResponse],
     summary="Reject a pending chat operation",
 )
+@limiter.limit("60/minute")
 async def reject_session_action(
     session_id: str,
     action_id: str,
@@ -1385,12 +1385,12 @@ async def reject_session_action(
         ))
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{session_id}/actions/{action_id}/confirm",
     response_model=DataEnvelope[OperationInvocationResponse],
     summary="Confirm and execute the exact stored chat operation",
 )
+@limiter.limit("60/minute")
 async def confirm_session_action(
     session_id: str,
     action_id: str,

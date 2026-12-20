@@ -367,8 +367,8 @@ async def login(request: Request, response: Response, body: LoginRequest) -> Dat
     )
 
 
-@limiter.limit("5/minute")
 @router.post("/auth/refresh/user", response_model=DataEnvelope[TokenResponse], summary="Refresh user access token")
+@limiter.limit("5/minute")
 async def refresh_user_token(
     request: Request,
     response: Response,
@@ -455,8 +455,8 @@ async def refresh_user_token(
     )
 
 
-@limiter.limit("10/minute")
 @router.post("/auth/logout", response_model=DataEnvelope[LogoutResponse], summary="Logout -- revoke access and refresh tokens")
+@limiter.limit("10/minute")
 async def logout(
     request: Request,
     response: Response,
@@ -534,8 +534,8 @@ async def list_user_sessions(
     return DataEnvelope(data=sessions_data)
 
 
-@limiter.limit("10/minute")
 @router.delete("/auth/sessions", response_model=DataEnvelope[RevokeAllSessionsResponse], summary="Revoke every session for current user")
+@limiter.limit("10/minute")
 async def revoke_all_user_sessions(
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
@@ -554,8 +554,8 @@ async def revoke_all_user_sessions(
     return DataEnvelope(data=RevokeAllSessionsResponse(revoked_count=result.rowcount or 0))
 
 
-@limiter.limit("10/minute")
 @router.delete("/auth/sessions/{session_id}", response_model=DataEnvelope[RevokeSessionResponse], summary="Revoke a specific session")
+@limiter.limit("10/minute")
 async def revoke_session(
     request: Request,
     session_id: str,
@@ -621,8 +621,8 @@ async def list_users(
     )
 
 
-@limiter.limit("60/minute")
 @_admin_router.post("", response_model=DataEnvelope[UserResponse], status_code=status.HTTP_201_CREATED, summary="Create user")
+@limiter.limit("60/minute")
 async def create_user(
     request: Request,
     body: UserCreateRequest,
@@ -717,8 +717,8 @@ async def get_user(
     return DataEnvelope(data=_user_to_response(user))
 
 
-@limiter.limit("60/minute")
 @_admin_router.patch("/{user_id}", response_model=DataEnvelope[UserResponse], summary="Update user")
+@limiter.limit("60/minute")
 async def update_user(
     request: Request,
     user_id: str,

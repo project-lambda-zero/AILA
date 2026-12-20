@@ -47,6 +47,7 @@ router = APIRouter(
 
 
 _REDACTED_CONFIG_VALUE = "[REDACTED]"
+_SECRET_REFERENCE_LABEL = "Stored secret reference"
 
 
 def _entry_to_response(
@@ -56,15 +57,22 @@ def _entry_to_response(
     redact: bool = False,
 ) -> ConfigEntryResponse:
     res = registry.describe_resolution(record.namespace, record.key, db_value=record.value)
+    secret_ref = record.key.endswith("_secret_ref")
     secret = redact and is_secret_config_key(record.key)
-    value = _REDACTED_CONFIG_VALUE if secret else record.value
+    value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE if secret else record.value
     env_value = res.env_value
-    if secret and env_value is not None:
-        env_value = _REDACTED_CONFIG_VALUE
+    if (secret or secret_ref) and env_value is not None:
+        env_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
     default_value = res.default_value
-    if secret and default_value is not None:
-        default_value = _REDACTED_CONFIG_VALUE
-    effective_value = _REDACTED_CONFIG_VALUE if secret else res.effective_value
+    if (secret or secret_ref) and default_value is not None:
+        default_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
+    effective_value = (
+        _SECRET_REFERENCE_LABEL
+        if secret_ref
+        else _REDACTED_CONFIG_VALUE
+        if secret
+        else res.effective_value
+    )
     return ConfigEntryResponse(
         namespace=record.namespace,
         key=record.key,
@@ -207,12 +215,12 @@ async def get_config_value(
     return _entry_to_response(record, registry=registry, redact=redact)
 
 
-@limiter.limit("60/minute")
 @router.put(
     "/{namespace}/{key}",
     response_model=ConfigEntryResponse,
     summary="Update a config value (admin only)",
 )
+@limiter.limit("60/minute")
 async def update_config_value(
     namespace: str,
     key: str,

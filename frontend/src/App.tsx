@@ -270,7 +270,7 @@ function Console() {
     historyMode: "push" | "replace" | "none" = "push",
   ): WorkstreamPage | null => {
     if (!targetWorkstreamId || !workstreams.getWorkstream(targetWorkstreamId)) return null;
-    closeRail(false);
+    if (navigation.isModal) closeRail(false);
     const page: WorkstreamPage = {
       id: `${targetWorkstreamId}:page`,
       title: spec.title,
@@ -586,7 +586,7 @@ function Console() {
             aria-label="back"
             onClick={() => {
               if (activeWorkstream) showChat(activeWorkstream.id);
-              closeRail(false);
+              if (navigation.isModal) closeRail(false);
             }}
           >
             <ArrowLeft aria-hidden="true" />
@@ -627,7 +627,7 @@ function Console() {
         activeRegistryKey={activePage?.registryKey ?? null}
         onSelectModule={(selectedModule) => {
           const target = workstreams.selectModule(selectedModule, newWorkstreamTitle(selectedModule));
-          closeRail();
+          if (navigation.isModal) closeRail();
           writeWorkstreamHistory(target);
         }}
         bound={bound}

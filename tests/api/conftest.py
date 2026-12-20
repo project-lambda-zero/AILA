@@ -17,6 +17,7 @@ import os
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -26,7 +27,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from aila.api.auth import generate_api_key, hash_api_key, issue_jwt_token
-from aila.storage.db_models import ApiKeyRecord
+from aila.storage.database import async_session_scope
+from aila.storage.db_models import ApiKeyRecord, TeamRecord
 
 # Test database URL -- read from env var, default to local PostgreSQL test DB
 TEST_DB_URL: str = os.environ.get(
@@ -208,6 +210,19 @@ def admin_token(admin_key_record) -> str:
 @pytest.fixture(scope="function")
 def reader_token(reader_key_record) -> str:
     """Return a valid reader JWT Bearer token string."""
+    token, _ = issue_jwt_token(reader_key_record)
+    return token
+
+
+@pytest_asyncio.fixture(scope="function")
+async def team_scoped_reader_token(reader_key_record: ApiKeyRecord) -> str:
+    """Return a reader JWT backed by a real team and team-scoped API key."""
+    team = TeamRecord(name=f"test-reader-team-{uuid4().hex}")
+    reader_key_record.team_id = team.id
+    async with async_session_scope() as session:
+        session.add(team)
+        await session.merge(reader_key_record)
+        await session.commit()
     token, _ = issue_jwt_token(reader_key_record)
     return token
 

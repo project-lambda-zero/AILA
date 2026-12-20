@@ -223,7 +223,8 @@ export function RowTable(props: RowTableProps): JSX.Element {
             <TableCell
               key={column.field}
               role="gridcell"
-              className="max-w-80 align-top whitespace-normal break-words [overflow-wrap:anywhere] data-[numeric=true]:whitespace-nowrap data-[numeric=true]:break-normal data-[numeric=true]:[overflow-wrap:normal]"
+              className={`max-w-80 align-top whitespace-normal break-words [overflow-wrap:anywhere] data-[numeric=true]:whitespace-nowrap data-[numeric=true]:break-normal data-[numeric=true]:[overflow-wrap:normal]${column.priority === "low" ? " data-table-column-low" : ""}`}
+              data-column-priority={column.priority}
               data-kind={column.kind}
               data-numeric={isNum || undefined}
               style={cellStyle}
@@ -289,7 +290,8 @@ export function RowTable(props: RowTableProps): JSX.Element {
                   key={column.field}
                   scope="col"
                   aria-sort={direction ?? "none"}
-                  className="p-0"
+                  className={`p-0${column.priority === "low" ? " data-table-column-low" : ""}`}
+                  data-column-priority={column.priority}
                   style={{ minWidth: columnWidth(column, columnIndex === 0 && !column.kind, numeric), textAlign: numeric ? "right" : "left" }}
                 >
                   <Button

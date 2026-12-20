@@ -48,6 +48,7 @@ export const MODULES: ModuleDef[] = [
       page("patterns"),
       page("disclosures"),
       page("fuzz campaigns"),
+      page("fuzz proposals"),
     ],
   },
   {
