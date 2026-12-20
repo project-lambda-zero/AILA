@@ -50,11 +50,14 @@ describe("SettingsOverlay dialog behavior", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "User settings" });
     const close = screen.getByRole("button", { name: "Close settings" });
+    fireEvent.click(screen.getByRole("tab", { name: "Appearance" }));
     const theme = screen.getByRole("combobox", { name: "Color theme" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     await vi.waitFor(() => expect(document.activeElement).toBe(close));
     expect(opener.closest("[inert]")).not.toBeNull();
 
+    close.focus();
+    await vi.waitFor(() => expect(document.activeElement).toBe(close));
     await user.tab({ shift: true });
     await vi.waitFor(() => expect(document.activeElement).toBe(theme));
     await user.tab();
@@ -71,7 +74,7 @@ describe("SettingsOverlay identity and actions", () => {
   it("reports absent identity fields instead of inventing an administrator", () => {
     render(<SettingsOverlay user={null} onClose={vi.fn()} />);
 
-    expect(screen.getAllByText("Not recorded")).toHaveLength(2);
+    expect(screen.getAllByText("Not recorded")).toHaveLength(3);
     expect(screen.queryByText("admin")).toBeNull();
     expect(screen.queryByText("Admin")).toBeNull();
   });
@@ -84,9 +87,24 @@ describe("SettingsOverlay identity and actions", () => {
       />,
     );
 
+    expect(screen.getByText("team-1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Connectors" }));
     expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
-    expect(screen.getByText("Connectors")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Connectors", level: 2 })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /open platform onboarding wizard/ })).toBeNull();
+  });
+
+  it("opens the requested settings section for connection search results", async () => {
+    render(
+      <SettingsOverlay
+        user={{ id: "user-operator", username: "operator", role: "operator", team_id: "team-1" }}
+        initialSection="connectors"
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Connectors" }).getAttribute("aria-selected")).toBe("true");
+    expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
   });
 
   it("preserves supplied identity, page navigation, and sign-out", () => {
@@ -102,16 +120,20 @@ describe("SettingsOverlay identity and actions", () => {
 
     expect(screen.getByText("operator")).toBeTruthy();
     expect(screen.getByText("admin")).toBeTruthy();
+    expect(screen.getByText("Platform-wide (all teams)")).toBeTruthy();
     expect(screen.queryByText("User ID")).toBeNull();
     expect(screen.queryByText("user-42")).toBeNull();
 
+    fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
     fireEvent.click(screen.getByRole("button", { name: /manage active sessions/ }));
     expect(onOpenPage).toHaveBeenNthCalledWith(1, "admin", "sessions", "admin · sessions");
 
+    fireEvent.click(screen.getByRole("tab", { name: "Administration" }));
     fireEvent.click(screen.getByRole("button", { name: /open platform onboarding wizard/ }));
     expect(onOpenPage).toHaveBeenNthCalledWith(2, "admin", "onboarding", "onboarding");
     expect(onClose).toHaveBeenCalledTimes(2);
 
+    fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
     fireEvent.click(screen.getByRole("button", { name: /sign out/ }));
     expect(logout).toHaveBeenCalledTimes(1);
   });
@@ -121,6 +143,7 @@ describe("SettingsOverlay identity and actions", () => {
 
     expect(screen.getByRole("heading", { name: "Settings", level: 1 })).toBeTruthy();
     for (const name of ["Profile", "Sessions", "Connectors", "Appearance"]) {
+      fireEvent.click(screen.getByRole("tab", { name }));
       const region = screen.getByRole("region", { name });
       expect(within(region).getByRole("heading", { name, level: 2 })).toBeTruthy();
       expect(within(region).queryAllByRole("region")).toHaveLength(0);
@@ -133,7 +156,7 @@ describe("SettingsOverlay AILA theme selection", () => {
   it("lists every original palette and restores the selected display name on remount", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
-    const first = render(<SettingsOverlay user={null} onClose={onClose} />);
+    const first = render(<SettingsOverlay user={null} initialSection="appearance" onClose={onClose} />);
     const select = screen.getByRole("combobox", { name: "Color theme" });
 
     expect(select.textContent).toContain("Midnight Cloud 8");
@@ -162,7 +185,7 @@ describe("SettingsOverlay AILA theme selection", () => {
     expect(localStorage.getItem("aila-theme")).toBe("Frutiger Aero");
 
     first.unmount();
-    render(<SettingsOverlay user={null} onClose={onClose} />);
+    render(<SettingsOverlay user={null} initialSection="appearance" onClose={onClose} />);
     const restored = screen.getByRole("combobox", { name: "Color theme" });
     expect(restored.textContent).toContain("Frutiger Aero");
   });

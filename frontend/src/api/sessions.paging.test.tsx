@@ -72,7 +72,8 @@ function renderMessageHistoryWithClient() {
   function Wrapper({ children }: { children: ReactNode }) {
     return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   }
-  return renderHook(() => useSessionMessageHistory(SESSION_ID), { wrapper: Wrapper });
+  const rendered = renderHook(() => useSessionMessageHistory(SESSION_ID), { wrapper: Wrapper });
+  return { ...rendered, client };
 }
 
 function renderSessionsWithClient() {
@@ -90,8 +91,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("useSessions complete history", () => {
-  it("fetches every page so search and selection can reach sessions beyond the first fifty", async () => {
+describe("useSessions page-bounded history", () => {
+  it("loads only the first page instead of eagerly prefetching every session", async () => {
     const total = 121;
     const fetchMock = vi.fn(async (input: FetchInput) => {
       const url = requestUrl(input);
@@ -121,10 +122,10 @@ describe("useSessions complete history", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { result } = renderSessionsWithClient();
 
-    await waitFor(() => expect(result.current.data?.items).toHaveLength(total));
-    expect(result.current.data?.items[50].session_id).toBe("session-51");
-    expect(result.current.data?.items.at(-1)?.session_id).toBe("session-121");
-    expect(fetchMock.mock.calls.map(([input]) => Number(requestUrl(input).searchParams.get("page")))).toEqual([1, 2, 3]);
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(50));
+    expect(result.current.data?.total).toBe(total);
+    expect(result.current.data?.items.at(-1)?.session_id).toBe("session-50");
+    expect(fetchMock.mock.calls.map(([input]) => Number(requestUrl(input).searchParams.get("page")))).toEqual([1]);
   });
 });
 
@@ -236,6 +237,21 @@ describe("useSessionMessages latest-page delivery", () => {
     expect(requestedPages(fetchMock).slice(before)).toEqual([3, 1]);
     await waitFor(() => expect(result.current.data?.page).toBe(1));
     expect(result.current.data?.items).toHaveLength(50);
+  });
+
+  it("does not configure polling for latest-page or infinite-history queries", async () => {
+    stubMessagesRoute(() => 51);
+    const latest = renderWithClient();
+    await waitFor(() => expect(latest.result.current.data?.page).toBe(2));
+    const latestOptions = latest.client.getQueryCache().find({ queryKey: MESSAGES_KEY })?.options;
+    expect(latestOptions && "refetchInterval" in latestOptions ? latestOptions.refetchInterval : undefined).toBeUndefined();
+    latest.unmount();
+
+    const history = renderMessageHistoryWithClient();
+    await waitFor(() => expect(history.result.current.data?.items).toHaveLength(1));
+    const historyKey = ["sessions", SESSION_ID, "message-history"];
+    const historyOptions = history.client.getQueryCache().find({ queryKey: historyKey })?.options;
+    expect(historyOptions && "refetchInterval" in historyOptions ? historyOptions.refetchInterval : undefined).toBeUndefined();
   });
 
   it("propagates a failed messages request as a query error", async () => {

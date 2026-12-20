@@ -15,11 +15,18 @@ import logging
 from fastapi import APIRouter, Depends, Query, Request
 
 from aila.api.auth import AuthContext, TeamContext, require_user_or_api_key
+from aila.api.constants import ROLE_ADMIN
 from aila.api.limiter import limiter
 from aila.api.schemas.endpoints import SearchResult
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
+from aila.platform.mcp.instance_catalog import McpServerInstance
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import ManagedSystemRecord, SessionRecord
+from aila.storage.db_models import (
+    IcuHubConnectionMetadataRecord,
+    ManagedSystemRecord,
+    SessionRecord,
+    UserRecord,
+)
 
 __all__ = ["router"]
 
@@ -110,6 +117,81 @@ async def global_search(
                         snippet=f"Session created {row.created_at.date()}",
                     )
                 )
+
+        if auth.role == ROLE_ADMIN and (requested_types is None or "user" in requested_types):
+            from sqlalchemy import or_
+            from sqlmodel import select
+
+            stmt = (
+                select(UserRecord)
+                .where(
+                    or_(
+                        UserRecord.username.ilike(pattern),  # type: ignore[attr-defined]
+                        UserRecord.email.ilike(pattern),  # type: ignore[attr-defined]
+                    )
+                )
+                .limit(_MAX_PER_TYPE)
+            )
+            if auth.team_id is not None:
+                stmt = stmt.where(UserRecord.team_id == auth.team_id)
+            rows = (await session.exec(stmt)).all()
+            for row in rows:
+                results.append(SearchResult(
+                    entity_type="user",
+                    entity_id=row.id,
+                    title=row.username,
+                    snippet=f"Role: {row.role} -- Status: {'active' if row.is_active else 'disabled'}",
+                ))
+
+        if auth.role == ROLE_ADMIN and auth.team_id is None and (
+            requested_types is None or "connector" in requested_types
+        ):
+            from sqlalchemy import or_
+            from sqlmodel import select
+
+            stmt = (
+                select(McpServerInstance)
+                .where(
+                    or_(
+                        McpServerInstance.name.ilike(pattern),  # type: ignore[attr-defined]
+                        McpServerInstance.endpoint.ilike(pattern),  # type: ignore[attr-defined]
+                    )
+                )
+                .limit(_MAX_PER_TYPE)
+            )
+            rows = (await session.exec(stmt)).all()
+            for row in rows:
+                results.append(SearchResult(
+                    entity_type="connector",
+                    entity_id=row.id,
+                    title=row.name,
+                    snippet=f"Transport: {row.transport} -- Approval: {row.approval_state}",
+                ))
+
+        if requested_types is None or "connection" in requested_types:
+            from sqlalchemy import or_
+            from sqlmodel import select
+
+            stmt = (
+                select(IcuHubConnectionMetadataRecord)
+                .where(IcuHubConnectionMetadataRecord.user_id == auth.user_id)
+                .where(
+                    or_(
+                        IcuHubConnectionMetadataRecord.display_name.ilike(pattern),  # type: ignore[attr-defined]
+                        IcuHubConnectionMetadataRecord.slug.ilike(pattern),  # type: ignore[attr-defined]
+                        IcuHubConnectionMetadataRecord.kind.ilike(pattern),  # type: ignore[attr-defined]
+                    )
+                )
+                .limit(_MAX_PER_TYPE)
+            )
+            rows = (await session.exec(stmt)).all()
+            for row in rows:
+                results.append(SearchResult(
+                    entity_type="connection",
+                    entity_id=row.connection_id,
+                    title=row.display_name,
+                    snippet=f"Kind: {row.kind} -- Status: {row.status}",
+                ))
 
         # Search findings through every module that exposes a `latest_findings`
         # capability -- resolved via the module registry, never by name. #36: the

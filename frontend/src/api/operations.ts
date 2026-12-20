@@ -148,6 +148,7 @@ export interface OperationSearchParams {
   moduleId?: string;
   origin?: OperationOrigin | "";
   limit?: number;
+  offset?: number;
 }
 
 function actionPath(sessionId: string, actionId: string, suffix = ""): string {
@@ -160,6 +161,7 @@ function operationQuery(params: OperationSearchParams): string {
   if (params.moduleId) search.set("module_id", params.moduleId);
   if (params.origin) search.set("origin", params.origin);
   search.set("limit", String(params.limit ?? 50));
+  search.set("offset", String(params.offset ?? 0));
   return search.toString();
 }
 
@@ -173,9 +175,10 @@ export function useOperations(params: OperationSearchParams, enabled = true) {
     moduleId: params.moduleId ?? "",
     origin: params.origin ?? "",
     limit: params.limit ?? 50,
+    offset: params.offset ?? 0,
   };
   return useQuery<OperationSearchResult>({
-    queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.limit],
+    queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.limit, normalized.offset],
     queryFn: ({ signal }) => apiFetch<OperationSearchResult>(`/operations?${operationQuery(normalized)}`, { signal }),
     enabled,
     staleTime: 15_000,

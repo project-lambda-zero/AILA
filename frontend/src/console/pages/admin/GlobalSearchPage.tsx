@@ -45,6 +45,9 @@ interface OpenRoute {
  * so a hit without `module_id` renders without a link. */
 function routeFor(r: SearchResult): OpenRoute | null {
   if (r.entity_type === "system") return { moduleKey: "admin", section: "systems", label: "systems", investigationId: null };
+  if (r.entity_type === "user") return { moduleKey: "admin", section: "users", label: "users", investigationId: r.entity_id };
+  if (r.entity_type === "connector") return { moduleKey: "admin", section: "mcp-instances", label: "MCP instances", investigationId: r.entity_id };
+  if (r.entity_type === "campaign" && r.module_id === "pentest") return { moduleKey: "pentest", section: "campaigns", label: "campaigns", investigationId: r.entity_id };
   if (r.entity_type === "session") return { moduleKey: "admin", section: "sessions", label: "sessions", investigationId: null };
   if (r.entity_type === "finding" && r.module_id) return { moduleKey: r.module_id, section: "findings", label: `${r.module_id} findings`, investigationId: null };
   if (r.entity_type === "target" && r.module_id === "malware") return { moduleKey: "malware", section: "targets", label: r.title || r.entity_id, investigationId: r.entity_id };
@@ -76,7 +79,7 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
       >
         <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">
           <span>query</span>
-          <Input className="w-[min(380px,100%)]" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search systems, sessions, findings" maxLength={200} />
+          <Input className="w-[min(380px,100%)]" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search systems, users, sessions, campaigns, connectors" maxLength={200} />
         </label>
         <SubmitButton label="search" disabled={draft.trim() === ""} pending={search.isFetching} />
       </form>
@@ -101,9 +104,13 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
                       key={`${r.entity_type}:${r.entity_id}`}
                       type="button"
                       variant="ghost"
-                      disabled={route === null}
+                      disabled={route === null && r.entity_type !== "connection"}
                       onClick={() => {
-                        if (route) props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
+                        if (r.entity_type === "connection") {
+                          props.onOpenSettings?.("connectors");
+                        } else if (route) {
+                          props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
+                        }
                       }}
                       className="h-auto min-h-8 w-full min-w-0 justify-start gap-3 whitespace-normal rounded-none border-b border-border px-1 py-2 text-left"
                     >

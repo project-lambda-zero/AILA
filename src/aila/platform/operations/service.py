@@ -108,9 +108,12 @@ class OperationService:
         module_id: str | None = None,
         origin: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> OperationSearchResult:
         if not 1 <= limit <= 100:
             raise ValueError("Operation search limit must be between 1 and 100")
+        if offset < 0:
+            raise ValueError("Operation search offset must be non-negative")
         if origin is not None and origin not in _ORIGINS:
             raise ValueError(f"Unknown operation origin: {origin}")
         descriptors = await self._all_operations(
@@ -140,7 +143,7 @@ class OperationService:
         matches.sort(key=lambda item: (-self._score(item, query), item.operation_id))
         origin_counts = Counter(item.origin for item in matches)
         return OperationSearchResult(
-            items=matches[:limit],
+            items=matches[offset : offset + limit],
             total=len(matches),
             module_counts=dict(sorted(module_counts.items())),
             origin_counts=dict(sorted(origin_counts.items())),

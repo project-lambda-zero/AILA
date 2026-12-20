@@ -56,14 +56,19 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useBranches, useMessages, usePostMessage } from "../../api/hooks";
+import { ApiError } from "../../api/client";
 import { useMalwareBranches, useMalwareMessages, usePostMalwareMessage } from "../../api/malwareHooks";
 import { apiErrDetail } from "../../api/parse";
 import type { SessionOperationAction } from "../../api/operations";
 import {
   useCreateSession,
+  useDeleteSession,
+  useSession,
   useSessions,
   useStreamSessionMessage,
   useSessionMessageHistory,
+  useUpdateSession,
+  exportSession,
   type SessionMessage,
 } from "../../api/sessions";
 import type { Message } from "../../api/types";
@@ -537,6 +542,41 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const workstreamIdRef = useRef(workstream.id);
   const messagesQuery = useSessionMessageHistory(sessionId);
   const sessionsQuery = useSessions();
+  const archivedSessionsQuery = useSessions(true);
+  const initialDeepLinkSessionId = useRef(sessionId).current;
+  const listedSession = [...(sessionsQuery.data?.items ?? []), ...(archivedSessionsQuery.data?.items ?? [])]
+    .find((session) => session.session_id === sessionId);
+  const sessionListsSettled = !sessionsQuery.isLoading && !archivedSessionsQuery.isLoading;
+  const lookupSessionId = initialDeepLinkSessionId
+    && sessionId === initialDeepLinkSessionId
+    && !listedSession
+    && sessionListsSettled
+    ? initialDeepLinkSessionId
+    : null;
+  const deepLinkedSessionQuery = useSession(lookupSessionId);
+  const deepLinkedSession = deepLinkedSessionQuery.data?.session_id === sessionId
+    ? deepLinkedSessionQuery.data
+    : undefined;
+  const selectedSession = listedSession ?? deepLinkedSession;
+  const deepLinkMissing = sessionId !== null
+    && sessionId === initialDeepLinkSessionId
+    && !listedSession
+    && !deepLinkedSession
+    && deepLinkedSessionQuery.error instanceof ApiError
+    && deepLinkedSessionQuery.error.status === 404;
+  useEffect(() => {
+    if (deepLinkMissing) onSessionChange(workstream.id, null);
+  }, [deepLinkMissing, onSessionChange, workstream.id]);
+  const syncedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sessionId || !selectedSession || syncedSessionRef.current === sessionId) return;
+    syncedSessionRef.current = sessionId;
+    if (workstream.title !== selectedSession.title) {
+      onSessionChange(workstream.id, sessionId, selectedSession.title);
+    }
+  }, [sessionId, selectedSession, workstream.id, workstream.title]);
+  const updateSession = useUpdateSession();
+  const deleteSession = useDeleteSession();
   const createSession = useCreateSession();
   const streamSessionMessage = useStreamSessionMessage(sessionId);
   const messages = messagesQuery.data?.items ?? EMPTY_SESSION_MESSAGES;
@@ -672,12 +712,19 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     closeMobileHistory();
     if (nextSessionId === sessionId) return;
     invalidateSelection();
-    onSessionChange(workstream.id, nextSessionId);
+    syncedSessionRef.current = nextSessionId;
+    onSessionChange(
+      workstream.id,
+      nextSessionId,
+      [...(sessionsQuery.data?.items ?? []), ...(archivedSessionsQuery.data?.items ?? [])]
+        .find((session) => session.session_id === nextSessionId)?.title,
+    );
   };
 
   const switchToNewThread = (): void => {
     closeMobileHistory();
     invalidateSelection();
+    syncedSessionRef.current = null;
     onSessionChange(workstream.id, null);
   };
 
@@ -688,12 +735,70 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     title: session.title,
     lastMessageAt: optionalDate(session.last_message_at ?? session.created_at),
   })), [sessionsQuery.data]);
+  const archivedThreads = useMemo(() => (archivedSessionsQuery.data?.items ?? []).map((session) => ({
+    id: session.session_id,
+    remoteId: session.session_id,
+    status: "archived" as const,
+    title: session.title,
+    lastMessageAt: optionalDate(session.last_message_at ?? session.created_at),
+  })), [archivedSessionsQuery.data]);
   const threadList: ExternalStoreThreadListAdapter = {
     threadId: sessionId ?? `new-${workstream.id}`,
     isLoading: sessionsQuery.isLoading,
     threads,
+    archivedThreads,
     onSwitchToThread: switchToThread,
     onSwitchToNewThread: switchToNewThread,
+    onRename: async (threadId, title) => {
+      try {
+        await updateSession.mutateAsync({ sessionId: threadId, input: { title } });
+        if (threadId === sessionId) onSessionChange(workstream.id, threadId, title);
+      } catch (error) {
+        toast.fail("rename conversation", error);
+        throw error;
+      }
+    },
+    onArchive: async (threadId) => {
+      try {
+        await updateSession.mutateAsync({ sessionId: threadId, input: { archived: true } });
+        if (threadId === sessionId) switchToNewThread();
+      } catch (error) {
+        toast.fail("archive conversation", error);
+        throw error;
+      }
+    },
+    onUnarchive: async (threadId) => {
+      try {
+        await updateSession.mutateAsync({ sessionId: threadId, input: { archived: false } });
+      } catch (error) {
+        toast.fail("unarchive conversation", error);
+        throw error;
+      }
+    },
+    onDelete: async (threadId) => {
+      try {
+        await deleteSession.mutateAsync(threadId);
+        if (threadId === sessionId) switchToNewThread();
+      } catch (error) {
+        toast.fail("delete conversation", error);
+        throw error;
+      }
+    },
+  };
+
+  const downloadThread = async (threadId: string, title: string): Promise<void> => {
+    try {
+      const transcript = await exportSession(threadId);
+      const blob = new Blob([JSON.stringify(transcript, null, 2)], { type: "application/json" });
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = `${title.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || "conversation"}.json`;
+      anchor.click();
+      URL.revokeObjectURL(href);
+    } catch (error) {
+      toast.fail("export conversation", error);
+    }
   };
 
   const visibleAttempt = Array.from(attempts.values()).reverse().find((candidate) => (
@@ -808,7 +913,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         </ChatNotice>
       ) : null}
       <div className="workstream-chat__history-list">
-        <ThreadList />
+        <ThreadList onExport={(threadId, title) => void downloadThread(threadId, title)} />
       </div>
     </>
   );

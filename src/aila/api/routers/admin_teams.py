@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import ROLE_ADMIN
@@ -151,6 +152,28 @@ def _team_to_response(team: TeamRecord, member_count: int = 0) -> TeamResponse:
     )
 
 
+async def _member_counts(
+    session: AsyncSession, team_ids: list[str]
+) -> dict[str, int]:
+    """Count primary and explicit memberships once per user and team."""
+    if not team_ids:
+        return {}
+    primary = select(
+        UserRecord.id.label("user_id"), UserRecord.team_id.label("team_id")
+    ).where(UserRecord.team_id.in_(team_ids))
+    explicit = select(
+        TeamMemberRecord.user_id.label("user_id"),
+        TeamMemberRecord.team_id.label("team_id"),
+    ).where(TeamMemberRecord.team_id.in_(team_ids))
+    member_ids = primary.union(explicit).subquery()
+    rows = (
+        await session.exec(
+            select(member_ids.c.team_id, func.count()).group_by(member_ids.c.team_id)
+        )
+    ).all()
+    return {row[0]: int(row[1]) for row in rows}
+
+
 async def _load_team(team_id: str) -> TeamRecord:
     if not _is_valid_uuid(team_id):
         raise HTTPException(
@@ -175,13 +198,7 @@ async def list_teams() -> DataEnvelope[list[TeamResponse]]:
         stmt = select(TeamRecord).where(TeamRecord.deleted_at.is_(None))  # type: ignore[attr-defined]
         teams = list((await session.exec(stmt)).all())
 
-        # Count members per team in a single query
-        count_stmt = (
-            select(TeamMemberRecord.team_id, func.count(TeamMemberRecord.id))  # type: ignore[arg-type]
-            .group_by(TeamMemberRecord.team_id)
-        )
-        count_rows = list((await session.exec(count_stmt)).all())
-        counts: dict[str, int] = {row[0]: int(row[1]) for row in count_rows}
+        counts = await _member_counts(session, [team.id for team in teams])
 
     return DataEnvelope(
         data=[_team_to_response(t, counts.get(t.id, 0)) for t in teams]
@@ -245,7 +262,7 @@ async def cross_team_view() -> DataEnvelope[list[CrossTeamStatsRow]]:
 
         team_ids = [team.id for team in teams]
         count_maps: list[dict[str, int]] = []
-        for model in (ManagedSystemRecord, WorkflowRunRecord, TeamMemberRecord):
+        for model in (ManagedSystemRecord, WorkflowRunRecord):
             counts: dict[str, int] = {}
             if team_ids:
                 count_rows = (await session.exec(
@@ -255,7 +272,8 @@ async def cross_team_view() -> DataEnvelope[list[CrossTeamStatsRow]]:
                 )).all()
                 counts = {row[0]: int(row[1] or 0) for row in count_rows}
             count_maps.append(counts)
-        system_counts, run_counts, member_counts = count_maps
+        system_counts, run_counts = count_maps
+        member_counts = await _member_counts(session, team_ids)
 
         rows = [
             CrossTeamStatsRow(
@@ -305,6 +323,7 @@ async def get_team(team_id: str) -> DataEnvelope[TeamDetailResponse]:
         else:
             user_rows = []
         users_by_id: dict[str, UserRecord] = {u.id: u for u in user_rows}
+        counts = await _member_counts(session, [team_id])
 
     members = [
         TeamMemberResponse(
@@ -320,7 +339,7 @@ async def get_team(team_id: str) -> DataEnvelope[TeamDetailResponse]:
 
     return DataEnvelope(
         data=TeamDetailResponse(
-            team=_team_to_response(team, len(members)),
+            team=_team_to_response(team, counts.get(team_id, 0)),
             members=members,
         )
     )
@@ -369,15 +388,9 @@ async def update_team(
         await session.commit()
         await session.refresh(team)
 
-        count = (
-            await session.exec(
-                select(func.count(TeamMemberRecord.id)).where(  # type: ignore[arg-type]
-                    TeamMemberRecord.team_id == team_id
-                )
-            )
-        ).first() or 0
+        counts = await _member_counts(session, [team_id])
 
-    return DataEnvelope(data=_team_to_response(team, int(count)))
+    return DataEnvelope(data=_team_to_response(team, counts.get(team_id, 0)))
 
 
 @router.delete(

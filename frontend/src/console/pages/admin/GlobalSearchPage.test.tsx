@@ -19,6 +19,10 @@ const { ROWS } = vi.hoisted(() => ({
     { entity_type: "investigation", entity_id: "inv-9", title: "case alpha", snippet: "cve -- running", module_id: "vr", score: 1 },
     { entity_type: "finding", entity_id: "fnd-3", title: "unsafe copy", snippet: "high", module_id: "vulnerability", score: 1 },
     { entity_type: "target", entity_id: "tgt-8", title: "orphan target", snippet: "elf -- active", module_id: null, score: 1 },
+    { entity_type: "user", entity_id: "user-1", title: "operator one", snippet: "operator", module_id: null, score: 1 },
+    { entity_type: "campaign", entity_id: "campaign-1", title: "campaign one", snippet: "running", module_id: "pentest", score: 1 },
+    { entity_type: "connector", entity_id: "connector-1", title: "connector one", snippet: "http", module_id: null, score: 1 },
+    { entity_type: "connection", entity_id: "connection-1", title: "DLENS one", snippet: "connected", module_id: null, score: 1 },
   ] satisfies SearchResult[],
 }));
 
@@ -68,7 +72,10 @@ function resultButton(title: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(title) });
 }
 
-async function renderPage(onOpenPage: ModulePageProps["onOpenPage"]): Promise<void> {
+async function renderPage(
+  onOpenPage: ModulePageProps["onOpenPage"],
+  onOpenSettings?: ModulePageProps["onOpenSettings"],
+): Promise<void> {
   const props: ModulePageProps = {
     windowId: "global-search",
     title: "search",
@@ -77,6 +84,7 @@ async function renderPage(onOpenPage: ModulePageProps["onOpenPage"]): Promise<vo
     onBack: () => undefined,
     onMinimize: () => undefined,
     onOpenPage,
+    onOpenSettings,
   };
   await act(async () => {
     root.render(<GlobalSearchPage {...props} />);
@@ -129,6 +137,28 @@ describe("GlobalSearchPage result routing", () => {
     const button = resultButton("orphan target");
     expect(button.disabled).toBe(true);
     await activate("orphan target");
+    expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("opens admin users, pentest campaigns, and MCP connectors in their owning pages", async () => {
+    const onOpenPage = vi.fn();
+    await renderPage(onOpenPage);
+
+    await activate("operator one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "users", "users", "user-1");
+    await activate("campaign one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("pentest", "campaigns", "campaigns", "campaign-1");
+    await activate("connector one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "mcp-instances", "MCP instances", "connector-1");
+  });
+
+  it("opens personal DLENS connections on the connectors settings tab", async () => {
+    const onOpenPage = vi.fn();
+    const onOpenSettings = vi.fn();
+    await renderPage(onOpenPage, onOpenSettings);
+
+    await activate("DLENS one");
+    expect(onOpenSettings).toHaveBeenCalledWith("connectors");
     expect(onOpenPage).not.toHaveBeenCalled();
   });
 });

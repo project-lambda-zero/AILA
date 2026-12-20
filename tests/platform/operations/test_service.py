@@ -526,6 +526,27 @@ async def test_module_facets_survive_module_filter_in_one_search(
 
 
 @pytest.mark.asyncio
+async def test_search_page_offsets_sorted_matches_without_changing_total_or_facets(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    service = OperationService(platform, app)
+    context = _context(app, role="admin", team_id=None)
+
+    first_page = await service.search_page("synthetic", context=context, limit=100)
+    offset_page = await service.search_page(
+        "synthetic", context=context, limit=2, offset=2
+    )
+
+    assert offset_page.items == first_page.items[2:4]
+    assert offset_page.total == first_page.total
+    assert offset_page.module_counts == first_page.module_counts
+    assert offset_page.origin_counts == first_page.origin_counts
+    with pytest.raises(ValueError, match="offset must be non-negative"):
+        await service.search_page("synthetic", context=context, offset=-1)
+
+
+@pytest.mark.asyncio
 async def test_generated_catalog_covers_routes_tools_and_module_actions(
     operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
 ) -> None:

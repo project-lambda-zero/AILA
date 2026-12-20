@@ -39,7 +39,7 @@ from uuid import uuid4
 import jwt
 from argon2 import PasswordHasher as _ArgonPH
 from argon2.exceptions import VerifyMismatchError as _ArgonMismatch
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pwdlib.hashers.bcrypt import BcryptHasher
@@ -85,6 +85,25 @@ __all__ = [
 # varies depending on installed extras. BcryptHasher guarantees bcrypt.
 _HASHER: PasswordHash = PasswordHash((BcryptHasher(),))
 _BEARER_SCHEME: HTTPBearer = HTTPBearer(auto_error=False)
+_TEAM_SCOPE_HEADER = "X-AILA-Team-ID"
+
+
+async def _requested_team_scope(request: Request, token_team_id: str | None, role: str) -> str | None:
+    requested = request.headers.get(_TEAM_SCOPE_HEADER)
+    if requested is None:
+        return token_team_id
+    if token_team_id is not None or role != ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="Team-scope override requires a platform administrator.")
+    team_id = requested.strip()
+    if not team_id:
+        raise HTTPException(status_code=400, detail="Team-scope override must name a team.")
+    from aila.storage.db_models import TeamRecord
+
+    async with async_session_scope() as session:
+        team = await session.get(TeamRecord, team_id)
+    if team is None:
+        raise HTTPException(status_code=400, detail="Unknown team scope.")
+    return team_id
 
 # argon2id hasher for user passwords (D-13). Separate from _HASHER (bcrypt for API keys).
 _USER_PH: _ArgonPH = _ArgonPH()
@@ -649,6 +668,7 @@ async def issue_user_refresh_token(
 
 
 async def require_user_or_api_key(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER_SCHEME),
 ) -> AuthContext:
     """FastAPI dependency: accept both user JWTs (user_access) and API key JWTs (access).
@@ -712,7 +732,7 @@ async def require_user_or_api_key(
                 detail="User account not found or deactivated",
             )
 
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=TeamContext(team_id=None, is_admin=True)) as session:
             user: UserRecord | None = await session.get(UserRecord, user_id)
         is_valid = user is not None and user.is_active
         if cached is None:
@@ -730,9 +750,12 @@ async def require_user_or_api_key(
         # is required.
         from aila.platform.llm.correlation import bind_user_id
         bind_user_id(user.id)
-        return AuthContext(user_id=user.id, role=user.role, auth_type="user", team_id=team_id)
+        scoped_team_id = await _requested_team_scope(request, team_id, user.role)
+        return AuthContext(user_id=user.id, role=user.role, auth_type="user", team_id=scoped_team_id)
 
     elif typ == JWT_TYP_ACCESS:
+        if request.headers.get(_TEAM_SCOPE_HEADER) is not None:
+            raise HTTPException(status_code=403, detail="Team-scope override requires user authentication.")
         # API key JWT -- delegate to existing blacklist check
         key_record = await decode_and_blacklist_check(token, expected_typ=JWT_TYP_ACCESS)
         # #124: bind API-key ApiKeyRecord.id as the user id for attribution.

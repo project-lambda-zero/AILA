@@ -13,6 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { asRecord } from "../api/parse";
+import { formatTimestamp } from "./pages/badges";
 
 const MAX_DEPTH = 8;
 const MAX_ITEMS = 50;
@@ -81,6 +82,9 @@ function Scalar({ value, detail }: { value: unknown; detail: boolean }): JSX.Ele
     );
   }
   if (typeof value === "string") {
+    if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(value.trim())) {
+      return <time dateTime={value}>{formatTimestamp(value)}</time>;
+    }
     if (detail && (value.length > CODE_LOOK_MAX || value.includes("\n"))) {
       return (
         <pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2 font-mono text-[13px] leading-snug text-foreground tabular-nums">

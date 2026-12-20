@@ -25,6 +25,8 @@ from aila.api.auth import AuthContext
 from aila.api.routers.search import global_search
 from aila.modules.malware.db_models import MalwareTargetRecord, MalwareWorkspaceRecord
 from aila.modules.malware.module import MalwareModule
+from aila.modules.pentest.live.db_models import DynamicCampaignRecord
+from aila.modules.pentest.module import PentestModule
 from aila.modules.vr.db_models import (
     VRInvestigationRecord,
     VRTargetRecord,
@@ -34,8 +36,14 @@ from aila.modules.vr.module import VRModule
 from aila.modules.vulnerability.db_models import LatestFindingRecord
 from aila.modules.vulnerability.module import VulnerabilityModule
 from aila.platform.contracts._common import utc_now
+from aila.platform.mcp.instance_catalog import McpServerInstance
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import ManagedSystemRecord
+from aila.storage.db_models import (
+    IcuHubAccountLinkRecord,
+    IcuHubConnectionMetadataRecord,
+    ManagedSystemRecord,
+    UserRecord,
+)
 
 
 def _auth(team_id: str | None) -> AuthContext:
@@ -358,3 +366,98 @@ async def test_search_returns_each_finding_once() -> None:
     envelope = await _search(_auth("team-a"), suffix, *_platform_modules())
     findings = [r.title for r in envelope.data if r.entity_type == "finding"]
     assert findings == [cve]
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_search_campaigns_are_team_scoped() -> None:
+    suffix = uuid4().hex[:6]
+    async with async_session_scope() as session:
+        for team_id in ("team-a", "team-b"):
+            session.add(DynamicCampaignRecord(
+                team_id=team_id,
+                created_by=f"user-{team_id}",
+                idempotency_key=uuid4().hex,
+                request_fingerprint="0" * 64,
+                name=f"Campaign-{suffix}-{team_id}",
+                scope_json="{}",
+                scope_sha256="0" * 64,
+            ))
+        await session.commit()
+
+    envelope = await _search(_auth("team-a"), suffix, PentestModule(), entity_types="campaign")
+    assert [r.title for r in envelope.data] == [f"Campaign-{suffix}-team-a"]
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_search_users_require_admin_and_respect_team_scope() -> None:
+    suffix = uuid4().hex[:6]
+    async with async_session_scope() as session:
+        for team_id in ("team-a", "team-b"):
+            session.add(UserRecord(
+                team_id=team_id,
+                username=f"user-{suffix}-{team_id}",
+                email=f"{team_id}-{suffix}@example.test",
+                role="operator",
+            ))
+        await session.commit()
+
+    operator_results = await _search(_auth("team-a"), suffix, entity_types="user")
+    assert operator_results.data == []
+    admin_results = await _search(_auth("team-a"), suffix, entity_types="user")
+    assert admin_results.data == []
+    god_results = await _search(_auth(None), suffix, entity_types="user")
+    assert {r.title for r in god_results.data} == {
+        f"user-{suffix}-team-a", f"user-{suffix}-team-b",
+    }
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_search_connections_are_scoped_to_the_current_user() -> None:
+    suffix = uuid4().hex[:6]
+    async with async_session_scope() as session:
+        for user_id in ("u-team-a", "someone-else"):
+            session.add(UserRecord(
+                id=user_id,
+                team_id="team-a",
+                username=f"connection-user-{user_id}",
+                role="operator",
+            ))
+            await session.flush()
+            link = IcuHubAccountLinkRecord(
+                user_id=user_id,
+                team_id="team-a",
+                grant_id=uuid4().hex,
+                icuhub_subject=uuid4().hex,
+            )
+            session.add(link)
+            await session.flush()
+            session.add(IcuHubConnectionMetadataRecord(
+                account_link_id=link.id,
+                user_id=user_id,
+                connection_id=uuid4().hex,
+                kind="dlens",
+                slug=f"dlens-{suffix}-{user_id}",
+                display_name=f"DLENS-{suffix}-{user_id}",
+                status="connected",
+            ))
+        await session.commit()
+
+    envelope = await _search(_auth("team-a"), suffix, entity_types="connection")
+    assert [r.title for r in envelope.data] == [f"DLENS-{suffix}-u-team-a"]
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_search_connectors_require_god_tier_admin() -> None:
+    suffix = uuid4().hex[:6]
+    async with async_session_scope() as session:
+        session.add(McpServerInstance(
+            name=f"connector-{suffix}",
+            transport="http",
+            endpoint="https://connector.example.test/mcp",
+        ))
+        await session.commit()
+
+    team_results = await _search(_auth("team-a"), suffix, entity_types="connector")
+    assert team_results.data == []
+    god_results = await _search(_auth(None), suffix, entity_types="connector")
+    assert [r.title for r in god_results.data] == [f"connector-{suffix}"]

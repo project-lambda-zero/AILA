@@ -48,6 +48,44 @@ async def test_create_session_reader(async_client: AsyncClient, reader_token: st
 
 
 @pytest.mark.asyncio
+async def test_get_session_returns_owned_archived_session(
+    async_client: AsyncClient,
+    reader_key_record,
+    reader_token: str,
+) -> None:
+    sess = _seed_session(user_id=reader_key_record.id, session_id="sess-get-001")
+    with session_scope() as session:
+        stored = session.get(SessionRecord, sess.id)
+        assert stored is not None
+        stored.archived_at = utc_now()
+        session.add(stored)
+        session.commit()
+
+    response = await async_client.get(
+        f"/sessions/{sess.id}",
+        headers={"Authorization": f"Bearer {reader_token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["session_id"] == sess.id
+    assert response.json()["data"]["archived_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_get_session_hides_other_users_session(
+    async_client: AsyncClient,
+    admin_key_record,
+    reader_token: str,
+) -> None:
+    sess = _seed_session(user_id=admin_key_record.id, session_id="sess-get-other")
+    response = await async_client.get(
+        f"/sessions/{sess.id}",
+        headers={"Authorization": f"Bearer {reader_token}"},
+    )
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_post_message_no_platform(
     async_client: AsyncClient,
     reader_key_record,

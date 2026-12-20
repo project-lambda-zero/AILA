@@ -24,6 +24,7 @@ export interface SessionSummary {
   user_id: string;
   title: string;
   created_at: string;
+  archived_at?: string | null;
   last_message_at?: string | null;
   last_message_preview?: string | null;
   message_count: number;
@@ -39,6 +40,7 @@ export interface SessionResponse {
   user_id: string;
   title: string;
   created_at: string;
+  archived_at?: string | null;
 }
 
 /** GET /sessions/{id}/messages -- backend returns PaginatedResponse[SessionMessageResponse].
@@ -53,25 +55,25 @@ export interface SessionMessagesResponse {
 
 const SESSION_PAGE_SIZE = 50;
 
-async function fetchAllSessions(): Promise<SessionListResponse> {
-  const items: SessionSummary[] = [];
-  let total = 0;
-  for (let page = 1; ; page += 1) {
-    const response = await apiFetch<SessionListResponse>(
-      `/sessions?page=${page}&page_size=${SESSION_PAGE_SIZE}`,
-    );
-    total = response.total;
-    items.push(...response.items);
-    if (response.items.length === 0 || items.length >= total) break;
-  }
-  return { total, items };
+export function useSessions(archived = false) {
+  return useQuery<SessionListResponse>({
+    queryKey: ["sessions", archived ? "archived" : "active"],
+    queryFn: () => apiFetch<SessionListResponse>(
+      `/sessions?page=1&page_size=${SESSION_PAGE_SIZE}&archived=${archived}`,
+    ),
+    staleTime: 10_000,
+  });
 }
 
-export function useSessions() {
-  return useQuery<SessionListResponse>({
-    queryKey: ["sessions"],
-    queryFn: fetchAllSessions,
+export function useSession(sessionId: string | null) {
+  return useQuery<SessionResponse>({
+    queryKey: ["sessions", sessionId, "detail"],
+    queryFn: () => apiFetch<SessionResponse>(`/sessions/${sessionId}`),
+    enabled: Boolean(sessionId),
     staleTime: 10_000,
+    retry: (failures, error) => (
+      !(error instanceof ApiError && error.status === 404) && failures < 3
+    ),
   });
 }
 
@@ -95,8 +97,8 @@ async function fetchLatestSessionMessagePage(
 
 /** Latest-page message query. The previous response's `pages` (cached under the
  *  same key) selects the page requested first; one follow-up request corrects it
- *  when the thread grew or shrank across a page boundary. Steady state is one
- *  request per poll; a cold start is two (discovery, then latest page). */
+ *  when the thread grew or shrank across a page boundary. Initial loads, explicit
+ *  refetches, mutation completion, and platform events drive updates. */
 export function useSessionMessages(sessionId: string | null) {
   const qc = useQueryClient();
   return useQuery<SessionMessagesResponse>({
@@ -108,7 +110,6 @@ export function useSessionMessages(sessionId: string | null) {
     },
     enabled: Boolean(sessionId),
     staleTime: 5_000,
-    refetchInterval: 10_000,
     notifyOnChangeProps: ["data", "error"],
   });
 }
@@ -137,7 +138,7 @@ function flattenSessionHistory(data: SessionHistoryData): SessionMessagesRespons
  * A refetch refreshes every loaded page. If the latest page advances, the first
  * result consolidates refreshed intermediate pages through the old latest page;
  * subsequent refetched pages therefore retain every loaded message without
- * duplicates even when a poll crosses a pagination boundary. */
+ * duplicates when a refetch crosses a pagination boundary. */
 export function useSessionMessageHistory(sessionId: string | null) {
   const qc = useQueryClient();
   const queryKey = ["sessions", sessionId, "message-history"] as const;
@@ -173,7 +174,6 @@ export function useSessionMessageHistory(sessionId: string | null) {
     select: flattenSessionHistory,
     enabled: Boolean(sessionId),
     staleTime: 5_000,
-    refetchInterval: 10_000,
   });
 }
 
@@ -189,6 +189,39 @@ export function useCreateSession() {
       qc.invalidateQueries({ queryKey: ["sessions"] });
     },
   });
+}
+
+export interface SessionUpdateInput {
+  title?: string;
+  archived?: boolean;
+}
+
+export interface SessionExport {
+  session: SessionResponse;
+  messages: SessionMessage[];
+}
+
+export function useUpdateSession() {
+  const qc = useQueryClient();
+  return useMutation<SessionResponse, Error, { sessionId: string; input: SessionUpdateInput }>({
+    mutationFn: ({ sessionId, input }) => apiFetch<SessionResponse>(`/sessions/${sessionId}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["sessions"] }),
+  });
+}
+
+export function useDeleteSession() {
+  const qc = useQueryClient();
+  return useMutation<{ deleted: string }, Error, string>({
+    mutationFn: (sessionId) => apiFetch<{ deleted: string }>(`/sessions/${sessionId}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["sessions"] }),
+  });
+}
+
+export async function exportSession(sessionId: string): Promise<SessionExport> {
+  return apiFetch<SessionExport>(`/sessions/${sessionId}/export`);
 }
 
 export interface SessionStreamOptions {

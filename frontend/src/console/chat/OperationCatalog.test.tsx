@@ -331,6 +331,85 @@ describe("OperationCatalog", () => {
     expect(rendered.onOpenAction.mock.calls[0][0].arguments).toEqual(storedArguments);
   });
 
+  it("requests later pages, caches each offset, resets on search, and keeps one scroll owner", async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => (
+      descriptor(`http.operation_${index}`, `Operation ${index}`, "read")
+    ));
+    const later = descriptor("http.operation_100", "Operation 100", "read");
+    const requested: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname === "/operations") {
+        requested.push(url);
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return dataJson({
+          items: offset === 100 ? [later] : firstPage,
+          total: 101,
+          module_counts: { new_module: 101 },
+          origin_counts: { http: 101 },
+        });
+      }
+      return json({ detail: "not found" }, 404);
+    }));
+    renderCatalog();
+
+    expect(await screen.findByText("Showing 1–100 of 101 operations")).toBeTruthy();
+    expect(requested[0].searchParams.get("offset")).toBe("0");
+    expect(document.querySelectorAll('[data-slot="scroll-area-viewport"]')).toHaveLength(1);
+    expect((screen.getByRole("button", { name: "previous operations page" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: "next operations page" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "next operations page" }));
+    expect(await screen.findByText("Showing 101–101 of 101 operations")).toBeTruthy();
+    expect(requested).toHaveLength(2);
+    expect(requested[1].searchParams.get("offset")).toBe("100");
+    await waitFor(() => expect((screen.getByRole("button", { name: "next operations page" }) as HTMLButtonElement).disabled).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "previous operations page" }));
+    expect(await screen.findByText("Showing 1–100 of 101 operations")).toBeTruthy();
+    expect(requested).toHaveLength(2);
+
+    await waitFor(() => expect((screen.getByRole("button", { name: "next operations page" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "next operations page" }));
+    expect(await screen.findByText("Showing 101–101 of 101 operations")).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox", { name: "search operations" }), { target: { value: "later" } });
+    await waitFor(() => expect(requested.some((url) => (
+      url.searchParams.get("query") === "later" && url.searchParams.get("offset") === "0"
+    ))).toBe(true));
+  });
+
+  it("renders docstring descriptions as readable text without discarding content", async () => {
+    const documented = {
+      ...descriptor("http.inspect_target", "Inspect target", "read"),
+      description: [
+        "Inspect a target.",
+        "",
+        ":param str target_id: Target identifier.",
+        ":returns: The :class:`InspectionResult` for ``target_id``.",
+        "",
+        ".. note:: Existing data is preserved.",
+      ].join("\n"),
+    } satisfies OperationDescriptor;
+    vi.stubGlobal("fetch", vi.fn(async () => dataJson({
+      items: [documented],
+      total: 1,
+      module_counts: { new_module: 1 },
+      origin_counts: { http: 1 },
+    })));
+    renderCatalog();
+
+    const operation = await screen.findByRole("button", { name: /Inspect target/ });
+    const description = operation.querySelector("span.text-muted-foreground");
+    expect(description?.textContent).toBe([
+      "Inspect a target.",
+      "",
+      "str target_id: Target identifier.",
+      "Returns: The InspectionResult for target_id.",
+      "",
+      "Note: Existing data is preserved.",
+    ].join("\n"));
+  });
+
   it("keeps the catalog keyboard-dismissible", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => dataJson({ items: [], total: 0, module_counts: {}, origin_counts: {} })));
     const { onClose } = renderCatalog();

@@ -35,6 +35,7 @@ async def list_operations(
     module_id: str | None = Query(default=None),
     origin: OperationOrigin | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[OperationSearchResult]:
     service = _service(request, get_platform(request))
@@ -44,6 +45,7 @@ async def list_operations(
         module_id=module_id,
         origin=origin,
         limit=limit,
+        offset=offset,
     )
     return DataEnvelope(data=result)
 

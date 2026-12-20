@@ -38,6 +38,14 @@ const LIVE_INVESTIGATION_MODULES = [...GENERIC_INVESTIGATION_MODULES, "forensics
 type LiveInvestigationModule = (typeof LIVE_INVESTIGATION_MODULES)[number];
 
 export const PROJECT_STATUS_CHANGED = "project.status_changed";
+export const SESSION_CHANGED = "session.changed";
+export const SESSION_MESSAGE_CHANGED = "session.message_changed";
+
+export interface SessionChange {
+  sessionId: string;
+  change: string;
+  messageId: string | null;
+}
 
 export interface InvestigationStatusChange {
   module: LiveInvestigationModule;
@@ -65,6 +73,8 @@ export interface LiveEvent {
   investigation: InvestigationStatusChange | null;
   /** Set for project.status_changed frames. */
   project: ProjectStatusChange | null;
+  /** Set for session.changed and session.message_changed frames. */
+  session: SessionChange | null;
   /** One-line rendering of the payload for the feed. */
   summary: string;
 }
@@ -112,14 +122,24 @@ function parseLiveEvent(msg: SseMessage, seq: number): LiveEvent {
       project = { module, projectId, status, previousStatus: readStr(data, "previous_status") };
     }
   }
+  let session: SessionChange | null = null;
+  if ((msg.event === SESSION_CHANGED || msg.event === SESSION_MESSAGE_CHANGED) && data) {
+    const sessionId = readStr(data, "session_id");
+    const change = readStr(data, "change");
+    if (sessionId !== null && change !== null) {
+      session = { sessionId, change, messageId: readStr(data, "message_id") };
+    }
+  }
   const summary = investigation
-    ? `${investigation.module} ${investigation.investigationId.slice(0, 8)}: ${investigation.previousStatus ?? "new"} \u2192 ${investigation.status}`
+    ? `${investigation.module} ${investigation.investigationId.slice(0, 8)}: ${investigation.previousStatus ?? "new"} → ${investigation.status}`
     : project
-      ? `${project.module} ${project.projectId.slice(0, 8)}: ${project.previousStatus ?? "new"} \u2192 ${project.status}`
-      : data
-        ? JSON.stringify(data)
-        : msg.data;
-  return { seq, type: msg.event, timestamp, investigation, project, summary };
+      ? `${project.module} ${project.projectId.slice(0, 8)}: ${project.previousStatus ?? "new"} → ${project.status}`
+      : session
+        ? `session ${session.sessionId.slice(0, 8)}: ${session.change}`
+        : data
+          ? JSON.stringify(data)
+          : msg.data;
+  return { seq, type: msg.event, timestamp, investigation, project, session, summary };
 }
 
 function invalidateInvestigationLists(qc: QueryClient, module: GenericInvestigationModule): void {
@@ -147,6 +167,9 @@ interface PendingInvalidations {
   generic: Map<GenericInvestigationModule, Set<string>>;
   forensicsInvestigations: Set<string>;
   forensicsProjects: Set<string>;
+  sessionMessages: Set<string>;
+  sessionDetails: Set<string>;
+  sessionLists: boolean;
 }
 
 /**
@@ -180,6 +203,17 @@ function flushInvalidations(qc: QueryClient, batch: PendingInvalidations): void 
   }
   if (batch.forensicsInvestigations.size > 0) invalidateForensicsInvestigations(qc, batch.forensicsInvestigations);
   if (batch.forensicsProjects.size > 0) invalidateForensicsProjects(qc, batch.forensicsProjects);
+  for (const sessionId of batch.sessionMessages) {
+    void qc.invalidateQueries({ queryKey: ["sessions", sessionId, "messages"], exact: true });
+    void qc.invalidateQueries({ queryKey: ["sessions", sessionId, "message-history"], exact: true });
+  }
+  for (const sessionId of batch.sessionDetails) {
+    void qc.invalidateQueries({ queryKey: ["sessions", sessionId, "detail"], exact: true });
+  }
+  if (batch.sessionLists) {
+    void qc.invalidateQueries({ queryKey: ["sessions", "active"], exact: true });
+    void qc.invalidateQueries({ queryKey: ["sessions", "archived"], exact: true });
+  }
 }
 
 export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.Element {
@@ -192,6 +226,9 @@ export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.E
     generic: new Map(),
     forensicsInvestigations: new Set(),
     forensicsProjects: new Set(),
+    sessionMessages: new Set(),
+    sessionDetails: new Set(),
+    sessionLists: false,
   });
 
   // The first queued invalidation opens the window; later events in it join the
@@ -205,6 +242,9 @@ export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.E
         generic: new Map(),
         forensicsInvestigations: new Set(),
         forensicsProjects: new Set(),
+        sessionMessages: new Set(),
+        sessionDetails: new Set(),
+        sessionLists: false,
       };
       flushInvalidations(qc, batch);
     }, INVALIDATION_WINDOW_MS);
@@ -227,6 +267,7 @@ export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.E
         void qc.invalidateQueries({ queryKey: [module, "investigation"] });
       }
       void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "forensics" });
+      void qc.invalidateQueries({ queryKey: ["sessions"] });
     },
     onMessage: (msg) => {
       seq.current += 1;
@@ -250,6 +291,15 @@ export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.E
       }
       if (evt.project) {
         pending.current.forensicsProjects.add(evt.project.projectId);
+        scheduleFlush();
+      }
+      if (evt.session) {
+        pending.current.sessionLists = true;
+        if (evt.type === SESSION_MESSAGE_CHANGED) {
+          pending.current.sessionMessages.add(evt.session.sessionId);
+        } else {
+          pending.current.sessionDetails.add(evt.session.sessionId);
+        }
         scheduleFlush();
       }
     },

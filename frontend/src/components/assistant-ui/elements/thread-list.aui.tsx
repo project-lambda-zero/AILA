@@ -6,33 +6,59 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
   AuiIf,
+  ThreadListItemMorePrimitive,
   ThreadListItemPrimitive,
   ThreadListPrimitive,
+  useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { Loader2Icon, PlusIcon, SearchIcon } from "lucide-react";
+import { Loader2Icon, MoreHorizontalIcon, PlusIcon, SearchIcon } from "lucide-react";
 import {
+  createContext,
   forwardRef,
   Fragment,
+  useContext,
   useMemo,
   useState,
   useSyncExternalStore,
   type ComponentPropsWithoutRef,
   type FC,
+  type FormEvent,
 } from "react";
 
-export const ThreadList: FC = () => {
+type ExportThread = (threadId: string, title: string) => void;
+const ThreadExportContext = createContext<ExportThread | null>(null);
+
+export const ThreadList: FC<{ onExport?: ExportThread }> = ({ onExport }) => {
   const [search, setSearch] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
+  const archivedCount = useAuiState((s) => s.threads.archivedThreadIds.length);
 
   return (
-    <ThreadListRoot>
-      <ThreadListNew />
-      {hasThreads && (
-        <ThreadListSearch value={search} onValueChange={setSearch} />
-      )}
-      <ThreadListItems searchQuery={hasThreads ? search : ""} />
-    </ThreadListRoot>
+    <ThreadExportContext.Provider value={onExport ?? null}>
+      <ThreadListRoot>
+        <ThreadListNew />
+        {hasThreads && (
+          <ThreadListSearch value={search} onValueChange={setSearch} />
+        )}
+        <ThreadListItems searchQuery={hasThreads ? search : ""} />
+        {archivedCount > 0 && (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              className="mt-2 h-8 justify-start px-2.5 text-xs"
+              aria-expanded={showArchived}
+              onClick={() => setShowArchived((value) => !value)}
+            >
+              Archived ({archivedCount})
+            </Button>
+            {showArchived && <ThreadListPrimitive.Items archived components={{ ThreadListItem }} />}
+          </>
+        )}
+      </ThreadListRoot>
+    </ThreadExportContext.Provider>
   );
 };
 
@@ -299,7 +325,55 @@ const ThreadListSkeleton: FC = () => {
 };
 
 export const ThreadListItem: FC = () => {
+  const aui = useAui();
+  const onExport = useContext(ThreadExportContext);
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
+  const id = useAuiState((s) => s.threadListItem.id);
+  const archived = useAuiState((s) => s.threadListItem.status === "archived");
+  const title = useAuiState((s) => s.threadListItem.title) || "New chat";
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(title);
+  const [error, setError] = useState<string | null>(null);
+
+  const rename = async (event: FormEvent) => {
+    event.preventDefault();
+    const next = draft.trim();
+    if (!next) {
+      setError("Enter a conversation title.");
+      return;
+    }
+    try {
+      const item = aui.optional.threadListItem;
+      if (!item) {
+        setError("The conversation is not available. Reload the list and try again.");
+        return;
+      }
+      await item.rename(next);
+      setRenaming(false);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Rename failed");
+    }
+  };
+
+  if (renaming) {
+    return (
+      <ThreadListItemPrimitive.Root data-slot="aui_thread-list-item" className="rounded-md bg-muted p-1">
+        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={rename}>
+          <Input
+            aria-label={`Rename ${title}`}
+            className="h-7 min-w-0 flex-1 px-2 text-sm"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            autoFocus
+          />
+          <Button type="submit" size="sm" className="h-7 px-2">Save</Button>
+          <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setRenaming(false)}>Cancel</Button>
+          {error && <span role="alert" className="sr-only">{error}</span>}
+        </form>
+      </ThreadListItemPrimitive.Root>
+    );
+  }
 
   return (
     <ThreadListItemPrimitive.Root
@@ -308,6 +382,7 @@ export const ThreadListItem: FC = () => {
     >
       <ThreadListItemPrimitive.Trigger
         data-slot="aui_thread-list-item-trigger"
+        title={title}
         className="focus-visible:ring-ring/50 flex h-full min-w-0 flex-1 items-center rounded-md px-2.5 text-start text-sm outline-none focus-visible:ring-1"
       >
         {isRunning && (
@@ -317,14 +392,54 @@ export const ThreadListItem: FC = () => {
             className="text-muted-foreground me-1.5 size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
           />
         )}
-        <span
-          data-slot="aui_thread-list-item-title"
-          className="min-w-0 flex-1 truncate"
-        >
+        <span data-slot="aui_thread-list-item-title" className="min-w-0 flex-1 truncate">
           <ThreadListItemPrimitive.Title fallback="New chat" />
         </span>
         {isRunning && <span className="sr-only">Running</span>}
       </ThreadListItemPrimitive.Trigger>
+      <ThreadListItemMorePrimitive.Root sharedFocusGroup>
+        <ThreadListItemMorePrimitive.Trigger
+          render={(
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`More options for ${title}`}
+              title="Conversation options"
+              className="mr-1 size-7 shrink-0"
+            />
+          )}
+        >
+          <MoreHorizontalIcon aria-hidden="true" />
+        </ThreadListItemMorePrimitive.Trigger>
+        <ThreadListItemMorePrimitive.Content side="right" align="start" className="z-50 min-w-40">
+          <ThreadListItemMorePrimitive.Item
+            onSelect={(event) => {
+              event.preventDefault();
+              setDraft(title);
+              setError(null);
+              setRenaming(true);
+            }}
+          >
+            Rename
+          </ThreadListItemMorePrimitive.Item>
+          {onExport && <ThreadListItemMorePrimitive.Item onSelect={() => onExport(id, title)}>Export JSON</ThreadListItemMorePrimitive.Item>}
+          <ThreadListItemPrimitive.Archive render={<ThreadListItemMorePrimitive.Item />}>
+            {archived ? "Unarchive" : "Archive"}
+          </ThreadListItemPrimitive.Archive>
+          <ThreadListItemMorePrimitive.Separator />
+          <ThreadListItemMorePrimitive.Item
+            className="text-destructive"
+            onSelect={async () => {
+              if (window.confirm(`Delete “${title}” and its messages?`)) {
+                await aui.optional.threadListItem?.delete();
+              }
+            }}
+          >
+            Delete
+          </ThreadListItemMorePrimitive.Item>
+        </ThreadListItemMorePrimitive.Content>
+      </ThreadListItemMorePrimitive.Root>
     </ThreadListItemPrimitive.Root>
   );
 };

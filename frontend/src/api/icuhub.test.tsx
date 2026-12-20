@@ -80,6 +80,8 @@ describe("ICUHUB direct transport", () => {
     fetchMock
       .mockResolvedValueOnce(new Response(JSON.stringify([{
         kind: "generic/git",
+        display_name: "Generic Git",
+        description: "Connect to a Git repository.",
         capabilities: ["Source"],
         operations: { read_repository: "read" },
         actions: {},
@@ -99,6 +101,8 @@ describe("ICUHUB direct transport", () => {
 
     await expect(listPublicConnectors("https://icuhub.example.test/hub/")).resolves.toEqual([{
       kind: "generic/git",
+      displayName: "Generic Git",
+      description: "Connect to a Git repository.",
       capabilities: ["Source"],
       operations: { read_repository: "read" },
       actions: {},
@@ -458,7 +462,7 @@ describe("ICUHUB manual account transport", () => {
       consent_token: "consent-capability",
       csrf_token: "consent-csrf-capability",
       consent: "approve",
-      connection_ids: ["connection-1", "connection-2"],
+      connection_id: ["connection-1", "connection-2"],
     }));
     for (const [, init] of fetchMock.mock.calls) {
       expect(init).toMatchObject({ method: "POST", credentials: "include", redirect: "error" });

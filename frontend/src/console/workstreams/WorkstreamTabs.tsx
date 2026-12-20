@@ -135,6 +135,11 @@ export function WorkstreamTabs({
               <TabsList className="workstream-tabs__list bg-transparent p-0" aria-label={ariaLabel}>
                 {workstreams.map((workstream, index) => {
                   const active = workstream.id === activeWorkstreamId;
+                  const viewTitle = workstream.activeSurface === "page"
+                    ? workstream.page?.title ?? workstream.title
+                    : workstream.activeSurface === "specialist"
+                      ? workstream.specialist?.title ?? workstream.title
+                      : workstream.title;
                   const hasActivity = Boolean(workstream.sessionId || workstream.bound);
                   return (
                     <div
@@ -150,12 +155,12 @@ export function WorkstreamTabs({
                         aria-keyshortcuts={active && onRename ? "F2 Delete" : "Delete"}
                         className="workstream-tab__select shadow-none"
                         title={active && onRename
-                          ? `${workstream.title} — Double-click or press F2 to rename`
-                          : workstream.title}
+                          ? `${viewTitle} — Double-click or press F2 to rename`
+                          : viewTitle}
                         onDoubleClick={() => beginRename(workstream)}
                         onKeyDown={(event) => onTabKeyDown(event, index)}
                       >
-                        <span className="workstream-tab__label">{workstream.title}</span>
+                        <span className="workstream-tab__label">{viewTitle}</span>
                         {hasActivity ? <span className="workstream-tab__activity" aria-hidden="true" /> : null}
                       </TabsTrigger>
                       <Button
@@ -165,8 +170,8 @@ export function WorkstreamTabs({
                         tabIndex={-1}
                         aria-hidden="true"
                         className="workstream-tab__close"
-                        aria-label={`Close ${workstream.title} tab`}
-                        title={`Remove ${workstream.title} tab`}
+                        aria-label={`Close ${viewTitle} tab`}
+                        title={`Remove ${viewTitle} tab`}
                         onClick={() => closeAt(index)}
                       >
                         <X aria-hidden="true" />

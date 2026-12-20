@@ -186,43 +186,79 @@ export function secretFieldNames(root: JsonSchema): string[] {
     .map(([name]) => name);
 }
 
-function pathLabel(path: Array<string | number>): string {
-  return path.length ? path.join(".") : "configuration";
+export interface ConfigIssue {
+  path: Array<string | number>;
+  label: string;
+  reason: string;
 }
 
-/** Validate every constraint the form advertises but native controls cannot
- * enforce, notably minItems and exclusive numeric bounds. Optional properties
- * are skipped only when actually absent; an explicit null remains a value and
- * is accepted only for a nullable schema. */
-export function validateConfig(root: JsonSchema, value: Record<string, unknown>): string[] {
+function pathLabel(root: JsonSchema, path: Array<string | number>): string {
+  if (path.length === 0) return "Configuration";
+  const labels: string[] = [];
+  let current = root;
+  for (const part of path) {
+    const schema = normalize(root, current).schema;
+    if (typeof part === "number") {
+      labels.push(`Item ${part + 1}`);
+      current = schema.items ?? {};
+      continue;
+    }
+    const child = schema.properties?.[part]
+      ?? (typeof schema.additionalProperties === "object" ? schema.additionalProperties : {});
+    labels.push(labelFor(part, normalize(root, child).schema));
+    current = child;
+  }
+  return labels.join(" › ");
+}
+
+function isHttpUrlField(path: Array<string | number>, schema: JsonSchema): boolean {
+  const name = path.filter((part): part is string => typeof part === "string").at(-1) ?? "";
+  return schema.format === "uri" || schema.format === "url" || /(?:^|_)url$/i.test(name);
+}
+
+function validHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Validate constraints that native controls cannot enforce and return each
+ * failure at its exact field path so the form can render it beside the
+ * control. Messages intentionally use operator language, never schema keys. */
+export function validateConfigIssues(root: JsonSchema, value: Record<string, unknown>): ConfigIssue[] {
   validateNode(root, root, [], new Set());
-  const errors: string[] = [];
+  const issues: ConfigIssue[] = [];
 
   const visit = (input: JsonSchema, current: unknown, path: Array<string | number>, present: boolean, required: boolean): void => {
     const normalized = normalize(root, input);
     const schema = normalized.schema;
+    const label = pathLabel(root, path);
+    const fail = (reason: string) => issues.push({ path: [...path], label, reason });
     if (isSecret(root, input)) return;
     if (!present) {
-      if (required) errors.push(`${pathLabel(path)} is required.`);
+      if (required) fail("is required.");
       return;
     }
     if (current === undefined) {
-      errors.push(`${pathLabel(path)} must have a value or be unset.`);
+      fail("must have a value or be removed.");
       return;
     }
     if (current === null) {
-      if (!normalized.nullable) errors.push(`${pathLabel(path)} cannot be null.`);
+      if (!normalized.nullable) fail("must have a value.");
       return;
     }
     if (schema.const !== undefined && !Object.is(current, schema.const)) {
-      errors.push(`${pathLabel(path)} must equal its declared constant.`);
+      fail("must use the fixed value shown.");
     }
     if (schema.enum && !schema.enum.some((option) => Object.is(current, option))) {
-      errors.push(`${pathLabel(path)} must be one of the declared values.`);
+      fail("must be one of the listed choices.");
     }
     if (schema.type === "object") {
       if (!current || typeof current !== "object" || Array.isArray(current)) {
-        errors.push(`${pathLabel(path)} must be an object.`);
+        fail("must be a group of settings.");
         return;
       }
       const object = current as Record<string, unknown>;
@@ -233,49 +269,65 @@ export function validateConfig(root: JsonSchema, value: Record<string, unknown>)
     }
     if (schema.type === "array") {
       if (!Array.isArray(current)) {
-        errors.push(`${pathLabel(path)} must be an array.`);
+        fail("must be a list.");
         return;
       }
       if (schema.minItems !== undefined && current.length < schema.minItems) {
-        errors.push(`${pathLabel(path)} violates minItems ${schema.minItems}; add at least ${schema.minItems - current.length} item(s).`);
+        const missing = schema.minItems - current.length;
+        fail(`must contain at least ${schema.minItems} item${schema.minItems === 1 ? "" : "s"}; add ${missing} more.`);
       }
       if (schema.maxItems !== undefined && current.length > schema.maxItems) {
-        errors.push(`${pathLabel(path)} allows at most ${schema.maxItems} item(s).`);
+        fail(`must contain no more than ${schema.maxItems} items.`);
       }
       current.forEach((item, index) => visit(schema.items ?? {}, item, [...path, index], true, true));
       return;
     }
     if (schema.type === "number" || schema.type === "integer") {
       if (typeof current !== "number" || !Number.isFinite(current) || (schema.type === "integer" && !Number.isInteger(current))) {
-        errors.push(`${pathLabel(path)} must be ${schema.type === "integer" ? "an integer" : "a finite number"}.`);
+        fail(schema.type === "integer" ? "must be a whole number." : "must be a finite number.");
         return;
       }
-      if (schema.minimum !== undefined && current < schema.minimum) errors.push(`${pathLabel(path)} must be at least ${schema.minimum}.`);
-      if (schema.maximum !== undefined && current > schema.maximum) errors.push(`${pathLabel(path)} must be at most ${schema.maximum}.`);
+      if (schema.minimum !== undefined && current < schema.minimum) fail(`must be at least ${schema.minimum}.`);
+      if (schema.maximum !== undefined && current > schema.maximum) fail(`must be at most ${schema.maximum}.`);
       if (schema.exclusiveMinimum !== undefined && current <= schema.exclusiveMinimum) {
-        errors.push(`${pathLabel(path)} must be greater than exclusiveMinimum ${schema.exclusiveMinimum}.`);
+        fail(`must be greater than ${schema.exclusiveMinimum}.`);
       }
       if (schema.exclusiveMaximum !== undefined && current >= schema.exclusiveMaximum) {
-        errors.push(`${pathLabel(path)} must be less than exclusiveMaximum ${schema.exclusiveMaximum}.`);
+        fail(`must be less than ${schema.exclusiveMaximum}.`);
       }
       return;
     }
     if (schema.type === "boolean") {
-      if (typeof current !== "boolean") errors.push(`${pathLabel(path)} must be a boolean.`);
+      if (typeof current !== "boolean") fail("must be either on or off.");
       return;
     }
     if (schema.type === "string") {
       if (typeof current !== "string") {
-        errors.push(`${pathLabel(path)} must be a string.`);
+        fail("must be text.");
         return;
       }
-      if (schema.minLength !== undefined && current.length < schema.minLength) errors.push(`${pathLabel(path)} is shorter than minLength ${schema.minLength}.`);
-      if (schema.maxLength !== undefined && current.length > schema.maxLength) errors.push(`${pathLabel(path)} is longer than maxLength ${schema.maxLength}.`);
+      if (required && current.trim() === "") {
+        fail("is required.");
+        return;
+      }
+      if (schema.minLength !== undefined && current.length < schema.minLength) {
+        fail(`must be at least ${schema.minLength} characters.`);
+      }
+      if (schema.maxLength !== undefined && current.length > schema.maxLength) {
+        fail(`must be no more than ${schema.maxLength} characters.`);
+      }
+      if (current && isHttpUrlField(path, schema) && !validHttpUrl(current)) {
+        fail("must be a valid URL beginning with http:// or https://.");
+      }
     }
   };
 
   visit(root, value, [], true, true);
-  return errors;
+  return issues;
+}
+
+export function validateConfig(root: JsonSchema, value: Record<string, unknown>): string[] {
+  return validateConfigIssues(root, value).map((issue) => `${issue.label}: ${issue.reason}`);
 }
 
 function updateAt(root: unknown, path: Array<string | number>, value: unknown): unknown {
@@ -311,7 +363,21 @@ function unsetAt(root: unknown, path: Array<string | number>): unknown {
 }
 
 function labelFor(name: string, schema: JsonSchema): string {
-  return schema.title ?? name.replaceAll("_", " ");
+  const title = schema.title?.trim();
+  if (title) return title;
+  return name.split(/[_-]+/).filter(Boolean).map((part, index) => {
+    const lower = part.toLowerCase();
+    if (lower === "api") return "API";
+    if (lower === "url") return "URL";
+    if (lower === "id") return "ID";
+    if (lower === "oauth") return "OAuth";
+    if (lower === "ssc") return "SSC";
+    return index === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+  }).join(" ");
+}
+
+function requiredMark(required: boolean) {
+  return required ? <span aria-hidden="true" className="ml-1 font-normal text-destructive">(required)</span> : null;
 }
 
 interface FieldProps {
@@ -322,6 +388,12 @@ interface FieldProps {
   value: unknown;
   present: boolean;
   required: boolean;
+  issues: ConfigIssue[];
+  secretKeyPrefix: string;
+  secretValuePresence: Readonly<Record<string, boolean>>;
+  secretNamePresence: Readonly<Record<string, boolean>>;
+  onSecretValuePresenceChange: (field: string, present: boolean) => void;
+  onSecretNamePresenceChange: (field: string, present: boolean) => void;
   secretInputs: RefObject<SecretInputMap>;
   secretNameInputs: RefObject<SecretInputMap>;
   credentials: IcuHubCredential[];
@@ -338,7 +410,16 @@ function SchemaField(props: FieldProps) {
   const schema = normalized.schema;
   const id = `icuhub-field-${path.map((part) => String(part)).join("-")}`;
   const label = labelFor(name, schema);
+  const fieldIssue = props.issues.find((issue) => (
+    issue.path.length === path.length && issue.path.every((part, index) => part === path[index])
+  ));
+  const errorId = fieldIssue ? `${id}-error` : undefined;
   const descriptionId = schema.description ? `${id}-description` : undefined;
+  const describedBy = [descriptionId, errorId].filter(Boolean).join(" ") || undefined;
+  const fieldError = fieldIssue ? (
+    <FieldDescription id={errorId} className="text-destructive">{fieldIssue.label}: {fieldIssue.reason}</FieldDescription>
+  ) : null;
+  const secretKey = `${props.secretKeyPrefix}${name}`;
 
   if (isSecret(root, props.schema)) {
     const secretLabel = secretFieldLabel(root, name);
@@ -346,9 +427,21 @@ function SchemaField(props: FieldProps) {
     const requirementId = requiredWhen ? `${id}-requirement` : undefined;
     const selectedCredentialId = props.secretSelections[name] ?? "";
     const availableCredentials = props.credentials.filter((credential) => credential.fieldName === name);
+    const hasValue = props.secretValuePresence[name] === true;
+    const hasName = props.secretNamePresence[name] === true;
+    let secretError = "";
+    if (!selectedCredentialId && !hasValue && required) {
+      secretError = "choose a saved credential or enter a new secret.";
+    } else if (!selectedCredentialId && !hasValue && hasName) {
+      secretError = "enter a secret value for the new secret.";
+    } else if (!selectedCredentialId && hasValue && !hasName) {
+      secretError = "enter a name for the new secret.";
+    }
+    const secretErrorId = secretError ? `${id}-error` : undefined;
+    const secretDescribedBy = [requirementId, secretErrorId].filter(Boolean).join(" ") || undefined;
     return (
       <Field className="rounded-lg border border-border p-3" aria-label={`${secretLabel} credential`}>
-        <FieldLabel htmlFor={`${id}-source`}>Saved credential</FieldLabel>
+        <FieldLabel htmlFor={`${id}-source`}>Saved credential{requiredMark(required)}</FieldLabel>
         <Select
           disabled={props.disabled}
           value={selectedCredentialId || null}
@@ -358,7 +451,8 @@ function SchemaField(props: FieldProps) {
             id={`${id}-source`}
             className="w-full justify-between"
             aria-label="Saved credential"
-            aria-describedby={requirementId}
+            aria-describedby={secretDescribedBy}
+            aria-invalid={Boolean(secretError)}
           >
             <SelectValue placeholder="Create new secret" />
           </SelectTrigger>
@@ -373,9 +467,10 @@ function SchemaField(props: FieldProps) {
         </Select>
         {selectedCredentialId ? null : (
           <>
-            <FieldLabel htmlFor={id}>{secretLabel}</FieldLabel>
+            <FieldLabel htmlFor={id}>{secretLabel}{requiredMark(required)}</FieldLabel>
             <Input
               id={id}
+              aria-label={secretLabel}
               disabled={props.disabled}
               type="password"
               autoComplete="new-password"
@@ -383,72 +478,78 @@ function SchemaField(props: FieldProps) {
               minLength={schema.minLength}
               maxLength={schema.maxLength}
               pattern={schema.pattern}
-              aria-describedby={requirementId}
-              onChange={(event) => {
-                const nameInput = props.secretNameInputs.current.get(name);
-                if (nameInput) nameInput.required = required || Boolean(event.target.value);
-              }}
+              aria-describedby={secretDescribedBy}
+              aria-invalid={Boolean(secretError)}
+              onChange={(event) => props.onSecretValuePresenceChange(name, Boolean(event.target.value))}
               ref={(element) => {
-                props.secretInputs.current.set(name, element);
+                props.secretInputs.current.set(secretKey, element);
               }}
             />
-            <FieldLabel htmlFor={`${id}-name`}>Secret name</FieldLabel>
+            <FieldLabel htmlFor={`${id}-name`}>Secret name{requiredMark(required || hasValue)}</FieldLabel>
             <Input
               id={`${id}-name`}
+              aria-label="Secret name"
               disabled={props.disabled}
               type="text"
               autoComplete="off"
-              required={required}
-              aria-describedby={requirementId}
+              required={required || hasValue}
+              aria-describedby={secretDescribedBy}
+              aria-invalid={Boolean(secretError)}
+              onChange={(event) => props.onSecretNamePresenceChange(name, Boolean(event.target.value.trim()))}
               ref={(element) => {
-                props.secretNameInputs.current.set(name, element);
+                props.secretNameInputs.current.set(secretKey, element);
               }}
             />
           </>
         )}
         {requiredWhen ? <FieldDescription id={requirementId}>Required for the selected authentication method.</FieldDescription> : null}
+        {secretError ? <FieldDescription id={secretErrorId} className="text-destructive">{secretLabel}: {secretError}</FieldDescription> : null}
       </Field>
     );
   }
 
-  const nullToggleId = `${id}-null`;
+  const nullToggleId = `${id}-empty`;
   const nullToggle = normalized.nullable ? (
-    <Field orientation="horizontal" className="w-fit">
+    <Field orientation="horizontal" className="min-h-6 w-fit">
       <Checkbox
         id={nullToggleId}
+        className="size-6"
+        aria-label={`${label}: no value`}
         disabled={props.disabled}
         checked={value === null}
         onCheckedChange={(checked) => onChange(checked ? null : defaultFor(root, schema, true))}
       />
-      <FieldLabel htmlFor={nullToggleId}>null</FieldLabel>
+      <FieldLabel htmlFor={nullToggleId}>No value</FieldLabel>
     </Field>
   ) : null;
   const unsetToggle = !required && onUnset ? (
-    <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0" disabled={props.disabled} onClick={onUnset}>unset {label}</Button>
+    <Button type="button" variant="link" size="sm" className="h-auto min-h-6 w-fit px-0" disabled={props.disabled} onClick={onUnset}>Remove {label}</Button>
   ) : null;
   if (!required && !present) {
     return (
       <Field>
         <div className="flex flex-wrap items-center gap-2">
           <FieldTitle>{label}</FieldTitle>
-          <Button type="button" variant="outline" size="sm" disabled={props.disabled} onClick={() => onChange(defaultFor(root, props.schema, true))}>set {label}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={props.disabled} onClick={() => onChange(defaultFor(root, props.schema, true))}>Add {label}</Button>
         </div>
         {nullToggle}
+        {fieldError}
       </Field>
     );
   }
   if (value === null) {
-    return <Field><FieldTitle>{label}</FieldTitle>{nullToggle}{unsetToggle}</Field>;
+    return <Field><FieldTitle>{label}{requiredMark(required)}</FieldTitle>{nullToggle}{unsetToggle}{fieldError}</Field>;
   }
 
   if (schema.const !== undefined) {
     return (
       <Field>
         <div className="flex flex-wrap items-center gap-2">
-          <FieldTitle>{label}</FieldTitle>
+          <FieldTitle>{label}{requiredMark(required)}</FieldTitle>
           <Badge variant="outline"><code>{String(schema.const)}</code></Badge>
         </div>
         {unsetToggle}
+        {fieldError}
       </Field>
     );
   }
@@ -459,9 +560,9 @@ function SchemaField(props: FieldProps) {
       const labelId = `${id}-label`;
       return (
         <Field>
-          <FieldLabel id={labelId}>{label}</FieldLabel>
+          <FieldLabel id={labelId}>{label}{requiredMark(required)}</FieldLabel>
           <RadioGroup
-            aria-labelledby={labelId}
+            aria-label={label}
             disabled={props.disabled}
             required={required}
             value={selected >= 0 ? String(selected) : undefined}
@@ -470,8 +571,8 @@ function SchemaField(props: FieldProps) {
             {schema.enum.map((option, index) => {
               const optionId = `${id}-${index}`;
               return (
-                <Field orientation="horizontal" key={index}>
-                  <RadioGroupItem id={optionId} value={String(index)} aria-label={String(option)} />
+                <Field orientation="horizontal" className="min-h-6" key={index}>
+                  <RadioGroupItem className="size-6" id={optionId} value={String(index)} aria-label={String(option)} />
                   <FieldLabel htmlFor={optionId}>{String(option)}</FieldLabel>
                 </Field>
               );
@@ -479,12 +580,13 @@ function SchemaField(props: FieldProps) {
           </RadioGroup>
           {nullToggle}
           {unsetToggle}
+          {fieldError}
         </Field>
       );
     }
     return (
       <Field>
-        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <FieldLabel htmlFor={id}>{label}{requiredMark(required)}</FieldLabel>
         <Select
           required={required}
           disabled={props.disabled}
@@ -493,7 +595,7 @@ function SchemaField(props: FieldProps) {
             if (next !== null) onChange(schema.enum?.[Number(next)]);
           }}
         >
-          <SelectTrigger id={id} className="w-full justify-between" aria-label={label}>
+          <SelectTrigger id={id} className="w-full justify-between" aria-label={label} aria-describedby={describedBy} aria-invalid={Boolean(fieldIssue)}>
             <SelectValue placeholder={`Select ${label}`} />
           </SelectTrigger>
           <SelectContent>
@@ -502,6 +604,7 @@ function SchemaField(props: FieldProps) {
         </Select>
         {nullToggle}
         {unsetToggle}
+        {fieldError}
       </Field>
     );
   }
@@ -509,20 +612,24 @@ function SchemaField(props: FieldProps) {
   if (schema.type === "boolean") {
     return (
       <Field>
-        <Field orientation="horizontal">
+        <Field orientation="horizontal" className="min-h-6">
           <Checkbox
             id={id}
+            className="size-6"
+            aria-label={label}
             disabled={props.disabled}
             checked={value === true}
             required={required}
-            aria-describedby={descriptionId}
+            aria-describedby={describedBy}
+            aria-invalid={Boolean(fieldIssue)}
             onCheckedChange={(checked) => onChange(checked)}
           />
-          <FieldLabel htmlFor={id}>{label}</FieldLabel>
+          <FieldLabel htmlFor={id}>{label}{requiredMark(required)}</FieldLabel>
         </Field>
         {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         {nullToggle}
         {unsetToggle}
+        {fieldError}
       </Field>
     );
   }
@@ -531,8 +638,8 @@ function SchemaField(props: FieldProps) {
     const items = Array.isArray(value) ? value : [];
     return (
       <FieldSet className="rounded-lg border border-border p-3">
-        <FieldLegend>{label}</FieldLegend>
-        {schema.description ? <FieldDescription>{schema.description}</FieldDescription> : null}
+        <FieldLegend>{label}{requiredMark(required)}</FieldLegend>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         {items.map((item, index) => (
           <div className="flex flex-col gap-2 rounded-lg bg-muted/30 p-3 sm:flex-row sm:items-start" key={index}>
             <div className="min-w-0 flex-1">
@@ -554,7 +661,7 @@ function SchemaField(props: FieldProps) {
               className="w-fit"
               disabled={props.disabled || (schema.minItems !== undefined && items.length <= schema.minItems)}
               onClick={() => onChange(items.filter((_, at) => at !== index))}
-            >remove</Button>
+            >Remove</Button>
           </div>
         ))}
         <Button
@@ -565,10 +672,11 @@ function SchemaField(props: FieldProps) {
           disabled={props.disabled || (schema.maxItems !== undefined && items.length >= schema.maxItems)}
           onClick={() => onChange([...items, defaultFor(root, schema.items ?? {}, true)])}
         >
-          add {label}
+          Add {label}
         </Button>
         {nullToggle}
         {unsetToggle}
+        {fieldError}
       </FieldSet>
     );
   }
@@ -586,10 +694,10 @@ function SchemaField(props: FieldProps) {
         <FieldLegend className="sr-only">{label}</FieldLegend>
         <Accordion defaultValue={[accordionValue]}>
           <AccordionItem value={accordionValue} className="border-b-0">
-            <AccordionTrigger className="py-0 hover:no-underline">{label}</AccordionTrigger>
+            <AccordionTrigger className="py-0 hover:no-underline">{label}{requiredMark(required)}</AccordionTrigger>
             <AccordionContent className="pt-3">
               <FieldGroup>
-                {schema.description ? <FieldDescription>{schema.description}</FieldDescription> : null}
+                {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
                 {Object.entries(schema.properties ?? {}).map(([childName, childSchema]) => (
                   <SchemaField
                     key={childName}
@@ -607,7 +715,7 @@ function SchemaField(props: FieldProps) {
                 {dynamicKeys.map((key) => (
                   <div className="grid gap-3 rounded-lg bg-muted/30 p-3" key={key}>
                     <Field>
-                      <FieldLabel htmlFor={`${id}-${key}-key`}>key</FieldLabel>
+                      <FieldLabel htmlFor={`${id}-${key}-key`}>Setting name</FieldLabel>
                       <Input
                         id={`${id}-${key}-key`}
                         disabled={props.disabled}
@@ -641,7 +749,7 @@ function SchemaField(props: FieldProps) {
                       const removed = { ...object };
                       delete removed[key];
                       onChange(removed);
-                    }}>remove</Button>
+                    }}>Remove</Button>
                   </div>
                 ))}
                 {dynamicSchema ? (
@@ -649,7 +757,7 @@ function SchemaField(props: FieldProps) {
                     let index = dynamicKeys.length + 1;
                     while (`key-${index}` in object) index += 1;
                     onChange({ ...object, [`key-${index}`]: defaultFor(root, dynamicSchema, true) });
-                  }}>add {label}</Button>
+                  }}>Add {label}</Button>
                 ) : null}
               </FieldGroup>
             </AccordionContent>
@@ -657,6 +765,7 @@ function SchemaField(props: FieldProps) {
         </Accordion>
         {nullToggle}
         {unsetToggle}
+        {fieldError}
       </FieldSet>
     );
   }
@@ -664,16 +773,18 @@ function SchemaField(props: FieldProps) {
   const numeric = schema.type === "integer" || schema.type === "number";
   const common = {
     id,
+    "aria-label": label,
     disabled: props.disabled,
     required,
     minLength: schema.minLength,
     maxLength: schema.maxLength,
     pattern: schema.pattern,
-    "aria-describedby": descriptionId,
+    "aria-describedby": describedBy,
+    "aria-invalid": Boolean(fieldIssue),
   };
   return (
     <Field>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <FieldLabel htmlFor={id}>{label}{requiredMark(required)}</FieldLabel>
       {numeric ? (
         <Input
           {...common}
@@ -693,7 +804,7 @@ function SchemaField(props: FieldProps) {
       ) : (
         <Input
           {...common}
-          type="text"
+          type={isHttpUrlField(path, schema) ? "url" : "text"}
           value={typeof value === "string" ? value : ""}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -703,6 +814,7 @@ function SchemaField(props: FieldProps) {
       {schema.exclusiveMaximum !== undefined ? <FieldDescription>Value must be less than {schema.exclusiveMaximum}.</FieldDescription> : null}
       {nullToggle}
       {unsetToggle}
+      {fieldError}
     </Field>
   );
 }
@@ -713,17 +825,22 @@ export default function IcuHubSchemaForm(props: {
   onChange: (value: Record<string, unknown>) => void;
   secretInputs: RefObject<SecretInputMap>;
   secretNameInputs: RefObject<SecretInputMap>;
+  secretKeyPrefix?: string;
+  secretValuePresence: Readonly<Record<string, boolean>>;
+  secretNamePresence: Readonly<Record<string, boolean>>;
+  onSecretValuePresenceChange: (field: string, present: boolean) => void;
+  onSecretNamePresenceChange: (field: string, present: boolean) => void;
   credentials: IcuHubCredential[];
   secretSelections: Readonly<Record<string, string>>;
   onSecretSelectionChange: (field: string, credentialId: string) => void;
   disabled?: boolean;
 }) {
   const id = useId();
-  let errors: string[];
+  let issues: ConfigIssue[];
   try {
-    errors = validateConfig(props.root, props.value);
+    issues = validateConfigIssues(props.root, props.value);
   } catch (error) {
-    return <Alert variant="destructive"><AlertDescription>{error instanceof Error ? error.message : "unsupported-schema"}</AlertDescription></Alert>;
+    return <Alert variant="destructive"><AlertDescription>{error instanceof Error ? error.message : "This connector configuration cannot be displayed."}</AlertDescription></Alert>;
   }
   return (
     <FieldGroup id={id}>
@@ -737,6 +854,12 @@ export default function IcuHubSchemaForm(props: {
           value={props.value[name]}
           present={Object.prototype.hasOwnProperty.call(props.value, name)}
           required={isSecretFieldRequired(props.root, name, props.value)}
+          issues={issues}
+          secretKeyPrefix={props.secretKeyPrefix ?? ""}
+          secretValuePresence={props.secretValuePresence}
+          secretNamePresence={props.secretNamePresence}
+          onSecretValuePresenceChange={props.onSecretValuePresenceChange}
+          onSecretNamePresenceChange={props.onSecretNamePresenceChange}
           secretInputs={props.secretInputs}
           secretNameInputs={props.secretNameInputs}
           credentials={props.credentials}
@@ -747,15 +870,6 @@ export default function IcuHubSchemaForm(props: {
           onUnset={() => props.onChange(unsetAt(props.value, [name]) as Record<string, unknown>)}
         />
       ))}
-      {errors.length ? (
-        <Alert variant="destructive">
-          <AlertDescription>
-            <div className="grid gap-1">
-              {errors.map((error) => <p key={error}>{error}</p>)}
-            </div>
-          </AlertDescription>
-        </Alert>
-      ) : null}
     </FieldGroup>
   );
 }

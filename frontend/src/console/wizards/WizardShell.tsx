@@ -135,6 +135,17 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
 
       <CardFooter className="shrink-0 justify-end bg-muted/50 p-3">
         <ButtonGroup aria-label="wizard actions">
+          {props.onCancel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-8 px-3 font-mono text-[13px] uppercase"
+              disabled={busy}
+              onClick={props.onCancel}
+            >
+              {props.cancelLabel ?? "cancel"}
+            </Button>
+          ) : null}
           {idx > 0 ? (
             <Button
               type="button"

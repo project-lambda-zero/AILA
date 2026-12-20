@@ -16,7 +16,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "../../api/client";
@@ -48,6 +47,30 @@ import OperationSchemaForm, {
 } from "./OperationSchemaForm";
 
 const ORIGINS: OperationOrigin[] = ["module_action", "http", "tool", "mcp"];
+const PAGE_SIZE = 100;
+
+/** Render docstring-derived text as prose while preserving its actual content. */
+export function humanizeOperationDescription(description: string): string {
+  return description
+    .replace(/\r\n?/g, "\n")
+    .replace(/^([ \t]*)\.\.\s+([a-zA-Z][\w-]*)::[ \t]*/gm, (_match, indent: string, directive: string) => (
+      `${indent}${directive.replace(/-/g, " ").replace(/^./, (letter) => letter.toUpperCase())}: `
+    ))
+    .replace(/^[ \t]*[-=~^"'+*#]{3,}[ \t]*$/gm, "")
+    .replace(/:param(?:eter)?\s+([^:\n]+):/gi, "$1:")
+    .replace(/:type\s+([^:\n]+):/gi, "$1 type:")
+    .replace(/:(?:return|returns):/gi, "Returns:")
+    .replace(/:raises?\s+([^:\n]+):/gi, "Raises $1:")
+    .replace(/:rtype\s*:/gi, "Return type:")
+    .replace(/`([^`\n]+?)\s*<([^<>\n]+)>`__?/g, "$1 ($2)")
+    .replace(/:[a-zA-Z][\w:+.+-]*:`([^`\n]+)`/g, "$1")
+    .replace(/``([^`\n]+)``/g, "$1")
+    .replace(/`([^`\n]+)`__?/g, "$1")
+    .replace(/::(?=\n|$)/g, ":")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 function OperationInvoker({
   sessionId,
@@ -175,7 +198,7 @@ function OperationArgumentForm({
             <Badge variant="outline">{descriptor.delivery}</Badge>
           </div>
           <CardTitle>{descriptor.summary}</CardTitle>
-          <CardDescription>{descriptor.description || descriptor.summary}</CardDescription>
+          <CardDescription>{humanizeOperationDescription(descriptor.description || descriptor.summary)}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col items-start gap-2">
           <code className="max-w-full break-all text-xs text-muted-foreground">{descriptor.operation_id}</code>
@@ -247,16 +270,26 @@ export default function OperationCatalog({
 }): JSX.Element {
   const [search, setSearch] = useState("");
   const [settledSearch, setSettledSearch] = useState("");
+  const [offset, setOffset] = useState(0);
   useEffect(() => {
-    const timer = setTimeout(() => setSettledSearch(search), 250);
+    const timer = setTimeout(() => {
+      setSettledSearch(search);
+      setOffset(0);
+    }, 250);
     return () => clearTimeout(timer);
   }, [search]);
   const [moduleId, setModuleId] = useState("");
   const [origin, setOrigin] = useState<OperationOrigin | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, limit: 100 });
+  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, limit: PAGE_SIZE, offset });
   const data = operationsQ.data;
+  const total = data?.total;
+  useEffect(() => {
+    if (total === undefined) return;
+    const lastPageOffset = Math.floor(Math.max(total - 1, 0) / PAGE_SIZE) * PAGE_SIZE;
+    if (offset > lastPageOffset) setOffset(lastPageOffset);
+  }, [offset, total]);
   const moduleCounts = useMemo(
     () => Object.entries(data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     [data?.module_counts],
@@ -308,7 +341,10 @@ export default function OperationCatalog({
             </Field>
             <Field>
               <FieldLabel id="operation-catalog-module-label">module</FieldLabel>
-              <Select value={moduleId} onValueChange={(value: string | null) => setModuleId(value ?? "")}>
+              <Select value={moduleId} onValueChange={(value: string | null) => {
+                setModuleId(value ?? "");
+                setOffset(0);
+              }}>
                 <SelectTrigger aria-labelledby="operation-catalog-module-label" className="w-full">
                   <SelectValue>
                     {(value: string | null) => {
@@ -330,7 +366,10 @@ export default function OperationCatalog({
               <FieldLabel id="operation-catalog-origin-label">origin</FieldLabel>
               <Select
                 value={origin}
-                onValueChange={(value: OperationOrigin | "" | null) => setOrigin(value ?? "")}
+                onValueChange={(value: OperationOrigin | "" | null) => {
+                  setOrigin(value ?? "");
+                  setOffset(0);
+                }}
               >
                 <SelectTrigger aria-labelledby="operation-catalog-origin-label" className="w-full">
                   <SelectValue>
@@ -361,7 +400,7 @@ export default function OperationCatalog({
               </AlertAction>
             </Alert>
           ) : null}
-          {data && data.items.length === 0 ? (
+          {data && data.total === 0 ? (
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>No operations found</EmptyTitle>
@@ -370,7 +409,7 @@ export default function OperationCatalog({
             </Empty>
           ) : null}
           {data && data.items.length > 0 ? (
-            <ScrollArea className="max-h-[32rem]">
+            <>
               <ul className="grid gap-2 pr-2">
                 {data.items.map((operation) => (
                   <li key={operation.operation_id}>
@@ -385,7 +424,7 @@ export default function OperationCatalog({
                           <strong>{operation.summary}</strong>
                           <OperationRiskBadge risk={operation.risk} />
                         </span>
-                        <span className="text-muted-foreground">{operation.description}</span>
+                        <span className="text-muted-foreground">{humanizeOperationDescription(operation.description)}</span>
                         <span className="flex flex-wrap gap-2 text-xs uppercase text-muted-foreground">
                           <span>{operation.module_id ? moduleLabel(operation.module_id) : operation.server_id ?? "platform"}</span>
                           <span>{operation.origin}</span>
@@ -396,7 +435,32 @@ export default function OperationCatalog({
                   </li>
                 ))}
               </ul>
-            </ScrollArea>
+              <nav aria-label="Operation pages" className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+                <span>Showing {offset + 1}–{offset + data.items.length} of {data.total} operations</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="previous operations page"
+                    disabled={offset === 0 || operationsQ.isFetching}
+                    onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="next operations page"
+                    disabled={offset + PAGE_SIZE >= data.total || operationsQ.isFetching}
+                    onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </nav>
+            </>
           ) : null}
         </div>
       )}

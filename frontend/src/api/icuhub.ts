@@ -89,6 +89,8 @@ export interface IcuHubAccount {
 
 export interface ConnectorSummary {
   kind: string;
+  displayName: string | null;
+  description: string | null;
   capabilities: string[];
   operations: Record<string, string>;
   actions: Record<string, string>;
@@ -768,7 +770,7 @@ export async function submitIcuHubConsent(
       consent_token: input.consentToken,
       csrf_token: input.csrfToken,
       consent: input.decision,
-      connection_ids: input.connectionIds,
+      connection_id: input.connectionIds,
     },
   ));
   const status = text(value.status, "consent decision");
@@ -873,6 +875,8 @@ function parseConnectorCatalog(value: unknown): ConnectorSummary[] {
     }
     return {
       kind: text(item.kind, "connector kind"),
+      displayName: optionalText(item.display_name),
+      description: optionalText(item.description),
       capabilities: item.capabilities === undefined ? [] : stringList(item.capabilities),
       operations: operations as Record<string, string>,
       actions: actions as Record<string, string>,

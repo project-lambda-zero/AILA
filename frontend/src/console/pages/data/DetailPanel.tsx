@@ -14,6 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { StatusBadge } from "../badges";
 import { EventTimeline } from "../EventTimeline";
 import StructuredValue from "../StructuredValue";
+import { structuredEntries, structuredFieldLabel } from "../../StructuredData";
 import type { DataRow, PageAction, PageDetailConfig } from "./types";
 import { inertOutside } from "../../useDialogFocus";
 
@@ -169,13 +170,13 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
           detailBody(sel)
         ) : (
           <>
-            {Object.entries(sel).map(([key, value]) => {
+            {structuredEntries(sel).map(([key, value]) => {
               const link = detail.detailLinks?.[key];
               const hasValue = value !== null && value !== undefined && value !== "";
               const linkVal = link && hasValue ? String(value) : null;
               return (
                 <Fragment key={key}>
-                  <span>{key}</span>
+                  <span>{structuredFieldLabel(key)}</span>
                   <span>
                     {!hasValue ? "Not recorded" : detail.detailRenderers?.[key]?.(value, sel) ?? <StructuredValue value={value} />}
                     {linkVal ? (

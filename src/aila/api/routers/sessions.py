@@ -19,6 +19,7 @@ from uuid import uuid4
 import sqlalchemy.exc
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import (
@@ -27,6 +28,7 @@ from aila.api.constants import (
     AUDIT_STAGE_SESSION,
     MEDIA_TYPE_SSE,
 )
+from aila.api.events import emit_platform_event
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.sessions import (
@@ -34,6 +36,7 @@ from aila.api.schemas.sessions import (
     OperationInvocationRequest,
     OperationInvocationResponse,
     SessionCreateRequest,
+    SessionExportResponse,
     SessionListResponse,
     SessionMessageRequest,
     SessionMessageResponse,
@@ -41,7 +44,9 @@ from aila.api.schemas.sessions import (
     SessionOperationAction,
     SessionResponse,
     SessionSummary,
+    SessionUpdateRequest,
 )
+from aila.platform.contracts import utc_now
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.llm.errors import LLMError
 from aila.platform.operations import build_operation_service
@@ -79,6 +84,41 @@ EMPTY_RESPONSE_TEXT = (
     "The model returned an empty response. Try again, or rephrase the request."
 )
 
+SESSION_CHANGED = "session.changed"
+SESSION_MESSAGE_CHANGED = "session.message_changed"
+
+
+async def _emit_session_changed(
+    auth: AuthContext,
+    session_id: str,
+    change: str,
+) -> None:
+    await emit_platform_event(
+        auth.user_id,
+        SESSION_CHANGED,
+        {"session_id": session_id, "change": change},
+    )
+
+
+async def _emit_session_message_changed(
+    auth: AuthContext,
+    session_id: str,
+    message: SessionMessageRecord,
+    change: str = "created",
+) -> None:
+    """Publish cache-change metadata only, never transcript or token content."""
+    await emit_platform_event(
+        auth.user_id,
+        SESSION_MESSAGE_CHANGED,
+        {
+            "session_id": session_id,
+            "message_id": message.id,
+            "role": message.role,
+            "change": change,
+        },
+    )
+
+
 router = APIRouter(
     prefix="/sessions",
     tags=["sessions"],
@@ -92,7 +132,15 @@ def _session_to_response(record: SessionRecord) -> SessionResponse:
         user_id=record.user_id,
         title=record.title,
         created_at=record.created_at,
+        archived_at=record.archived_at,
     )
+
+
+async def _owned_session(db: AsyncSession, session_id: str, user_id: str) -> SessionRecord:
+    record = await db.get(SessionRecord, session_id)
+    if record is None or record.user_id != user_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    return record
 
 
 def _operation_context(
@@ -302,7 +350,9 @@ async def _persist_assistant_turn(
             },
         )
         await db.commit()
-        return assistant, records
+
+    await _emit_session_message_changed(auth, session_id, assistant)
+    return assistant, records
 
 
 def _current_action_result(record: SessionOperationRecord) -> OperationResult:
@@ -397,6 +447,7 @@ async def list_sessions(
     auth: AuthContext = Depends(require_user_or_api_key),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=250),
+    archived: bool = Query(default=False),
 ) -> DataEnvelope[SessionListResponse]:
     """Return the caller's sessions, newest first, with last-message previews.
 
@@ -410,6 +461,7 @@ async def list_sessions(
             sess_stmt = (
                 select(SessionRecord)
                 .where(SessionRecord.user_id == auth.user_id)
+                .where(SessionRecord.archived_at.is_not(None) if archived else SessionRecord.archived_at.is_(None))
                 .order_by(SessionRecord.created_at.desc())  # type: ignore[attr-defined]
             )
             sess_rows = list((await db.exec(sess_stmt)).all())
@@ -459,6 +511,7 @@ async def list_sessions(
                     user_id=s.user_id,
                     title=s.title,
                     created_at=s.created_at,
+                    archived_at=s.archived_at,
                     last_message_at=last_at.get(s.id),  # type: ignore[arg-type]
                     last_message_preview=preview_by.get(s.id),
                     message_count=count_by.get(s.id, 0),
@@ -508,7 +561,99 @@ async def create_session(
             return record
 
     record = await _create()
+    await _emit_session_changed(auth, record.id, "created")
     return DataEnvelope(data=_session_to_response(record))
+
+
+@router.get(
+    "/{session_id}",
+    response_model=DataEnvelope[SessionResponse],
+    summary="Get an owned conversation session",
+)
+async def get_session(
+    session_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionResponse]:
+    async with async_session_scope() as db:
+        record = await _owned_session(db, session_id, auth.user_id)
+        return DataEnvelope(data=_session_to_response(record))
+
+
+@router.patch("/{session_id}", response_model=DataEnvelope[SessionResponse], summary="Rename or archive a conversation session")
+async def update_session(
+    session_id: str,
+    req: SessionUpdateRequest,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionResponse]:
+    async with async_session_scope() as db:
+        record = await _owned_session(db, session_id, auth.user_id)
+        if req.title is not None:
+            record.title = req.title
+        if req.archived is not None:
+            record.archived_at = utc_now() if req.archived else None
+        db.add(record)
+        record_audit_event(
+            db, run_id=record.id, stage=AUDIT_STAGE_SESSION, action="session.update",
+            status=AUDIT_STATUS_COMPLETED, target=record.id, user_id=auth.user_id,
+            team_id=auth.team_id, details={"archived": record.archived_at is not None},
+        )
+        await db.commit()
+        await db.refresh(record)
+        change = "updated"
+        if req.archived is not None:
+            change = "archived" if req.archived else "unarchived"
+        await _emit_session_changed(auth, session_id, change)
+        return DataEnvelope(data=_session_to_response(record))
+
+
+@router.get("/{session_id}/export", response_model=DataEnvelope[SessionExportResponse], summary="Export a conversation transcript")
+async def export_session(
+    session_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionExportResponse]:
+    from sqlmodel import select
+
+    async with async_session_scope() as db:
+        record = await _owned_session(db, session_id, auth.user_id)
+        messages = list((await db.exec(
+            select(SessionMessageRecord)
+            .where(SessionMessageRecord.session_id == session_id)
+            .order_by(SessionMessageRecord.created_at, SessionMessageRecord.id)
+        )).all())
+        actions = list((await db.exec(
+            select(SessionOperationRecord)
+            .where(SessionOperationRecord.session_id == session_id)
+            .order_by(SessionOperationRecord.created_at, SessionOperationRecord.id)
+        )).all())
+        actions_by_message: dict[str, list[SessionOperationRecord]] = {}
+        for action in actions:
+            if action.message_id is not None:
+                actions_by_message.setdefault(action.message_id, []).append(action)
+        return DataEnvelope(data=SessionExportResponse(
+            session=_session_to_response(record),
+            messages=[_message_to_response(message, actions_by_message.get(message.id, ())) for message in messages],
+        ))
+
+
+@router.delete("/{session_id}", response_model=DataEnvelope[dict[str, str]], summary="Delete a conversation session")
+async def delete_session(
+    session_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[dict[str, str]]:
+    from sqlalchemy import delete as delete_rows
+
+    async with async_session_scope() as db:
+        record = await _owned_session(db, session_id, auth.user_id)
+        await db.execute(delete_rows(SessionOperationRecord).where(SessionOperationRecord.session_id == session_id))
+        await db.execute(delete_rows(SessionMessageRecord).where(SessionMessageRecord.session_id == session_id))
+        await db.delete(record)
+        record_audit_event(
+            db, run_id=record.id, stage=AUDIT_STAGE_SESSION, action="session.delete",
+            status=AUDIT_STATUS_COMPLETED, target=record.id, user_id=auth.user_id, team_id=auth.team_id,
+        )
+        await db.commit()
+        await _emit_session_changed(auth, session_id, "deleted")
+        return DataEnvelope(data={"deleted": session_id})
 
 
 @limiter.limit("60/minute")
@@ -624,6 +769,7 @@ async def _sync_message(
             execution_id = user_msg.id or execution_id
             await db.commit()
 
+        await _emit_session_message_changed(auth, session_id, user_msg)
         proposals: list[OperationProposal] = []
         try:
             reply = await platform.console_reply(
@@ -718,6 +864,7 @@ async def _stream_message(
                 details={"streaming": True},
             )
             await db.commit()
+            await _emit_session_message_changed(auth, session_id, user_msg)
             return user_msg.id or execution_id
 
     # req 25: load prior conversation BEFORE we insert the user turn
@@ -1228,6 +1375,9 @@ async def reject_session_action(
             details={"action_id": action_id, "status": "cancelled", "message_id": assistant.id},
         )
         await db.commit()
+        await _emit_session_message_changed(
+            auth, session_id, assistant, change="completed"
+        )
         return DataEnvelope(data=OperationInvocationResponse(
             action=_action_to_response(record),
             result=result,
@@ -1402,6 +1552,7 @@ async def confirm_session_action(
         )
         await db.commit()
 
+    await _emit_session_message_changed(auth, session_id, assistant, change="completed")
     return _invocation_http_response(OperationInvocationResponse(
         action=_action_to_response(current),
         result=result,

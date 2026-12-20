@@ -1,11 +1,11 @@
-/* Native 1400x880 reference: 22px inset, 1356x836 shell, 54px header, 70px rail. */
+/* Full-viewport console shell with a 54px header and responsive navigation. */
 body:has(.shell-root),
 #root:has(.shell-root) {
   background: var(--muted);
 }
 
 .shell-root {
-  --aila-shell-inset: 22px;
+  --aila-shell-inset: 0px;
   --aila-header-height: 54px;
   --aila-chrome-height: calc(var(--aila-shell-inset) + var(--aila-header-height));
   --aila-nav-width: calc(var(--aila-shell-inset) + 70px);
@@ -19,15 +19,15 @@ body:has(.shell-root),
   color: var(--foreground);
   font-family: var(--font-sans);
   background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border: 0;
+  border-radius: 0;
   box-shadow: none;
   isolation: isolate;
 }
 
 .shell-root .shell-topbar {
   position: absolute;
-  inset: -1px -1px auto;
+  inset: 0 0 auto;
   z-index: 20;
   display: flex;
   align-items: flex-start;
@@ -42,7 +42,7 @@ body:has(.shell-root),
   background: var(--background);
   border: 0;
   border-bottom: 1px solid var(--border);
-  border-radius: 14px 14px 0 0;
+  border-radius: 0;
   box-shadow: none;
 }
 

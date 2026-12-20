@@ -554,3 +554,48 @@ async def test_action_endpoints_enforce_session_ownership(
                 headers=_headers(reader_token),
             )
             assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_operation_message_events_cover_confirmation_and_rejection_commits(
+    operation_app: tuple[FastAPI, _OperationService],
+    reader_key_record: Any,
+    reader_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, _service = operation_app
+    session_id = "operation-session"
+    _seed_session(reader_key_record.id, session_id)
+    observed: list[tuple[str, str, dict]] = []
+
+    async def _observe(user_id: str, event_type: str, data: dict) -> None:
+        with session_scope() as session:
+            assert session.get(SessionMessageRecord, data["message_id"]) is not None
+        observed.append((user_id, event_type, data))
+
+    monkeypatch.setattr(session_router, "emit_platform_event", _observe)
+    async with _client(app) as client:
+        first = await _create_proposal(client, reader_token)
+        confirmed = await client.post(
+            f"/sessions/{session_id}/actions/{first['action']['id']}/confirm",
+            json={},
+            headers=_headers(reader_token),
+        )
+        assert confirmed.status_code == 200
+        second = await _create_proposal(client, reader_token)
+        rejected = await client.post(
+            f"/sessions/{session_id}/actions/{second['action']['id']}/reject",
+            json={},
+            headers=_headers(reader_token),
+        )
+        assert rejected.status_code == 200
+
+    assert [data["change"] for _, _, data in observed] == [
+        "created", "completed", "created", "completed",
+    ]
+    for user_id, event_type, data in observed:
+        assert user_id == reader_key_record.id
+        assert event_type == session_router.SESSION_MESSAGE_CHANGED
+        assert data["session_id"] == session_id
+        assert data["role"] == "assistant"
+        assert set(data) == {"session_id", "message_id", "role", "change"}

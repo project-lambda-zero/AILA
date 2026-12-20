@@ -175,6 +175,7 @@ export function RowTable(props: RowTableProps): JSX.Element {
         data-state={active ? "selected" : undefined}
         tabIndex={0}
         aria-selected={active}
+        aria-expanded={active}
         onClick={(event) => {
           const target = event.target;
           if (target instanceof Element && target !== event.currentTarget && target.closest("input,button,a,select,textarea,[role='button'],[role='checkbox']")) return;
@@ -262,9 +263,9 @@ export function RowTable(props: RowTableProps): JSX.Element {
   return (
     <div className="w-full min-w-0 bg-card">
       {description ? <p className="max-w-[70ch] px-4 pt-3 text-sm break-words text-muted-foreground [overflow-wrap:anywhere]">{description}</p> : null}
-      <Table role="grid" aria-label={caption} className="w-full">
+      <Table role="grid" aria-label={caption} className="w-full" containerClassName="overflow-visible">
         <TableCaption className="sr-only">{caption}</TableCaption>
-        <TableHeader>
+        <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-card [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
           <TableRow className="hover:bg-transparent">
             {bulkEnabled ? (
               <TableHead scope="col" className="w-10 px-2">

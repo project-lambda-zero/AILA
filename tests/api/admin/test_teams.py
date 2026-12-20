@@ -10,15 +10,16 @@ Covers:
 """
 from __future__ import annotations
 
-from datetime import UTC
-from uuid import uuid4
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import event
 
-from aila.storage.database import get_async_engine
+from aila.storage.database import async_session_scope, get_async_engine
+from aila.storage.db_models import ManagedSystemRecord, UserRecord
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -28,11 +29,6 @@ from aila.storage.database import get_async_engine
 @pytest_asyncio.fixture(scope="function")
 async def seed_user(test_db) -> str:
     """Create a plain user and return the user id (for member add tests)."""
-    from datetime import datetime
-
-    from aila.storage.database import async_session_scope
-    from aila.storage.db_models import UserRecord
-
     now = datetime.now(UTC)
     user = UserRecord(
         username="team-member-1",
@@ -97,7 +93,6 @@ async def test_create_team_happy_path(
     assert body["description"] == "red team"
     assert body["member_count"] == 0
     # id is a UUID
-    from uuid import UUID
     UUID(body["id"])
 
 
@@ -218,9 +213,6 @@ async def test_delete_team_blocked_by_systems(
     async_client: AsyncClient, admin_token: str
 ) -> None:
     """Deleting a team with ManagedSystemRecord rows must return 409."""
-    from aila.storage.database import async_session_scope
-    from aila.storage.db_models import ManagedSystemRecord
-
     create = await async_client.post(
         "/admin/teams",
         headers={"Authorization": f"Bearer {admin_token}"},
@@ -295,6 +287,58 @@ async def test_cross_team_view_aggregates(
 # ---------------------------------------------------------------------------
 # Members
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("membership", ["primary-only", "edge-only", "both"])
+async def test_member_count_unions_primary_and_explicit_memberships(
+    async_client: AsyncClient,
+    admin_token: str,
+    seed_user: str,
+    membership: str,
+) -> None:
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    create = await async_client.post(
+        "/admin/teams",
+        headers=headers,
+        json={"name": f"count-{membership}"},
+    )
+    assert create.status_code == 201, create.text
+    team_id = create.json()["data"]["id"]
+
+    if membership in {"primary-only", "both"}:
+        async with async_session_scope() as session:
+            user = await session.get(UserRecord, seed_user)
+            assert user is not None
+            user.team_id = team_id
+            session.add(user)
+            await session.commit()
+
+    if membership in {"edge-only", "both"}:
+        add = await async_client.post(
+            f"/admin/teams/{team_id}/members",
+            headers=headers,
+            json={"user_id": seed_user, "role": "operator"},
+        )
+        assert add.status_code == 201, add.text
+
+    listed = await async_client.get("/admin/teams", headers=headers)
+    detail = await async_client.get(f"/admin/teams/{team_id}", headers=headers)
+    cross = await async_client.get("/admin/teams/cross-view", headers=headers)
+    updated = await async_client.put(
+        f"/admin/teams/{team_id}", headers=headers, json={}
+    )
+
+    assert listed.status_code == 200, listed.text
+    assert detail.status_code == 200, detail.text
+    assert cross.status_code == 200, cross.text
+    assert updated.status_code == 200, updated.text
+    list_row = next(row for row in listed.json()["data"] if row["id"] == team_id)
+    cross_row = next(row for row in cross.json()["data"] if row["team_id"] == team_id)
+    assert list_row["member_count"] == 1
+    assert detail.json()["data"]["team"]["member_count"] == 1
+    assert cross_row["members_count"] == 1
+    assert updated.json()["data"]["member_count"] == 1
 
 
 @pytest.mark.asyncio

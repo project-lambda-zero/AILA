@@ -5,6 +5,38 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.169] - 2026-12-21 -- Console usability, TLS controls, and dependency hygiene
+
+### Added
+
+- Pentest targets and campaigns now support private CA bundles and explicit insecure TLS, with policy state propagated to sandbox, browser, and tool execution and recorded in raw results and finding observations. Verification remains enabled by default.
+- Objective chat sessions now support persistent rename, archive, unarchive, delete, export, and owner-scoped refresh-session revocation.
+- God-tier operators can select an explicit team scope for Pentest settings and requests.
+- Connector creation now uses a keyed three-step wizard with product-specific help, inline validation, and isolated secrets and configuration.
+
+### Changed
+
+- Console URLs now preserve module, workstream, thread, specialist, entity, and branch context across reloads and browser history. Invalid page and investigation links resolve to Docs.
+- Chat uses the available window width and live session-message events over the existing per-user event stream instead of polling.
+- Settings, global search, administration navigation, data tables, operation pagination, and campaign dialogs have clearer state, navigation, formatting, and keyboard behavior.
+- Production console delivery now uses gzip, lazy configured pages, and separate assistant-ui, Markdown, AG Grid, and Monaco chunks.
+- Swagger, ReDoc, and OpenAPI remain available through direct authenticated FastAPI handlers.
+
+### Fixed
+
+- ICUHUB consent payloads now use the canonical singular `connection_id` contract.
+- Global search includes authorized users, connectors, ICUHUB and DLENS metadata, and team-scoped campaigns.
+- Team member counts combine primary and explicit memberships without double-counting, and user lists resolve team names.
+- Compact conversation history contains keyboard focus, and short-screen navigation can reach every admin category.
+
+### Removed
+
+- Unused Python, JavaScript, and Rust dependencies and redundant packaging features were removed across the audited projects.
+
+### Upgrade notes
+
+- Run `alembic upgrade head` for migration `183_session_archive`. Rebuild the frontend and deploy the updated console nginx configuration. Existing legacy action-manifest hashes remain unchanged when default TLS fields are absent.
+
 ## [0.6.168] - 2026-12-18 -- Unified shadcn frontend
 
 ### Changed

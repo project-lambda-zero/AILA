@@ -102,6 +102,18 @@ export function renewAccessToken(): Promise<string | null> {
   return renewal;
 }
 
+const PENTEST_TEAM_SCOPE_KEY = "aila.pentest-team-scope";
+const TEAM_SCOPE_HEADER = "X-AILA-Team-ID";
+
+export function getPentestTeamScope(): string | null {
+  return sessionStorage.getItem(PENTEST_TEAM_SCOPE_KEY);
+}
+
+export function setPentestTeamScope(teamId: string | null): void {
+  if (teamId) sessionStorage.setItem(PENTEST_TEAM_SCOPE_KEY, teamId);
+  else sessionStorage.removeItem(PENTEST_TEAM_SCOPE_KEY);
+}
+
 /** Fetch `path` (relative to API_BASE) with the Bearer token. An unguarded 401
  * renews the token once and retries the request with it; when another request
  * already renewed the token, the retry uses that token without a second
@@ -116,6 +128,8 @@ export async function authorizedFetch(path: string, init: AuthorizedRequestInit 
     const headers = new Headers(requestInit.headers);
 
     if (token) headers.set("Authorization", `Bearer ${token}`);
+    const teamScope = path.startsWith("/pentest/") ? getPentestTeamScope() : null;
+    if (teamScope && !headers.has(TEAM_SCOPE_HEADER)) headers.set(TEAM_SCOPE_HEADER, teamScope);
 
     return fetch(API_BASE + path, { ...requestInit, headers });
   };

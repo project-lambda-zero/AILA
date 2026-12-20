@@ -49,10 +49,14 @@ export interface WizardShellProps {
   onNext: () => void;
   /** Primary action on the last step. */
   onFinish: () => void;
-  /** Override the primary / back control labels. */
+  /** Override the primary / back / cancel control labels. */
   nextLabel?: string;
   finishLabel?: string;
   backLabel?: string;
+  cancelLabel?: string;
+  /** Optional cancellation action. When supplied, Cancel is available on
+   * every step and remains disabled during in-flight work. */
+  onCancel?: () => void;
   /** In-flight backend/mutation work: disables the primary control and shows a
    * pending label. */
   busy?: boolean;

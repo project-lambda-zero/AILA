@@ -35,6 +35,7 @@ import httpx
 import structlog
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import update
 from sqlmodel import func, select
 
 from aila.api.auth import (
@@ -65,6 +66,7 @@ from aila.api.schemas.users import (
     LogoutRequest,
     LogoutResponse,
     RefreshTokenRequest,
+    RevokeAllSessionsResponse,
     RevokeSessionResponse,
     TokenResponse,
     UserCreateRequest,
@@ -77,7 +79,7 @@ from aila.platform.contracts import utc_now
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import RefreshTokenRecord, UserRecord
+from aila.storage.db_models import RefreshTokenRecord, TeamRecord, UserRecord
 
 __all__ = ["router"]
 
@@ -113,7 +115,7 @@ _admin_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-def _user_to_response(user: UserRecord) -> UserResponse:
+def _user_to_response(user: UserRecord, *, team_name: str | None = None) -> UserResponse:
     """Convert a UserRecord to UserResponse, never exposing hashed_password."""
     return UserResponse(
         id=user.id,
@@ -122,6 +124,7 @@ def _user_to_response(user: UserRecord) -> UserResponse:
         role=user.role,
         group_id=user.group_id,
         team_id=getattr(user, "team_id", None),  # TEAM-02
+        team_name=team_name,
         is_active=user.is_active,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
@@ -503,6 +506,7 @@ async def list_user_sessions(
     Per T-140-18: token_hash is never returned -- only metadata (IP, user-agent, timestamps).
     """
     async with async_session_scope() as session:
+        owner = await session.get(UserRecord, auth.user_id)
         stmt = (
             select(RefreshTokenRecord)
             .where(
@@ -518,6 +522,8 @@ async def list_user_sessions(
     sessions_data = [
         UserSessionResponse(
             id=str(record.id),
+            user_id=record.user_id,
+            username=owner.username if owner else None,
             ip_address=record.ip_address,
             user_agent=record.user_agent,
             created_at=record.created_at.isoformat() if record.created_at else None,
@@ -526,6 +532,26 @@ async def list_user_sessions(
         for record in records
     ]
     return DataEnvelope(data=sessions_data)
+
+
+@limiter.limit("10/minute")
+@router.delete("/auth/sessions", response_model=DataEnvelope[RevokeAllSessionsResponse], summary="Revoke every session for current user")
+async def revoke_all_user_sessions(
+    request: Request,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[RevokeAllSessionsResponse]:
+    """Revoke every active refresh token owned by the caller, including this session."""
+    async with async_session_scope() as db_session:
+        result = await db_session.execute(
+            update(RefreshTokenRecord)
+            .where(
+                RefreshTokenRecord.user_id == auth.user_id,
+                RefreshTokenRecord.revoked_at.is_(None),
+            )
+            .values(revoked_at=datetime.now(UTC))
+        )
+        await db_session.commit()
+    return DataEnvelope(data=RevokeAllSessionsResponse(revoked_count=result.rowcount or 0))
 
 
 @limiter.limit("10/minute")
@@ -583,9 +609,14 @@ async def list_users(
             stmt = stmt.where(UserRecord.team_id == caller.team_id)
         result = await session.exec(stmt)
         users = list(result.all())
+        team_ids = {user.team_id for user in users if user.team_id is not None}
+        team_names: dict[str, str] = {}
+        if team_ids:
+            team_rows = (await session.exec(select(TeamRecord).where(TeamRecord.id.in_(team_ids)))).all()
+            team_names = {team.id: team.name for team in team_rows}
 
     return DataEnvelope(
-        data=[_user_to_response(u) for u in users],
+        data=[_user_to_response(u, team_name=team_names.get(u.team_id) if u.team_id else None) for u in users],
         meta={"total": total, "offset": offset, "limit": limit},
     )
 

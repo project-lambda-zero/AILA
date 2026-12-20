@@ -95,7 +95,8 @@ async def _authenticated_identity(request: Request) -> str | None:
         return None
     try:
         auth = await require_user_or_api_key(
-            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token.strip())
+            request,
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token.strip()),
         )
     except HTTPException:
         # The endpoint remains the authority for the authentication error shape.

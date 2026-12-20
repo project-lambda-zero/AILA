@@ -197,22 +197,32 @@ function renderWithClient(userId = "user-1") {
 }
 
 async function selectConnector() {
-  fireEvent.click(await screen.findByRole("button", { name: "Select generic" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Select Generic" }));
+}
+
+async function advanceToConfiguration() {
+  await selectConnector();
+  await screen.findByLabelText("Slug");
+  fillConnectionIdentity();
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByText("step 2 of 3 · Configure the product");
 }
 
 async function selectManifest() {
-  await selectConnector();
+  await advanceToConfiguration();
   await screen.findByLabelText("Base URL");
 }
 
 async function selectConditionalManifest() {
-  await selectConnector();
+  await advanceToConfiguration();
   await screen.findByLabelText("API token");
 }
 
 function fillConnectionIdentity() {
-  fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
-  fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+  const slugInput = screen.queryByLabelText("Slug");
+  const nameInput = screen.queryByLabelText("Display name");
+  if (slugInput) fireEvent.change(slugInput, { target: { value: "one" } });
+  if (nameInput) fireEvent.change(nameInput, { target: { value: "One" } });
 }
 
 function secretField(label: string): HTMLElement {
@@ -237,6 +247,12 @@ function fillConnectionDetails() {
   fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
   fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
   fillConnectionIdentity();
+}
+
+function submitConnectionForm() {
+  const next = screen.queryByRole("button", { name: "Next" }) as HTMLButtonElement | null;
+  if (next && !next.disabled) fireEvent.click(next);
+  fireEvent.submit(screen.getByRole("form", { name: /^Create .+ connection$/ }));
 }
 
 beforeEach(() => {
@@ -293,8 +309,10 @@ describe("manifest-driven personal connector settings", () => {
 
     expect(api.getManifest).toHaveBeenCalledWith("generic", activeAccount.serviceUrl, expect.anything());
     expect(screen.getByText(/This manifest remains read-only/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     const submit = screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true);
+    expect(screen.getByText(/connect or reauthorize the account before creating a connection/)).toBeTruthy();
     fireEvent.submit(submit.closest("form")!);
     expect(api.createConnection).not.toHaveBeenCalled();
     expect(api.startLink).not.toHaveBeenCalled();
@@ -326,7 +344,7 @@ describe("manifest-driven personal connector settings", () => {
     api.startLink.mockResolvedValue({ authorizationUrl, expiresAt: "2026-12-15T12:00:00Z" });
     renderWithClient();
 
-    expect(await screen.findByRole("button", { name: "Select generic" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Select Generic" })).toBeTruthy();
     expect(api.listConnections).not.toHaveBeenCalled();
     expect(api.startLink).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "Reauthorize ICUHUB account" }));
@@ -390,15 +408,14 @@ describe("manifest-driven personal connector settings", () => {
 
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
     fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
-    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
-    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+    fillConnectionIdentity();
     const secret = screen.getByLabelText("Credential") as HTMLInputElement;
     expect(secret.value).toBe("");
     expect(secret.autocomplete).toBe("new-password");
     fireEvent.change(secret, { target: { value: "vendor-secret" } });
     const secretName = screen.getByLabelText("Secret name") as HTMLInputElement;
     fireEvent.change(secretName, { target: { value: "Friendly vendor token" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     const input = api.createConnection.mock.calls[0][0];
@@ -453,7 +470,7 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.queryByLabelText("Credential")).toBeNull();
     expect(screen.queryByLabelText("Secret name")).toBeNull();
     fillConnectionDetails();
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     const input = api.createConnection.mock.calls[0][0];
@@ -467,12 +484,12 @@ describe("manifest-driven personal connector settings", () => {
     await selectManifest();
     fillConnectionDetails();
 
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
     expect(await screen.findByText("Credential: choose a saved credential or enter a new secret.")).toBeTruthy();
     expect(api.createConnection).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "new-secret" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
     expect(await screen.findByText("Credential: enter a name for the new secret.")).toBeTruthy();
     expect(api.createConnection).not.toHaveBeenCalled();
   });
@@ -482,7 +499,7 @@ describe("manifest-driven personal connector settings", () => {
     renderWithClient();
     await selectConditionalManifest();
 
-    expect(screen.getByRole("button", { name: "set Authentication method" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Authentication method" })).toBeTruthy();
     expect((screen.getByLabelText("API token") as HTMLInputElement).required).toBe(true);
     for (const [, label] of [
       ["api_token", "API token"],
@@ -505,13 +522,16 @@ describe("manifest-driven personal connector settings", () => {
     api.listConnectors.mockResolvedValue([{ kind: "jira/cloud", capabilities: [], operations: {}, actions: {} }]);
     api.getManifest.mockResolvedValue(jiraCloudManifest);
     renderWithClient();
-    fireEvent.click(await screen.findByRole("button", { name: "Select jira/cloud" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Select Jira Cloud" }));
+    await screen.findByLabelText("Slug");
+    fillConnectionIdentity();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     const secret = await screen.findByLabelText("API token") as HTMLInputElement;
 
-    expect(screen.getByRole("button", { name: "set Authentication method" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Authentication method" })).toBeTruthy();
     expect(secret.required).toBe(true);
     fillConnectionIdentity();
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     const error = await screen.findByText("API token: choose a saved credential or enter a new secret.");
     expect(error.textContent).not.toMatch(/api_token|auth_method|basic|SecretRef|broker/i);
@@ -538,7 +558,7 @@ describe("manifest-driven personal connector settings", () => {
     renderWithClient();
     await selectConditionalManifest();
     if (method !== "basic") {
-      fireEvent.click(screen.getByRole("button", { name: "set Authentication method" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Authentication method" }));
       fireEvent.click(screen.getByRole("radio", { name: method }));
     }
 
@@ -553,13 +573,13 @@ describe("manifest-driven personal connector settings", () => {
       expect((within(optionalGroup).getByLabelText("Secret name") as HTMLInputElement).required).toBe(false);
     }
     fillConnectionIdentity();
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
     expect(await screen.findByText(`${label}: choose a saved credential or enter a new secret.`)).toBeTruthy();
     expect(api.createConnection).not.toHaveBeenCalled();
 
     fireEvent.change(secret, { target: { value: `${field}-raw` } });
     fireEvent.change(secretName, { target: { value: `${label} friendly` } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     const input = api.createConnection.mock.calls[0][0];
@@ -592,7 +612,7 @@ describe("manifest-driven personal connector settings", () => {
     expect(within(group).queryByLabelText("API token")).toBeNull();
     expect(within(group).queryByLabelText("Secret name")).toBeNull();
     fillConnectionIdentity();
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     expect(api.createConnection.mock.calls[0][0].credentialIds).toEqual({ api_token: existing.id });
@@ -610,7 +630,7 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.getByText("Loading saved secrets…")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "loading-secret" } });
     fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Loading token" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
     expect(api.createConnection.mock.calls[0][0].secrets).toEqual({ credential: "loading-secret" });
@@ -660,7 +680,7 @@ describe("manifest-driven personal connector settings", () => {
       },
     });
     renderWithClient();
-    await selectConnector();
+    await advanceToConfiguration();
     await waitFor(() => expect(api.getManifest).toHaveBeenCalled());
 
     expect(await screen.findByText(/unsupported-schema/)).toBeTruthy();
@@ -681,20 +701,18 @@ describe("manifest-driven personal connector settings", () => {
       },
     });
     renderWithClient();
-    await selectConnector();
+    await advanceToConfiguration();
     const ratio = await screen.findByLabelText("Ratio") as HTMLInputElement;
     expect(ratio.hasAttribute("min")).toBe(false);
     expect(ratio.hasAttribute("max")).toBe(false);
     fireEvent.change(ratio, { target: { value: "1" } });
-    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
-    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
 
-    const submit = screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    fireEvent.submit(submit.closest("form")!);
-
-    expect((await screen.findAllByText(/minItems 1/)).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/exclusiveMinimum 1/).length).toBeGreaterThan(0);
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    expect(screen.getByText("Tags: must contain at least 1 item; add 1 more.")).toBeTruthy();
+    expect(screen.getByText("Ratio: must be greater than 1.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/minItems|exclusiveMinimum|exclusiveMaximum/);
+    submitConnectionForm();
     expect(api.createConnection).not.toHaveBeenCalled();
   });
 
@@ -704,11 +722,10 @@ describe("manifest-driven personal connector settings", () => {
     await selectManifest();
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
     fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
-    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
-    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+    fillConnectionIdentity();
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
     fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Friendly credential" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     expect((await screen.findByRole("alert")).textContent).toContain("requires approval");
     expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
@@ -727,11 +744,10 @@ describe("manifest-driven personal connector settings", () => {
     await selectManifest();
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://vendor.example.test" } });
     fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
-    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "one" } });
-    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "One" } });
+    fillConnectionIdentity();
     fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
     fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Friendly credential" } });
-    fireEvent.submit(screen.getByRole("button", { name: "Create personal connection" }).closest("form")!);
+    submitConnectionForm();
 
     expect((await screen.findByRole("alert")).textContent).toContain("was created, but connectivity validation returned unhealthy");
     expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything());
@@ -760,8 +776,9 @@ describe("manifest-driven personal connector settings", () => {
     const teamASecretName = screen.getByLabelText("Secret name") as HTMLInputElement;
     fireEvent.change(teamASecret, { target: { value: "team-a-secret" } });
     fireEvent.change(teamASecretName, { target: { value: "Team A token" } });
-    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "team-a-slug" } });
     await chooseSavedCredential("Credential", "Primary vendor token · Source GitLab");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "team-a-slug" } });
     expect(teamASecret.value).toBe("");
     expect(teamASecretName.value).toBe("");
 
@@ -783,7 +800,8 @@ describe("manifest-driven personal connector settings", () => {
     expect(screen.getByRole("combobox", { name: "Saved credential" }).textContent).toContain("Create new secret");
     expect((screen.getByLabelText("Credential") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Secret name") as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("one");
   });
 
   it("deletes a selected connection through the real management action", async () => {
@@ -794,7 +812,7 @@ describe("manifest-driven personal connector settings", () => {
     }]);
     renderWithClient();
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    await screen.findByLabelText("Base URL");
+    await screen.findByLabelText("Slug");
 
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
@@ -856,7 +874,7 @@ describe("manifest-driven personal connector settings", () => {
     api.startOauth.mockResolvedValue("https://vendor.example.test/authorize");
     renderWithClient();
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
-    await screen.findByLabelText("Base URL");
+    await screen.findByLabelText("Slug");
     expect(screen.queryByRole("button", { name: "Authorize with vendor" })).toBeNull();
 
     cleanup();
@@ -867,5 +885,122 @@ describe("manifest-driven personal connector settings", () => {
     renderWithClient();
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
     expect(await screen.findByRole("button", { name: "Authorize with vendor" })).toBeTruthy();
+  });
+
+  it("navigates with Back and cancels without retaining the product draft", async () => {
+    renderWithClient();
+    await selectConnector();
+    await screen.findByLabelText("Slug");
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    expect(screen.getByText("2 fields need attention")).toBeTruthy();
+    expect(screen.getByText("Slug: is required.")).toBeTruthy();
+    expect(screen.getAllByText("(required)").length).toBeGreaterThan(0);
+
+    fillConnectionIdentity();
+    expect(next.disabled).toBe(false);
+    fireEvent.click(next);
+    const url = await screen.findByLabelText("Base URL") as HTMLInputElement;
+    fireEvent.change(url, { target: { value: "https://vendor.example.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect((screen.getByLabelText("Slug") as HTMLInputElement).value).toBe("one");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://vendor.example.test");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: /^Create .+ connection$/ })).toBeNull();
+    await selectConnector();
+    expect((await screen.findByLabelText("Slug") as HTMLInputElement).value).toBe("");
+  });
+
+  it("validates URLs inline and gives operation choices 24-pixel controls", async () => {
+    renderWithClient();
+    await selectManifest();
+    const url = screen.getByLabelText("Base URL");
+    fireEvent.change(url, { target: { value: "vendor.example.test" } });
+    expect(screen.getByText("Base URL: must be a valid URL beginning with http:// or https://.")).toBeTruthy();
+    expect(url.getAttribute("aria-invalid")).toBe("true");
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(url, { target: { value: "https://vendor.example.test" } });
+    fireEvent.change(screen.getByLabelText("Nested endpoint"), { target: { value: "/v2" } });
+    fireEvent.change(screen.getByLabelText("Credential"), { target: { value: "secret" } });
+    fireEvent.change(screen.getByLabelText("Secret name"), { target: { value: "Friendly credential" } });
+    const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+    fireEvent.click(next);
+
+    const operation = screen.getByRole("checkbox", { name: "read_items (read)" });
+    expect(operation.className).toMatch(/size-6/);
+    expect(operation.className).toMatch(/min-h-6/);
+    expect(operation.className).toMatch(/min-w-6/);
+    operation.focus();
+    expect(document.activeElement).toBe(operation);
+    expect((screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("isolates Fortify and Archer drafts and renders only product-correct help", async () => {
+    const fortifyManifest: ConnectorManifest = {
+      ...manifest,
+      kind: "fortify_ssc",
+      displayName: "Fortify SSC",
+      description: "Fortify Software Security Center",
+      configSchema: {
+        type: "object",
+        properties: {
+          base_url: {
+            type: "string",
+            title: "Fortify SSC URL",
+            description: "Fortify SSC address, for example https://fortify.example.test/ssc.",
+          },
+        },
+        required: ["base_url"],
+      },
+    };
+    const archerManifest: ConnectorManifest = {
+      ...manifest,
+      kind: "archer",
+      displayName: "Archer",
+      description: "Archer GRC",
+      configSchema: {
+        type: "object",
+        properties: {
+          base_url: {
+            type: "string",
+            title: "Archer URL",
+            description: "Archer instance address, for example https://archer.example.test.",
+          },
+        },
+        required: ["base_url"],
+      },
+    };
+    api.listConnectors.mockResolvedValue([
+      { kind: "fortify_ssc", displayName: "Fortify SSC", description: "Fortify Software Security Center", capabilities: [], operations: {}, actions: {} },
+      { kind: "archer", displayName: "Archer", description: "Archer GRC", capabilities: [], operations: {}, actions: {} },
+    ]);
+    api.getManifest.mockImplementation(async (kind: string) => kind === "fortify_ssc" ? fortifyManifest : archerManifest);
+    renderWithClient();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Select Fortify SSC" }));
+    await screen.findByLabelText("Slug");
+    fireEvent.change(screen.getByLabelText("Slug"), { target: { value: "fortify-draft" } });
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Fortify draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const fortifyUrl = await screen.findByLabelText("Fortify SSC URL") as HTMLInputElement;
+    fireEvent.change(fortifyUrl, { target: { value: "https://fortify.example.test/ssc" } });
+    expect(screen.getByText(/Fortify SSC address, for example/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select Archer" }));
+    expect((await screen.findByLabelText("Slug") as HTMLInputElement).value).toBe("");
+    fillConnectionIdentity();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const archerUrl = await screen.findByLabelText("Archer URL") as HTMLInputElement;
+    expect(archerUrl.value).toBe("");
+    expect(screen.getByText(/Archer instance address, for example/)).toBeTruthy();
+    expect(screen.queryByText(/Fortify SSC address, for example/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select fortify_ssc" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select Fortify SSC" }));
+    expect((await screen.findByLabelText("Slug") as HTMLInputElement).value).toBe("");
   });
 });

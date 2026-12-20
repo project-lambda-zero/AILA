@@ -85,6 +85,17 @@ async def test_catalog_routes_use_the_authenticated_caller_context(
         app.state.role = "admin"
         admin_page = await client.get("/operations", params={"limit": 100})
         admin_items = admin_page.json()["data"]["items"]
+        offset_page = await client.get(
+            "/operations", params={"limit": 1, "offset": 1}
+        )
+        assert offset_page.status_code == 200
+        offset_payload = offset_page.json()["data"]
+        assert offset_payload["items"] == admin_items[1:2]
+        assert offset_payload["total"] == len(admin_items)
+        assert offset_payload["module_counts"] == admin_page.json()["data"]["module_counts"]
+        assert offset_payload["origin_counts"] == admin_page.json()["data"]["origin_counts"]
+        invalid_offset = await client.get("/operations", params={"offset": -1})
+        assert invalid_offset.status_code == 422
         admin_operation = next(
             item for item in admin_items if item["binding"].get("path") == "/admin/only"
         )

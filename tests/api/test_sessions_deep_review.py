@@ -22,10 +22,14 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlmodel import select
 
+import aila.api.routers.sessions as session_router
+from aila.api.app import create_app
+from aila.platform.agents.dante import DanteReply
 from aila.platform.contracts._common import utc_now
 from aila.storage.database import session_scope
-from aila.storage.db_models import SessionRecord
+from aila.storage.db_models import SessionMessageRecord, SessionRecord
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -78,9 +82,6 @@ async def async_client_with_platform(
 
     Both SSE and JSON paths consume the same reply text and generic action list.
     """
-    from aila.api.app import create_app
-    from aila.platform.agents.dante import DanteReply
-
     stub_platform = MagicMock()
     stub_platform.console_reply = AsyncMock(
         return_value=DanteReply(text="test response from platform")
@@ -267,6 +268,93 @@ async def test_json_path_persists_both_messages(
     assert data["total"] == 2
     roles = [item["role"] for item in data["items"]]
     assert roles == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept", ["application/json", "text/event-stream"])
+async def test_message_events_follow_commits_and_exclude_content(
+    async_client_with_platform: tuple[AsyncClient, MagicMock],
+    admin_key_record,
+    admin_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    accept: str,
+) -> None:
+    client, _platform = async_client_with_platform
+    session_id = f"sess-events-{accept.rsplit('/', maxsplit=1)[-1]}"
+    _seed_session(user_id=admin_key_record.id, session_id=session_id)
+    observed: list[tuple[str, str, dict[str, str]]] = []
+
+    async def _observe(user_id: str, event_type: str, data: dict) -> None:
+        with session_scope() as db:
+            stored = db.get(SessionMessageRecord, data["message_id"])
+            assert stored is not None, "event fired before its message commit"
+            assert stored.session_id == session_id
+        observed.append((user_id, event_type, data))
+
+    monkeypatch.setattr(session_router, "emit_platform_event", _observe)
+    response = await client.post(
+        f"/sessions/{session_id}/messages",
+        json={"content": "private objective text"},
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Accept": accept,
+        },
+    )
+
+    assert response.status_code == 200
+    assert [(user_id, event_type) for user_id, event_type, _ in observed] == [
+        (admin_key_record.id, session_router.SESSION_MESSAGE_CHANGED),
+        (admin_key_record.id, session_router.SESSION_MESSAGE_CHANGED),
+    ]
+    assert [data["role"] for _, _, data in observed] == ["user", "assistant"]
+    for _, _, data in observed:
+        assert data["session_id"] == session_id
+        assert data["change"] == "created"
+        assert set(data) == {"session_id", "message_id", "role", "change"}
+        assert "private objective text" not in str(data)
+        assert "test response from platform" not in str(data)
+
+
+@pytest.mark.asyncio
+async def test_failed_assistant_persistence_emits_no_completion_event(
+    async_client_with_platform: tuple[AsyncClient, MagicMock],
+    admin_key_record,
+    admin_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _platform = async_client_with_platform
+    session_id = "sess-events-rollback"
+    _seed_session(user_id=admin_key_record.id, session_id=session_id)
+    observed: list[dict] = []
+
+    async def _observe(_user_id: str, _event_type: str, data: dict) -> None:
+        observed.append(data)
+
+    def _fail_before_assistant_commit(*args, **kwargs) -> None:
+        raise RuntimeError("assistant transaction failed")
+
+    monkeypatch.setattr(session_router, "emit_platform_event", _observe)
+    monkeypatch.setattr(session_router, "record_audit_event", _fail_before_assistant_commit)
+
+    response = await client.post(
+        f"/sessions/{session_id}/messages",
+        json={"content": "private objective text"},
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Accept": "application/json",
+        },
+    )
+
+    assert response.status_code == 500
+    assert [data["role"] for data in observed] == ["user"]
+    with session_scope() as db:
+        assistant = db.exec(
+            select(SessionMessageRecord).where(
+                SessionMessageRecord.session_id == session_id,
+                SessionMessageRecord.role == "assistant",
+            )
+        ).first()
+        assert assistant is None
 
 
 # ---------------------------------------------------------------------------

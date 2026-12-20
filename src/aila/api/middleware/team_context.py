@@ -28,6 +28,7 @@ from aila.api.constants import (
     JWT_ALGORITHM,
     JWT_TYP_ACCESS,
     JWT_TYP_USER_ACCESS,
+    ROLE_ADMIN,
 )
 from aila.config import get_settings
 from aila.platform.services.team_scope import team_context_scope
@@ -56,7 +57,7 @@ def _extract_bearer_token(request: Request) -> str | None:
     return token
 
 
-def _team_context_from_token(token: str) -> TeamContext | None:
+def _team_context_from_token(token: str, requested_team_id: str | None = None) -> TeamContext | None:
     """Decode ``token`` and return its :class:`TeamContext`, or ``None``.
 
     Decoding is best-effort -- this middleware runs before auth deps, so
@@ -86,6 +87,8 @@ def _team_context_from_token(token: str) -> TeamContext | None:
     if team_id is not None and not isinstance(team_id, str):
         # Malformed claim -- fall through unscoped; the auth dep will 401.
         return None
+    if team_id is None and payload.get("role") == ROLE_ADMIN and requested_team_id:
+        team_id = requested_team_id.strip() or None
     return TeamContext(team_id=team_id, is_admin=team_id is None)
 
 
@@ -100,7 +103,7 @@ class TeamContextMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[override]
         token = _extract_bearer_token(request)
-        ctx = _team_context_from_token(token) if token else None
+        ctx = _team_context_from_token(token, request.headers.get("X-AILA-Team-ID")) if token else None
         # team_context_scope handles the None case correctly: it explicitly
         # binds ``None`` for the duration of the scope, restoring whatever
         # was there before. This matters for tests that construct an

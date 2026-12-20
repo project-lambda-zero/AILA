@@ -60,10 +60,10 @@
 
 .shell-rail.navigation-sheet {
   position: fixed;
-  top: calc(22px + 53px);
+  top: 53px;
   right: auto;
-  bottom: 22px;
-  left: 22px;
+  bottom: 0;
+  left: 0;
   z-index: 50;
   display: flex;
   gap: 0;
@@ -75,8 +75,9 @@
   overflow: hidden;
   color: var(--foreground);
   background: var(--background);
-  border: 1px solid var(--border);
-  border-radius: 0 0 0 14px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
 }
 
 @media (max-width: 900px) {
@@ -93,10 +94,10 @@
 
 @media (max-width: 600px) {
   .shell-rail.navigation-sheet {
-    top: calc(8px + 53px);
-    bottom: 8px;
-    left: 8px;
-    border-radius: 0 0 0 12px;
+    top: 53px;
+    bottom: 0;
+    left: 0;
+    border-radius: 0;
   }
 }
 

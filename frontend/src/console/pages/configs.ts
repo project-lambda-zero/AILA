@@ -38,7 +38,7 @@ const vrTransition = (target: string, sources: string[]): PageAction =>
 // carry status/severity/timestamp/cost semantics, so every table reads state
 // the same way without per-page wiring. Explicit `render` on a column still
 // wins in DataPage.
-const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
+const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost" | "boolean"> = {
   status: "status",
   analysis_state: "status",
   disclosure_status: "status",
@@ -65,12 +65,23 @@ const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
   last_probed_at: "time",
   called_at: "time",
   last_seen_at: "time",
+  enabled: "boolean",
+  disabled: "boolean",
+  is_active: "boolean",
+  is_enabled: "boolean",
+  overridden_by_env: "boolean",
+  autonomy_enabled: "boolean",
+  llm_rotation_enabled: "boolean",
 };
 
 const c = (field: string, label?: string, numeric?: boolean): PageColumn => ({
   field,
   label: label ?? field.replace(/_/g, " "),
-  kind: KIND_FIELDS[field],
+  kind: KIND_FIELDS[field] ?? (
+    field.startsWith("is_") ? "boolean"
+      : field === "id" || field.endsWith("_id") || field.endsWith("_uuid") ? "identifier"
+        : undefined
+  ),
   numeric,
 });
 
@@ -639,7 +650,7 @@ export const PAGE_CONFIGS = {
   "admin:users": {
     title: "admin \u00b7 users",
     endpoint: "/users",
-    columns: [c("username"), c("email"), c("role"), c("team_id", "team"), c("is_active", "active"), c("last_login_at", "last login"), c("created_at", "created")],
+    columns: [c("username"), c("email"), c("role"), c("team_name", "team"), c("is_active", "active"), c("last_login_at", "last login"), c("created_at", "created")],
     filters: [{ name: "username", label: "username", type: "text" }, { name: "role", label: "role", type: "select" }, { name: "last_login_at", label: "last login", type: "date-range" }],
     actions: [
       {
@@ -1099,8 +1110,27 @@ export const PAGE_CONFIGS = {
     endpoint: "/auth/sessions",
     itemsKey: "data",
     empty: "No active sessions.",
-    columns: [c("id", "session"), c("ip_address", "IP address"), c("user_agent", "user agent"), c("created_at", "created"), c("expires_at", "expires")],
+    columns: [
+      {
+        field: "username",
+        label: "owner",
+        render: (value, row) => {
+          if (typeof value === "string" && value) return value;
+          return typeof row["user_id"] === "string" && row["user_id"] ? row["user_id"] : "Not recorded";
+        },
+      },
+      c("id", "session"), c("ip_address", "IP address"), c("user_agent", "user agent"), c("created_at", "created"), c("expires_at", "expires"),
+    ],
     filters: [{ name: "user_agent", label: "user agent", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
+    pageActions: [
+      {
+        label: "revoke everywhere",
+        method: "DELETE",
+        endpoint: "/auth/sessions",
+        destructive: true,
+        confirm: "Revoke every active session for your account, including this one? Refresh tokens will stop working everywhere.",
+      },
+    ],
     actions: [
       {
         label: "revoke",

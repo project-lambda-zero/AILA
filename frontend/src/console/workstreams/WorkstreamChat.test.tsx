@@ -12,19 +12,27 @@ import WorkstreamChat, { type WorkstreamChatProps } from "./WorkstreamChat";
 
 const api = vi.hoisted(() => ({
   createSession: vi.fn(),
+  updateSession: vi.fn(),
+  deleteSession: vi.fn(),
+  exportSession: vi.fn(),
   postSessionMessage: vi.fn(),
   postSpecialistMessage: vi.fn(),
   useBranches: vi.fn(),
   useMessages: vi.fn(),
   useSessionMessages: vi.fn(),
+  useSession: vi.fn(),
   useSessions: vi.fn(),
 }));
 
 vi.mock("../../api/sessions", () => ({
   useCreateSession: () => ({ isPending: false, mutateAsync: api.createSession }),
+  useUpdateSession: () => ({ mutateAsync: api.updateSession }),
+  useDeleteSession: () => ({ mutateAsync: api.deleteSession }),
+  exportSession: api.exportSession,
   useStreamSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
   useSessionMessages: api.useSessionMessages,
   useSessionMessageHistory: api.useSessionMessages,
+  useSession: api.useSession,
   useSessions: api.useSessions,
 }));
 
@@ -139,8 +147,15 @@ beforeEach(() => {
     isError: false,
     refetch: vi.fn(),
   });
-  api.useSessions.mockReturnValue({
-    data: {
+  api.useSession.mockReturnValue({
+    data: undefined,
+    error: null,
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  });
+  api.useSessions.mockImplementation((archived: boolean = false) => ({
+    data: archived ? { total: 0, items: [] } : {
       total: 2,
       items: [
         {
@@ -164,8 +179,11 @@ beforeEach(() => {
     isLoading: false,
     isError: false,
     refetch: vi.fn(),
-  });
+  }));
   api.createSession.mockResolvedValue({ session_id: "session-1", title: "Operations" });
+  api.updateSession.mockResolvedValue({});
+  api.deleteSession.mockResolvedValue({ deleted: "session-2" });
+  api.exportSession.mockResolvedValue({ session: {}, messages: [] });
   api.postSessionMessage.mockResolvedValue({
     message_id: "assistant-1",
     role: "assistant",
@@ -579,12 +597,50 @@ describe("WorkstreamChat stock shell behaviors", () => {
     fireEvent.input(search, { target: { value: "Earlier" } });
     expect(within(history).queryByRole("button", { name: "Heap overflow variants" })).toBeNull();
     fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
-    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-2");
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-2", "Earlier research");
 
     fireEvent.click(within(history).getByRole("button", { name: "New chat" }));
     expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", null);
-    expect(within(history).queryByRole("button", { name: "More options" })).toBeNull();
-    expect(within(history).queryByRole("button", { name: /Rename|Archive|Delete/ })).toBeNull();
+    expect(within(history).getByRole("button", { name: "More options for Earlier research" })).toBeTruthy();
+    expect(within(history).getByRole("button", { name: "Earlier research" }).getAttribute("title")).toBe("Earlier research");
+  });
+
+  it("opens conversations with Enter and Space", async () => {
+    const user = userEvent.setup();
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const thread = screen.getByRole("button", { name: "Earlier research" });
+
+    thread.focus();
+    await user.keyboard("{Enter}");
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-2", "Earlier research");
+    vi.mocked(chatProps.onSessionChange).mockClear();
+    thread.focus();
+    await user.keyboard(" ");
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-2", "Earlier research");
+  });
+
+  it("renames, archives, and confirms deletion through the thread menu", async () => {
+    const user = userEvent.setup();
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+
+    await user.click(screen.getByRole("button", { name: "More options for Earlier research" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByRole("textbox", { name: "Rename Earlier research" });
+    await user.clear(input);
+    await user.type(input, "Renamed research");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateSession).toHaveBeenCalledWith({ sessionId: "session-2", input: { title: "Renamed research" } }));
+
+    await user.click(screen.getByRole("button", { name: "More options for Earlier research" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await waitFor(() => expect(api.updateSession).toHaveBeenCalledWith({ sessionId: "session-2", input: { archived: true } }));
+
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "More options for Earlier research" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteSession).toHaveBeenCalledWith("session-2"));
   });
 
   it("keeps history query failure explicit and retries the real session list", () => {
@@ -674,7 +730,8 @@ describe("WorkstreamChat stock shell behaviors", () => {
     expect(writeText).toHaveBeenCalledWith("Second independent reply.");
 
     expect(screen.queryByRole("button", { name: /Edit|Refresh|Reload|Stop generating|Cancel sending/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Helpful|Not helpful|More|Attach|Add attachment/ })).toBeNull();
+    const transcript = screen.getByRole("log", { name: "Heap overflow variants transcript" });
+    expect(within(transcript).queryByRole("button", { name: /Helpful|Not helpful|More|Attach|Add attachment/ })).toBeNull();
     expect(document.querySelector("input[type='file']")).toBeNull();
   });
 
@@ -798,7 +855,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
       await Promise.resolve();
     });
     await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
-    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2"]]);
+    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2", "Earlier research"]]);
     expect(api.postSessionMessage.mock.calls[0][0].sessionId).toBe("session-created-late");
 
     await act(async () => {
@@ -813,7 +870,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
     });
     expect(screen.queryByText("Original session token")).toBeNull();
     expect(screen.queryByText("Original session final.")).toBeNull();
-    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2"]]);
+    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2", "Earlier research"]]);
 
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-created-late", draft: "" }} />);
     expect(await screen.findByText("Original session final.")).toBeTruthy();
@@ -938,8 +995,9 @@ describe("WorkstreamChat stock shell behaviors", () => {
       refetch: vi.fn(),
     });
     view.rerender(<WorkstreamChat {...chatProps} />);
-    expect(send.disabled).toBe(false);
-    fireEvent.click(send);
+    const enabledSend = screen.getByRole("button", { name: "Send to Heap overflow variants" }) as HTMLButtonElement;
+    expect(enabledSend.disabled).toBe(false);
+    fireEvent.click(enabledSend);
     expect(await screen.findAllByText(repeated, { selector: "[data-message-id] *" })).toHaveLength(2);
     expect(api.postSessionMessage).toHaveBeenCalledOnce();
     await act(async () => {
@@ -995,6 +1053,73 @@ describe("WorkstreamChat stock shell behaviors", () => {
     expect(scrollTo).toHaveBeenCalled();
   });
 
+  it("restores a valid initially deep-linked archived session beyond both list pages", () => {
+    api.useSessions.mockReturnValue({
+      data: { total: 0, items: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSession.mockReturnValue({
+      data: {
+        session_id: "session-51",
+        user_id: "user-1",
+        title: "Older research",
+        created_at: "2026-12-01T12:00:00.000Z",
+        archived_at: NOW,
+      },
+      error: null,
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const workstream = { ...activeWorkstream(), sessionId: "session-51", title: "Older research" };
+    const chatProps = props(workstream);
+
+    render(<WorkstreamChat {...chatProps} />);
+
+    expect(api.useSession).toHaveBeenCalledWith("session-51");
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+  });
+
+  it("clears an initially deep-linked session only after its owner-scoped lookup returns 404", async () => {
+    api.useSessions.mockReturnValue({
+      data: { total: 0, items: [] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSession.mockReturnValue({
+      data: undefined,
+      error: new ApiError(404, "Session not found"),
+      isLoading: false,
+      isError: true,
+      refetch: vi.fn(),
+    });
+    const chatProps = props({ ...activeWorkstream(), sessionId: "missing-session" });
+
+    render(<WorkstreamChat {...chatProps} />);
+
+    await waitFor(() => expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", null));
+  });
+
+  it("does not clear a deep link while either session lists or detail lookup are loading", () => {
+    api.useSessions.mockReturnValue({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() });
+    api.useSession.mockReturnValue({
+      data: undefined,
+      error: null,
+      isLoading: true,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    const chatProps = props({ ...activeWorkstream(), sessionId: "session-51" });
+
+    render(<WorkstreamChat {...chatProps} />);
+
+    expect(api.useSession).toHaveBeenCalledWith(null);
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+  });
+
   it("searches and selects a durable session beyond the first fifty", () => {
     const items = Array.from({ length: 51 }, (_, index) => ({
       session_id: `session-${index + 1}`,
@@ -1009,7 +1134,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
     const history = screen.getByRole("complementary", { name: "Conversation history" });
     fireEvent.input(within(history).getByRole("searchbox", { name: "Search conversations" }), { target: { value: "Research 51" } });
     fireEvent.click(within(history).getByRole("button", { name: "Research 51" }));
-    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-51");
+    expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-51", "Research 51");
   });
 
   it("lets stock Markdown utilities own typography and keeps welcome contrast and landmarks truthful", () => {
@@ -1035,7 +1160,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
       refetch: vi.fn(),
     });
     render(<WorkstreamChat {...props(activeWorkstream())} />);
-    expect(document.querySelector("[data-slot='aui_message-group']")?.classList.contains("mb-20")).toBe(true);
+    expect(document.querySelector("[data-slot='aui_message-group']")?.classList.contains("mb-40")).toBe(true);
     expect(document.querySelector(".aui-md-h2")?.classList.contains("text-lg")).toBe(true);
     expect(document.querySelector(".aui-md-h2")?.classList.contains("font-semibold")).toBe(true);
     expect(document.querySelector(".aui-md-ul")?.classList.contains("list-disc")).toBe(true);
@@ -1095,9 +1220,11 @@ describe("WorkstreamChat stock shell behaviors", () => {
     lastHistoryItem.focus();
     for (let index = 0; index < 8; index += 1) {
       await user.tab();
-      const active = document.activeElement as HTMLElement | null;
-      const contained = active !== null && (dialog.contains(active) || active.hasAttribute("data-base-ui-focus-guard"));
-      expect(contained, active?.outerHTML).toBe(true);
+      await waitFor(() => {
+        const active = document.activeElement as HTMLElement | null;
+        const contained = active !== null && (dialog.contains(active) || active.hasAttribute("data-base-ui-focus-guard"));
+        expect(contained, active?.outerHTML).toBe(true);
+      });
     }
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Chats" })).toBeNull());

@@ -144,11 +144,11 @@ export function statusRailColor(value: unknown): string | null {
 
 /** Semantic cell renderers for PageColumn. Register a column `kind` to get the
  * shared treatment (status/severity/timestamp/cost) instead of raw text. */
-export type ColumnKind = "status" | "severity" | "time" | "cost";
+export type ColumnKind = "status" | "severity" | "time" | "cost" | "boolean" | "identifier";
 
 const TIMESTAMP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
-function formatTimestamp(value: number | string): string {
+export function formatTimestamp(value: number | string): string {
   let source: number | string = value;
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -192,6 +192,13 @@ export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
     case "cost": {
       const n = typeof value === "number" ? value : Number(value);
       return formatCost(n);
+    }
+    case "boolean":
+      return value === true || value === 1 || String(value).toLowerCase() === "true" ? "Yes" : "No";
+    case "identifier": {
+      const text = String(value);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text;
+      return <span className="font-mono" title={text}>{text.slice(0, 8)}…</span>;
     }
     default:
       return String(value);

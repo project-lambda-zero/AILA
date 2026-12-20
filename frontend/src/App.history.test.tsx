@@ -107,8 +107,11 @@ function expectSection(section: string): void {
   expect(screen.getByTestId("page-section").textContent).toBe(section);
 }
 
-function expectRouteless(): void {
-  expect(window.location.search).toBe("");
+function expectChatRoute(): void {
+  const params = new URLSearchParams(window.location.search);
+  expect(params.get("page")).toBeNull();
+  expect(params.get("module")).toBeTruthy();
+  expect(params.get("workstream")).toBeTruthy();
   expect(screen.getByText("chat fixture")).toBeTruthy();
   expect(screen.queryByTestId("page-fixture")).toBeNull();
 }
@@ -123,13 +126,19 @@ describe("console page browser history", () => {
 
     const first = render(<App />);
     expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
-    expect(window.location.search).toBe("?settings=icuhub&icuhub_auth=verify");
+    expect(window.location.search).toContain("settings=icuhub");
+    expect(window.location.search).toContain("icuhub_auth=verify");
+    expect(window.location.search).toContain("module=");
+    expect(window.location.search).toContain("workstream=");
     expect(window.location.hash).toBe("#token=email-capability&request_id=opaque-request");
     first.unmount();
 
     render(<App />);
     expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
-    expect(window.location.search).toBe("?settings=icuhub&icuhub_auth=verify");
+    expect(window.location.search).toContain("settings=icuhub");
+    expect(window.location.search).toContain("icuhub_auth=verify");
+    expect(window.location.search).toContain("module=");
+    expect(window.location.search).toContain("workstream=");
     expect(window.location.hash).toBe("#token=email-capability&request_id=opaque-request");
   });
 
@@ -150,7 +159,7 @@ describe("console page browser history", () => {
     expect(window.location.search).toContain("page=pentest%3Aassessments");
   });
 
-  it("removes a phantom investigation deep link instead of rendering its cockpit", async () => {
+  it("replaces a phantom investigation deep link with Docs instead of rendering its cockpit", async () => {
     window.history.replaceState(
       null,
       "",
@@ -159,9 +168,20 @@ describe("console page browser history", () => {
 
     render(<App />);
 
-    await waitFor(expectRouteless);
+    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs"));
     expect(window.location.search).not.toContain("00000000");
-    expect(screen.queryByTestId("page-fixture")).toBeNull();
+    expect(window.location.search).toContain("page=platform%3Adocs");
+  });
+
+  it("replaces an unknown page key with docs in the UI and URL", async () => {
+    window.history.replaceState(null, "", "/?module=vr&page=not-a-real-page&section=bogus");
+
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs"));
+    expect(window.location.search).toContain("page=platform%3Adocs");
+    expect(window.location.search).not.toContain("not-a-real-page");
+    expect(window.location.search).not.toContain("bogus");
   });
 
   it("pushes section selections and browser back restores the attempt and selected run", async () => {
@@ -199,7 +219,7 @@ describe("console page browser history", () => {
     expect(window.location.search).not.toContain("run-42");
   });
 
-  it("route-less back hides the active page and forward restores its existing window", async () => {
+  it("canonical-chat back hides the active page and forward restores its existing window", async () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
@@ -207,7 +227,7 @@ describe("console page browser history", () => {
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
     act(() => window.history.back());
-    await waitFor(expectRouteless);
+    await waitFor(expectChatRoute);
 
     act(() => window.history.forward());
     await waitFor(() => expect(screen.queryByTestId("page-fixture")).not.toBeNull());
@@ -215,7 +235,7 @@ describe("console page browser history", () => {
     expect(window.location.search).toContain("page=platform%3Adocs");
 
     fireEvent.click(screen.getByRole("button", { name: "close page" }));
-    expectRouteless();
+    expectChatRoute();
     act(() => window.history.back());
     await waitFor(() => expect(screen.queryByTestId("page-fixture")).not.toBeNull());
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
@@ -228,7 +248,7 @@ describe("console page browser history", () => {
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
     fireEvent.click(screen.getByRole("button", { name: "minimize page" }));
-    expectRouteless();
+    expectChatRoute();
     expect(document.querySelector(".shell-dock")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
@@ -238,6 +258,6 @@ describe("console page browser history", () => {
     expect(document.querySelectorAll(".workstream-surface")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "close page" }));
-    expectRouteless();
+    expectChatRoute();
   });
 });

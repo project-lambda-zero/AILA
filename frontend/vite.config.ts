@@ -69,6 +69,24 @@ const vendorChunkGroups = [
     includeDependenciesRecursively: false,
   },
   {
+    name: "vendor-assistant-ui",
+    test: /[\\/]node_modules[\\/]@assistant-ui[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-markdown",
+    test: /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark|mdast-[^\\/]+|unist-[^\\/]+|unified|vfile|hast-[^\\/]+)[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-ag-grid",
+    test: /[\\/]node_modules[\\/]ag-grid-(community|react)[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
     name: "vendor-monaco",
     test: /[\\/]node_modules[\\/](monaco-editor|@monaco-editor|state-local)[\\/]/,
     priority: 0,

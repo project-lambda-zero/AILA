@@ -102,6 +102,26 @@ describe("WizardShell", () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
+  it("offers cancellation on the first step and locks it during pending work", () => {
+    const onCancel = vi.fn();
+    const { rerender } = render(
+      <WizardShell steps={STEPS} current={0} issues={[]} onBack={noop} onNext={noop} onFinish={noop} onCancel={onCancel}>
+        <span>source body</span>
+      </WizardShell>,
+    );
+    const cancel = screen.getByRole("button", { name: "cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(false);
+    fireEvent.click(cancel);
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    rerender(
+      <WizardShell steps={STEPS} current={0} issues={[]} onBack={noop} onNext={noop} onFinish={noop} onCancel={onCancel} busy>
+        <span>source body</span>
+      </WizardShell>,
+    );
+    expect((screen.getByRole("button", { name: "cancel" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("opens field help as a named dialog and closes it with Escape", async () => {
     render(
       <WizardShell steps={STEPS} current={0} issues={[]} onBack={noop} onNext={noop} onFinish={noop}>

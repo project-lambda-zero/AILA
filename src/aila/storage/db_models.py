@@ -929,6 +929,7 @@ class SessionRecord(SQLModel, table=True):
     user_id: str = Field(sa_column=Column(Text, nullable=False))
     title: str = Field(default="Untitled", sa_column=Column(Text, server_default="Untitled"))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    archived_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
 class SessionMessageRecord(SQLModel, table=True):

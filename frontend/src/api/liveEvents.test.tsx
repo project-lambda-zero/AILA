@@ -282,3 +282,79 @@ describe("LiveEventsProvider generic investigation invalidation", () => {
     expect(isInvalidated(client, ["datapage", "/malware/investigations", 1])).toBe(false);
   });
 });
+
+describe("LiveEventsProvider session invalidation", () => {
+  const SESSION_A = "session-aaaa";
+  const SESSION_B = "session-bbbb";
+  const SESSION_KEYS = [
+    ["sessions", "active"],
+    ["sessions", "archived"],
+    ["sessions", SESSION_A, "messages"],
+    ["sessions", SESSION_A, "message-history"],
+    ["sessions", SESSION_A, "detail"],
+    ["sessions", SESSION_B, "messages"],
+    ["sessions", SESSION_B, "message-history"],
+    ["sessions", SESSION_B, "detail"],
+  ] as const;
+
+  it("invalidates only the changed session's message queries plus both page-bounded lists", () => {
+    const { client, result } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onMessage(
+        frame("session.message_changed", {
+          session_id: SESSION_A,
+          message_id: "message-1",
+          role: "assistant",
+          change: "created",
+        }),
+      );
+    });
+    flushInvalidationWindow();
+
+    expect(isInvalidated(client, ["sessions", SESSION_A, "messages"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "message-history"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "active"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "archived"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "messages"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "message-history"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "detail"])).toBe(false);
+    expect(result.current.events[0]?.session).toEqual({
+      sessionId: SESSION_A,
+      messageId: "message-1",
+      change: "created",
+    });
+    expect(result.current.events[0]?.summary).not.toContain("message-1");
+  });
+
+  it("invalidates active and archived lists for lifecycle changes without touching message queries", () => {
+    const { client } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onMessage(
+        frame("session.changed", { session_id: SESSION_A, change: "archived" }),
+      );
+    });
+    flushInvalidationWindow();
+
+    expect(isInvalidated(client, ["sessions", "active"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "archived"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "messages"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "message-history"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "detail"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "detail"])).toBe(false);
+  });
+
+  it("invalidates session caches on reconnect because missed events are not replayed", () => {
+    const { client } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onOpen?.({ reconnected: true });
+    });
+
+    for (const key of SESSION_KEYS) expect(isInvalidated(client, key)).toBe(true);
+  });
+});

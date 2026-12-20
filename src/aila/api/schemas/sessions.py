@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import ConfigDict, Field, SecretStr
+from pydantic import ConfigDict, Field, SecretStr, field_validator
 
 from aila.api.schemas.common import APIModel, PaginatedResponse
 from aila.platform.operations.models import (
@@ -19,8 +19,10 @@ __all__ = [
     "OperationInvocationRequest",
     "OperationInvocationResponse",
     "SessionCreateRequest",
+    "SessionExportResponse",
     "SessionMessageRequest",
     "SessionResponse",
+    "SessionUpdateRequest",
     "SessionMessageResponse",
     "SessionMessagesResponse",
     "SessionOperationAction",
@@ -41,6 +43,23 @@ class SessionMessageRequest(APIModel):
     content: str = Field(..., min_length=1, description="Message text from the user")
 
 
+class SessionUpdateRequest(APIModel):
+    """Rename or move a caller-owned session between active and archived lists."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    archived: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("title must not be blank")
+        return stripped
+
+
 class SessionResponse(APIModel):
     """Response for a single session (TASK-02)."""
 
@@ -48,6 +67,7 @@ class SessionResponse(APIModel):
     user_id: str
     title: str
     created_at: datetime
+    archived_at: datetime | None = None
 
 
 class SessionOperationAction(APIModel):
@@ -111,6 +131,13 @@ class SessionMessageResponse(APIModel):
     actions: list[SessionOperationAction] = Field(default_factory=list)
 
 
+class SessionExportResponse(APIModel):
+    """Complete caller-owned transcript in chronological order."""
+
+    session: SessionResponse
+    messages: list[SessionMessageResponse]
+
+
 class OperationInvocationResponse(APIModel):
     """Truthful operation result plus any durable proposal/result message."""
 
@@ -133,6 +160,7 @@ class SessionSummary(APIModel):
     user_id: str
     title: str
     created_at: datetime
+    archived_at: datetime | None = None
     last_message_at: datetime | None = None
     last_message_preview: str | None = None
     message_count: int = 0

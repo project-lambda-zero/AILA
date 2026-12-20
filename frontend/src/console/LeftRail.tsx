@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Pin, Plus, Settings } from "lucide-react";
 
@@ -118,6 +118,8 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   // reset whenever the whole admin block is toggled so reopening returns to the
   // all-collapsed default.
   const [adminCatOpen, setAdminCatOpen] = useState<Record<string, boolean>>({});
+  const adminScrollRef = useRef<HTMLDivElement>(null);
+  const [adminOverflow, setAdminOverflow] = useState(false);
 
   const rows: RailRow[] = useMemo(() => {
     // The rail is a live worklist, not a full catalogue: live work plus
@@ -143,9 +145,30 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
     onToggleAdmin();
   };
 
+  useEffect(() => {
+    if (!adminOpen) {
+      setAdminOverflow(false);
+      return;
+    }
+    const element = adminScrollRef.current;
+    if (!element) return;
+    const update = () => setAdminOverflow(
+      element.scrollHeight > element.clientHeight + 1
+      && element.scrollTop + element.clientHeight < element.scrollHeight - 1,
+    );
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(element);
+    window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [adminOpen, adminCatOpen, godTier]);
+
   return (
     <nav
-      className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-background text-foreground"
+      className="flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-background text-foreground"
       aria-label="Workspace navigation"
     >
       <div className="flex min-h-12 items-center gap-2 border-b border-border px-3 py-2">
@@ -302,7 +325,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
         )}
       </div>
 
-      <div className="flex max-h-[250px] min-h-0 flex-col border-t border-border bg-background">
+      <div className="flex max-h-[250px] shrink-0 flex-col border-t border-border bg-background">
         <Accordion
           value={adminOpen ? ["admin"] : []}
           onValueChange={(value) => {
@@ -313,7 +336,21 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
             <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
               admin settings
             </AccordionTrigger>
-            <AccordionContent className="max-h-[170px] overflow-y-auto px-2 pb-2">
+            <AccordionContent className="relative px-2 pb-2">
+              <div
+                ref={adminScrollRef}
+                role="region"
+                aria-label="Admin settings pages"
+                tabIndex={0}
+                className="max-h-[200px] overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  setAdminOverflow(
+                    element.scrollHeight > element.clientHeight + 1
+                    && element.scrollTop + element.clientHeight < element.scrollHeight - 1,
+                  );
+                }}
+              >
               <Accordion
                 multiple
                 value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat]).map((group) => group.cat)}
@@ -349,6 +386,15 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                   </AccordionItem>
                 ))}
               </Accordion>
+              </div>
+              {adminOverflow ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-2 bottom-2 bg-gradient-to-t from-background via-background to-transparent px-2 pb-1 pt-5 text-center font-mono text-[11px] text-muted-foreground"
+                >
+                  More admin settings ↓
+                </div>
+              ) : null}
             </AccordionContent>
           </AccordionItem>
         </Accordion>

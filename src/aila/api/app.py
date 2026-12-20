@@ -577,9 +577,62 @@ def create_app() -> FastAPI:
         description="AI Lab Assistant -- modular security platform REST API",
         version=_importlib_metadata.version("aila"),
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    from functools import partial
+
+    from fastapi.openapi.docs import (
+        get_redoc_html,
+        get_swagger_ui_html,
+        get_swagger_ui_oauth2_redirect_html,
+    )
+
+    from aila.api.auth import require_user_or_api_key
+
+    documentation_dependencies = [Depends(require_user_or_api_key)]
+    swagger_ui = partial(
+        get_swagger_ui_html,
         openapi_url="/openapi.json",
+        title=f"{application.title} - Swagger UI",
+    )
+    swagger_ui.__name__ = "swagger_ui"
+    redoc = partial(
+        get_redoc_html,
+        openapi_url="/openapi.json",
+        title=f"{application.title} - ReDoc",
+    )
+    redoc.__name__ = "redoc"
+
+    application.add_api_route(
+        "/openapi.json",
+        application.openapi,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs",
+        swagger_ui,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs/oauth2-redirect",
+        get_swagger_ui_oauth2_redirect_html,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/redoc",
+        redoc,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
     )
 
     # CORS: load from env var -- never hardcode wildcard (RESEARCH Pitfall 11)

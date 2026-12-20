@@ -4,6 +4,7 @@ import {
   consolePageRouteForWindow,
   formatConsolePageUrl,
   parseConsolePageRoute,
+  parseConsoleSurfaceRoute,
   sameConsolePageRoute,
 } from "./pageHistory";
 
@@ -57,21 +58,28 @@ describe("console page history codec", () => {
     expect(formatConsolePageUrl(current, null)).toBe("/?icuhub=linked#workspace");
   });
 
-  it.each(["/", "?module=vr", "?page=xray", "?module=&page=xray"])(
-    "treats an incomplete route as route-less: %s",
+  it.each(["/", "?module=vr"])(
+    "treats a missing page as route-less: %s",
     (search) => {
       expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toBeNull();
     },
   );
 
   it.each([
+    "?page=xray",
+    "?module=&page=xray",
     "?module=vr&page=not-registered&entity=inv-1",
     "?module=vr&page=platform%3Adocs",
     "?module=vr&page=xray",
     "?module=vr&page=xray&entity=not-a-uuid",
     "?module=vr&page=xray&entity=00000000-0000-0000-0000-000000000000",
-  ])("rejects an invalid deep link rather than constructing a stale view: %s", (search) => {
-    expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toBeNull();
+  ])("replaces an invalid deep link with Docs: %s", (search) => {
+    expect(parseConsolePageRoute(new URL(search, "https://aila.test"))).toEqual({
+      module: "platform",
+      registryKey: "platform:docs",
+      section: null,
+      investigationId: null,
+    });
   });
 
   it("accepts a registered investigation route with a non-placeholder entity", () => {
@@ -84,6 +92,23 @@ describe("console page history codec", () => {
       section: "overview",
       investigationId: "e8a52875-1234-1234-1234-123456789abc",
     });
+  });
+
+  it("round-trips objective and specialist surfaces", () => {
+    const location = new URL("https://aila.test/?settings=icuhub&module=vr&workstream=ws-1&thread=session-1");
+    const surface = parseConsoleSurfaceRoute(location);
+    expect(surface).toEqual({
+      moduleId: "vr", workstreamId: "ws-1", sessionId: "session-1",
+      specialistModuleId: null, investigationId: null, branchId: null,
+    });
+    expect(formatConsolePageUrl(location, null, surface)).toBe("/?settings=icuhub&module=vr&workstream=ws-1&thread=session-1");
+
+    const specialist = { ...surface, sessionId: null, specialistModuleId: "vr" as const, investigationId: "inv-1", branchId: "branch-1" };
+    const formatted = formatConsolePageUrl(location, null, specialist);
+    expect(formatted).toContain("specialist=vr");
+    expect(formatted).toContain("entity=inv-1");
+    expect(formatted).toContain("branch=branch-1");
+    expect(formatted).not.toContain("thread=");
   });
 
   it("derives routes only from page windows and compares every route field", () => {

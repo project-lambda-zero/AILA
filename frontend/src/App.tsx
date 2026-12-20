@@ -17,7 +17,7 @@ import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
-import type { BoundInvestigation, ModulePageProps } from "./console/contract";
+import type { BoundInvestigation, ModulePageProps, UserSettingsSection } from "./console/contract";
 import type { WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
 import { moduleLabel } from "./console/nav";
@@ -29,6 +29,7 @@ import {
   consolePageRouteForWindow,
   formatConsolePageUrl,
   parseConsolePageRoute,
+  parseConsoleSurfaceRoute,
 } from "./console/pageHistory";
 import type { ConsolePageRoute } from "./console/pageHistory";
 import { resolvePage } from "./console/pages/registry";
@@ -108,9 +109,11 @@ function Console() {
   const workstreams = useWorkstreams(userId);
   const activeWorkstream = workstreams.activeWorkstream;
   const initialRoute = useMemo(() => parseConsolePageRoute(window.location), []);
+  const initialSurface = useMemo(() => parseConsoleSurfaceRoute(window.location), []);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<UserSettingsSection>("profile");
   const [commandPaletteRequest, setCommandPaletteRequest] = useState(0);
 
   // Keep emailed verify/recover links intact. Other ICUHUB callbacks open the
@@ -121,6 +124,7 @@ function Console() {
     const vendorMarker = params.get("icuhub_oauth");
     const authMarker = params.get("icuhub_auth");
     if (params.get("settings") === "icuhub" && ["verify", "recover"].includes(authMarker ?? "")) {
+      setSettingsSection("connectors");
       setSettingsOpen(true);
       return;
     }
@@ -129,6 +133,7 @@ function Console() {
       && (["linked", "link_failed"].includes(linkMarker ?? "")
         || ["authorized", "failed", "cancelled"].includes(vendorMarker ?? ""))
     ) {
+      setSettingsSection("connectors");
       setSettingsOpen(true);
       params.delete("settings");
       const query = params.toString();
@@ -184,6 +189,10 @@ function Console() {
   const bound = activeWorkstream?.bound ?? null;
   const activePage = activeWorkstream?.activeSurface === "page" ? activeWorkstream.page : null;
   const activeSpecialist = activeWorkstream?.activeSurface === "specialist" ? activeWorkstream.specialist : null;
+  useEffect(() => {
+    const title = activePage?.title ?? activeSpecialist?.title ?? activeWorkstream?.title;
+    document.title = title ? `${title} · AILA` : "AILA Console";
+  }, [activePage?.title, activeSpecialist?.title, activeWorkstream?.title]);
   const initializedUser = useRef<string | null>(null);
 
   const writeRouteHistory = (
@@ -195,7 +204,16 @@ function Console() {
     const historyState: ConsoleHistoryState | null = route && workstreamId && pageId
       ? { ailaConsoleWindowId: pageId, ailaWorkstreamId: workstreamId }
       : null;
-    const nextUrl = formatConsolePageUrl(window.location, route);
+    const target = workstreamId ? workstreams.getWorkstream(workstreamId) : null;
+    const specialist = !route && target?.activeSurface === "specialist" ? target.specialist : null;
+    const nextUrl = formatConsolePageUrl(window.location, route, {
+      moduleId: target?.moduleId ?? route?.module ?? null,
+      workstreamId,
+      sessionId: !route && target?.activeSurface === "chat" ? target.sessionId : null,
+      specialistModuleId: specialist?.moduleId ?? null,
+      investigationId: specialist?.investigationId ?? null,
+      branchId: specialist?.branchId ?? null,
+    });
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (nextUrl === currentUrl || mode === "replace") {
       window.history.replaceState(historyState, "", nextUrl);
@@ -293,9 +311,13 @@ function Console() {
     const title = investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("· x-ray"))
       ? `${moduleKey} · ${shortCaseId(moduleKey, investigationId)} · x-ray`
       : `${moduleKey} · ${cleanLabel}`;
+    const destinationWorkstreamId = targetWorkstreamId
+      ?? (activeWorkstream?.moduleId === moduleKey
+        ? activeWorkstream.id
+        : workstreams.selectModule(moduleKey, newWorkstreamTitle(moduleKey)).id);
     return openWindow(
       { kind: "page", module: moduleKey, registryKey: key, title, section, investigationId },
-      targetWorkstreamId ?? activeWorkstream?.id ?? null,
+      destinationWorkstreamId,
       historyMode,
     );
   };
@@ -324,12 +346,32 @@ function Console() {
     const historyState = window.history.state as ConsoleHistoryState | null;
     const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string"
       ? historyState.ailaWorkstreamId
-      : null;
+      : initialSurface.workstreamId;
     let target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId) ?? null;
     if (!target && route) target = workstreams.selectModule(route.module, newWorkstreamTitle(route.module));
+    if (!target && initialSurface.moduleId) target = workstreams.selectModule(initialSurface.moduleId, newWorkstreamTitle(initialSurface.moduleId));
     if (!target) target = activeWorkstream ?? workstreams.workstreams[0] ?? workstreams.selectModule("vr", newWorkstreamTitle("vr"));
     if (workstreams.activeWorkstreamId !== target.id) workstreams.selectWorkstream(target.id);
-    if (route) openRoute(route, target.id, "replace");
+    if (route) {
+      openRoute(route, target.id, "replace");
+    } else if (
+      initialSurface.specialistModuleId
+      && initialSurface.investigationId
+      && initialSurface.branchId
+    ) {
+      workstreams.openSpecialist(target.id, {
+        title: initialSurface.branchId,
+        moduleId: initialSurface.specialistModuleId,
+        investigationId: initialSurface.investigationId,
+        branchId: initialSurface.branchId,
+        draft: "",
+      });
+    } else {
+      if (initialSurface.sessionId && target.sessionId !== initialSurface.sessionId) {
+        workstreams.updateSession(target.id, initialSurface.sessionId);
+      }
+      workstreams.focusSurface(target.id, "chat");
+    }
   }, [userId, user]);
 
   const isGodTierAdmin = user?.role === "admin" && !user?.team_id;
@@ -420,23 +462,34 @@ function Console() {
   useEffect(() => {
     const onPopState = () => {
       const parsed = parseConsolePageRoute(window.location);
+      const surface = parseConsoleSurfaceRoute(window.location);
       const route = parsed && resolvePage(parsed.registryKey) ? parsed : null;
-      if (!route) {
-        const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-        if (formatConsolePageUrl(window.location, null) !== currentUrl) {
-          writeRouteHistory(null, activeWorkstream?.id ?? null, null, "replace");
-        }
-        if (activeWorkstream) showChat(activeWorkstream.id, "none");
-        return;
-      }
       const historyState = window.history.state as ConsoleHistoryState | null;
       const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string"
         ? historyState.ailaWorkstreamId
-        : null;
+        : surface.workstreamId;
       const target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId)
         ?? activeWorkstream
-        ?? workstreams.selectModule(route.module, newWorkstreamTitle(route.module));
+        ?? (route ? workstreams.selectModule(route.module, newWorkstreamTitle(route.module)) : null)
+        ?? (surface.moduleId ? workstreams.selectModule(surface.moduleId, newWorkstreamTitle(surface.moduleId)) : null);
+      if (!target) return;
       if (target.id !== workstreams.activeWorkstreamId) workstreams.selectWorkstream(target.id);
+      if (!route) {
+        if (surface.specialistModuleId && surface.investigationId && surface.branchId) {
+          workstreams.openSpecialist(target.id, {
+            title: surface.branchId,
+            moduleId: surface.specialistModuleId,
+            investigationId: surface.investigationId,
+            branchId: surface.branchId,
+            draft: "",
+          });
+        } else {
+          if (target.sessionId !== surface.sessionId) workstreams.updateSession(target.id, surface.sessionId);
+          workstreams.focusSurface(target.id, "chat");
+        }
+        writeRouteHistory(null, target.id, null, "replace");
+        return;
+      }
       openRoute(route, target.id, "none");
     };
     window.addEventListener("popstate", onPopState);
@@ -487,6 +540,10 @@ function Console() {
       isFullscreen: page.fullscreen,
       onToggleFullscreen: () => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !page.fullscreen }),
       onOpenPage: (module, section, label, investigationId) => openNamedPage(module, section, label, investigationId ?? null),
+      onOpenSettings: (section = "profile") => {
+        setSettingsSection(section);
+        setSettingsOpen(true);
+      },
       onOpenIntake: requestIntake,
     };
     return entry.render(shared);
@@ -704,6 +761,7 @@ function Console() {
             <Suspense fallback={<AsyncStatus fixed>loading settings…</AsyncStatus>}>
               <SettingsOverlay
                 user={user}
+                initialSection={settingsSection}
                 invokerRef={compactNav ? menuButtonRef : userSettingsButtonRef}
                 onClose={() => setSettingsOpen(false)}
                 onOpenPage={(module, page, title) => openNamedPage(module, page, title ?? page)}
@@ -727,10 +785,17 @@ function Console() {
                   <WorkstreamChat
                     workstream={activeWorkstream}
                     specialist={activeSpecialist}
-                    onSessionChange={workstreams.updateSession}
+                    onSessionChange={(workstreamId, sessionId, title) => {
+                      const previous = workstreams.getWorkstream(workstreamId)?.sessionId ?? null;
+                      workstreams.updateSession(workstreamId, sessionId, title);
+                      writeRouteHistory(null, workstreamId, null, previous === sessionId ? "replace" : "push");
+                    }}
                     onDraftChange={workstreams.updateDraft}
                     onSpecialistDraftChange={workstreams.updateSpecialistDraft}
-                    onOpenSpecialist={workstreams.openSpecialist}
+                    onOpenSpecialist={(workstreamId, specialist) => {
+                      workstreams.openSpecialist(workstreamId, specialist);
+                      writeRouteHistory(null, workstreamId, null);
+                    }}
                     onShowChat={(workstreamId) => showChat(workstreamId)}
                     onOpenWizard={(wizardId) => openWizard(wizardId)}
                     onOpenXRay={openInvestigation}
