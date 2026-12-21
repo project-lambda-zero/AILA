@@ -867,7 +867,11 @@ def create_forensics_router() -> APIRouter:
         """
         from aila.modules.forensics.db_models import require_project_ownership
 
-        require_project_ownership(project, auth.team_id)
+        require_project_ownership(
+            project,
+            auth.team_id,
+            is_platform_admin=auth.is_platform_admin,
+        )
 
     @router.post(
         "/projects",

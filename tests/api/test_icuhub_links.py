@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException, Response
 from sqlmodel import select
 
-from aila.api.auth import AuthContext
+from aila.api.auth import AuthContext, TeamContext
 from aila.api.routers import icuhub as icuhub_router
 from aila.api.schemas.icuhub import (
     IcuHubBrowserTokenRequest,
@@ -22,6 +22,7 @@ from aila.platform.services.icuhub import (
     IcuHubExecutionPrincipal,
     IcuHubGrantInactiveError,
     IcuHubGrantMetadata,
+    IcuHubGrantNotFoundError,
     IcuHubInvalidationError,
     IcuHubIssuedToken,
     IcuHubLinkCompletion,
@@ -33,8 +34,9 @@ from aila.platform.services.icuhub import (
     resolve_icuhub_principal,
 )
 from aila.platform.services.icuhub.models import IcuHubConnectionMetadata
+from aila.platform.services.team_scope import team_context_scope
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import IcuHubAccountLinkRecord, UserRecord
+from aila.storage.db_models import IcuHubAccountLinkRecord, TeamRecord, UserRecord
 
 
 def _settings() -> IcuHubDeploymentSettings:
@@ -157,11 +159,13 @@ def _service(
     return IcuHubLinkService(client=client), client  # type: ignore[arg-type]
 
 
-async def _user(user_id: str = "user-1", team_id: str | None = "team-1") -> UserRecord:
+async def _user(
+    user_id: str = "user-1", team_id: str | None = "team-1", role: str = "operator"
+) -> UserRecord:
     user = UserRecord(
         id=user_id,
         username=f"user-{user_id}",
-        role="operator",
+        role=role,
         is_active=True,
     )
     user.team_id = team_id
@@ -410,6 +414,13 @@ async def test_browser_token_response_is_no_store_and_not_persisted(test_db, mon
         response,
         user,
         service,  # type: ignore[arg-type]
+        AuthContext(
+            user_id=user.id,
+            role=user.role,
+            auth_type="user",
+            team_id="team-1",
+            home_team_id="team-1",
+        ),
     )
 
     assert response.headers["cache-control"] == "no-store, private"
@@ -419,6 +430,96 @@ async def test_browser_token_response_is_no_store_and_not_persisted(test_db, mon
     assert set(IcuHubAccountLinkRecord.model_fields).isdisjoint(
         {"access_token", "refresh_token", "client_secret", "config", "secrets"}
     )
+
+
+@pytest.mark.asyncio
+async def test_god_tier_selected_team_keeps_own_unscoped_personal_grant(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    selected = TeamRecord(name="Selected execution team")
+    async with async_session_scope() as session:
+        session.add(selected)
+        await session.commit()
+    admin = await _user("god-admin", team_id=None, role="admin")
+    service, client = _service(monkeypatch, tmp_path)
+    started = await service.start_link(admin)
+    await service.complete_link(
+        admin, state=client.started["state"], code="god", cookie_value=started.cookie_value
+    )
+    auth = AuthContext(
+        user_id=admin.id,
+        role="admin",
+        auth_type="user",
+        team_id=selected.id,
+        home_team_id=None,
+        is_platform_admin=True,
+    )
+
+    with team_context_scope(TeamContext(team_id=selected.id, is_admin=False)):
+        loaded = await icuhub_router._real_user(auth)
+        principal = await resolve_icuhub_principal(loaded.id, team_id=selected.id)
+        snapshot = await service.status(loaded)
+        result = await icuhub_router.browser_token(
+            IcuHubBrowserTokenRequest(scope="connections:read"),
+            Response(),
+            loaded,
+            service,
+            auth,
+        )
+        resynced = await service.resync(loaded)
+
+    assert principal.user_id == admin.id
+    assert principal.grant_id == "grant-god"
+    assert principal.team_id == selected.id
+    assert snapshot.link is not None and snapshot.link.user_id == admin.id
+    assert snapshot.link.team_id is None
+    assert resynced.link is not None and resynced.link.user_id == admin.id
+    assert result.data.access_token == "browser-token-1"
+
+    foreign = await _user("foreign", team_id=selected.id)
+    with team_context_scope(TeamContext(team_id=selected.id, is_admin=False)):
+        foreign_snapshot = await service.status(foreign)
+        with pytest.raises(IcuHubGrantNotFoundError):
+            await service.resync(foreign)
+        await service.revoke(foreign)
+        assert client.revoked == []
+        await service.revoke(loaded)
+    assert foreign_snapshot.link is None
+    assert client.revoked == ["grant-god"]
+
+
+@pytest.mark.asyncio
+async def test_execution_team_does_not_change_grant_owner_or_allow_explicit_substitution(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    first = await _user("first", team_id="home-a")
+    second = await _user("second", team_id="home-b")
+    first_service, first_client = _service(monkeypatch, tmp_path)
+    started = await first_service.start_link(first)
+    await first_service.complete_link(
+        first,
+        state=first_client.started["state"],
+        code="first",
+        cookie_value=started.cookie_value,
+    )
+    second_service, second_client = _service(monkeypatch, tmp_path)
+    started = await second_service.start_link(second)
+    await second_service.complete_link(
+        second,
+        state=second_client.started["state"],
+        code="second",
+        cookie_value=started.cookie_value,
+    )
+
+    own = await resolve_icuhub_principal(first.id, team_id="authorized-execution-team")
+    with pytest.raises(IcuHubGrantNotFoundError):
+        await resolve_icuhub_principal(first.id, grant_id="grant-second")
+    with pytest.raises(IcuHubGrantNotFoundError):
+        await resolve_icuhub_principal(second.id, grant_id="grant-first")
+
+    assert own.grant_id == "grant-first"
+    assert own.user_id == first.id
+    assert own.team_id == "authorized-execution-team"
 
 
 def test_link_api_requests_have_no_vendor_secret_or_callback_override_fields() -> None:

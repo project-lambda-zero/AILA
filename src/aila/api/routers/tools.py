@@ -17,7 +17,6 @@ from aila.api.auth import AuthContext, require_role, require_user_or_api_key
 from aila.api.constants import (
     AUDIT_ACTION_TOOL_INVOKE,
     AUDIT_STAGE_TOOL,
-    ROLE_ADMIN,
     ROLE_OPERATOR,
     TRACK_PLATFORM,
 )
@@ -135,7 +134,7 @@ async def invoke_tool(
 
     Requires operator role or higher. A tool runs only if it declares operator
     access (``operator_invocable is True``) or the caller is a platform
-    administrator (admin role, no team scope); otherwise 403 is returned before
+    administrator (``is_platform_admin=True``); otherwise 403 is returned before
     the tool runs. Undeclared tools, including protocol-only tools that do not
     extend ``Tool``, stay admin-only. Tool errors are returned in the error
     field rather than raised as HTTP errors.
@@ -156,7 +155,7 @@ async def invoke_tool(
         )
     # Only an explicit `is True` declaration grants operator access; undeclared tools,
     # including protocol-only tools that do not extend Tool, stay admin-only.
-    is_platform_admin = operator.role == ROLE_ADMIN and operator.team_id is None
+    is_platform_admin = operator.is_platform_admin
     if getattr(tool, "operator_invocable", False) is not True and not is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

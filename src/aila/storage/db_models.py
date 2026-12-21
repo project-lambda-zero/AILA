@@ -913,9 +913,11 @@ class ApiKeyRecord(TeamScopedMixin, SQLModel, table=True):
 
 
 class SessionRecord(SQLModel, table=True):
-    """Conversation session owned by a single API key user.
+    """Conversation session owned by one principal and effective team scope.
 
-    Scoped by user_id so users never see other users' sessions (D-25).
+    A NULL team is an explicit platform-scope session available only to an
+    unselected platform administrator. Scoped by user_id and team_id so the
+    same principal cannot cross resource teams by switching its selection.
     SSE streaming for session messages is handled via content negotiation (see api/routers/sessions.py).
 
     Written by: POST /sessions (API, TASK-02).
@@ -923,10 +925,14 @@ class SessionRecord(SQLModel, table=True):
     """
 
     __tablename__ = "session_records"
-    __table_args__ = (Index("ix_sr_user_id", "user_id"),)
+    __table_args__ = (
+        Index("ix_sr_user_id", "user_id"),
+        Index("ix_sr_user_team_id", "user_id", "team_id"),
+    )
 
     id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
     user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     title: str = Field(default="Untitled", sa_column=Column(Text, server_default="Untitled"))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     archived_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))

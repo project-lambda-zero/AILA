@@ -191,7 +191,13 @@ async def test_schema_rejects_team_scoped_admin(platform_app) -> None:
 async def test_config_write_requires_god_tier_admin(platform_app) -> None:
     """#433: config entries are deployment-wide, so a team-scoped admin may not write them."""
     team_admin = AuthContext(user_id="team-admin", role="admin", auth_type="user", team_id=f"team-{uuid.uuid4().hex}")
-    god_admin = AuthContext(user_id=f"god-{uuid.uuid4().hex}", role="admin", auth_type="user", team_id=None)
+    god_admin = AuthContext(
+        user_id=f"god-{uuid.uuid4().hex}",
+        role="admin",
+        auth_type="user",
+        team_id=None,
+        is_platform_admin=True,
+    )
     async with AsyncClient(transport=ASGITransport(app=platform_app), base_url="http://testserver") as c:
         platform_app.dependency_overrides[require_user_or_api_key] = lambda: god_admin
         before = _entries((await c.get(_SCHEMA_URL)).json())["sandbox_backend"]["effective_value"]

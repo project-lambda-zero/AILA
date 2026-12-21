@@ -707,6 +707,16 @@ class ToolExecutorHelpersBase:
         """Post-dispatch side effect, e.g. observation recording. Default: no-op."""
         del investigation_id, branch_id, server_id, tool_name, raw
 
+    async def _survey_streak_hint(
+        self,
+        branch_id: str,
+        server_id: str,
+        tool_name: str,
+    ) -> str | None:
+        """Return optional survey guidance; modules without surveys need none."""
+        del branch_id, server_id, tool_name
+        return None
+
     # ---- RFC-07 router wiring (subclass hooks) --------------------------
     # Envelope-error prefixes that indicate INFRA failure (connection
     # refused / timeout / unreachable). The three bridges CATCH httpx

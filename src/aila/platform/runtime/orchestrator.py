@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from typing import Any
 
 import sqlalchemy.exc
@@ -24,12 +25,15 @@ from ..contracts._common import JsonObject, utc_now
 from ..contracts.platform import ProgressUpdate, RouteDecision
 from ..contracts.runtime import PlatformResponse, RunState
 from ..events import PlatformEvent, build_emitter
+from ..mcp.icuhub_gateway import IcuHubMcpGateway
 from ..modules.protocol import UNROUTABLE_ACTION_ID, ModuleExecutionContext, ModuleRequest
 from ..operations import build_operation_service
 from ..operations.errors import EXPECTED_INVOCATION_ERRORS, ModuleActionExecutionError
 from ..operations.models import OperationContext
 from ..routing import ModuleRouter
 from ..services.icuhub import (
+    ICUHUB_EXECUTION_PRINCIPAL,
+    IcuHubExecutionPrincipal,
     IcuHubPrincipalError,
     bind_icuhub_principal,
     resolve_icuhub_principal,
@@ -79,6 +83,28 @@ async def get_worker_platform(
     if _WORKER_PLATFORM is None:
         raise RuntimeError("Worker platform initialization failed")
     return _WORKER_PLATFORM
+
+
+async def _resolve_direct_module_principal(
+    context: OperationContext,
+) -> IcuHubExecutionPrincipal | None:
+    """Resolve only an interactive user's exact personal execution grant."""
+
+    if context.auth_type != "user" or not context.user_id or context.user_id == "system":
+        return None
+    try:
+        return await resolve_icuhub_principal(
+            context.user_id,
+            team_id=context.team_id,
+            grant_id=context.icuhub_grant_id,
+        )
+    except IcuHubPrincipalError as exc:
+        # AILA-only module actions remain available without personal ICUHUB.
+        _log.info(
+            "Direct module action continues without personal ICUHUB (%s)",
+            type(exc).__name__,
+        )
+        return None
 
 
 class AILAPlatform:
@@ -186,17 +212,7 @@ class AILAPlatform:
             config_registry=self.runtime.config_registry,
         )
         operation_service = build_operation_service(self, operation_context.asgi_app)
-        principal = None
-        if operation_context.user_id and operation_context.user_id != "system":
-            try:
-                principal = await resolve_icuhub_principal(
-                    operation_context.user_id,
-                    team_id=operation_context.team_id,
-                    grant_id=operation_context.icuhub_grant_id,
-                )
-            except IcuHubPrincipalError:
-                # A user without a personal link still receives the AILA-only catalog.
-                principal = None
+        principal = await _resolve_direct_module_principal(operation_context)
         async with bind_icuhub_principal(principal):
             return await agent.respond(
                 query=query,
@@ -252,15 +268,20 @@ class AILAPlatform:
             query=run_record.query_text,
             route=route,
         )
-        with (
-            _direct_dispatch_scope(identity) as direct_dispatch,
-            team_context_scope(
-                TeamContext(
-                    team_id=operation_context.team_id,
-                    is_admin=operation_context.team_id is None,
+        async with AsyncExitStack() as execution_scope:
+            direct_dispatch = execution_scope.enter_context(
+                _direct_dispatch_scope(identity)
+            )
+            execution_scope.enter_context(
+                team_context_scope(
+                    TeamContext(
+                        team_id=operation_context.team_id,
+                        is_admin=operation_context.team_id is None,
+                    )
                 )
-            ),
-        ):
+            )
+            principal = await _resolve_direct_module_principal(operation_context)
+            await execution_scope.enter_async_context(bind_icuhub_principal(principal))
             try:
                 async with async_session_scope(self.settings) as dispatch_session:
                     emitter = build_emitter(
@@ -273,6 +294,9 @@ class AILAPlatform:
                         report_artifact_store=self.report_artifact_store,
                         progress_callback=None,
                         emitter=emitter,
+                        icuhub_gateway=(
+                            IcuHubMcpGateway() if principal is not None else None
+                        ),
                     )
                     direct_dispatch.module_dispatched = True
                     response = await _dispatch_module_request(
@@ -413,6 +437,11 @@ class AILAPlatform:
                     report_artifact_store=self.report_artifact_store,
                     progress_callback=progress_cb,
                     emitter=dispatch_emitter,
+                    icuhub_gateway=(
+                        IcuHubMcpGateway()
+                        if ICUHUB_EXECUTION_PRINCIPAL.get() is not None
+                        else None
+                    ),
                 )
                 response = await _dispatch_module_request(
                     runtime=self.runtime,
@@ -493,17 +522,18 @@ async def _dispatch_module_request(
     if not selected_module:
         raise ValueError("Router returned no selected module for a routable action.")
     module_runtime = runtime.require_module(selected_module)
-    return await module_runtime.handle(
-        ModuleRequest(
-            session=session,
-            run_id=run_id,
-            action_id=action_id,
-            run_state=run_state,
-            execution_context=execution_context,
-            payload=dict(module_payload or {}),
-            options=dict(module_options or {}),
+    async with bind_icuhub_principal(ICUHUB_EXECUTION_PRINCIPAL.get()):
+        return await module_runtime.handle(
+            ModuleRequest(
+                session=session,
+                run_id=run_id,
+                action_id=action_id,
+                run_state=run_state,
+                execution_context=execution_context,
+                payload=dict(module_payload or {}),
+                options=dict(module_options or {}),
+            )
         )
-    )
 
 
 def _build_unknown_response(

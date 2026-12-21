@@ -7,7 +7,7 @@ without a code release. The researchers resolve the ``production`` alias on
 every turn (see each module's ``_load_prompt``), so setting that alias is
 the deploy action.
 
-All endpoints require god-tier admin (team_id=None): prompt versions are
+All endpoints require platform admin (is_platform_admin=True): prompt versions are
 platform-wide, not team-scoped. Every request is rate-limited.
 
 Endpoints:
@@ -45,14 +45,14 @@ async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Prompt versioning is platform-wide, so a team-scoped admin is refused;
-    only a god-tier admin (team_id=None) may register versions or flip a
+    only a platform admin (is_platform_admin=True) may register versions or flip a
     release alias that every team's investigations resolve."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Prompt-version administration is restricted to god-tier administrators.",

@@ -9,15 +9,17 @@ dependencies are not resolved on direct invocation).
 from __future__ import annotations
 
 import types
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import event
 
-from aila.api.auth import AuthContext
+from aila.api.auth import AuthContext, TeamContext
 from aila.api.routers.auth import create_api_key, list_api_keys, revoke_api_key
 from aila.api.schemas.auth import ApiKeyCreateRequest
+from aila.platform.services.team_scope import team_context_scope
 from aila.storage.database import async_session_scope, get_async_engine
 from aila.storage.db_models import ApiKeyRecord, UserRecord
 
@@ -32,7 +34,12 @@ def _req() -> object:
 
 def _auth(team_id: str | None, role: str = "admin") -> AuthContext:
     return AuthContext(
-        user_id=f"u-{team_id}", role=role, auth_type="user", team_id=team_id
+        user_id=f"u-{team_id}",
+        role=role,
+        auth_type="user",
+        team_id=team_id,
+        home_team_id=team_id,
+        is_platform_admin=role == "admin" and team_id is None,
     )
 
 
@@ -135,6 +142,31 @@ async def test_api_key_teamscoped_own_team_ok() -> None:
         rec = await session.get(ApiKeyRecord, resp.key_id)
     assert rec is not None
     assert rec.team_id == "team-a"
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_selected_platform_admin_retains_global_api_key_administration() -> None:
+    selected = replace(_auth(None), team_id="team-a")
+    foreign_key = await _create("team-b")
+
+    with team_context_scope(TeamContext.from_auth(selected)):
+        created = await create_api_key(
+            request=_req(),
+            body=ApiKeyCreateRequest(role="operator", label="selected-global", team_id="team-x"),
+            admin=selected,
+        )
+    async with async_session_scope() as session:
+        created_row = await session.get(ApiKeyRecord, created.key_id)
+    assert created_row is not None
+    assert created_row.team_id == "team-x"
+
+    with team_context_scope(TeamContext.from_auth(selected)):
+        listed = await list_api_keys(request=_req(), active_only=False, admin=selected)
+    assert {foreign_key, created.key_id} <= {key.key_id for key in listed.keys}
+
+    with team_context_scope(TeamContext.from_auth(selected)):
+        revoked = await revoke_api_key(request=_req(), key_id=foreign_key, admin=selected)
+    assert revoked.revoked is True
 
 
 @pytest.mark.usefixtures("test_db")

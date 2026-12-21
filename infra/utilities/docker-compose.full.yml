@@ -30,6 +30,7 @@ x-aila-env: &aila-env
   AILA_PLATFORM_FRONTEND_URL: http://localhost:3000
   AILA_VR_SOURCE_STAGING_DIR: /data/vr-sources
   AILA_VR_AUDIT_MCP_CLONE_DIR: /data/vr-sources/git-clones
+  AILA_MALWARE_SOURCE_STAGING_DIR: /data/malware-sources
   AUDIT_MCP_URL: http://audit-mcp:18822
 
 x-aila-backend-volumes: &aila-backend-volumes
@@ -37,6 +38,7 @@ x-aila-backend-volumes: &aila-backend-volumes
   - aila_reports:/app/reports
   - aila_backups:/app/backups
   - vr_source_staging:/data/vr-sources
+  - malware_source_staging:/data/malware-sources
   - ${AILA_ENTERPRISE_CA_HOST_DIR:-./certs}:/etc/aila/ca:ro
 
 services:
@@ -77,8 +79,8 @@ services:
 
   audit-mcp:
     build:
-      context: ${AUDIT_MCP_BUILD_CONTEXT:-../../../audit-mcp}
-    image: ${AUDIT_MCP_IMAGE:-aila/audit-mcp:local}
+      context: ${AUDIT_MCP_BUILD_CONTEXT:-https://github.com/project-lambda-zero/audit-mcp.git#14bb8dd5d4d11b1b891ff8af707daad2f1c0d127}
+    image: ${AUDIT_MCP_IMAGE:-aila/audit-mcp:14bb8dd5d4d11b1b891ff8af707daad2f1c0d127}
     restart: unless-stopped
     environment:
       AUDIT_MCP_HOST: 0.0.0.0
@@ -88,6 +90,7 @@ services:
       - "18822"
     volumes:
       - vr_source_staging:/data/vr-sources
+      - malware_source_staging:/data/malware-sources
       - ${AILA_ENTERPRISE_CA_HOST_DIR:-./certs}:/etc/aila/ca:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18822/health', timeout=3)"]
@@ -307,6 +310,8 @@ services:
 volumes:
   vr_source_staging:
     name: vr_source_staging
+  malware_source_staging:
+    name: malware_source_staging
   aila_data:
     name: aila_data
   aila_reports:

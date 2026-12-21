@@ -13,6 +13,7 @@ from sqlmodel import select
 
 from aila.api.auth import AuthContext
 from aila.platform.services.icuhub import (
+    ICUHUB_EXECUTION_PRINCIPAL,
     IcuHubExecutionPrincipal,
     IcuHubGrantInactiveError,
     IcuHubGrantRequiredError,
@@ -32,6 +33,11 @@ from aila.platform.tasks.queue import (
     set_transaction_local_identity,
 )
 from aila.platform.tasks.storage import TaskRepository
+from aila.platform.tasks.template import (
+    _direct_dispatch_scope,
+    _DirectDispatchIdentity,
+    platform_task,
+)
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import IcuHubAccountLinkRecord, UserRecord
 
@@ -258,6 +264,86 @@ async def test_continuation_inherits_exact_parent_grant(
         "resumer",
         team_id="team-a",
         grant_id="grant-original",
+    )
+
+
+async def test_direct_task_and_nested_continuation_keep_selected_scope_and_grant(
+    test_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del test_db
+    queue, enqueue = _queue(monkeypatch)
+    principal = IcuHubExecutionPrincipal(
+        user_id="god-user",
+        team_id="selected-team",
+        grant_id="grant-selected",
+        icuhub_subject="subject-god",
+    )
+    resolver = AsyncMock(return_value=principal)
+    monkeypatch.setattr(
+        "aila.platform.services.icuhub.resolve_icuhub_principal",
+        resolver,
+    )
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth",
+        AsyncMock(return_value=types.SimpleNamespace(
+            team_id="selected-team", is_platform_admin=True
+        )),
+        raising=False,
+    )
+    child_fn = _task_fn()
+    observed: dict[str, object] = {}
+
+    async def parent(ctx: TaskContext) -> dict[str, object]:
+        observed["context"] = ctx
+        observed["principal"] = ICUHUB_EXECUTION_PRINCIPAL.get()
+        child = await queue.submit(
+            track="vr",
+            fn=child_fn,
+            kwargs={"value": uuid4().hex},
+        )
+        observed["child_id"] = child.task_id
+        return {}
+
+    parent.__module__ = "aila.modules.vr.identity_test"
+    parent.__qualname__ = f"parent_{uuid4().hex}"
+    wrapped = platform_task(track="vr", module_id="vr")(parent)
+    identity = _DirectDispatchIdentity(
+        user_id="god-user",
+        team_id="selected-team",
+        auth_type="user",
+        icuhub_grant_id="grant-selected",
+    )
+
+    with _direct_dispatch_scope(identity):
+        await wrapped({"job_id": str(uuid4()), "job_try": 1})
+
+    parent_context = observed["context"]
+    assert isinstance(parent_context, TaskContext)
+    assert parent_context.team_id == "selected-team"
+    assert parent_context.execution_user_id == "god-user"
+    assert parent_context.icuhub_grant_id == "grant-selected"
+    assert observed["principal"] == principal
+    assert ICUHUB_EXECUTION_PRINCIPAL.get() is None
+
+    async with async_session_scope() as session:
+        child_row = await session.get(TaskRecord, observed["child_id"])
+    assert child_row is not None
+    assert child_row.team_id == "selected-team"
+    assert child_row.owner_user_id == "god-user"
+    assert child_row.execution_user_id == "god-user"
+    assert child_row.icuhub_grant_id == "grant-selected"
+    assert enqueue.await_count == 1
+    assert [call.args for call in resolver.await_args_list] == [
+        ("god-user",),
+        ("god-user",),
+    ]
+    assert all(
+        call.kwargs == {
+            "team_id": "selected-team",
+            "grant_id": "grant-selected",
+        }
+        for call in resolver.await_args_list
     )
 
 

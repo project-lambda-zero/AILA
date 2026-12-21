@@ -13,16 +13,26 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASE_COMPOSE = "docker-compose.full.yml"
 DEV_COMPOSE = "docker-compose.full.dev.yml"
-SHARED_VOLUMES = ["aila_data", "aila_reports", "aila_backups"]
+SHARED_VOLUMES = [
+    "aila_data",
+    "aila_reports",
+    "aila_backups",
+    "vr_source_staging",
+    "malware_source_staging",
+]
 SHARED_MOUNTS = [
     "aila_data:/app/data",
     "aila_reports:/app/reports",
     "aila_backups:/app/backups",
+    "vr_source_staging:/data/vr-sources",
+    "malware_source_staging:/data/malware-sources",
+    "${AILA_ENTERPRISE_CA_HOST_DIR:-./certs}:/etc/aila/ca:ro",
 ]
 IN_CLUSTER_DEFAULTS = {
     "AILA_DATABASE_URL": "postgresql+asyncpg://postgres:changeme@postgres:5432/aila",
     "AILA_PLATFORM_REDIS_URL": "redis://redis:6379/0",
 }
+AUDIT_MCP_REVISION = "14bb8dd5d4d11b1b891ff8af707daad2f1c0d127"
 _INTERPOLATION = re.compile(r"\$\{([A-Z_][A-Z0-9_]*):-([^}]*)\}")
 
 
@@ -40,7 +50,11 @@ def _interpolate(value: str, env: Mapping[str, str]) -> str:
 
 def _backend_services(compose: dict[str, Any]) -> set[str]:
     """Services built from the repo Dockerfile: the API and every worker."""
-    return {name for name, service in compose["services"].items() if "build" in service}
+    return {
+        name
+        for name in compose["services"]
+        if name == "api" or name.startswith("worker-")
+    }
 
 
 def test_full_compose_services_support_replicas() -> None:
@@ -103,6 +117,61 @@ def test_shared_volumes_are_declared() -> None:
 
     for volume in SHARED_VOLUMES:
         assert volumes[volume] == {"name": volume}
+
+
+@pytest.mark.parametrize(
+    ("worker", "variable", "volume", "path"),
+    [
+        ("worker-vr", "AILA_VR_SOURCE_STAGING_DIR", "vr_source_staging", "/data/vr-sources"),
+        (
+            "worker-malware",
+            "AILA_MALWARE_SOURCE_STAGING_DIR",
+            "malware_source_staging",
+            "/data/malware-sources",
+        ),
+    ],
+)
+def test_source_staging_uses_the_same_absolute_volume_in_each_consumer(
+    worker: str, variable: str, volume: str, path: str
+) -> None:
+    compose = _compose(BASE_COMPOSE)
+    mount = f"{volume}:{path}"
+
+    assert compose["x-aila-env"][variable] == path
+    assert compose["services"][worker]["environment"][variable] == path
+    for service in ("api", worker, "audit-mcp"):
+        assert mount in compose["services"][service]["volumes"], service
+    assert compose["volumes"][volume] == {"name": volume}
+
+
+def test_audit_mcp_defaults_are_pinned_to_the_reviewed_revision() -> None:
+    service = _compose(BASE_COMPOSE)["services"]["audit-mcp"]
+    raw_context = service["build"]["context"]
+    raw_image = service["image"]
+
+    assert raw_context == (
+        "${AUDIT_MCP_BUILD_CONTEXT:-https://github.com/project-lambda-zero/"
+        f"audit-mcp.git#{AUDIT_MCP_REVISION}}}"
+    )
+    assert raw_image == f"${{AUDIT_MCP_IMAGE:-aila/audit-mcp:{AUDIT_MCP_REVISION}}}"
+
+    default_context = _interpolate(raw_context, {})
+    default_image = _interpolate(raw_image, {})
+    assert re.fullmatch(r"https://.+\.git#[0-9a-f]{40}", default_context)
+    assert re.fullmatch(r".+:[0-9a-f]{40}", default_image)
+    assert "../../../audit-mcp" not in default_context
+    assert not default_image.endswith(":local")
+
+
+def test_audit_mcp_source_and_image_allow_explicit_reviewed_overrides() -> None:
+    service = _compose(BASE_COMPOSE)["services"]["audit-mcp"]
+    context_override = "/srv/reviewed/audit-mcp"
+    image_override = "registry.example/audit-mcp:reviewed"
+
+    assert _interpolate(
+        service["build"]["context"], {"AUDIT_MCP_BUILD_CONTEXT": context_override}
+    ) == context_override
+    assert _interpolate(service["image"], {"AUDIT_MCP_IMAGE": image_override}) == image_override
 
 
 def test_base_compose_publishes_no_host_ports() -> None:

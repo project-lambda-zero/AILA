@@ -239,7 +239,6 @@ def _namespace_matches_principal(
 ) -> bool:
     return len(key) >= 6 and (
         key[2] == principal.user_id
-        and key[3] == (principal.team_id or "")
         and key[4] == principal.icuhub_subject
         and key[5] == principal.grant_id
     )

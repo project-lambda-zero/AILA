@@ -101,7 +101,11 @@ async def _authenticated_identity(request: Request) -> str | None:
     except HTTPException:
         # The endpoint remains the authority for the authentication error shape.
         return None
-    return f"{auth.auth_type}:{auth.user_id}:team:{getattr(auth, 'team_id', None) or ''}"
+    return (
+        f"{auth.auth_type}:{auth.user_id}:role:{auth.role}"
+        f":home:{auth.home_team_id or ''}:team:{auth.team_id or ''}"
+        f":platform:{int(auth.is_platform_admin)}"
+    )
 
 
 async def _request_fingerprint(request: Request) -> dict[str, str]:

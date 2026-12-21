@@ -7,10 +7,30 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsOverlay from "./SettingsOverlay";
 
-const { logout } = vi.hoisted(() => ({ logout: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  logout: vi.fn(),
+  selectTeamScope: vi.fn(),
+  teamScope: {
+    query: { isPending: false, isError: false, error: null },
+    data: null,
+    teams: [] as Array<{ id: string; name: string }>,
+    homeTeamId: null as string | null,
+    isPlatformAdmin: false,
+    canSwitchTeam: false,
+    teamId: null as string | null,
+    ready: false,
+    hasUsableScope: false,
+    generation: 0,
+    selectTeamScope: vi.fn(),
+  },
+}));
 
 vi.mock("../api/auth", () => ({
-  useAuth: (selector: (state: { logout: () => void }) => unknown) => selector({ logout }),
+  useAuth: (selector: (state: { logout: () => void }) => unknown) => selector({ logout: mocks.logout }),
+}));
+
+vi.mock("../api/admin", () => ({
+  useTeamScope: () => mocks.teamScope,
 }));
 
 vi.mock("./IcuHubConnectors", () => ({
@@ -28,7 +48,21 @@ function Harness() {
 }
 
 beforeEach(() => {
-  logout.mockClear();
+  mocks.logout.mockClear();
+  mocks.selectTeamScope.mockClear();
+  Object.assign(mocks.teamScope, {
+    query: { isPending: false, isError: false, error: null },
+    data: null,
+    teams: [{ id: "team-1", name: "team-1" }],
+    homeTeamId: "team-1",
+    isPlatformAdmin: false,
+    canSwitchTeam: false,
+    teamId: "team-1",
+    ready: true,
+    hasUsableScope: true,
+    generation: 1,
+    selectTeamScope: mocks.selectTeamScope,
+  });
   localStorage.clear();
   document.documentElement.className = "";
   document.documentElement.removeAttribute("data-theme");
@@ -107,7 +141,68 @@ describe("SettingsOverlay identity and actions", () => {
     expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
   });
 
+  it("lets god-tier choose platform or any team without losing administration", async () => {
+    Object.assign(mocks.teamScope, {
+      teams: [{ id: "team-blue", name: "Blue Team" }, { id: "team-red", name: "Red Team" }],
+      homeTeamId: null,
+      isPlatformAdmin: true,
+      canSwitchTeam: true,
+      teamId: "team-blue",
+    });
+    const user = userEvent.setup();
+    render(
+      <SettingsOverlay
+        user={{ id: "root", username: "root", role: "admin", team_id: null }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "Administration" })).toBeTruthy();
+    const select = screen.getByRole("combobox", { name: "Team scope" });
+    await user.click(select);
+    await user.click(await screen.findByRole("option", { name: "Red Team" }));
+    expect(mocks.selectTeamScope).toHaveBeenLastCalledWith("team-red");
+    expect(screen.getByRole("tab", { name: "Administration" })).toBeTruthy();
+
+    await user.click(select);
+    await user.click(await screen.findByRole("option", { name: "Platform-wide (all teams)" }));
+    expect(mocks.selectTeamScope).toHaveBeenLastCalledWith(null);
+  });
+
+  it("limits regular multi-team choices to canonical memberships", async () => {
+    Object.assign(mocks.teamScope, {
+      teams: [{ id: "team-blue", name: "Blue Team" }, { id: "team-red", name: "Red Team" }],
+      homeTeamId: "team-blue",
+      isPlatformAdmin: false,
+      canSwitchTeam: true,
+      teamId: "team-blue",
+    });
+    const user = userEvent.setup();
+    render(
+      <SettingsOverlay
+        user={{ id: "member", username: "member", role: "operator", team_id: "team-blue" }}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Team scope" }));
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Blue Team", "Red Team",
+    ]);
+    expect(screen.queryByRole("option", { name: "Platform-wide (all teams)" })).toBeNull();
+    await user.click(screen.getByRole("option", { name: "Red Team" }));
+    expect(mocks.selectTeamScope).toHaveBeenCalledWith("team-red");
+    expect(screen.queryByRole("tab", { name: "Administration" })).toBeNull();
+  });
+
   it("preserves supplied identity, page navigation, and sign-out", () => {
+    Object.assign(mocks.teamScope, {
+      teams: [{ id: "team-blue", name: "Blue Team" }],
+      homeTeamId: null,
+      isPlatformAdmin: true,
+      canSwitchTeam: true,
+      teamId: null,
+    });
     const onClose = vi.fn();
     const onOpenPage = vi.fn();
     render(
@@ -135,7 +230,7 @@ describe("SettingsOverlay identity and actions", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
     fireEvent.click(screen.getByRole("button", { name: /sign out/ }));
-    expect(logout).toHaveBeenCalledTimes(1);
+    expect(mocks.logout).toHaveBeenCalledTimes(1);
   });
 
   it("exposes real setting groups as named single-layer sections", () => {

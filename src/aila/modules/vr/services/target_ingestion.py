@@ -58,6 +58,36 @@ class TargetIngestionService:
         _log.info("ingest_upload: transferred %s -> %s", filename, remote_path)
         return remote_path
 
+    async def ingest_source_tree(
+        self,
+        integration: dict[str, Any],
+        local_root: Path,
+        source_key: str,
+    ) -> str:
+        """Transfer an already validated extraction tree without remote extraction."""
+        root = local_root.resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("validated source root must be a directory")
+        if not source_key or any(part in {"", ".", ".."} for part in source_key.split("/")):
+            raise ValueError("source_key must contain safe path segments")
+        remote_dir = f"{_WORKSTATION_UPLOAD_DIR}/sources/{source_key}"
+        await self._ssh.run_command(
+            integration,
+            f"mkdir -p {shlex.quote(remote_dir)}",
+            timeout_seconds=10.0,
+        )
+        for local_file in sorted(path for path in root.rglob("*") if path.is_file()):
+            relative = local_file.relative_to(root).as_posix()
+            remote_path = f"{remote_dir}/{relative}"
+            remote_parent = remote_path.rsplit("/", 1)[0]
+            await self._ssh.run_command(
+                integration,
+                f"mkdir -p {shlex.quote(remote_parent)}",
+                timeout_seconds=10.0,
+            )
+            await self._ssh.upload_file(integration, local_file, remote_path)
+        return remote_dir
+
     async def ingest_git_repo(
         self,
         integration: dict[str, Any],

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from httpx import AsyncClient
 
+from aila.storage.database import session_scope
 from aila.storage.db_models import AuditSealRecord
 
 
@@ -29,8 +30,6 @@ def seal_records(test_db) -> list[AuditSealRecord]:
     Records use sequential timestamps and created_at values so ordering
     and date-range filtering are deterministic.
     """
-    from aila.storage.database import session_scope
-
     base_time = datetime(2026, 3, 15, 12, 0, 0, tzinfo=UTC)
     records: list[AuditSealRecord] = []
 
@@ -194,6 +193,26 @@ async def test_seals_requires_admin_role(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_seal_routes_reject_permanent_team_admin_without_content_leak(
+    async_client: AsyncClient,
+    team_scoped_admin_token: str,
+    seal_records: list[AuditSealRecord],
+) -> None:
+    headers = {"Authorization": f"Bearer {team_scoped_admin_token}"}
+    for path, params in (
+        ("/audit/seals", {"run_id": "run-seal-abc", "include_content": "true"}),
+        (
+            "/audit/seals/export",
+            {"since": "2026-03-15", "until": "2026-03-16", "include_content": "true"},
+        ),
+    ):
+        resp = await async_client.get(path, params=params, headers=headers)
+        assert resp.status_code == 403, resp.text
+        assert "secret prompt" not in resp.text
+        assert "secret response" not in resp.text
 
 
 # ---------------------------------------------------------------------------

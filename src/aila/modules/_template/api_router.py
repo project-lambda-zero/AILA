@@ -217,23 +217,21 @@ def create_template_router() -> APIRouter:
         the reset commits.
         """
         del request
-        from aila.platform.services.icuhub import (
-            IcuHubPrincipalError,
-            resolve_icuhub_principal,
-        )
+        from aila.platform.services.icuhub import IcuHubPrincipalError
+        from aila.platform.tasks.queue import resolve_root_icuhub_grant
 
-        if icuhub_grant_id:
-            try:
-                await resolve_icuhub_principal(
-                    auth.user_id,
-                    team_id=auth.team_id,
-                    grant_id=icuhub_grant_id,
-                )
-            except IcuHubPrincipalError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=str(exc),
-                ) from exc
+        try:
+            root_icuhub_grant = await resolve_root_icuhub_grant(
+                auth_type=auth.auth_type,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                grant_id=icuhub_grant_id,
+            )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
 
         from .workflow.task import run_template_investigate
 
@@ -264,7 +262,7 @@ def create_template_router() -> APIRouter:
                     },
                     user_id=auth.user_id,
                     team_id=auth.team_id,
-                    icuhub_grant_id=icuhub_grant_id,
+                    icuhub_grant_id=root_icuhub_grant,
                     bypass_dedup=True,
                 )
 

@@ -150,7 +150,7 @@ async def forensics_stream(monkeypatch):
         return [user_id]
 
     monkeypatch.setattr(events, "investigation_status_recipients", _recipients)
-    queue = await events.subscribe_user(user_id)
+    queue = await events.subscribe_user(user_id, is_platform_admin=True)
     events.install_investigation_status_forwarder()
     yield SimpleNamespace(queue=queue, seen_scopes=seen_scopes)
     events.uninstall_investigation_status_forwarder()

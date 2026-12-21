@@ -578,7 +578,7 @@ def platform_task(
             # Deferred import: hooks.py imports template.py indirectly via
             # worker.py at boot, so a top-level import would form a cycle
             # during `aila.platform.tasks` package init.
-            from aila.api.auth import TeamContext
+            from aila.api.auth import TeamContext, resolve_current_user_auth
             from aila.platform.services.icuhub import (
                 bind_icuhub_principal,
                 resolve_icuhub_principal,
@@ -622,6 +622,22 @@ def platform_task(
                 icuhub_grant_id=icuhub_grant_id,
             )
 
+            # A queued identity is only a historical claim. Reauthorize the
+            # current DB user and exact effective resource team before any
+            # personal handler, workflow, or ORM work. In particular, never
+            # let a home move silently retarget an old unscoped task.
+            task_is_admin = team_id is None
+            if execution_user_id is not None:
+                current_auth = await resolve_current_user_auth(
+                    execution_user_id,
+                    requested_team_id=team_id,
+                )
+                if current_auth.team_id != team_id:
+                    raise PermissionError(
+                        "Task execution team no longer matches the current user scope"
+                    )
+                task_is_admin = current_auth.is_platform_admin and team_id is None
+
             # #53: expose this task's team_id so a follow-up submitted from the
             # body (or a nested agent) inherits it without threading team_id
             # through every worker submit site. Reset in finally so a worker
@@ -640,7 +656,7 @@ def platform_task(
             # admin/system task (platform sweeps, cross-team reapers) and
             # yields the god-tier bypass -- exactly today's behavior.
             _team_ctx_cm = team_context_scope(
-                TeamContext(team_id=team_id, is_admin=team_id is None),
+                TeamContext(team_id=team_id, is_admin=task_is_admin),
             )
             _team_ctx_cm.__enter__()
 

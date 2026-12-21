@@ -39,7 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import case, func
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_role
+from aila.api.auth import AuthContext, TeamContext, require_role
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.llm_log import LLMLogContent, LLMLogEntry, LLMLogResponse
@@ -56,6 +56,12 @@ router = APIRouter(
     tags=["admin", "llm-log"],
     dependencies=[Depends(require_role("admin"))],
 )
+
+
+def _admin_team_context(auth: AuthContext) -> TeamContext:
+    if auth.is_platform_admin:
+        return TeamContext(team_id=None, is_admin=True)
+    return TeamContext.from_auth(auth)
 
 
 def _flatten(values: list[str] | None) -> list[str] | None:
@@ -103,10 +109,9 @@ async def list_llm_log(
 
     Filtering is AND-across-fields; ``model``/``task_type``/``status``
     accept the repeated-or-comma-OR wire encoding. Non-admin tokens are
-    rejected at the dependency layer; admin tokens can cross-tenant via
-    the optional ``team_id`` query param. When ``team_id`` is omitted,
-    admin tokens default to the caller's team (if scoped) or to all
-    teams (for god-tier tokens).
+    rejected at the dependency layer. Only platform admins can cross tenants
+    via the optional ``team_id`` query param. When it is omitted, callers
+    default to their effective team; unscoped platform admins see all teams.
     """
     model_values = _flatten(model)
     task_type_values = _flatten(task_type)
@@ -119,8 +124,11 @@ async def list_llm_log(
     # materialize >1M rows into worker memory per request.
     filters: list[Any] = []
 
-    # Team scoping. Admin tokens may pass team_id explicitly to cross tenants;
-    # otherwise we honor the caller's own team_id.
+    # Permanent team admins and team-fixed API keys cannot override their
+    # canonical scope. Platform admins may explicitly select any team.
+    if not auth.is_platform_admin and team_id is not None and team_id != auth.team_id:
+        raise HTTPException(status_code=403, detail="Cannot inspect another team's LLM log.")
+
     if team_id is not None:
         filters.append(LLMCostRecord.team_id == team_id)
     elif auth.team_id is not None:
@@ -157,7 +165,7 @@ async def list_llm_log(
     if user_id:
         filters.append(LLMCostRecord.user_id == user_id)
 
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(auth)) as session:
         configured_cost = case(
             (LLMCostRecord.pricing_status == "configured", LLMCostRecord.cost_usd),
             else_=0.0,
@@ -287,17 +295,17 @@ async def get_llm_log_content(
     ``llm_seal_store_content_<task_type>`` toggle so the operator knows
     which ConfigRegistry setting would enable full retention.
 
-    Team scoping: a team-scoped admin sees only its team's rows; a
-    god-tier admin (auth.team_id is None) sees any row. Unknown or
-    cross-team ids return 404.
+    Team scoping: permanent team admins and team-fixed keys see only their
+    canonical team's rows. Platform admins retain global access with or
+    without a selected team. Unknown or unauthorized cross-team ids return 404.
     """
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(auth)) as session:
         rec = (
             await session.exec(select(LLMCostRecord).where(LLMCostRecord.id == id))
         ).one_or_none()
         if rec is None:
             raise HTTPException(status_code=404, detail="llm log row not found")
-        if auth.team_id is not None and rec.team_id != auth.team_id:
+        if not auth.is_platform_admin and rec.team_id != auth.team_id:
             raise HTTPException(status_code=404, detail="llm log row not found")
 
         seal: AuditSealRecord | None = None

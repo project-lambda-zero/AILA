@@ -228,6 +228,21 @@ async def team_scoped_reader_token(reader_key_record: ApiKeyRecord) -> str:
 
 
 @pytest_asyncio.fixture(scope="function")
+async def team_scoped_admin_token(
+    admin_key_record: ApiKeyRecord,
+    reader_key_record: ApiKeyRecord,
+    team_scoped_reader_token: str,
+) -> str:
+    """Return an admin API-key JWT in the scoped reader's team."""
+    admin_key_record.team_id = reader_key_record.team_id
+    async with async_session_scope() as session:
+        await session.merge(admin_key_record)
+        await session.commit()
+    token, _ = issue_jwt_token(admin_key_record)
+    return token
+
+
+@pytest_asyncio.fixture(scope="function")
 async def async_client(test_db) -> AsyncGenerator[AsyncClient, None]:
     """Async HTTP client backed by the AILA FastAPI app with isolated DB.
 

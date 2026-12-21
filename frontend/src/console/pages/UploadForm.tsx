@@ -37,6 +37,14 @@ import type {
   MalwareTargetKind,
   VRTargetKind,
 } from "../../api/intake";
+import {
+  buildVRSourceDescriptor,
+  repositorySemantics,
+  useIcuHubSourceConnections,
+  validateIcuHubRef,
+  validateIcuHubRepository,
+} from "../../api/sourceIntake";
+import type { VRSourceType } from "../../api/sourceIntake";
 import type { WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 import { WizardShell, FieldHelp } from "../wizards";
@@ -315,6 +323,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     bytes_written?: number;
     enqueue_error?: string | null;
   }>(null);
+  const [pendingArchiveTargetId, setPendingArchiveTargetId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Default workspace once the list arrives (idempotent).
@@ -325,13 +334,37 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   }, [workspaces.data, workspaceId]);
 
   const [malSource, setMalSource] = useState<MalwareSource>("upload");
+  const [vrSource, setVrSource] = useState<VRSourceType>("git");
+  const [icuhubConnectionId, setIcuHubConnectionId] = useState<string>("");
+  const [icuhubRepository, setIcuHubRepository] = useState<string>("");
+  const [icuhubRef, setIcuHubRef] = useState<string>("");
+  const isVrSource = module === "vr" && kindKey === "source_repo";
+  const sourceConnections = useIcuHubSourceConnections(isVrSource && vrSource === "icuhub");
+  const selectedSourceConnection = (sourceConnections.data ?? []).find(
+    (connection) => connection.id === icuhubConnectionId,
+  );
+  const sourceConnectionItems = useMemo(
+    () => (sourceConnections.data ?? []).map((connection) => ({
+      value: connection.id,
+      label: `${connection.displayName} · ${connection.kind}`,
+    })),
+    [sourceConnections.data],
+  );
   const baseSpec = kinds.find((k) => k.key === kindKey) ?? kinds[0];
   // Descriptor source swaps the file input for the kind's path fields and
   // routes the submit to POST /malware/targets.
-  const spec: KindSpec =
-    module === "malware" && malSource === "descriptor"
-      ? { ...baseSpec, mode: "mal-descriptor", file: undefined, descriptor: baseSpec.pathDescriptor ?? [] }
-      : baseSpec;
+  const spec: KindSpec = isVrSource && vrSource === "archive"
+    ? {
+        ...baseSpec,
+        mode: "vr-upload",
+        descriptor: [],
+        file: { accept: ".zip,.tar,.tar.gz,.tgz", hint: "bounded source archive" },
+      }
+    : isVrSource && vrSource === "icuhub"
+      ? { ...baseSpec, descriptor: [] }
+      : module === "malware" && malSource === "descriptor"
+        ? { ...baseSpec, mode: "mal-descriptor", file: undefined, descriptor: baseSpec.pathDescriptor ?? [] }
+        : baseSpec;
 
   const uploadApk = useUploadApkTarget();
   const createVrTarget = useCreateVrTarget();
@@ -353,8 +386,13 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const onPickKind = (k: string): void => {
     setKindKey(k);
     setDescriptor({});
+    setVrSource("git");
+    setIcuHubConnectionId("");
+    setIcuHubRepository("");
+    setIcuHubRef("");
     setFile(null);
     setCreated(null);
+    setPendingArchiveTargetId(null);
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
@@ -364,8 +402,17 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     (f) => !f.required || (descriptor[f.name] ?? "").trim() !== "",
   );
   const wantsFile = spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor";
+  const sourceRepositoryError = isVrSource && vrSource === "icuhub" && selectedSourceConnection
+    ? validateIcuHubRepository(selectedSourceConnection.kind, icuhubRepository)
+    : null;
+  const sourceRefError = isVrSource && vrSource === "icuhub" ? validateIcuHubRef(icuhubRef) : null;
+  const icuhubSourceReady = !isVrSource || vrSource !== "icuhub" || (
+    !sourceConnections.isLoading && selectedSourceConnection !== undefined &&
+    sourceRepositoryError === null && sourceRefError === null
+  );
   const canSubmit =
     !busy &&
+    icuhubSourceReady &&
     workspaceId.trim() !== "" &&
     displayName.trim() !== "" &&
     (!wantsFile || file !== null) &&
@@ -399,9 +446,15 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     }
     if (wantsFile && !file) {
       out.push({
-        label: spec.mode === "vr-apk" ? "apk file" : "file",
+        label: spec.mode === "vr-apk" ? "apk file" : isVrSource && vrSource === "archive" ? "source archive" : "file",
         reason: "pick a file",
       });
+    }
+    if (isVrSource && vrSource === "icuhub") {
+      if (sourceConnections.isLoading) out.push({ label: "ICUHUB connections", reason: "loading" });
+      else if (!selectedSourceConnection) out.push({ label: "ICUHUB connection", reason: "select an active grant-selected connection" });
+      if (sourceRepositoryError) out.push({ label: "ICUHUB repository", reason: sourceRepositoryError });
+      if (sourceRefError) out.push({ label: "ICUHUB ref", reason: sourceRefError });
     }
     for (const f of spec.descriptor) {
       if (f.required && (descriptor[f.name] ?? "").trim() === "") {
@@ -422,6 +475,12 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     file,
     spec,
     descriptor,
+    isVrSource,
+    vrSource,
+    sourceConnections.isLoading,
+    selectedSourceConnection,
+    sourceRepositoryError,
+    sourceRefError,
   ]);
 
   const wizardSteps: WizardStepDef[] = useMemo(
@@ -439,6 +498,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     if (!canSubmit) return;
     setError(null);
     setCreated(null);
+    let archiveTargetId = pendingArchiveTargetId;
     try {
       if (module === "vr" && spec.mode === "vr-apk" && file) {
         const r = await uploadApk.mutateAsync({
@@ -465,28 +525,40 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           const v = (descriptor[f.name] ?? "").trim();
           if (v !== "") desc[f.name] = v;
         }
-        const t = await createVrTarget.mutateAsync({
+        archiveTargetId = pendingArchiveTargetId ?? (await createVrTarget.mutateAsync({
           workspace_id: workspaceId,
           display_name: displayName,
           kind: spec.key as VRTargetKind,
           descriptor: desc,
           tags,
-        });
-        const u = await uploadVrBin.mutateAsync({ target_id: t.id, file });
+        })).id;
+        setPendingArchiveTargetId(archiveTargetId);
+        const u = await uploadVrBin.mutateAsync({ target_id: archiveTargetId, file });
+        setPendingArchiveTargetId(null);
         setCreated({
-          id: t.id,
+          id: archiveTargetId,
           display_name: displayName,
           kind: spec.key,
           uploaded_filename: u.uploaded_filename,
         });
-        onDone?.({ id: t.id, display_name: displayName, kind: spec.key });
+        onDone?.({ id: archiveTargetId, display_name: displayName, kind: spec.key });
         return;
       }
       if (module === "vr" && spec.mode === "vr-descriptor") {
-        const desc: Record<string, unknown> = {};
-        for (const f of spec.descriptor) {
-          const v = (descriptor[f.name] ?? "").trim();
-          if (v !== "") desc[f.name] = v;
+        let desc: Record<string, unknown> = {};
+        if (isVrSource) {
+          desc = buildVRSourceDescriptor({
+            sourceType: vrSource,
+            repoUrl: descriptor.repo_url,
+            connection: selectedSourceConnection,
+            repository: icuhubRepository,
+            ref: vrSource === "icuhub" ? icuhubRef : descriptor.ref,
+          });
+        } else {
+          for (const f of spec.descriptor) {
+            const v = (descriptor[f.name] ?? "").trim();
+            if (v !== "") desc[f.name] = v;
+          }
         }
         const t = await createVrTarget.mutateAsync({
           workspace_id: workspaceId,
@@ -539,7 +611,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         err && typeof err === "object" && "message" in err
           ? String((err as ApiError).message || "").slice(0, 400)
           : "unknown error";
-      setError(msg);
+      setError(archiveTargetId
+        ? `Target ${archiveTargetId} was created and will be reused; no duplicate target will be created. ${msg}`
+        : msg);
     }
   }
 
@@ -594,7 +668,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         ) : wsRows.length === 0 ? (
           <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from {module} · workspaces first</EmptyDescription></Empty>
         ) : (
-          <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}>
+          <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)} disabled={pendingArchiveTargetId !== null}>
             <SelectTrigger id="upload-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
             <SelectContent>
               {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
@@ -608,11 +682,11 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           <FieldLabel htmlFor="upload-display-name">display name</FieldLabel>
           <FieldHelp text="How this target appears in target lists. Human-readable, no ids." />
         </div>
-        <Input id="upload-display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="how the row appears in lists" />
+        <Input id="upload-display-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="how the row appears in lists" disabled={pendingArchiveTargetId !== null} />
       </Field>
       <Field>
         <FieldLabel htmlFor="upload-tags">tags (comma-separated, optional)</FieldLabel>
-        <Input id="upload-tags" value={tagsRaw} onChange={(event) => setTagsRaw(event.target.value)} placeholder="e.g. triage, batch-2026-q3" />
+        <Input id="upload-tags" value={tagsRaw} onChange={(event) => setTagsRaw(event.target.value)} placeholder="e.g. triage, batch-2026-q3" disabled={pendingArchiveTargetId !== null} />
       </Field>
     </FieldGroup>
   );
@@ -620,10 +694,12 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const fileBlock: ReactNode = wantsFile ? (
     <Field>
       <div className="flex items-center gap-1.5">
-        <FieldLabel htmlFor="upload-sample-file">{spec.mode === "vr-apk" ? "apk file" : "binary / sample"}</FieldLabel>
+        <FieldLabel htmlFor="upload-sample-file">{spec.mode === "vr-apk" ? "apk file" : isVrSource && vrSource === "archive" ? "source archive" : "binary / sample"}</FieldLabel>
         <FieldHelp
           text={
-            spec.mode === "vr-apk"
+            isVrSource && vrSource === "archive"
+              ? "The backend verifies the archive digest, member count, uncompressed size, and paths before analysis."
+              : spec.mode === "vr-apk"
               ? "The APK to analyze. Uploaded in a single request and the server runs the APK_DECODE / JADX / STATIC_SUMMARY pipeline."
               : spec.mode === "vr-upload"
                 ? "The binary the backend stores under this target. The target row is created first, then the file is uploaded to that id."
@@ -659,6 +735,77 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           />
         </Field>
       ))}
+    </FieldGroup>
+  ) : null;
+
+  const vrSourceBlock: ReactNode = isVrSource ? (
+    <FieldGroup>
+      <Field>
+        <FieldLabel>source</FieldLabel>
+        <RadioGroup
+          aria-label="VR source"
+          className="flex flex-wrap gap-4"
+          value={vrSource}
+          onValueChange={(value) => {
+            if (value !== "git" && value !== "icuhub" && value !== "archive") return;
+            setVrSource(value);
+            setDescriptor({});
+            setFile(null);
+            setCreated(null);
+            setPendingArchiveTargetId(null);
+            setError(null);
+            if (fileInputRef.current) fileInputRef.current.value = "";
+          }}
+        >
+          {(["git", "icuhub", "archive"] as const).map((source) => (
+            <div key={source} className="flex items-center gap-2">
+              <RadioGroupItem id={`vr-source-${source}`} value={source} disabled={busy} />
+              <Label htmlFor={`vr-source-${source}`}>{source === "git" ? "Direct Git" : source === "icuhub" ? "ICUHUB" : "archive"}</Label>
+            </div>
+          ))}
+        </RadioGroup>
+      </Field>
+      {vrSource === "icuhub" ? (
+        <>
+          <Field>
+            <FieldLabel htmlFor="vr-icuhub-connection">source-control connection · required</FieldLabel>
+            {sourceConnections.isLoading ? (
+              <div className="flex items-center gap-2 text-[13px]" role="status"><Spinner /><span>loading grant-selected connections…</span></div>
+            ) : sourceConnections.isError ? (
+              <Alert variant="destructive"><AlertDescription>failed to load active ICUHUB connections</AlertDescription></Alert>
+            ) : (sourceConnections.data ?? []).length === 0 ? (
+              <Empty className="gap-0 border-0 p-3"><EmptyDescription>no active grant-selected source-control connections</EmptyDescription></Empty>
+            ) : (
+              <Select items={sourceConnectionItems} value={icuhubConnectionId || null} onValueChange={(value) => {
+                setIcuHubConnectionId(value ?? "");
+                setIcuHubRepository("");
+              }}>
+                <SelectTrigger id="vr-icuhub-connection" aria-label="ICUHUB source connection"><SelectValue placeholder="select a connection" /></SelectTrigger>
+                <SelectContent>
+                  {(sourceConnections.data ?? []).map((connection) => (
+                    <SelectItem key={connection.id} value={connection.id}>{connection.displayName} · {connection.kind}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </Field>
+          {selectedSourceConnection && selectedSourceConnection.kind !== "generic_git" ? (
+            <Field>
+              <FieldLabel htmlFor="vr-icuhub-repository">{repositorySemantics(selectedSourceConnection.kind).label} · required</FieldLabel>
+              <Input
+                id="vr-icuhub-repository"
+                value={icuhubRepository}
+                placeholder={repositorySemantics(selectedSourceConnection.kind).placeholder}
+                onChange={(event) => setIcuHubRepository(event.target.value)}
+              />
+            </Field>
+          ) : null}
+          <Field>
+            <FieldLabel htmlFor="vr-icuhub-ref">ref / branch / commit · optional</FieldLabel>
+            <Input id="vr-icuhub-ref" value={icuhubRef} placeholder="main" onChange={(event) => setIcuHubRef(event.target.value)} />
+          </Field>
+        </>
+      ) : null}
     </FieldGroup>
   ) : null;
 
@@ -741,7 +888,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         }}
         onFinish={(): void => void onSubmit()}
         backLabel={created ? "close" : "cancel"}
-        finishLabel={spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" ? "create target" : "upload"}
+        finishLabel={pendingArchiveTargetId ? "retry upload" : spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" ? "create target" : "upload"}
         busy={busy}
         error={error}
         onRetry={(): void => void onSubmit()}
@@ -770,9 +917,19 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto p-3.5">
             {sourceBlock}
+            {vrSourceBlock}
             {basicsBlock}
             {fileBlock}
             {descriptorBlock}
+
+            {pendingArchiveTargetId && !created ? (
+              <Alert>
+                <AlertTitle>target created · archive upload incomplete</AlertTitle>
+                <AlertDescription>
+                  Retry uploads to target <span className="break-all font-medium">{pendingArchiveTargetId}</span>. Creating a duplicate is not necessary.
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             {created ? (
               <Alert>

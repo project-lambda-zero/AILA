@@ -116,11 +116,12 @@ def _client(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
 
 
-def _seed_session(user_id: str, session_id: str) -> None:
+def _seed_session(user_id: str, session_id: str, team_id: str | None = None) -> None:
     with session_scope() as session:
         session.add(SessionRecord(
             id=session_id,
             user_id=user_id,
+            team_id=team_id,
             title="Operations",
             created_at=utc_now(),
         ))
@@ -158,16 +159,16 @@ async def _create_proposal(
 async def test_safe_read_returns_and_persists_truthful_result_without_action(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, service = operation_app
     service.proposal_enabled = False
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
         response = await client.post(
             "/sessions/operation-session/operations/http.example_mutation/invoke",
             json={"arguments": {}},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
     assert response.status_code == 200
     payload = response.json()["data"]
@@ -188,7 +189,7 @@ async def test_safe_read_returns_and_persists_truthful_result_without_action(
 async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, service = operation_app
@@ -199,9 +200,9 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
         return None
 
     monkeypatch.setattr(session_router, "resolve_icuhub_principal", _resolve)
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        proposal_payload = await _create_proposal(client, reader_token)
+        proposal_payload = await _create_proposal(client, team_scoped_reader_token)
         action = proposal_payload["action"]
         assert action["kind"] == "operation"
         assert "icuhub_grant_id" not in action
@@ -212,12 +213,12 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
             assert stored is not None
             assert stored.icuhub_grant_id == "grant-approved"
             assert "authorization" not in json.dumps(stored.arguments).lower()
-            assert reader_token not in json.dumps(stored.__dict__, default=str)
+            assert team_scoped_reader_token not in json.dumps(stored.__dict__, default=str)
 
         confirmed = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert confirmed.status_code == 200, confirmed.text
         completed = confirmed.json()["data"]
@@ -229,7 +230,7 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
         replay = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert replay.status_code == 200
         assert replay.json()["data"]["action"]["status"] == "completed"
@@ -251,23 +252,23 @@ async def test_confirm_executes_exact_proposal_once_and_binds_original_grant(
 async def test_concurrent_confirm_claims_once_after_claim_transaction_closes(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, service = operation_app
     service.wait_for_release = True
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, reader_token))["action"]
+        action = (await _create_proposal(client, team_scoped_reader_token))["action"]
         first = asyncio.create_task(client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         ))
         await asyncio.wait_for(service.started.wait(), timeout=2)
         second = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert second.status_code == 200
         assert second.json()["data"]["action"]["status"] == "running"
@@ -283,17 +284,17 @@ async def test_concurrent_confirm_claims_once_after_claim_transaction_closes(
 async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, service = operation_app
     service.confirmed_error = TimeoutError("transport timed out")
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, reader_token))["action"]
+        action = (await _create_proposal(client, team_scoped_reader_token))["action"]
         unknown = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert unknown.status_code == 200
         assert unknown.json()["data"]["action"]["status"] == "unknown"
@@ -301,7 +302,7 @@ async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
         replay = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert replay.json()["data"]["action"]["status"] == "unknown"
         assert replay.json()["data"]["message"] is None
@@ -320,13 +321,13 @@ async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
             fingerprint="schema-v1",
         ),
     )
-    _seed_session(reader_key_record.id, "ui-session")
+    _seed_session(reader_key_record.id, "ui-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, reader_token, "ui-session"))["action"]
+        action = (await _create_proposal(client, team_scoped_reader_token, "ui-session"))["action"]
         handoff = await client.post(
             f"/sessions/ui-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert handoff.status_code == 200
         payload = handoff.json()["data"]
@@ -342,16 +343,16 @@ async def test_unknown_and_ui_handoff_are_durable_and_never_replayed(
 async def test_reject_cancels_pending_proposal_without_execution(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, service = operation_app
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, reader_token))["action"]
+        action = (await _create_proposal(client, team_scoped_reader_token))["action"]
         rejected = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/reject",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert rejected.status_code == 200
         assert rejected.json()["data"]["action"]["status"] == "cancelled"
@@ -359,7 +360,7 @@ async def test_reject_cancels_pending_proposal_without_execution(
         confirm = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert confirm.status_code == 200
         assert confirm.json()["data"]["action"]["status"] == "cancelled"
@@ -371,7 +372,7 @@ async def test_reject_cancels_pending_proposal_without_execution(
 async def test_schema_conflict_is_durable_and_does_not_replay(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, service = operation_app
     service.confirmed_result = OperationResult(
@@ -383,13 +384,13 @@ async def test_schema_conflict_is_durable_and_does_not_replay(
             retryable=False,
         ),
     )
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, reader_token))["action"]
+        action = (await _create_proposal(client, team_scoped_reader_token))["action"]
         conflict = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert conflict.status_code == 409
         assert conflict.json()["data"]["action"]["status"] == "conflict"
@@ -397,7 +398,7 @@ async def test_schema_conflict_is_durable_and_does_not_replay(
         replay = await client.post(
             f"/sessions/operation-session/actions/{action['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert replay.status_code == 409
         assert replay.json()["data"]["message"] is None
@@ -408,19 +409,19 @@ async def test_schema_conflict_is_durable_and_does_not_replay(
 async def test_operator_proposal_retry_reuses_action_and_rejects_payload_drift(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     app, _service = operation_app
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
         first = await _create_proposal(
             client,
-            reader_token,
+            team_scoped_reader_token,
             idempotency_key="operator-retry-1",
         )
         retry = await _create_proposal(
             client,
-            reader_token,
+            team_scoped_reader_token,
             idempotency_key="operator-retry-1",
         )
         assert retry["action"]["id"] == first["action"]["id"]
@@ -429,7 +430,7 @@ async def test_operator_proposal_retry_reuses_action_and_rejects_payload_drift(
         changed = await client.post(
             "/sessions/operation-session/operations/http.example_mutation/invoke",
             json={"arguments": {"body": {"name": "changed"}}},
-            headers={**_headers(reader_token), "Idempotency-Key": "operator-retry-1"},
+            headers={**_headers(team_scoped_reader_token), "Idempotency-Key": "operator-retry-1"},
         )
         assert changed.status_code == 409
         assert changed.json()["data"]["result"]["error"]["kind"] == "idempotency_conflict"
@@ -437,7 +438,7 @@ async def test_operator_proposal_retry_reuses_action_and_rejects_payload_drift(
 
         fresh = await _create_proposal(
             client,
-            reader_token,
+            team_scoped_reader_token,
             idempotency_key="operator-retry-2",
             arguments={"body": {"name": "changed"}},
         )
@@ -452,7 +453,7 @@ async def test_operator_proposal_retry_reuses_action_and_rejects_payload_drift(
 async def test_secure_same_key_retry_uses_pre_seal_identity_without_outer_cache(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, service = operation_app
@@ -481,17 +482,17 @@ async def test_secure_same_key_retry_uses_pre_seal_identity_without_outer_cache(
     def arguments(secret: str) -> dict[str, Any]:
         return {"body": {"name": "canonical", "credential": secret}}
 
-    _seed_session(reader_key_record.id, "operation-session")
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
         first = await _create_proposal(
             client,
-            reader_token,
+            team_scoped_reader_token,
             idempotency_key="secure-operator-retry",
             arguments=arguments(plaintext),
         )
         retry = await _create_proposal(
             client,
-            reader_token,
+            team_scoped_reader_token,
             idempotency_key="secure-operator-retry",
             arguments=arguments(plaintext),
         )
@@ -505,7 +506,7 @@ async def test_secure_same_key_retry_uses_pre_seal_identity_without_outer_cache(
             "/sessions/operation-session/operations/http.example_mutation/invoke",
             json={"arguments": arguments(changed_plaintext)},
             headers={
-                **_headers(reader_token),
+                **_headers(team_scoped_reader_token),
                 "x-csrf-token": "csrf-current",
                 "Idempotency-Key": "secure-operator-retry",
             },
@@ -535,13 +536,14 @@ async def test_secure_same_key_retry_uses_pre_seal_identity_without_outer_cache(
 async def test_action_endpoints_enforce_session_ownership(
     operation_app: tuple[FastAPI, _OperationService],
     admin_key_record: Any,
-    reader_token: str,
-    admin_token: str,
+    reader_key_record: Any,
+    team_scoped_reader_token: str,
+    team_scoped_admin_token: str,
 ) -> None:
     app, _service = operation_app
-    _seed_session(admin_key_record.id, "operation-session")
+    _seed_session(admin_key_record.id, "operation-session", reader_key_record.team_id)
     async with _client(app) as client:
-        action = (await _create_proposal(client, admin_token))["action"]
+        action = (await _create_proposal(client, team_scoped_admin_token))["action"]
         for method, suffix in (
             ("GET", ""),
             ("POST", "/confirm"),
@@ -551,7 +553,7 @@ async def test_action_endpoints_enforce_session_ownership(
                 method,
                 f"/sessions/operation-session/actions/{action['id']}{suffix}",
                 json={} if method == "POST" else None,
-                headers=_headers(reader_token),
+                headers=_headers(team_scoped_reader_token),
             )
             assert response.status_code == 404
 
@@ -560,33 +562,40 @@ async def test_action_endpoints_enforce_session_ownership(
 async def test_operation_message_events_cover_confirmation_and_rejection_commits(
     operation_app: tuple[FastAPI, _OperationService],
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     app, _service = operation_app
     session_id = "operation-session"
-    _seed_session(reader_key_record.id, session_id)
+    _seed_session(reader_key_record.id, session_id, reader_key_record.team_id)
     observed: list[tuple[str, str, dict]] = []
 
-    async def _observe(user_id: str, event_type: str, data: dict) -> None:
+    async def _observe(
+        user_id: str,
+        event_type: str,
+        data: dict,
+        *,
+        team_id: str | None,
+    ) -> None:
+        assert team_id == reader_key_record.team_id
         with session_scope() as session:
             assert session.get(SessionMessageRecord, data["message_id"]) is not None
         observed.append((user_id, event_type, data))
 
     monkeypatch.setattr(session_router, "emit_platform_event", _observe)
     async with _client(app) as client:
-        first = await _create_proposal(client, reader_token)
+        first = await _create_proposal(client, team_scoped_reader_token)
         confirmed = await client.post(
             f"/sessions/{session_id}/actions/{first['action']['id']}/confirm",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert confirmed.status_code == 200
-        second = await _create_proposal(client, reader_token)
+        second = await _create_proposal(client, team_scoped_reader_token)
         rejected = await client.post(
             f"/sessions/{session_id}/actions/{second['action']['id']}/reject",
             json={},
-            headers=_headers(reader_token),
+            headers=_headers(team_scoped_reader_token),
         )
         assert rejected.status_code == 200
 

@@ -365,6 +365,8 @@ def _request_headers(
         lowered = name.casefold()
         if lowered in _AUTH_HEADER_NAMES:
             headers.append((lowered.encode("ascii"), str(value).encode("latin-1")))
+    if context.team_id is not None:
+        headers.append((b"x-aila-team-id", context.team_id.encode("utf-8")))
     if body_length:
         headers.append((b"content-type", b"application/json"))
         headers.append((b"content-length", str(body_length).encode("ascii")))

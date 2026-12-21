@@ -16,9 +16,15 @@
  * query parameter on reconnect so the server resumes after it.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { API_BASE, authorizedFetch } from "./client";
+import {
+  API_BASE,
+  authorizedFetch,
+  getTeamScopeSnapshot,
+  isTeamScopeGenerationCurrent,
+  subscribeTeamScope,
+} from "./client";
 
 export type SseConnectionState = "connecting" | "open" | "reconnecting" | "closed";
 
@@ -43,6 +49,9 @@ export interface UseSseStreamOptions {
   onOpen?: (info: SseOpenInfo) => void;
   /** Query parameter that carries the last event id on reconnect. */
   resumeParam?: string;
+  /** Validated effective team for the stream query. Null means platform scope;
+   * undefined leaves the path without a team query (non-global streams). */
+  teamId?: string | null;
   /** Event name that ends the stream; it is delivered to onMessage first. */
   stopEvent?: string;
 }
@@ -141,7 +150,8 @@ type Outcome =
   | { kind: "retry"; healthyMs: number; waitAtLeastMs: number };
 
 export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
-  const { path, resumeParam, stopEvent } = opts;
+  const { path, resumeParam, stopEvent, teamId } = opts;
+  const scopeGeneration = useSyncExternalStore(subscribeTeamScope, getTeamScopeSnapshot).generation;
   const [status, setStatus] = useState<SseStreamStatus>({
     state: path ? "connecting" : "closed",
     error: null,
@@ -165,6 +175,7 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
 
     async function connectOnce(): Promise<Outcome> {
       const url = new URL(API_BASE + path);
+      if (teamId) url.searchParams.set("team_id", teamId);
       if (resumeParam && lastEventId) url.searchParams.set(resumeParam, lastEventId);
 
       let res: Response;
@@ -175,7 +186,13 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
           cache: "no-store",
         });
       } catch {
-        return signal.aborted ? { kind: "aborted" } : { kind: "retry", healthyMs: 0, waitAtLeastMs: 0 };
+        return signal.aborted || !isTeamScopeGenerationCurrent(scopeGeneration)
+          ? { kind: "aborted" }
+          : { kind: "retry", healthyMs: 0, waitAtLeastMs: 0 };
+      }
+      if (!isTeamScopeGenerationCurrent(scopeGeneration)) {
+        if (res.body) await res.body.cancel();
+        return { kind: "aborted" };
       }
       if (res.status === 401) {
         return { kind: "fatal", error: "401 session expired" };
@@ -198,8 +215,16 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
       try {
         for (;;) {
           const { value, done } = await reader.read();
+          if (!isTeamScopeGenerationCurrent(scopeGeneration)) {
+            await reader.cancel();
+            return { kind: "aborted" };
+          }
           if (done) break;
           for (const msg of parser.feed(decoder.decode(value, { stream: true }))) {
+            if (!isTeamScopeGenerationCurrent(scopeGeneration)) {
+              await reader.cancel();
+              return { kind: "aborted" };
+            }
             lastEventId = msg.lastEventId;
             onMessageRef.current(msg);
             if (stopEvent && msg.event === stopEvent) {
@@ -210,7 +235,7 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
           lastEventId = parser.lastEventId;
         }
       } catch {
-        if (signal.aborted) return { kind: "aborted" };
+        if (signal.aborted || !isTeamScopeGenerationCurrent(scopeGeneration)) return { kind: "aborted" };
       }
       return { kind: "retry", healthyMs: Date.now() - openedAt, waitAtLeastMs: 0 };
     }
@@ -238,7 +263,7 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
     })();
 
     return () => controller.abort();
-  }, [path, resumeParam, stopEvent]);
+  }, [path, resumeParam, stopEvent, teamId, scopeGeneration]);
 
   return status;
 }

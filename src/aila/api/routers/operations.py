@@ -105,6 +105,7 @@ def _context(request: Request, auth: AuthContext) -> OperationContext:
         team_id=auth.team_id,
         role=auth.role,
         auth_type=auth.auth_type,
+        is_platform_admin=auth.is_platform_admin,
         asgi_app=request.app,
         auth_headers=auth_headers,
         idempotency_key=request.headers.get("Idempotency-Key"),

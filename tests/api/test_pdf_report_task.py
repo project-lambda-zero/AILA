@@ -52,12 +52,12 @@ async def pdf_client(
 @pytest.mark.asyncio
 async def test_post_pdf_returns_202_and_submits_reporting_task(
     pdf_client: tuple[AsyncClient, _FakeQueue],
-    operator_token: str,
+    admin_token: str,
     seeded_run,
 ) -> None:
     """POST returns 202 with a bare TaskActionResponse and submits run_id with bypass_dedup."""
     client, fake_queue = pdf_client
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = await client.post(PDF_URL_TEMPLATE.format(run_id=seeded_run.id), headers=headers)
 
@@ -74,11 +74,11 @@ async def test_post_pdf_returns_202_and_submits_reporting_task(
 @pytest.mark.asyncio
 async def test_post_pdf_unknown_run_returns_404_without_submitting(
     pdf_client: tuple[AsyncClient, _FakeQueue],
-    operator_token: str,
+    admin_token: str,
 ) -> None:
     """A run that does not exist is 404 and enqueues nothing."""
     client, fake_queue = pdf_client
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = await client.post(PDF_URL_TEMPLATE.format(run_id="run-missing"), headers=headers)
 
@@ -89,12 +89,12 @@ async def test_post_pdf_unknown_run_returns_404_without_submitting(
 @pytest.mark.asyncio
 async def test_get_report_format_pdf_is_rejected(
     pdf_client: tuple[AsyncClient, _FakeQueue],
-    operator_token: str,
+    admin_token: str,
     seeded_run,
 ) -> None:
     """The synchronous PDF path is gone: format=pdf is an unknown export format (422)."""
     client, _ = pdf_client
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {admin_token}"}
 
     response = await client.get(f"{REPORT_URL_TEMPLATE.format(run_id=seeded_run.id)}?format=pdf", headers=headers)
 

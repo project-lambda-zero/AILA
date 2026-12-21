@@ -14,6 +14,9 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, UploadFile
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
 
 from aila.api.auth import AuthContext, TeamContext
 from aila.modules.vr import api_router as vr_api
@@ -431,3 +434,116 @@ async def test_done_reupload_resets_stages_and_queues_immediately(queue: _Queue)
     row = await _target(target_id)
     stages = parse_stages(row.analysis_stages_json)
     assert all(status_obj.state == StageState.PENDING for _name, status_obj in stages.all_stages())
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_commit_failure_removes_only_unpublished_generation(
+    queue: _Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = f"team-{uuid4().hex[:8]}"
+    assert queue.staging_root is not None
+    previous_root = queue.staging_root / "previous-target" / "1" / "src" / "repo"
+    previous_root.mkdir(parents=True)
+    (previous_root / "old.c").write_bytes(b"old")
+    previous_descriptor = {
+        "source_type": "archive",
+        "source_generation": 1,
+        "source_archive_name": "old.zip",
+        "source_archive_sha256": "a" * 64,
+        "source_archive_size_bytes": 10,
+        "source_path": str(previous_root),
+    }
+    target_id = await _seed(team, previous_descriptor)
+    # Match the route's actual <staging>/<target>/1 layout while retaining the
+    # descriptor snapshot as the publication rollback oracle.
+    actual_previous = queue.staging_root / target_id / "1" / "src" / "repo"
+    actual_previous.mkdir(parents=True)
+    (actual_previous / "old.c").write_bytes(b"old")
+    previous_descriptor["source_path"] = str(actual_previous)
+    async with async_session_scope() as session:
+        row = await session.get(VRTargetRecord, target_id)
+        assert row is not None
+        row.descriptor_json = json.dumps(previous_descriptor)
+        session.add(row)
+        await session.commit()
+
+    original_commit = AsyncSession.commit
+    failed = False
+
+    async def fail_publication_commit(session: AsyncSession) -> None:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise SQLAlchemyError("injected publication commit failure")
+        await original_commit(session)
+
+    monkeypatch.setattr(AsyncSession, "commit", fail_publication_commit)
+    with pytest.raises(HTTPException) as caught:
+        await _call(
+            _endpoint(),
+            target_id,
+            "new.zip",
+            _archive("new.zip", {"repo/new.c": b"new"}),
+            _auth(team),
+        )
+    assert caught.value.status_code == 503
+    assert failed is True
+    assert (actual_previous / "old.c").read_bytes() == b"old"
+    assert not (queue.staging_root / target_id / "2").exists()
+    assert list((queue.staging_root / target_id).glob(".upload-*")) == []
+    row = await _target(target_id)
+    assert json.loads(row.descriptor_json) == previous_descriptor
+    assert queue.submissions == []
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_queue_failure_is_503_failed_and_retry_reuses_target(
+    queue: _Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team = f"team-{uuid4().hex[:8]}"
+    target_id = await _seed(team, {"source_generation": 0})
+    submit = AsyncMock(side_effect=RuntimeError("redis unavailable"))
+    monkeypatch.setattr(queue, "submit", submit)
+
+    with pytest.raises(HTTPException) as caught:
+        await _call(
+            _endpoint(),
+            target_id,
+            "new.zip",
+            _archive("new.zip", {"repo/new.c": b"new"}),
+            _auth(team),
+        )
+    assert caught.value.status_code == 503
+    assert caught.value.detail["target_id"] == target_id
+    row = await _target(target_id)
+    assert row.analysis_state == "failed"
+    assert "retry the upload or resume analysis" in row.analysis_state_message
+    first_descriptor = json.loads(row.descriptor_json)
+    assert first_descriptor["source_generation"] == 1
+    assert Path(first_descriptor["source_path"]).is_dir()
+    async with async_session_scope() as session:
+        targets = (await session.exec(
+            select(VRTargetRecord).where(VRTargetRecord.workspace_id == row.workspace_id),
+        )).all()
+        assert [target.id for target in targets] == [target_id]
+
+    monkeypatch.setattr(queue, "submit", AsyncMock(
+        return_value=types.SimpleNamespace(task_id="retry-task"),
+    ))
+    result = await _call(
+        _endpoint(),
+        target_id,
+        "new.zip",
+        _archive("new.zip", {"repo/new.c": b"new"}),
+        _auth(team),
+    )
+    assert result.data["target_id"] == target_id
+    assert result.data["task_id"] == "retry-task"
+    assert result.data["source_generation"] == 2
+    async with async_session_scope() as session:
+        targets = (await session.exec(
+            select(VRTargetRecord).where(VRTargetRecord.workspace_id == row.workspace_id),
+        )).all()
+        assert [target.id for target in targets] == [target_id]

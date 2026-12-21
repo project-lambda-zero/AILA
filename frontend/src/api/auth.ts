@@ -1,6 +1,13 @@
 import { create } from "zustand";
 
-import { configureApi, renewAccessToken, sessionGet, sessionRequest } from "./client";
+import {
+  clearTeamScope,
+  configureApi,
+  renewAccessToken,
+  sessionGet,
+  sessionRequest,
+  syncTeamScopeIdentity,
+} from "./client";
 import { apiErrDetail } from "./parse";
 import type { LoginResponse, OidcAuthorizeResponse, OidcProvider, User } from "./types";
 
@@ -23,7 +30,9 @@ function decodeToken(token: string): User {
   if ("user_id" in json && typeof json.user_id === "string") out.id = json.user_id;
   if ("username" in json && typeof json.username === "string") out.username = json.username;
   if ("role" in json && typeof json.role === "string") out.role = json.role;
-  if ("team_id" in json && typeof json.team_id === "string") out.team_id = json.team_id;
+  if ("team_id" in json && (typeof json.team_id === "string" || json.team_id === null)) {
+    out.team_id = json.team_id;
+  }
   return out;
 }
 
@@ -49,12 +58,15 @@ export const useAuth = create<AuthState>((set) => ({
   error: null,
   busy: false,
   login: async (username, password) => {
+    clearTeamScope();
     set({ busy: true, error: null });
     try {
       const res = await sessionRequest<LoginResponse>("/auth/login", { username, password });
+      const user = res.user ?? { username, ...decodeToken(res.access_token) };
+      syncTeamScopeIdentity(user);
       set({
         token: res.access_token,
-        user: res.user ?? { username, ...decodeToken(res.access_token) },
+        user,
         status: "authed",
         busy: false,
       });
@@ -71,9 +83,19 @@ export const useAuth = create<AuthState>((set) => ({
   },
 }));
 
+useAuth.subscribe((state, previous) => {
+  if (
+    state.user?.id === previous.user?.id
+    && state.user?.role === previous.user?.role
+    && (state.user?.team_id ?? null) === (previous.user?.team_id ?? null)
+  ) return;
+  syncTeamScopeIdentity(state.user);
+});
+
 function lockSession(notifyPeers: boolean): void {
   const current = useAuth.getState();
   const shouldNotify = notifyPeers && (current.status === "authed" || current.token !== null);
+  syncTeamScopeIdentity(null);
   useAuth.setState({ ...SIGNED_OUT, busy: false });
   if (!shouldNotify) return;
 
@@ -93,10 +115,17 @@ function lockSession(notifyPeers: boolean): void {
 async function renewSession(): Promise<string | null> {
   try {
     const res = await sessionRequest<LoginResponse>("/auth/refresh/user");
-    // Token claims (id, role, team) come from the new token; the username the
-    // login response supplied is kept, since the token does not carry it.
-    const user: User = { ...useAuth.getState().user, ...decodeToken(res.access_token) };
+    // Prefer the current database user in the response. Token claims are the
+    // fallback when no user object is returned, including an explicit null home team.
+    const previous = useAuth.getState().user;
+    const user: User = res.user
+      ? {
+          ...res.user,
+          username: res.user.username ?? (previous?.id === res.user.id ? previous?.username : undefined),
+        }
+      : { ...previous, ...decodeToken(res.access_token) };
 
+    syncTeamScopeIdentity(user);
     useAuth.setState({ token: res.access_token, user, status: "authed", error: null });
 
     return res.access_token;
@@ -132,6 +161,7 @@ export function listOidcProviders(): Promise<OidcProvider[]> {
 /** Start OIDC sign-in. The backend sets the state cookie and returns the
  * identity provider's authorization URL, which the browser then follows. */
 export async function startOidcSignIn(providerId: string): Promise<void> {
+  clearTeamScope();
   useAuth.setState({ busy: true, error: null });
   const params = new URLSearchParams({
     provider_id: providerId,
@@ -159,11 +189,13 @@ export async function completeOidcSignIn(search: string): Promise<void> {
     const reason =
       params.get("error_description") ??
       (idpError ? `Identity provider returned "${idpError}".` : "OIDC sign-in did not complete.");
+    syncTeamScopeIdentity(null);
     useAuth.setState({ ...SIGNED_OUT, error: reason, busy: false });
 
     return;
   }
 
+  clearTeamScope();
   useAuth.setState({ busy: true, error: null });
   const query = new URLSearchParams({
     code,
@@ -173,14 +205,17 @@ export async function completeOidcSignIn(search: string): Promise<void> {
 
   try {
     const res = await sessionGet<LoginResponse>(`/auth/oidc/callback?${query.toString()}`);
+    const user = res.user ?? decodeToken(res.access_token);
+    syncTeamScopeIdentity(user);
     useAuth.setState({
       token: res.access_token,
-      user: decodeToken(res.access_token),
+      user,
       status: "authed",
       error: null,
       busy: false,
     });
   } catch (e) {
+    syncTeamScopeIdentity(null);
     useAuth.setState({ ...SIGNED_OUT, error: apiErrDetail(e) || "OIDC sign-in failed.", busy: false });
   }
 }

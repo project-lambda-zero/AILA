@@ -1,9 +1,10 @@
 """Config router for AILA REST API.
 
 Provides read/write access to module configuration via ConfigRegistry.
-PUT /config/{namespace}/{key} requires a god-tier admin (admin role, no team
-scope): config entries carry no team column, so every write applies to every
-team (#433).
+PUT /config/{namespace}/{key} requires a platform admin
+(``is_platform_admin=True``): config entries carry no team column, so every
+write applies to every team (#433). Selecting an effective team does not
+remove that global privilege.
 
 Note: ConfigRegistry does not expose a list() method; we query ConfigEntryRecord
 directly via session_scope for list endpoints, and use registry.set() only for
@@ -157,13 +158,14 @@ async def _require_platform_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Config entries and the onboarding schema are deployment-wide (no team
-    column), so a team-scoped admin is refused; god-tier administrators only."""
+    column), so permanent team admins are refused. Explicit platform-admin
+    identity survives effective team selection."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform configuration is restricted to god-tier administrators.",

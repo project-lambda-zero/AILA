@@ -253,14 +253,14 @@ async def _require_platform_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """#433: queue depth, drain, and requeue act on the task queue every team
-    shares, so a team-scoped admin (team_id set) is refused; only a god-tier
-    admin (team_id=None) may run them, matching admin_dead_letter."""
+    shares, so a permanent team admin is refused; explicit platform-admin
+    identity may run them, matching admin_dead_letter."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Task queue administration is restricted to god-tier administrators.",

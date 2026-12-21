@@ -1,6 +1,6 @@
 """Admin teams router (Phase 177) -- multi-team management.
 
-All endpoints require admin role (team_id=None in the caller's JWT).
+All endpoints require platform-admin identity (``is_platform_admin=True``).
 
     GET     /admin/teams                       -- list all teams
     POST    /admin/teams                       -- create team
@@ -53,16 +53,16 @@ async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) ->
     #36: the team registry is god-tier only. A team-scoped admin (team_id set)
     administers a single team's data, not the cross-team registry, so it is
     refused here rather than silently allowed to list, create, modify, or
-    delete other teams and their memberships. God-tier admins carry
-    team_id=None (TEAM-06). This is the conservative deny-default; relaxing it
-    to own-team management would be an additive feature, not a leak.
+    delete other teams and their memberships. Explicit platform-admin identity
+    survives effective team selection. This is the conservative deny-default;
+    relaxing it to own-team management would be an additive feature, not a leak.
     """
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"This endpoint requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Team administration is restricted to god-tier administrators.",

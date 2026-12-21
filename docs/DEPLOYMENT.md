@@ -56,6 +56,8 @@ docker compose --env-file ../../.env \
 
 `AILA_DATABASE_URL` and `AILA_PLATFORM_REDIS_URL` default to the in-cluster endpoints (`postgres:5432` and `redis:6379`) when unset. Set either in `.env` to point the API and every worker at an external PostgreSQL or Redis instead. `AILA_API_HOST` and `AILA_API_PORT` are fixed container settings.
 
+By default, `audit-mcp` builds from `https://github.com/project-lambda-zero/audit-mcp.git#14bb8dd5d4d11b1b891ff8af707daad2f1c0d127` and uses the image tag `aila/audit-mcp:14bb8dd5d4d11b1b891ff8af707daad2f1c0d127`. `AUDIT_MCP_BUILD_CONTEXT` and `AUDIT_MCP_IMAGE` are explicit overrides; set them only to a separately reviewed source snapshot or image.
+
 Service commands and replica counts are overridable without fixed container names, so each worker service can be scaled with `docker compose up --scale worker-<queue>=N`.
 
 ---
@@ -246,7 +248,7 @@ For a directly hosted loopback testbed, use `http://localhost:8080` for both ICU
 
 For private-CA HTTPS, authenticate the root certificate out of band, configure the TLS reverse proxy with a server certificate whose SAN matches the ICUHUB hostname, and install the root in each user's OS/browser trust store for browser-direct requests. Configure Python AILA and ICUHUB HTTP clients with `SSL_CERT_FILE=/absolute/path/to/ca-bundle.pem` (or a hashed `SSL_CERT_DIR`) in their actual process environments; the bundle must contain every required root. AILA Compose imports `.pem`/`.crt` files from `AILA_ENTERPRISE_CA_HOST_DIR` and its entrypoint exports `SSL_CERT_FILE`; use a Compose override to mount the bundle and set the variable for ICUHUB containers. Certificate and hostname verification stay enabled. Never use `verify=False`, `CERT_NONE`, or a browser certificate-warning bypass as a substitute for trust configuration.
 
-The overlay pins ICUHUB source to commit `1ebf31e7aaec2d85b8db805551cf2dbe5789808f`. `ICUHUB_IMAGE` and `ICUHUB_BUILD_CONTEXT` allow a prebuilt internal image or reviewed source override. ICUHUB `main` and tag `v0.0.1` are design-only and cannot be used. This upstream runtime is unreleased, and its current CI is not green; configuration rendering and health checks do not constitute upstream release, live IdP, or vendor acceptance.
+The overlay pins ICUHUB source to commit `d4cf72c87e6894435a135b06c7bed22c2940d0f8`. `ICUHUB_IMAGE` and `ICUHUB_BUILD_CONTEXT` allow a prebuilt internal image or reviewed source override. ICUHUB `main` and tag `v0.0.1` are design-only and cannot be used. This upstream runtime is unreleased, and its current CI is not green; configuration rendering and health checks do not constitute upstream release, live IdP, or vendor acceptance.
 
 Fresh mode is only for new database volumes. Upgrade mode handles already-initialized installations at revision `0008` or later. A populated ICUHUB database from before migration `0006`, and any database at `0006` or `0007` whose owner-map and inspection stages cannot be proven, must instead follow the upstream staged owner-map and credential-rewrap procedure; the driver refuses to automate that unsafe direct-head path. Missing, multiple, or unknown migration revisions also fail closed. AILA and ICUHUB migration chains remain independently owned.
 
@@ -653,9 +655,13 @@ path, and successful clone results carry `resolved_ref`.
 The API, VR worker, and audit-mcp mount the same `vr_source_staging` volume at
 `/data/vr-sources`. audit-mcp sets
 `AUDIT_MCP_CLONE_DIR=/data/vr-sources/git-clones`; VR reporting uses that same
-path. Do not copy container-local paths between services without this shared
-mount. When using the standalone audit-mcp Compose project, create the volume
-with `docker volume create vr_source_staging` before startup.
+path. The API, malware worker, and audit-mcp likewise mount
+`malware_source_staging` at `/data/malware-sources`, and the backend sets
+`AILA_MALWARE_SOURCE_STAGING_DIR=/data/malware-sources`. Do not copy
+container-local paths between services without these shared mounts. When using
+the standalone audit-mcp Compose project, create the volumes with
+`docker volume create vr_source_staging` and
+`docker volume create malware_source_staging` before startup.
 
 Production checklist additions:
 
@@ -665,6 +671,8 @@ Production checklist additions:
 - [ ] Git credentials mounted as a server-owned store/askpass, never in URLs
 - [ ] `vr_source_staging` mounted at `/data/vr-sources` on API, VR workers,
       and audit-mcp
+- [ ] `malware_source_staging` mounted at `/data/malware-sources` on API,
+      malware workers, and audit-mcp
 
 ---
 

@@ -237,7 +237,7 @@ The alternate Compose overlay additionally consumes ICUHUB-owned service setting
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
 | `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
 | `SSL_CERT_FILE` / `SSL_CERT_DIR` | No | Trusted CA bundle file or hashed directory for Python AILA/ICUHUB HTTPS clients; mount the path read-only in each applicable container and keep verification enabled |
-| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `1ebf31e7aaec2d85b8db805551cf2dbe5789808f` |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `d4cf72c87e6894435a135b06c7bed22c2940d0f8` |
 
 For account and consent JSON, cross-site HTTPS uses `SameSite=None; Secure`. Same-host loopback HTTP across different ports uses `SameSite=Lax` without `Secure` and without the Secure-only `__Host-` cookie-name prefix; exact-origin credentialed CORS and Origin/CSRF checks remain required. Hosted HTML remains Lax. Cross-site HTTP is rejected with a requirement to use HTTPS or a same-origin/same-site reverse proxy. Use one loopback hostname consistently, such as `localhost` on both origins.
 

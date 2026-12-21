@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { completeOidcSignIn, restoreSession, useAuth } from "./auth";
-import { ApiError, apiFetch } from "./client";
+import {
+  ApiError,
+  apiFetch,
+  clearTeamScope,
+  getTeamScopeSnapshot,
+  setTeamScope,
+  syncTeamScopeIdentity,
+} from "./client";
 
 interface Sent {
   path: string;
@@ -49,6 +56,12 @@ function api(opts: { refreshOk: boolean; refreshGate?: Promise<void>; rejectProt
 
   return { sent, refreshes: () => sent.filter((s) => s.path === "/auth/refresh/user") };
 }
+
+afterEach(() => {
+  clearTeamScope();
+  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
+  syncTeamScopeIdentity(null);
+});
 
 describe("access token renewal", () => {
   beforeEach(() => {
@@ -131,6 +144,21 @@ describe("session persistence", () => {
     const stored = Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i) ?? "") ?? "");
 
     expect(stored).not.toContain(NEW);
+  });
+
+  it("clears stale scope on explicit login and logout", async () => {
+    syncTeamScopeIdentity({ id: "u1", role: "operator", team_id: "team-old" });
+    setTeamScope("team-old");
+    api({ refreshOk: true });
+
+    await useAuth.getState().login("ana", "pw");
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: "u1", hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
+
+    setTeamScope("team-new");
+    useAuth.getState().logout();
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: null, hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
   });
 
   it("sends the current access token to logout and locks the local console", async () => {

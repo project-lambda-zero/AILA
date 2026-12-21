@@ -21,6 +21,12 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type J
 
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
+import { useTeamScope } from "./admin";
+import {
+  getTeamScopeSnapshot,
+  isTeamScopeGenerationCurrent,
+  subscribeTeamScope,
+} from "./client";
 import { asRecord, readStr } from "./parse";
 import { useSseStream, type SseConnectionState, type SseMessage } from "./sse";
 
@@ -216,8 +222,13 @@ function flushInvalidations(qc: QueryClient, batch: PendingInvalidations): void 
   }
 }
 
+function isScopeBoundQuery(query: { queryKey: readonly unknown[] }): boolean {
+  return !(query.queryKey[0] === "me" && query.queryKey[1] === "team-scopes");
+}
+
 export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.Element {
   const qc = useQueryClient();
+  const teamScope = useTeamScope();
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [reconnects, setReconnects] = useState(0);
   const seq = useRef(0);
@@ -250,15 +261,40 @@ export function LiveEventsProvider({ children }: { children: ReactNode }): JSX.E
     }, INVALIDATION_WINDOW_MS);
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    const resetScope = (): void => {
+      const generation = getTeamScopeSnapshot().generation;
       window.clearTimeout(pending.current.timer);
-    },
-    [],
-  );
+      pending.current = {
+        timer: undefined,
+        generic: new Map(),
+        forensicsInvestigations: new Set(),
+        forensicsProjects: new Set(),
+        sessionMessages: new Set(),
+        sessionDetails: new Set(),
+        sessionLists: false,
+      };
+      seq.current = 0;
+      setEvents([]);
+      setReconnects(0);
+
+      // Cancellation prevents late fetch resolutions from writing; reset removes
+      // the old data and starts active observers again under the new generation.
+      void qc.cancelQueries({ predicate: isScopeBoundQuery }).then(() => {
+        if (!isTeamScopeGenerationCurrent(generation)) return;
+        return qc.resetQueries({ predicate: isScopeBoundQuery });
+      });
+    };
+    const unsubscribe = subscribeTeamScope(resetScope);
+    return () => {
+      unsubscribe();
+      window.clearTimeout(pending.current.timer);
+    };
+  }, [qc]);
 
   const stream = useSseStream({
-    path: "/events/stream",
+    path: teamScope.hasUsableScope ? "/events/stream" : null,
+    teamId: teamScope.hasUsableScope ? teamScope.teamId : undefined,
     onOpen: ({ reconnected }) => {
       if (!reconnected) return;
       setReconnects((n) => n + 1);

@@ -584,19 +584,30 @@ async def test_explicit_structured_terminal_errors_keep_their_state(state: str) 
 
 
 @pytest.mark.asyncio
-async def test_invalidation_removes_only_matching_principal_resources(
+async def test_invalidation_removes_matching_grant_across_execution_teams_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     loop = asyncio.get_running_loop()
     principal = _principal("old")
+    other_team = IcuHubExecutionPrincipal(
+        user_id=principal.user_id,
+        team_id="team-b",
+        grant_id=principal.grant_id,
+        icuhub_subject=principal.icuhub_subject,
+    )
     other = _principal("other")
     key = _namespace_key(principal, base_url="https://icuhub.example.test", client_id="aila")
+    other_team_key = _namespace_key(
+        other_team, base_url="https://icuhub.example.test", client_id="aila"
+    )
     other_key = _namespace_key(other, base_url="https://icuhub.example.test", client_id="aila")
+    assert key != other_team_key
     _CATALOGS[loop] = OrderedDict({
         key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
+        other_team_key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
         other_key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
     })
-    _SESSION_KEYS[loop] = OrderedDict({key: None, other_key: None})
+    _SESSION_KEYS[loop] = OrderedDict({key: None, other_team_key: None, other_key: None})
     closed: list[tuple[str, tuple[str, ...]]] = []
 
     async def close(*, namespace: str, key: tuple[str, ...]) -> None:
@@ -607,11 +618,16 @@ async def test_invalidation_removes_only_matching_principal_resources(
         await invalidate_principal(principal)
         assert key not in _CATALOGS[loop]
         assert key not in _SESSION_KEYS[loop]
+        assert other_team_key not in _CATALOGS[loop]
+        assert other_team_key not in _SESSION_KEYS[loop]
         assert other_key in _CATALOGS[loop]
         assert other_key in _SESSION_KEYS[loop]
-        assert len(closed) == 1
-        assert closed[0][0] == gateway_module._session_namespace(key)
-        assert closed[0][1] == ("mcp-http", "https://icuhub.example.test")
+        assert len(closed) == 2
+        assert {item[0] for item in closed} == {
+            gateway_module._session_namespace(key),
+            gateway_module._session_namespace(other_team_key),
+        }
+        assert {item[1] for item in closed} == {("mcp-http", "https://icuhub.example.test")}
     finally:
         _CATALOGS.pop(loop, None)
         _CATALOG_LOCKS.pop(loop, None)

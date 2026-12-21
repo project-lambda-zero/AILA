@@ -11,7 +11,7 @@ is exclusively owned by
 behind the eval + quorum gate (RFC-10 criterion 1). This router only
 exposes scoring and listing.
 
-All endpoints require god-tier admin (team_id=None): prompt evaluation
+All endpoints require platform admin (is_platform_admin=True): prompt evaluation
 is platform-wide, not team-scoped, exactly like the underlying prompt
 version store (RFC-09). Every request is rate-limited to match the
 admin-prompts pattern.
@@ -81,7 +81,7 @@ async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Eval scoring feeds the platform-wide promotion gate, so a
-    team-scoped admin is refused; only a god-tier admin (team_id=None)
+    team-scoped admin is refused; only a platform admin (is_platform_admin=True)
     may register benchmarks or run evals whose verdicts gate every
     team's investigations."""
     if ctx.role != ROLE_ADMIN:
@@ -89,7 +89,7 @@ async def _require_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Eval-harness administration is restricted to god-tier administrators.",

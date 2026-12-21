@@ -41,6 +41,7 @@ from sqlmodel import func, select
 from aila.api.auth import (
     ROLE_LEVELS,
     AuthContext,
+    TeamContext,
     hash_user_password,
     issue_user_jwt,
     issue_user_refresh_token,
@@ -100,6 +101,13 @@ async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) ->
             detail=f"This endpoint requires 'admin' role or higher; current role: '{ctx.role}'",
         )
     return ctx
+
+
+def _admin_team_context(caller: AuthContext) -> TeamContext:
+    """Global administration follows platform identity, not selected data scope."""
+    if caller.is_platform_admin:
+        return TeamContext(team_id=None, is_admin=True)
+    return TeamContext.from_auth(caller)
 
 
 # Admin-only sub-router for user management
@@ -592,20 +600,20 @@ async def list_users(
 
     Per D-26: offset/limit pagination with total count in DataEnvelope.meta.
     Per T-138-04: hashed_password is never included in responses.
-    Team-scoped (#36): a team-scoped admin sees only its team's users; a
-    god-tier admin (team_id=None, TEAM-06) sees all. The count/list statements
-    below use ``select(func.count())`` and a plain select that bypass the
-    do_orm_execute listener, so the team predicate is added explicitly.
+    Team-scoped (#36): permanent team admins see only their effective team's
+    users; platform admins retain global visibility with or without a selected
+    team. The count/list statements below use ``select(func.count())`` and a
+    plain select, so the permanent-team predicate is added explicitly.
     """
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         count_stmt = select(func.count()).select_from(UserRecord)
-        if caller.team_id is not None:
+        if not caller.is_platform_admin:
             count_stmt = count_stmt.where(UserRecord.team_id == caller.team_id)
         total_result = await session.exec(count_stmt)
         total = total_result.one()
 
         stmt = select(UserRecord).order_by(UserRecord.created_at).offset(offset).limit(limit)
-        if caller.team_id is not None:
+        if not caller.is_platform_admin:
             stmt = stmt.where(UserRecord.team_id == caller.team_id)
         result = await session.exec(stmt)
         users = list(result.all())
@@ -651,7 +659,7 @@ async def create_user(
 
     hashed_pw = hash_user_password(body.password)
     now = utc_now()
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         # Check username uniqueness
         existing_stmt = select(UserRecord).where(UserRecord.username == body.username)
         existing = (await session.exec(existing_stmt)).first()
@@ -661,10 +669,9 @@ async def create_user(
                 detail=f"Username '{body.username}' is already taken",
             )
 
-        # #36: a team-scoped admin can only create users inside their own
-        # team; the request body's team_id is ignored in that case. A god-tier
-        # admin (caller.team_id is None) may set any team_id, including None.
-        new_team_id = caller.team_id if caller.team_id is not None else body.team_id
+        # Permanent team admins can only create users inside their effective
+        # team. Platform admins retain global creation while a team is selected.
+        new_team_id = body.team_id if caller.is_platform_admin else caller.team_id
 
         user = UserRecord(
             username=body.username,
@@ -704,15 +711,15 @@ async def get_user(
 ) -> DataEnvelope[UserResponse]:
     """Return a single user by ID. Admin only.
 
-    Team-scoped (#36): a team-scoped admin reading a user in another team
-    receives 404 (never 403, so no cross-tenant existence oracle); a god-tier
-    admin (team_id=None, TEAM-06) sees any user.
+    Team-scoped (#36): a permanent team admin reading a user in another team
+    receives 404 (never 403, so no cross-tenant existence oracle). Platform
+    admins retain global reads with or without a selected team.
     """
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         user: UserRecord | None = await session.get(UserRecord, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
-    if caller.team_id is not None and getattr(user, "team_id", None) != caller.team_id:
+    if not caller.is_platform_admin and getattr(user, "team_id", None) != caller.team_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
     return DataEnvelope(data=_user_to_response(user))
 
@@ -736,15 +743,15 @@ async def update_user(
             detail=f"Invalid role '{body.role}'. Must be one of: {sorted(VALID_ROLES)}",
         )
 
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         user: UserRecord | None = await session.get(UserRecord, user_id)
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
-        # #36: a team-scoped admin mutating another team's user gets 404
-        # (never 403, so no cross-tenant existence oracle). A god-tier admin
-        # (caller.team_id is None) can edit any team's user.
-        if caller.team_id is not None and getattr(user, "team_id", None) != caller.team_id:
+        # Permanent team admins mutating another team's user get 404 (never
+        # 403, so no cross-tenant existence oracle). Platform admins retain
+        # global user administration while an effective team is selected.
+        if not caller.is_platform_admin and getattr(user, "team_id", None) != caller.team_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
         changes: dict = {}
@@ -759,6 +766,11 @@ async def update_user(
             changes["group_id"] = body.group_id
             user.group_id = body.group_id
         if body.team_id is not None:
+            if not caller.is_platform_admin and body.team_id != caller.team_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot reassign a user to another team.",
+                )
             changes["team_id"] = body.team_id
             user.team_id = body.team_id  # type: ignore[assignment]  # TEAM-02
         if body.is_active is not None:

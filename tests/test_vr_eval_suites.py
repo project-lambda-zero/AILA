@@ -11,7 +11,9 @@ import json
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
+from aila.api.auth import AuthContext
 from aila.modules.vr.contracts.investigation import InvestigationStatus
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
@@ -25,6 +27,7 @@ from aila.modules.vr.db_models.eval_suite import (
     VREvalTaskResultRecord,
 )
 from aila.modules.vr.eval_suites.answer_match import is_match, normalize_answer
+from aila.modules.vr.eval_suites.api_router import _require_admin as require_eval_admin
 from aila.modules.vr.eval_suites.manifest_loader import (
     ManifestError,
     load_suite_manifest,
@@ -36,6 +39,36 @@ from aila.modules.vr.eval_suites.suite_runner import (
     start_suite_run,
 )
 from aila.platform.uow import UnitOfWork
+
+# --------------------------------------------------------------------------
+# route authorization
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("team_id", [None, "team-a"])
+def test_eval_suite_platform_admin_allowed_with_or_without_selected_team(team_id: str | None) -> None:
+    require_eval_admin(AuthContext(
+        user_id="platform-admin",
+        role="admin",
+        auth_type="user",
+        team_id=team_id,
+        home_team_id=None,
+        is_platform_admin=True,
+    ))
+
+
+def test_eval_suite_permanent_team_admin_denied() -> None:
+    with pytest.raises(HTTPException) as exc:
+        require_eval_admin(AuthContext(
+            user_id="team-admin",
+            role="admin",
+            auth_type="user",
+            team_id="team-a",
+            home_team_id="team-a",
+            is_platform_admin=False,
+        ))
+    assert exc.value.status_code == 403
+
 
 # --------------------------------------------------------------------------
 # answer_match (pure)

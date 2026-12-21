@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     )
     from ..events import EventEmitter
     from ..llm import AilaLLMClient
+    from ..mcp.icuhub_gateway import IcuHubMcpGateway
     from ..services.knowledge import KnowledgeService
     from ..services.report import ReportService
     from ..services.storage import StorageService
@@ -249,6 +250,11 @@ class ModuleExecutionContext:
     task_queue is the platform TaskQueue instance bound to the calling module.
     Modules call context.task_queue.submit() to enqueue background work.
     None in environments where the task queue is not configured (MOD-06/D-23).
+
+    icuhub_gateway is present only when this exact request or task has an
+    active personal ICUHUB principal. The gateway still revalidates that
+    principal on every discovery/call. Tests, system work, API keys, and
+    unlinked users retain the safe None default.
     """
 
     memory_store: PermanentMemoryStore
@@ -256,6 +262,7 @@ class ModuleExecutionContext:
     progress_callback: Callable[[ProgressUpdate], None] | None = None
     emitter: EventEmitter | None = field(default=None)
     task_queue: TaskQueue | None = field(default=None)
+    icuhub_gateway: IcuHubMcpGateway | None = field(default=None)
 
 
 @dataclass(frozen=True, slots=True)
