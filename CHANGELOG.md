@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.172] - 2026-12-21 -- Restore ICUHUB settings availability
+
+### Fixed
+
+- Settings Connectors now remains available to signed-in users while team-scope resolution is pending or unavailable, using the current session scope until the canonical selector is ready. Personal ICUHUB accounts, connections, and management controls are no longer hidden by a team-scope loading or failure state.
+
+### Upgrade notes
+
+- No database migration is required. Rebuild and deploy the frontend to restore connector settings.
+
 ## [0.6.171] - 2026-12-21 -- Universal ICUHUB execution and canonical team scope
 
 ### Added
