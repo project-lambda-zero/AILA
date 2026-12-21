@@ -5,6 +5,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [0.6.171] - 2026-12-21 -- Universal ICUHUB execution and canonical team scope
+
+### Added
+
+- Every module and objective or specialist chat can use the existing personal, manifest-driven ICUHUB gateway, with exact user, grant, and effective-team identity propagated through direct execution, queued roots, and nested continuations.
+- VR and malware can ingest GitHub, GitLab, Bitbucket Cloud, and generic-Git sources through grant-selected ICUHUB connections, including bounded archive uploads, optional default refs, and patched build-from-source inputs.
+- Platform admins and authorized team members can select a global execution scope from Settings Profile. The scope applies to modules, chat sessions, tasks, API requests, and live event streams.
+- Cross-repository HTTP coverage exercises the real ICUHUB OAuth, discovery, manifest, MCP call, and source archive contracts for Bitbucket Cloud and GitLab through the real AILA client and gateway.
+
+### Changed
+
+- Authentication now resolves current database role, home team, effective team, and platform-admin privilege independently. API keys retain fixed scope, deleted teams fail closed, and queued personal work revalidates authorization before execution.
+- Chat sessions and SSE streams use exact effective-team isolation. Legacy sessions with unknown historical scope remain preserved in a nonselectable quarantine rather than being assigned to a current team.
+- Source connection choices are bound to the active session, team, grant, and grant generation. Connection mutations invalidate stale choices immediately.
+- Deployment pins ICUHUB and audit-mcp to reviewed revisions and shares VR and malware source staging volumes with audit-mcp.
+
+### Fixed
+
+- Source ingestion failures expose durable retry or re-enqueue state instead of leaving untracked pending work, duplicate targets, or taskless running investigations. Commit failures remove only unpublished source generations.
+- Cached vulnerability explanations, LLM logs, audit seals, user and API-key administration, OIDC provider management, and VR eval gates now enforce canonical platform and team authorization.
+- Existing home-less platform administrators can authenticate through OIDC and use both unselected and selected-team execution.
+- VR SAST and template re-enqueue roots retain the caller's exact personal ICUHUB grant without granting credentials to API-key or system identities.
+
+### Upgrade notes
+
+- Run `alembic upgrade head` for migration `184_session_team_scope`. Existing sessions are preserved under the nonselectable `__legacy_scope_unknown__` scope; recovering one requires a separate audited reassignment to a known team.
+- Deploy ICUHUB revision `d4cf72c87e6894435a135b06c7bed22c2940d0f8` and audit-mcp revision `14bb8dd5d4d11b1b891ff8af707daad2f1c0d127`, or explicitly reviewed overrides. Apply the Compose staging-volume changes, rebuild the frontend, and restart backend and worker processes.
+- Bitbucket Cloud and GitLab contract verification used the real public application and offline vendor responses. No live vendor certification was performed.
+
 ## [0.6.170] - 2026-12-21 -- Security and console issue corrections
 
 ### Added

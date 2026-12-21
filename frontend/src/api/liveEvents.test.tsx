@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LiveEventsProvider, useLiveEvents } from "./liveEvents";
+import { useAuth } from "./auth";
+import { clearTeamScope, setTeamScope, syncTeamScopeIdentity } from "./client";
 import type { SseMessage, SseOpenInfo, UseSseStreamOptions } from "./sse";
 
 const transport = vi.hoisted(() => ({
@@ -76,9 +78,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  clearTeamScope();
+  syncTeamScopeIdentity(null);
+  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
   for (const client of clients.splice(0)) client.clear();
   transport.options = null;
-  cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -356,5 +362,60 @@ describe("LiveEventsProvider session invalidation", () => {
     });
 
     for (const key of SESSION_KEYS) expect(isInvalidated(client, key)).toBe(true);
+  });
+});
+
+describe("LiveEventsProvider team scope isolation", () => {
+  it("cancels and clears old-scope queries and feed events while preserving scope metadata", async () => {
+    const { client, result } = renderLive();
+    const oldKey = ["vr", "investigation", "old-scope"] as const;
+    const scopesKey = ["me", "team-scopes", "root"] as const;
+    seed(client, [oldKey, scopesKey]);
+    act(() => {
+      transport.options?.onMessage(frame("investigation.status_changed", {
+        module: "vr",
+        investigation_id: "old-scope",
+        status: "running",
+        previous_status: "queued",
+      }));
+    });
+    expect(result.current.events).toHaveLength(1);
+
+    act(() => {
+      syncTeamScopeIdentity({ id: "root", role: "admin", team_id: null });
+      setTeamScope("team-new");
+    });
+    await act(async () => {});
+
+    expect(client.getQueryData(oldKey)).toBeUndefined();
+    expect(client.getQueryData(scopesKey)).toEqual({ seeded: true });
+    expect(result.current.events).toEqual([]);
+  });
+
+  it("opens the global stream only with a validated team and changes its query on switch", async () => {
+    vi.useRealTimers();
+    useAuth.setState({
+      token: "root-token",
+      user: { id: "root", username: "root", role: "admin", team_id: null },
+      status: "authed",
+    });
+    syncTeamScopeIdentity({ id: "root", role: "admin", team_id: null });
+    setTeamScope("team-blue");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        home_team_id: null,
+        is_platform_admin: true,
+        teams: [{ id: "team-blue", name: "Blue" }, { id: "team-red", name: "Red" }],
+        can_switch_team: true,
+      },
+    }), { headers: { "content-type": "application/json" } })));
+
+    renderLive();
+    await waitFor(() => expect(transport.options?.path).toBe("/events/stream"));
+    expect(transport.options?.teamId).toBe("team-blue");
+
+    act(() => setTeamScope("team-red"));
+    await waitFor(() => expect(transport.options?.teamId).toBe("team-red"));
+    expect(transport.options?.path).toBe("/events/stream");
   });
 });

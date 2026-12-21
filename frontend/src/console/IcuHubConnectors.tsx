@@ -50,6 +50,7 @@ import type {
   IcuHubRequestOptions,
 } from "../api/icuhub";
 import { currentApiSession } from "../api/client";
+import { resetIcuHubSourceIntake } from "../api/sourceIntake";
 import IcuHubSchemaForm, { initialConfig, isSecretFieldRequired, secretFieldLabel, secretFieldNames, validateConfig, validateConfigIssues } from "./IcuHubSchemaForm";
 import type { ConfigIssue, SecretInputMap } from "./IcuHubSchemaForm";
 import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
@@ -243,12 +244,17 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const marker = params.get("icuhub");
-    if (marker === "linked") setNotice("ICUHUB account link returned; account status is being refreshed.");
+    if (marker === "linked") {
+      setNotice("ICUHUB account link returned; account status is being refreshed.");
+      void queryClient.invalidateQueries({ queryKey: keys.root });
+      void resetIcuHubSourceIntake(queryClient);
+    }
     if (marker === "link_failed") setError("ICUHUB account linking failed or was cancelled.");
     const vendorMarker = params.get("icuhub_oauth");
     if (vendorMarker === "authorized") {
       setNotice("Vendor authorization returned; verify the refreshed connection status before use.");
       void queryClient.invalidateQueries({ queryKey: keys.connections });
+      void resetIcuHubSourceIntake(queryClient);
     }
     if (vendorMarker === "failed" || vendorMarker === "cancelled") {
       setError("Vendor authorization was not completed.");
@@ -409,6 +415,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         queryClient.invalidateQueries({ queryKey: keys.connections }),
         queryClient.invalidateQueries({ queryKey: keys.credentials }),
         queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
+        resetIcuHubSourceIntake(queryClient),
       ]);
     } catch (resyncCause) {
       if (isIcuHubIdentityCurrent(identity)) {
@@ -447,6 +454,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
           queryClient.invalidateQueries({ queryKey: keys.connections }),
           queryClient.invalidateQueries({ queryKey: keys.credentials }),
           queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
+          resetIcuHubSourceIntake(queryClient),
         ]);
         setNotice("ICUHUB account and connection metadata resynchronized.");
       } else {
@@ -454,6 +462,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         if (!isIcuHubIdentityCurrent(identity)) return;
         clearSecrets();
         await queryClient.invalidateQueries({ queryKey: keys.root });
+        await resetIcuHubSourceIntake(queryClient);
         setSelectedConnectionId("");
         setNotice("ICUHUB grant revoked.");
       }
@@ -535,6 +544,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
         queryClient.invalidateQueries({ queryKey: keys.credentials }),
+        resetIcuHubSourceIntake(queryClient),
       ]);
       setNotice(`Connection ${newConnection.displayName} created. Validating connectivity…`);
       const report = await checkConnectionHealth(newConnection.id, options);
@@ -594,6 +604,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
         queryClient.invalidateQueries({ queryKey: keys.credentials }),
+        resetIcuHubSourceIntake(queryClient),
       ]);
       setNotice("Credential rotated. The value was not retained.");
     } catch (cause) {
@@ -633,7 +644,10 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         if (!isIcuHubIdentityCurrent(identity)) return;
         setNotice(kind === "pausing" ? "Connection paused." : "Connection resumed.");
       }
-      await queryClient.invalidateQueries({ queryKey: keys.connections });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: keys.connections }),
+        resetIcuHubSourceIntake(queryClient),
+      ]);
     } catch (cause) {
       await directFailure(cause, options);
     } finally {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import zipfile
 from pathlib import Path
@@ -21,11 +22,15 @@ from aila.modules.vr.services import target_analysis
 from aila.modules.vr.services.target_analysis import (
     TargetAnalysisError,
     TargetAnalysisService,
-    _stage_icuhub_source,
 )
 from aila.platform.services.icuhub import (
     IcuHubExecutionPrincipal,
     IcuHubSourceArchive,
+)
+from aila.platform.services.source_materialization import (
+    MaterializedSource,
+    SourceMaterializationError,
+    stage_icuhub_source_archive,
 )
 
 
@@ -279,8 +284,14 @@ async def test_icuhub_containment_rejects_staging_escape_before_index_dispatch(
     })
     monkeypatch.setattr(
         target_analysis,
-        "_stage_icuhub_source",
-        AsyncMock(return_value=(str(outside), "abc123", "d" * 64, 123)),
+        "stage_icuhub_source_archive",
+        AsyncMock(return_value=MaterializedSource(
+            source_path=str(outside),
+            generation_dir=tmp_path / "target-1" / "1",
+            archive_sha256="d" * 64,
+            archive_size_bytes=123,
+            resolved_ref="abc123",
+        )),
     )
     monkeypatch.setattr(
         target_analysis._cfg,
@@ -349,8 +360,6 @@ async def test_ingestion_reloads_latest_descriptor_after_stage_entry(
 
 
 def _source_archive_zip() -> tuple[bytes, str]:
-    import io
-
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("repo/src/main.c", "int main(){}")
@@ -390,8 +399,14 @@ async def test_icuhub_ingestion_uses_staged_rest_content_and_records_provenance(
     service = _service(bridge)
     monkeypatch.setattr(
         target_analysis,
-        "_stage_icuhub_source",
-        AsyncMock(return_value=(staged_path, "abc123", digest, 123)),
+        "stage_icuhub_source_archive",
+        AsyncMock(return_value=MaterializedSource(
+            source_path=staged_path,
+            generation_dir=tmp_path / "target-1" / "1",
+            archive_sha256=digest,
+            archive_size_bytes=123,
+            resolved_ref="abc123",
+        )),
     )
     monkeypatch.setattr(service, "_poll_audit_mcp", AsyncMock())
     monkeypatch.setattr(
@@ -416,10 +431,7 @@ async def test_icuhub_ingestion_uses_staged_rest_content_and_records_provenance(
 
 
 @pytest.mark.asyncio
-async def test_icuhub_source_archive_stages_binary_rest_content_safely(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-) -> None:
+async def test_icuhub_source_archive_stages_binary_rest_content_safely(tmp_path: Any) -> None:
     content, digest = _source_archive_zip()
     calls: list[dict[str, Any]] = []
     principal = _source_principal()
@@ -446,65 +458,49 @@ async def test_icuhub_source_archive_stages_binary_rest_content_safely(
                 repository="org/repo",
             )
 
-    async def get_int(key: str) -> int:
-        return {
-            "upload_max_bytes": len(content),
-            "source_archive_max_uncompressed_bytes": 1024 * 1024,
-            "source_archive_max_members": 100,
-        }[key]
-
-    monkeypatch.setattr(target_analysis, "IcuHubClient", _Client)
-    monkeypatch.setattr(
-        target_analysis,
-        "current_icuhub_call_principal",
-        AsyncMock(return_value=principal),
-    )
-    monkeypatch.setattr(target_analysis._cfg, "get_int", get_int)
-    monkeypatch.setattr(
-        target_analysis._cfg,
-        "get_str",
-        AsyncMock(return_value=str(tmp_path)),
-    )
-
     descriptor = normalize_source_descriptor({
         "icuhub_connection_id": "conn-1",
         "icuhub_repository": "org/repo",
         "ref": "main",
     })
-    path, resolved_ref, actual_digest, size = await _stage_icuhub_source(
-        "target-1",
-        descriptor,
-    )
+
+    async def stage():
+        return await stage_icuhub_source_archive(
+            "target-1",
+            descriptor,
+            principal=principal,
+            client=_Client(),
+            staging_root=tmp_path,
+            generation=1,
+            max_archive_bytes=len(content),
+            max_uncompressed_bytes=1024 * 1024,
+            max_members=100,
+        )
+
+    result = await stage()
     assert calls == [{
         "principal": principal,
         "connection_id": "conn-1",
         "repository": "org/repo",
         "ref": "main",
     }]
-    assert resolved_ref == "abc123"
-    assert actual_digest == digest
-    assert size == len(content)
-    staged = Path(path)
+    assert result.resolved_ref == "abc123"
+    assert result.archive_sha256 == digest
+    assert result.archive_size_bytes == len(content)
+    staged = Path(result.source_path)
     assert staged == tmp_path / "target-1" / "1" / "src" / "repo"
     assert (staged / "src" / "main.c").read_text() == "int main(){}"
     assert (staged / "README").read_text() == "source"
 
-    restaged_path, _resolved_ref, _actual_digest, _size = await _stage_icuhub_source(
-        "target-1",
-        descriptor,
-    )
-    assert restaged_path == path
+    restaged = await stage()
+    assert restaged.source_path == result.source_path
     assert (staged / "src" / "main.c").read_text() == "int main(){}"
-    assert list((tmp_path / "target-1").glob(".icuhub-previous-*")) == []
+    assert list((tmp_path / "target-1").glob(".source-previous-*")) == []
 
 
 @pytest.mark.asyncio
-async def test_icuhub_source_archive_rejects_digest_mismatch_and_cleans_staging(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Any,
-) -> None:
+async def test_icuhub_source_archive_rejects_digest_mismatch_and_cleans_staging(tmp_path: Any) -> None:
     content, _digest = _source_archive_zip()
-    principal = _source_principal()
 
     class _Client:
         async def source_archive(self, *_args: Any, **_kwargs: Any) -> IcuHubSourceArchive:
@@ -515,37 +511,23 @@ async def test_icuhub_source_archive_rejects_digest_mismatch_and_cleans_staging(
                 repository="org/repo",
             )
 
-    async def get_int(key: str) -> int:
-        return {
-            "upload_max_bytes": len(content),
-            "source_archive_max_uncompressed_bytes": 1024 * 1024,
-            "source_archive_max_members": 100,
-        }[key]
-
-    monkeypatch.setattr(target_analysis, "IcuHubClient", _Client)
-    monkeypatch.setattr(
-        target_analysis,
-        "current_icuhub_call_principal",
-        AsyncMock(return_value=principal),
-    )
-    monkeypatch.setattr(target_analysis._cfg, "get_int", get_int)
-    monkeypatch.setattr(
-        target_analysis._cfg,
-        "get_str",
-        AsyncMock(return_value=str(tmp_path)),
-    )
-    with pytest.raises(TargetAnalysisError, match="digest"):
-        await _stage_icuhub_source(
+    with pytest.raises(SourceMaterializationError, match="digest"):
+        await stage_icuhub_source_archive(
             "target-1",
             {"icuhub_connection_id": "conn-1"},
+            principal=_source_principal(),
+            client=_Client(),
+            staging_root=tmp_path,
+            generation=1,
+            max_archive_bytes=len(content),
+            max_uncompressed_bytes=1024 * 1024,
+            max_members=100,
         )
     assert not (tmp_path / "target-1").exists()
 
 
 @pytest.mark.asyncio
-async def test_icuhub_source_ingestion_without_principal_is_rejected_without_rest_call(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_icuhub_source_ingestion_without_principal_is_rejected_without_rest_call() -> None:
     reached_client = False
 
     class _Client:
@@ -554,15 +536,16 @@ async def test_icuhub_source_ingestion_without_principal_is_rejected_without_res
             reached_client = True
             raise AssertionError("unauthorized source request reached ICUHUB")
 
-    monkeypatch.setattr(target_analysis, "IcuHubClient", _Client)
-    monkeypatch.setattr(
-        target_analysis,
-        "current_icuhub_call_principal",
-        AsyncMock(return_value=None),
-    )
-    with pytest.raises(TargetAnalysisError, match="active personal grant"):
-        await _stage_icuhub_source(
+    with pytest.raises(SourceMaterializationError, match="active personal grant"):
+        await stage_icuhub_source_archive(
             "target-1",
             {"icuhub_connection_id": "conn-1"},
+            principal=None,
+            client=_Client(),
+            staging_root=Path("/unused"),
+            generation=1,
+            max_archive_bytes=1024,
+            max_uncompressed_bytes=1024,
+            max_members=10,
         )
     assert reached_client is False

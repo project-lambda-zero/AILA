@@ -8,11 +8,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel
 
-from aila.api.constants import (
-    AUDIT_ACTION_TOOL_INVOKE,
-    AUDIT_STAGE_TOOL,
-    ROLE_ADMIN,
-)
+from aila.api.constants import AUDIT_ACTION_TOOL_INVOKE, AUDIT_STAGE_TOOL
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
@@ -315,8 +311,7 @@ async def invoke_tool(
     except (KeyError, TypeError, RuntimeError):
         return _adapter_failure(descriptor, "tool_not_found", "The tool is no longer registered")
     operator_invocable = getattr(tool, "operator_invocable", False) is True
-    is_platform_admin = context.role == ROLE_ADMIN and context.team_id is None
-    if not operator_invocable and not is_platform_admin:
+    if not operator_invocable and not context.is_platform_admin:
         return OperationResult(
             status="denied",
             operation_id=descriptor.operation_id,

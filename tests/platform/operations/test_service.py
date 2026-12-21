@@ -448,10 +448,13 @@ def _context(
     role: str = "operator",
     team_id: str | None = "team-1",
     auth_type: str = "user",
+    is_platform_admin: bool | None = None,
     credentials: bool = True,
     api_key: bool = False,
     icuhub_grant_id: str | None = None,
 ) -> OperationContext:
+    if is_platform_admin is None:
+        is_platform_admin = role == "admin" and team_id is None
     auth_headers: dict[str, str] = {}
     if credentials:
         auth_headers["Authorization"] = "Bearer caller-token"
@@ -462,6 +465,7 @@ def _context(
         team_id=team_id,
         role=role,
         auth_type=auth_type,
+        is_platform_admin=is_platform_admin,
         asgi_app=app,
         auth_headers=auth_headers,
         session_id="session-1",
@@ -622,6 +626,48 @@ async def test_http_read_executes_with_caller_auth_headers(
     assert result.data == {"value": "a b:authorized"}
     assert api_key_result.status == "completed"
     assert api_key_result.data == {"value": "key:authorized"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("team_id", "expected"),
+    [("team-effective", "team-effective|-"), (None, "-|-")],
+)
+async def test_http_invocation_injects_only_canonical_effective_team(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+    team_id: str | None,
+    expected: str,
+) -> None:
+    app, platform, _ = operation_env
+
+    @app.get(
+        "/synthetic/scope",
+        response_model=_ReadResponse,
+        dependencies=[Depends(require_user_or_api_key)],
+    )
+    async def read_scope(request: Request) -> dict[str, str]:
+        team_header = request.headers.get("X-AILA-Team-ID") or "-"
+        arbitrary = request.headers.get("X-Arbitrary-Header") or "-"
+        return {"value": f"{team_header}|{arbitrary}"}
+
+    service = OperationService(platform, app)
+    context = _context(app, team_id=team_id)
+    context.auth_headers.update({
+        "X-AILA-Team-ID": "foreign-team",
+        "X-Arbitrary-Header": "must-not-forward",
+    })
+    descriptor = await _http_descriptor(
+        service, context, "GET", "/synthetic/scope"
+    )
+
+    result = await service.invoke(
+        descriptor.operation_id,
+        {},
+        context=context,
+    )
+
+    assert result.status == "completed"
+    assert result.data == {"value": expected}
 
 
 @pytest.mark.asyncio
@@ -1344,6 +1390,47 @@ async def test_direct_tools_keep_existing_operator_authorization(
     assert write_proposal.status == "awaiting_confirmation"
     assert write.status == "completed"
     assert platform.write_tool.calls == [{"value": "yes"}]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_admin_gate_uses_canonical_claim_with_selected_team(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    service = OperationService(platform, app)
+    selected_god = _context(
+        app, role="admin", team_id="team-selected", is_platform_admin=True
+    )
+    proposal = await service.invoke(
+        "tool:synthetic.write", {"value": "selected"}, context=selected_god
+    )
+    selected_result = await service.invoke(
+        "tool:synthetic.write",
+        {"value": "selected"},
+        context=selected_god,
+        confirmed=True,
+        expected_fingerprint=proposal.proposal.fingerprint
+        if proposal.proposal
+        else None,
+    )
+
+    assert proposal.status == "awaiting_confirmation"
+    assert selected_result.status == "completed"
+    assert platform.write_tool.calls == [{"value": "selected"}]
+
+    for permanent_admin in (
+        _context(app, role="admin", team_id="team-home", is_platform_admin=False),
+        _context(app, role="admin", team_id=None, is_platform_admin=False),
+    ):
+        denied = await service.invoke(
+            "tool:synthetic.write",
+            {"value": "forbidden"},
+            context=permanent_admin,
+            confirmed=True,
+        )
+        assert denied.status == "denied"
+        assert denied.error and denied.error.kind == "authorization"
+    assert platform.write_tool.calls == [{"value": "selected"}]
 
 
 @pytest.mark.asyncio

@@ -123,7 +123,7 @@ The revision cannot prove that the explicit owner map and mandatory human
 inspection were completed. No ICUHUB data was migrated by this installer.
 
 Follow "Migrate existing installations" in the pinned ICUHUB README (commit
-1ebf31e7aaec2d85b8db805551cf2dbe5789808f), not a downgrade:
+d4cf72c87e6894435a135b06c7bed22c2940d0f8), not a downgrade:
   1. Stop every old ICUHUB API/worker, take a restorable backup, and preserve
      the existing KEK configuration and migration-role database access.
   2. For an unversioned or 0001-0005 installation, expand only to

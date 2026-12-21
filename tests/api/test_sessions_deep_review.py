@@ -40,11 +40,13 @@ def _seed_session(
     user_id: str,
     session_id: str = "sess-deep-001",
     title: str = "Deep Review",
+    team_id: str | None = None,
 ) -> SessionRecord:
     """Insert a SessionRecord into the test database."""
     record = SessionRecord(
         id=session_id,
         user_id=user_id,
+        team_id=team_id,
         title=title,
         created_at=utc_now(),
     )
@@ -284,7 +286,14 @@ async def test_message_events_follow_commits_and_exclude_content(
     _seed_session(user_id=admin_key_record.id, session_id=session_id)
     observed: list[tuple[str, str, dict[str, str]]] = []
 
-    async def _observe(user_id: str, event_type: str, data: dict) -> None:
+    async def _observe(
+        user_id: str,
+        event_type: str,
+        data: dict,
+        *,
+        team_id: str | None,
+    ) -> None:
+        assert team_id is None
         with session_scope() as db:
             stored = db.get(SessionMessageRecord, data["message_id"])
             assert stored is not None, "event fired before its message commit"
@@ -327,7 +336,14 @@ async def test_failed_assistant_persistence_emits_no_completion_event(
     _seed_session(user_id=admin_key_record.id, session_id=session_id)
     observed: list[dict] = []
 
-    async def _observe(_user_id: str, _event_type: str, data: dict) -> None:
+    async def _observe(
+        _user_id: str,
+        _event_type: str,
+        data: dict,
+        *,
+        team_id: str | None,
+    ) -> None:
+        assert team_id is None
         observed.append(data)
 
     def _fail_before_assistant_commit(*args, **kwargs) -> None:
@@ -363,21 +379,40 @@ async def test_failed_assistant_persistence_emits_no_completion_event(
 
 
 @pytest.mark.asyncio
+async def test_teamless_reader_api_key_is_rejected(
+    async_client: AsyncClient,
+    reader_token: str,
+) -> None:
+    """Team-less reader API keys are rejected before session authorization."""
+    response = await async_client.get(
+        "/sessions",
+        headers={"Authorization": f"Bearer {reader_token}"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Team membership required."
+
+
+@pytest.mark.asyncio
 async def test_isolation_post_message_json_cross_user(
     async_client_with_platform: tuple[AsyncClient, MagicMock],
     admin_key_record,
     reader_key_record,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Reader cannot POST message (JSON path) to admin's session -> 404."""
     client, _platform = async_client_with_platform
-    _seed_session(user_id=admin_key_record.id, session_id="sess-iso-json-001")
+    _seed_session(
+        user_id=admin_key_record.id,
+        session_id="sess-iso-json-001",
+        team_id=reader_key_record.team_id,
+    )
 
     resp = await client.post(
         "/sessions/sess-iso-json-001/messages",
         json={"content": "hello"},
         headers={
-            "Authorization": f"Bearer {reader_token}",
+            "Authorization": f"Bearer {team_scoped_reader_token}",
             "Accept": "application/json",
         },
     )
@@ -389,17 +424,21 @@ async def test_isolation_post_message_sse_cross_user(
     async_client_with_platform: tuple[AsyncClient, MagicMock],
     admin_key_record,
     reader_key_record,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Reader cannot POST message (SSE path) to admin's session -> 404."""
     client, _platform = async_client_with_platform
-    _seed_session(user_id=admin_key_record.id, session_id="sess-iso-sse-001")
+    _seed_session(
+        user_id=admin_key_record.id,
+        session_id="sess-iso-sse-001",
+        team_id=reader_key_record.team_id,
+    )
 
     resp = await client.post(
         "/sessions/sess-iso-sse-001/messages",
         json={"content": "hello"},
         headers={
-            "Authorization": f"Bearer {reader_token}",
+            "Authorization": f"Bearer {team_scoped_reader_token}",
             "Accept": "text/event-stream",
         },
     )
@@ -411,27 +450,31 @@ async def test_isolation_get_messages_cross_user_after_messages_exist(
     async_client_with_platform: tuple[AsyncClient, MagicMock],
     admin_key_record,
     reader_key_record,
-    admin_token: str,
-    reader_token: str,
+    team_scoped_admin_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Reader cannot GET messages from admin's session even when messages exist."""
     client, _platform = async_client_with_platform
-    _seed_session(user_id=admin_key_record.id, session_id="sess-iso-get-001")
+    _seed_session(
+        user_id=admin_key_record.id,
+        session_id="sess-iso-get-001",
+        team_id=reader_key_record.team_id,
+    )
 
-    # Admin posts a message (creates messages in DB)
+    # Admin posts a message (creates messages in DB) in the selected team.
     await client.post(
         "/sessions/sess-iso-get-001/messages",
         json={"content": "admin message"},
         headers={
-            "Authorization": f"Bearer {admin_token}",
+            "Authorization": f"Bearer {team_scoped_admin_token}",
             "Accept": "application/json",
         },
     )
 
-    # Reader tries to read admin's session messages -> 404
+    # Reader in the same team tries to read admin's session messages -> 404.
     resp = await client.get(
         "/sessions/sess-iso-get-001/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 404
 
@@ -441,41 +484,52 @@ async def test_isolation_create_session_scoped_to_user(
     async_client_with_platform: tuple[AsyncClient, MagicMock],
     admin_key_record,
     reader_key_record,
-    admin_token: str,
-    reader_token: str,
+    team_scoped_admin_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Each user's sessions are isolated: cross-user GET returns 404, own returns 200."""
     client, _platform = async_client_with_platform
 
-    # Admin creates session
-    _seed_session(user_id=admin_key_record.id, session_id="sess-scope-admin")
-    # Reader creates session
-    _seed_session(user_id=reader_key_record.id, session_id="sess-scope-reader")
+    # Admin and reader own distinct sessions in the same team.
+    _seed_session(
+        user_id=admin_key_record.id,
+        session_id="sess-scope-admin",
+        team_id=reader_key_record.team_id,
+    )
+    _seed_session(
+        user_id=reader_key_record.id,
+        session_id="sess-scope-reader",
+        team_id=reader_key_record.team_id,
+    )
 
-    # Reader cannot see admin's session
+    # Reader cannot see admin's session.
     resp_reader_to_admin = await client.get(
         "/sessions/sess-scope-admin/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp_reader_to_admin.status_code == 404
 
-    # Admin cannot see reader's session
+    # Admin cannot see reader's session while operating in the same team.
     resp_admin_to_reader = await client.get(
         "/sessions/sess-scope-reader/messages",
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={
+            "Authorization": f"Bearer {team_scoped_admin_token}",
+        },
     )
     assert resp_admin_to_reader.status_code == 404
 
-    # Each can access their own
+    # Each can access their own.
     resp_admin_own = await client.get(
         "/sessions/sess-scope-admin/messages",
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={
+            "Authorization": f"Bearer {team_scoped_admin_token}",
+        },
     )
     assert resp_admin_own.status_code == 200
 
     resp_reader_own = await client.get(
         "/sessions/sess-scope-reader/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp_reader_own.status_code == 200
 

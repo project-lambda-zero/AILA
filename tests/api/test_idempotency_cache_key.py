@@ -12,6 +12,7 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
+from aila.api.auth import AuthContext
 from aila.api.middleware import idempotency
 from aila.api.middleware.idempotency import (
     _IDEMPOTENCY_PREFIX,
@@ -181,13 +182,23 @@ def _redis_backend(monkeypatch: pytest.MonkeyPatch, store: _Redis) -> None:
     monkeypatch.setattr(idempotency, "pool_available", lambda: True)
     monkeypatch.setattr(idempotency, "get_redis", redis_context)
 
-    async def authenticate(credentials) -> SimpleNamespace:
+    async def authenticate(_request, credentials) -> AuthContext:
         credential = credentials.credentials
-        if credential.startswith("alice-"):
-            return SimpleNamespace(auth_type="user", user_id="user-alice")
-        if credential.startswith("bob-"):
-            return SimpleNamespace(auth_type="user", user_id="user-bob")
-        return SimpleNamespace(auth_type="user", user_id=credential)
+        user_id = (
+            "user-alice"
+            if credential.startswith("alice-")
+            else "user-bob"
+            if credential.startswith("bob-")
+            else credential
+        )
+        return AuthContext(
+            auth_type="user",
+            user_id=user_id,
+            role="operator",
+            team_id="team-a",
+            home_team_id="team-a",
+            is_platform_admin=False,
+        )
 
     monkeypatch.setattr(idempotency, "require_user_or_api_key", authenticate)
 
@@ -268,7 +279,7 @@ async def test_no_store_response_is_not_cached_or_replayed(monkeypatch: pytest.M
         )
 
     request = _request("/targets", b'{"name":"one"}')
-    first = await middleware.dispatch(request, handler)
+    await middleware.dispatch(request, handler)
     second = await middleware.dispatch(_request("/targets", b'{"name":"one"}'), handler)
 
     assert calls == 2
@@ -350,6 +361,57 @@ async def test_replay_is_bound_to_route_body_and_stable_user(monkeypatch: pytest
     assert "x-idempotency-replayed" not in other_user.headers
     assert calls == 2
     assert len(store.values) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed_scope",
+    [
+        {"role": "reader"},
+        {"home_team_id": "team-b"},
+        {"team_id": "team-b"},
+    ],
+)
+async def test_current_role_home_and_effective_team_invalidate_replay(
+    monkeypatch: pytest.MonkeyPatch, changed_scope: dict[str, str]
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    current = {
+        "role": "operator",
+        "home_team_id": "team-a",
+        "team_id": "team-a",
+    }
+
+    async def authenticate(_request, _credentials) -> AuthContext:
+        return AuthContext(
+            auth_type="user",
+            user_id="user-alice",
+            is_platform_admin=False,
+            **current,
+        )
+
+    monkeypatch.setattr(idempotency, "require_user_or_api_key", authenticate)
+    middleware = IdempotencyMiddleware(app=None)
+    calls = 0
+
+    async def handler(_request: Request) -> StreamingResponse:
+        nonlocal calls
+        calls += 1
+        return StreamingResponse(
+            iter([json.dumps({"call": calls}).encode()]), media_type="application/json"
+        )
+
+    first = await middleware.dispatch(_request("/targets", b"{}"), handler)
+    current.update(changed_scope)
+    second = await middleware.dispatch(
+        _request("/targets", b"{}", credential="alice-new"), handler
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert "x-idempotency-replayed" not in second.headers
+    assert calls == 2
 
 
 @pytest.mark.asyncio

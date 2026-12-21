@@ -1,7 +1,7 @@
 """Admin sandbox exec router (issue #147).
 
 Operator surface for on-demand :class:`SandboxService` runs. Every
-endpoint requires god-tier admin (``team_id=None``): the sandbox host
+endpoint requires platform admin (``is_platform_admin=True``): the sandbox host
 is a shared platform resource and a per-team admin has no reason to
 drive it directly -- normal module callers reach the sandbox through
 the ``sandbox_exec`` tool inside their agent turn.
@@ -62,7 +62,7 @@ async def _require_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

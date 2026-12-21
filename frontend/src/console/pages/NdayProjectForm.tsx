@@ -22,6 +22,14 @@ import type {
   TargetIngestionSpecPayload,
 } from "../../api/intake";
 import { useCreateVrProject, useVrCves, useWorkspaces } from "../../api/intake";
+import type { IcuHubConnection } from "../../api/icuhub";
+import {
+  buildVRSourceDescriptor,
+  repositorySemantics,
+  useIcuHubSourceConnections,
+  validateIcuHubRef,
+  validateIcuHubRepository,
+} from "../../api/sourceIntake";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
@@ -40,11 +48,13 @@ import { Textarea } from "@/components/ui/textarea";
  * Ingestion sub-form
  * -------------------------------------------------------------------------- */
 
-type TargetMode = "binary" | "git_repo" | "http_url";
+type TargetMode = "binary" | "git_repo" | "icuhub" | "source_archive" | "http_url";
 
 const MODE_LABELS: Array<[TargetMode, string]> = [
   ["binary", "existing binary"],
-  ["git_repo", "git repo"],
+  ["git_repo", "Direct Git"],
+  ["icuhub", "ICUHUB"],
+  ["source_archive", "archive"],
   ["http_url", "download url"],
 ];
 
@@ -57,6 +67,9 @@ interface IngestState {
   mode: TargetMode;
   binaryId: string;
   repoUrl: string;
+  connectionId: string;
+  repository: string;
+  archive: File | null;
   vulnerableRef: string;
   patchedRef: string;
   buildCommand: string;
@@ -68,6 +81,9 @@ const emptyIngest = (): IngestState => ({
   mode: "git_repo",
   binaryId: "",
   repoUrl: "",
+  connectionId: "",
+  repository: "",
+  archive: null,
   vulnerableRef: "",
   patchedRef: "",
   buildCommand: "",
@@ -75,9 +91,16 @@ const emptyIngest = (): IngestState => ({
   downloadUrl: "",
 });
 
-function ingestReady(st: IngestState): boolean {
+function ingestReady(st: IngestState, connections: IcuHubConnection[]): boolean {
   if (st.mode === "binary") return st.binaryId.trim() !== "";
   if (st.mode === "git_repo") return st.repoUrl.trim() !== "";
+  if (st.mode === "source_archive") return st.archive !== null && st.buildArtifact.trim() !== "";
+  if (st.mode === "icuhub") {
+    const connection = connections.find((item) => item.id === st.connectionId);
+    if (!connection || st.buildArtifact.trim() === "") return false;
+    const ref = st.patchedRef || st.vulnerableRef;
+    return validateIcuHubRepository(connection.kind, st.repository) === null && validateIcuHubRef(ref) === null;
+  }
   return st.downloadUrl.trim() !== "";
 }
 
@@ -89,6 +112,7 @@ function buildSpec(
   targetClass: string,
   sourceAvailable: boolean,
   patched: boolean,
+  connections: IcuHubConnection[],
 ): TargetIngestionSpecPayload {
   const base = { target_class: targetClass, source_available: sourceAvailable };
   if (st.mode === "binary") {
@@ -105,6 +129,35 @@ function buildSpec(
       build_artifact: st.buildArtifact.trim() || null,
     };
   }
+  if (st.mode === "icuhub") {
+    const connection = connections.find((item) => item.id === st.connectionId);
+    const ref = patched ? st.patchedRef : st.vulnerableRef;
+    const descriptor = buildVRSourceDescriptor({
+      sourceType: "icuhub",
+      connection,
+      repository: st.repository,
+      ref,
+    });
+    return {
+      ...base,
+      input_source: "icuhub",
+      icuhub_connection_id: String(descriptor.icuhub_connection_id),
+      ...(descriptor.icuhub_repository ? { icuhub_repository: String(descriptor.icuhub_repository) } : {}),
+      vulnerable_ref: patched ? null : ref || null,
+      patched_ref: patched ? ref || null : null,
+      build_command: st.buildCommand.trim() || null,
+      build_artifact: st.buildArtifact.trim() || null,
+    };
+  }
+  if (st.mode === "source_archive") {
+    return {
+      ...base,
+      input_source: "source_archive",
+      archive: st.archive,
+      build_command: st.buildCommand.trim() || null,
+      build_artifact: st.buildArtifact.trim() || null,
+    };
+  }
   return { ...base, input_source: "http_url", download_url: st.downloadUrl.trim() };
 }
 
@@ -116,12 +169,23 @@ function IngestBlock({
   st,
   set,
   patched,
+  connections,
+  connectionsLoading,
 }: {
   st: IngestState;
   set: (patch: Partial<IngestState>) => void;
   patched?: boolean;
+  connections: IcuHubConnection[];
+  connectionsLoading: boolean;
 }): JSX.Element {
   const prefix = patched ? "patched" : "vulnerable";
+  const connection = connections.find((item) => item.id === st.connectionId);
+  const sourceBuild = st.mode === "git_repo" || st.mode === "icuhub" || st.mode === "source_archive";
+  const ref = patched ? st.patchedRef : st.vulnerableRef;
+  const repositoryError = st.mode === "icuhub" && connection
+    ? validateIcuHubRepository(connection.kind, st.repository)
+    : null;
+  const refError = st.mode === "icuhub" ? validateIcuHubRef(ref) : null;
   return (
     <FieldGroup>
       <div className="grid grid-cols-3 gap-1.5">
@@ -143,38 +207,82 @@ function IngestBlock({
           <FieldLabel htmlFor={`${prefix}-binary-id`}>binary id</FieldLabel>
           <Input id={`${prefix}-binary-id`} value={st.binaryId} placeholder="already-ingested mcp binary id" onChange={(event) => set({ binaryId: event.target.value })} />
         </Field>
-      ) : st.mode === "git_repo" ? (
+      ) : null}
+      {st.mode === "git_repo" ? (
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-repo-url`}>repo url</FieldLabel>
+          <Input id={`${prefix}-repo-url`} value={st.repoUrl} placeholder="https://github.com/org/proj" onChange={(event) => set({ repoUrl: event.target.value })} />
+        </Field>
+      ) : null}
+      {st.mode === "icuhub" ? (
         <>
           <Field>
-            <FieldLabel htmlFor={`${prefix}-repo-url`}>repo url</FieldLabel>
-            <Input id={`${prefix}-repo-url`} value={st.repoUrl} placeholder="https://github.com/org/proj" onChange={(event) => set({ repoUrl: event.target.value })} />
+            <FieldLabel htmlFor={`${prefix}-icuhub-connection`}>grant-selected connection</FieldLabel>
+            <Select
+              items={connections.map((connection) => ({
+                value: connection.id,
+                label: `${connection.displayName} · ${connection.kind}`,
+              }))}
+              value={st.connectionId || null}
+              onValueChange={(value) => set({ connectionId: value ?? "", repository: "" })}
+            >
+              <SelectTrigger id={`${prefix}-icuhub-connection`} aria-label={`${prefix} ICUHUB connection`}><SelectValue placeholder={connectionsLoading ? "loading connections…" : "select a connection"} /></SelectTrigger>
+              <SelectContent>
+                {connections.map((item) => <SelectItem key={item.id} value={item.id}>{item.displayName} · {item.kind}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {!connectionsLoading && connections.length === 0 ? <span className="text-[13px] text-destructive">no active grant-selected source-control connections</span> : null}
+          </Field>
+          {connection && connection.kind !== "generic_git" ? (
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-icuhub-repository`}>{repositorySemantics(connection.kind).label}</FieldLabel>
+              <Input id={`${prefix}-icuhub-repository`} value={st.repository} placeholder={repositorySemantics(connection.kind).placeholder} onChange={(event) => set({ repository: event.target.value })} />
+              {repositoryError ? <span className="text-[13px] text-destructive">{repositoryError}</span> : null}
+            </Field>
+          ) : null}
+        </>
+      ) : null}
+      {st.mode === "source_archive" ? (
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-source-archive`}>source archive</FieldLabel>
+          <Input
+            id={`${prefix}-source-archive`}
+            type="file"
+            accept=".zip,.tar,.tar.gz,.tgz"
+            onChange={(event) => set({ archive: event.target.files?.[0] ?? null })}
+          />
+        </Field>
+      ) : null}
+      {st.mode === "git_repo" || st.mode === "icuhub" ? (
+        <Field>
+          <FieldLabel htmlFor={`${prefix}-git-ref`}>{patched ? "patched ref" : "vulnerable ref"}</FieldLabel>
+          <Input
+            id={`${prefix}-git-ref`}
+            value={ref}
+            placeholder="tag / branch / commit"
+            onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })}
+          />
+          {refError ? <span className="text-[13px] text-destructive">{refError}</span> : null}
+        </Field>
+      ) : null}
+      {sourceBuild ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Field>
+            <FieldLabel htmlFor={`${prefix}-build-command`}>build command</FieldLabel>
+            <Input id={`${prefix}-build-command`} value={st.buildCommand} placeholder="optional" onChange={(event) => set({ buildCommand: event.target.value })} />
           </Field>
           <Field>
-            <FieldLabel htmlFor={`${prefix}-git-ref`}>{patched ? "patched ref" : "vulnerable ref"}</FieldLabel>
-            <Input
-              id={`${prefix}-git-ref`}
-              value={patched ? st.patchedRef : st.vulnerableRef}
-              placeholder="tag / branch / commit"
-              onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })}
-            />
+            <FieldLabel htmlFor={`${prefix}-build-artifact`}>build artifact{st.mode !== "git_repo" ? " · required" : ""}</FieldLabel>
+            <Input id={`${prefix}-build-artifact`} value={st.buildArtifact} placeholder="relative binary path" onChange={(event) => set({ buildArtifact: event.target.value })} />
           </Field>
-          <div className="grid grid-cols-2 gap-2">
-            <Field>
-              <FieldLabel htmlFor={`${prefix}-build-command`}>build command</FieldLabel>
-              <Input id={`${prefix}-build-command`} value={st.buildCommand} placeholder="optional" onChange={(event) => set({ buildCommand: event.target.value })} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${prefix}-build-artifact`}>build artifact</FieldLabel>
-              <Input id={`${prefix}-build-artifact`} value={st.buildArtifact} placeholder="optional path" onChange={(event) => set({ buildArtifact: event.target.value })} />
-            </Field>
-          </div>
-        </>
-      ) : (
+        </div>
+      ) : null}
+      {st.mode === "http_url" ? (
         <Field>
           <FieldLabel htmlFor={`${prefix}-download-url`}>download url</FieldLabel>
           <Input id={`${prefix}-download-url`} value={st.downloadUrl} placeholder="https://.../target" onChange={(event) => set({ downloadUrl: event.target.value })} />
         </Field>
-      )}
+      ) : null}
     </FieldGroup>
   );
 }
@@ -217,6 +325,10 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
   const [notes, setNotes] = useState<string>("");
   const [created, setCreated] = useState<CreatedVRProject | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const sourceConnections = useIcuHubSourceConnections(
+    target.mode === "icuhub" || (patchedEnabled && patched.mode === "icuhub"),
+  );
+  const sourceConnectionRows = sourceConnections.data ?? [];
 
   const systemRows = systems.data?.items ?? [];
   const wsRows = workspaces.data ?? [];
@@ -258,8 +370,8 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
     workspaceId.trim() !== "" &&
     name.trim() !== "" &&
     analysisSystemId.trim() !== "" &&
-    ingestReady(target) &&
-    (!patchedEnabled || ingestReady(patched));
+    ingestReady(target, sourceConnectionRows) &&
+    (!patchedEnabled || ingestReady(patched, sourceConnectionRows));
 
   async function onSubmit(): Promise<void> {
     if (!canSubmit) return;
@@ -269,8 +381,8 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
         name: name.trim(),
         workspace_id: workspaceId,
         cve_id: cveId.trim() || null,
-        target: buildSpec(target, targetClass, sourceAvailable, false),
-        patched_target: patchedEnabled ? buildSpec(patched, targetClass, sourceAvailable, true) : null,
+        target: buildSpec(target, targetClass, sourceAvailable, false, sourceConnectionRows),
+        patched_target: patchedEnabled ? buildSpec(patched, targetClass, sourceAvailable, true, sourceConnectionRows) : null,
         context_notes: notes.trim(),
         analysis_system_id: Number(analysisSystemId),
         poc_system_id: pocSystemId === "" ? null : Number(pocSystemId),
@@ -316,7 +428,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
         vr · n-day project
       </span>
       <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
-        POST /vr/projects → VR_INVESTIGATE_HUB
+        {target.archive || patched.archive ? "POST /vr/projects/upload → VR_INVESTIGATE_HUB" : "POST /vr/projects → VR_INVESTIGATE_HUB"}
       </span>
       <span className="flex-1" />
     </>
@@ -412,7 +524,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                 {/* target ingestion */}
                 <FieldGroup>
                   <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">vulnerable target</span>
-                  <IngestBlock st={target} set={setTargetField} />
+                  <IngestBlock st={target} set={setTargetField} connections={sourceConnectionRows} connectionsLoading={sourceConnections.isLoading} />
                   <div className="grid grid-cols-[1fr_auto] items-end gap-2.5">
                     <Field>
                       <FieldLabel htmlFor="nday-target-class">target class</FieldLabel>
@@ -436,7 +548,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                     <Checkbox id="nday-patched-enabled" checked={patchedEnabled} onCheckedChange={setPatchedEnabled} />
                     <Label htmlFor="nday-patched-enabled" className="text-xs uppercase tracking-widest">bind patched build (differential poc)</Label>
                   </div>
-                  {patchedEnabled ? <IngestBlock st={patched} set={setPatchedField} patched /> : null}
+                  {patchedEnabled ? <IngestBlock st={patched} set={setPatchedField} patched connections={sourceConnectionRows} connectionsLoading={sourceConnections.isLoading} /> : null}
                 </div>
 
                 {/* execution hosts */}

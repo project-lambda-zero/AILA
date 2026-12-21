@@ -16,9 +16,27 @@ __all__ = [
     "ApiKeyRevokeResponse",
     "RefreshRequest",
     "RefreshResponse",
+    "TeamScope",
+    "TeamScopesResponse",
     "TokenRequest",
     "TokenResponse",
 ]
+
+
+class TeamScope(APIModel):
+    """One selectable resource team."""
+
+    id: str
+    name: str
+
+
+class TeamScopesResponse(APIModel):
+    """Current user's home team, platform privilege, and authorized selections."""
+
+    home_team_id: str | None
+    is_platform_admin: bool
+    teams: list[TeamScope]
+    can_switch_team: bool
 
 
 class ApiKeyCreateRequest(APIModel):

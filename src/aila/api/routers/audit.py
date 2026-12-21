@@ -7,19 +7,18 @@ target substring via search, and a created_at range via
 created_at_since/created_at_until.
 
 Phase 120: GET /audit/seals and GET /audit/seals/export for querying
-cryptographic seal records. Both require admin auth (require_role("admin")).
+cryptographic seal records. Both require explicit platform-admin identity.
 """
 from __future__ import annotations
 
 import json
 import math
 from datetime import datetime
-from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_role, require_user_or_api_key
+from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.schemas.audit import (
     AuditEventResponse,
     AuditListResponse,
@@ -212,6 +211,18 @@ async def get_run_audit_events(
 # ---------------------------------------------------------------------------
 
 
+async def _require_platform_admin(
+    ctx: AuthContext = Depends(require_user_or_api_key),
+) -> AuthContext:
+    """Seals have no team owner and can contain cross-team prompt content."""
+    if not ctx.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Audit seal access is restricted to platform administrators.",
+        )
+    return ctx
+
+
 def _seal_record_to_response(
     record: AuditSealRecord,
     include_content: bool = False,
@@ -251,11 +262,11 @@ async def list_seals(
     include_content: bool = Query(default=False, description="Include prompt/response content"),
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
-    _admin: Any = Depends(require_role("admin")),
+    _admin: AuthContext = Depends(_require_platform_admin),
 ) -> AuditSealListResponse:
     """Return paginated audit seals for a specific run.
 
-    Requires admin role. Content fields are excluded unless
+    Requires platform-admin identity. Content fields are excluded unless
     ?include_content=true is passed (D-16, SEAL-03).
     """
 
@@ -293,12 +304,12 @@ async def export_seals(
     include_content: bool = Query(default=False, description="Include prompt/response content"),
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
-    _admin: Any = Depends(require_role("admin")),
+    _admin: AuthContext = Depends(_require_platform_admin),
 ) -> AuditSealListResponse:
     """Export paginated audit seals within a date range.
 
     Uses since/until (not from/to) to avoid Python reserved word collision
-    (Pitfall 8). Requires admin role (D-15, D-17, SEAL-07).
+    (Pitfall 8). Requires platform-admin identity (D-15, D-17, SEAL-07).
     """
 
     async def _query() -> list[AuditSealRecord]:

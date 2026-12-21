@@ -14,7 +14,7 @@ BASE_COMPOSE = UTILITIES / "docker-compose.full.yml"
 OVERLAY_COMPOSE = UTILITIES / "docker-compose.full.icuhub.yml"
 INIT_SCRIPT = UTILITIES / "icuhub-postgres-init" / "01-runtime-role.sh"
 ICUHUB_SERVICES = {"icuhub-postgres", "icuhub-migrate", "icuhub-api", "icuhub-worker"}
-PIN = "1ebf31e7aaec2d85b8db805551cf2dbe5789808f"
+PIN = "d4cf72c87e6894435a135b06c7bed22c2940d0f8"
 APP_PASSWORD = "${ICUHUB_APP_DB_PASSWORD:?set ICUHUB_APP_DB_PASSWORD to a URL-safe password}"
 MIGRATION_PASSWORD = (
     "${ICUHUB_MIGRATION_DB_PASSWORD:?set ICUHUB_MIGRATION_DB_PASSWORD to a URL-safe password}"

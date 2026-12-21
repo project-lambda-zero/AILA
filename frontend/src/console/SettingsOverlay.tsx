@@ -5,7 +5,7 @@ import { X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import {
   Select,
   SelectContent,
@@ -22,14 +22,17 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useTeamScope } from "../api/admin";
 import { useAuth } from "../api/auth";
 import { currentApiSession } from "../api/client";
+import { apiErrDetail } from "../api/parse";
 import { THEMES, applyTheme, loadTheme } from "../theme";
 import type { SettingsOverlayProps, UserSettingsSection } from "./contract";
 import { useInertDialogPortal } from "./useDialogFocus";
 
 const IcuHubConnectors = lazy(() => import("./IcuHubConnectors"));
 const THEME_ITEMS = THEMES.map(([name]) => ({ label: name, value: name }));
+const PLATFORM_SCOPE_VALUE = "__aila_platform__";
 type SettingsTab = UserSettingsSection | "administration";
 
 function SettingsSection({
@@ -59,6 +62,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
   const { user, onClose, onOpenPage, invokerRef, initialSection = "profile" } = props;
   const logout = useAuth((s) => s.logout);
   useAuth((s) => s.token);
+  const teamScope = useTeamScope();
   const authGeneration = currentApiSession().generation;
   const [theme, setTheme] = useState<string>(() => loadTheme());
   const [section, setSection] = useState<SettingsTab>(initialSection);
@@ -71,7 +75,16 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
 
   const username = user?.username ?? "Not recorded";
   const role = user?.role ?? "Not recorded";
-  const isGodTier = user?.role === "admin" && !user?.team_id;
+  const isGodTier = teamScope.isPlatformAdmin;
+  const showTeamSelector = teamScope.ready && (isGodTier || teamScope.canSwitchTeam);
+  const selectedTeam = teamScope.teams.find((team) => team.id === teamScope.teamId);
+  const teamScopeLabel = teamScope.teamId
+    ? (selectedTeam?.name ?? teamScope.teamId)
+    : (isGodTier ? "Platform-wide (all teams)" : "No team selected");
+  const teamItems = [
+    ...(isGodTier ? [{ label: "Platform-wide (all teams)", value: PLATFORM_SCOPE_VALUE }] : []),
+    ...teamScope.teams.map((team) => ({ label: team.name, value: team.id })),
+  ];
 
   return (
     <Sheet open onOpenChange={(nextOpen) => { if (!nextOpen) onClose(); }}>
@@ -116,10 +129,48 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   <dt className="text-muted-foreground">Role</dt>
                   <dd className="m-0"><Badge variant="secondary">{role}</Badge></dd>
                   <dt className="text-muted-foreground">Team scope</dt>
-                  <dd className="m-0 break-words font-mono text-xs">
-                    {user ? (user.team_id ?? (isGodTier ? "Platform-wide (all teams)" : "No team assigned")) : "Not recorded"}
+                  <dd className="m-0 min-w-0 break-words text-xs">
+                    {!user ? "Not recorded" : teamScope.query.isPending ? (
+                      <span className="text-muted-foreground">Loading team scopes…</span>
+                    ) : showTeamSelector ? (
+                      <Field className="gap-2">
+                        <FieldLabel htmlFor={`${id}-team-scope`} className="sr-only">Team scope</FieldLabel>
+                        <Select
+                          items={teamItems}
+                          value={teamScope.teamId ?? (isGodTier ? PLATFORM_SCOPE_VALUE : null)}
+                          onValueChange={(next) => {
+                            if (next === null) return;
+                            teamScope.selectTeamScope(next === PLATFORM_SCOPE_VALUE ? null : next);
+                          }}
+                        >
+                          <SelectTrigger id={`${id}-team-scope`} aria-label="Team scope" className="w-full">
+                            <SelectValue placeholder="Select a team" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {teamItems.map((team) => (
+                              <SelectItem key={team.value} value={team.value}>{team.label}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FieldDescription>
+                          Applies to every module, chat session, task, and live event stream.
+                        </FieldDescription>
+                      </Field>
+                    ) : teamScope.query.isError ? "Unavailable" : (
+                      <span className="font-mono">{teamScopeLabel}</span>
+                    )}
                   </dd>
                 </dl>
+                {teamScope.query.isError ? (
+                  <p role="alert" className="mt-4 mb-0 text-sm text-destructive">
+                    {apiErrDetail(teamScope.query.error)}
+                  </p>
+                ) : null}
+                {!teamScope.query.isPending && !teamScope.query.isError && user && !teamScope.teamId && !isGodTier ? (
+                  <p className="mt-4 mb-0 text-sm text-muted-foreground">
+                    {teamScope.canSwitchTeam ? "Select an authorized team to begin scoped work." : "No team assigned."}
+                  </p>
+                ) : null}
                 <p className="mt-4 mb-0 text-sm text-muted-foreground">
                   Contact your administrator to change your role or username.
                 </p>
@@ -148,14 +199,18 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
 
             <TabsContent value="connectors">
               <SettingsSection id={`${id}-connectors`} title="Connectors">
-                {user?.id ? (
+                {user?.id && teamScope.ready ? (
                   <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">loading personal connectors…</p>}>
                     <IcuHubConnectors
-                      key={`${user.id}:${user.team_id ?? ""}:${authGeneration}`}
+                      key={`${user.id}:${teamScope.teamId ?? ""}:${authGeneration}:${teamScope.generation}`}
                       userId={user.id}
-                      teamId={user.team_id ?? null}
+                      teamId={teamScope.teamId}
                     />
                   </Suspense>
+                ) : user?.id ? (
+                  <p role="status" className="m-0 text-sm text-muted-foreground">
+                    Resolving the execution team before loading personal connectors…
+                  </p>
                 ) : (
                   <p className="m-0 text-sm text-muted-foreground">
                     Personal connector settings require a signed-in user.

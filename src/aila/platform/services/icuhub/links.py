@@ -78,6 +78,17 @@ class IcuHubLinkSnapshot:
     connections: list[IcuHubConnectionMetadataRecord]
 
 
+async def _execute_personal_query(session: AsyncSession, statement: Any) -> Any:
+    """Execute an owner/id-pinned grant query without resource-team filtering."""
+    missing = object()
+    previous = session.info.pop("team_context", missing)
+    try:
+        return await session.execute(statement)
+    finally:
+        if previous is not missing:
+            session.info["team_context"] = previous
+
+
 async def _delete_connection_metadata(
     session: AsyncSession, link: IcuHubAccountLinkRecord
 ) -> None:
@@ -141,21 +152,15 @@ async def mark_exact_grant_inactive(
             select(IcuHubAccountLinkRecord)
             .where(
                 IcuHubAccountLinkRecord.user_id == principal.user_id,
-                IcuHubAccountLinkRecord.team_id == principal.team_id
-                if principal.team_id is not None
-                else IcuHubAccountLinkRecord.team_id.is_(None),  # type: ignore[union-attr,attr-defined]
                 IcuHubAccountLinkRecord.grant_id == principal.grant_id,
             )
             .with_for_update()
         )
-        result = await session.execute(stmt)
+        result = await _execute_personal_query(session, stmt)
         link = result.scalars().first()
-        committed_principal = principal
         if link is not None:
-            committed_principal = await _commit_grant_inactive(
-                session, link, reason=reason
-            )
-    await icuhub_invalidations.invalidate(committed_principal)
+            await _commit_grant_inactive(session, link, reason=reason)
+    await icuhub_invalidations.invalidate(principal)
 
 
 class IcuHubLinkService:
@@ -193,16 +198,12 @@ class IcuHubLinkService:
         self, session: AsyncSession, user: UserRecord, *, for_update: bool = False
     ) -> IcuHubAccountLinkRecord | None:
         await activate_icuhub_owner(session, user.id)
-        team_id = getattr(user, "team_id", None)
         stmt = select(IcuHubAccountLinkRecord).where(
             IcuHubAccountLinkRecord.user_id == user.id,
-            IcuHubAccountLinkRecord.team_id == team_id
-            if team_id is not None
-            else IcuHubAccountLinkRecord.team_id.is_(None),  # type: ignore[union-attr,attr-defined]
         )
         if for_update:
             stmt = stmt.with_for_update()
-        result = await session.execute(stmt)
+        result = await _execute_personal_query(session, stmt)
         return result.scalars().first()
 
     async def start_link(

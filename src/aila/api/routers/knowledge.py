@@ -19,8 +19,8 @@ retrieval against the same routed path the agent tools use:
   ranking + trust/decay + gate the agent would.
 
 The knowledge store is a platform-wide singleton (no team scoping on
-the row) so this router mirrors the god-tier admin gate in
-:mod:`aila.api.routers.platform_corpus` -- ``team_id`` MUST be ``None``.
+the row) so this router mirrors the platform-admin gate in
+:mod:`aila.api.routers.platform_corpus` -- explicit ``is_platform_admin``.
 """
 from __future__ import annotations
 
@@ -118,16 +118,16 @@ async def _require_admin(
     """God-tier admin gate.
 
     The knowledge store has no ``team_id`` column: rows are shared
-    across every module + team. A team-scoped admin has no business
-    browsing another team's ingested content, so ``team_id`` MUST be
-    ``None`` (same rule as :mod:`aila.api.routers.platform_corpus`).
+    across every module + team. Permanent team admins are refused; explicit
+    platform-admin identity is required (same rule as
+    :mod:`aila.api.routers.platform_corpus`), independently of team selection.
     """
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

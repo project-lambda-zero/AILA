@@ -33,6 +33,7 @@ from aila.platform.services.git_source import (
     normalize_git_ref,
     redact_git_source_text,
 )
+from aila.platform.services.source_materialization import normalize_icuhub_ref
 
 __all__ = [
     "AnalysisState",
@@ -170,8 +171,13 @@ def normalize_source_descriptor(
         fingerprint_payload = {"source_type": "git", "repo_url": repo_url, "ref": ref}
     elif selected == "icuhub":
         connection_id = _required_text(descriptor, "icuhub_connection_id")
+        raw_repository = descriptor.get("icuhub_repository")
+        if isinstance(raw_repository, str) and raw_repository != raw_repository.strip():
+            raise ValueError("icuhub_repository must not contain surrounding whitespace")
         repository = _optional_text(descriptor, "icuhub_repository")
-        ref = _optional_text(descriptor, "ref") or _optional_text(descriptor, "branch")
+        ref = normalize_icuhub_ref(
+            descriptor.get("ref") if descriptor.get("ref") is not None else descriptor.get("branch"),
+        )
         normalized["icuhub_connection_id"] = connection_id
         if repository is not None:
             normalized["icuhub_repository"] = repository

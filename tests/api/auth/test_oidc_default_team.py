@@ -1,8 +1,9 @@
 """#36 -- OIDC provider default_team_id + the issued JWT carrying the user team.
 
 An OIDC provider can be bound to a default team so auto-provisioned users are
-scoped on first login. OIDC sign-in is refused for any account without a team,
-so the JWT issued by the callback always carries the user's team.
+scoped on first login. OIDC sign-in is refused for regular accounts without a
+team; active home-less platform admins retain an unscoped token and may select
+an active team after login.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from sqlmodel import select
 from aila.api.auth import issue_user_jwt
 from aila.api.routers.oidc import _make_state_jwt
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import OIDCProviderRecord, UserRecord
+from aila.storage.db_models import OIDCProviderRecord, TeamRecord, UserRecord
 
 _REDIRECT_URI = "http://localhost:3000/auth/callback"
 
@@ -117,13 +118,13 @@ async def _seed_provider(default_team_id: str | None) -> str:
     return provider_id
 
 
-async def _seed_teamless_user(subject: str) -> None:
+async def _seed_teamless_user(subject: str, *, role: str = "operator") -> None:
     async with async_session_scope() as session:
         session.add(
             UserRecord(
                 username=f"teamless-{uuid4().hex[:8]}",
                 oidc_sub=subject,
-                role="operator",
+                role=role,
                 team_id=None,
                 is_active=True,
             )
@@ -193,6 +194,35 @@ async def test_callback_refuses_existing_teamless_user(async_client: AsyncClient
         "signing in with OIDC."
     )
     assert "data" not in resp.json()
+
+
+@pytest.mark.asyncio
+async def test_callback_home_less_admin_token_works_unselected_and_selected(
+    async_client: AsyncClient,
+) -> None:
+    provider_id = await _seed_provider(default_team_id=None)
+    subject = f"oidc-platform-admin-{uuid4().hex[:8]}"
+    await _seed_teamless_user(subject, role="admin")
+    selected = TeamRecord(id=f"team-{uuid4().hex[:8]}", name=f"OIDC selected {uuid4().hex[:8]}")
+    async with async_session_scope() as session:
+        session.add(selected)
+        await session.commit()
+
+    resp = await _oidc_callback(async_client, provider_id, subject)
+
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["data"]["access_token"]
+    claims = jwt.decode(token, options={"verify_signature": False})
+    assert claims["team_id"] is None
+    headers = {"Authorization": f"Bearer {token}"}
+    unselected = await async_client.get("/auth/oidc/providers", headers=headers)
+    assert unselected.status_code == 200, unselected.text
+
+    selected_resp = await async_client.get(
+        "/auth/oidc/providers",
+        headers={**headers, "X-AILA-Team-ID": selected.id},
+    )
+    assert selected_resp.status_code == 200, selected_resp.text
 
 
 @pytest.mark.asyncio

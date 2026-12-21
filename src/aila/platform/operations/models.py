@@ -172,3 +172,4 @@ class OperationContext:
     message_id: str | None = None
     idempotency_key: str | None = None
     icuhub_grant_id: str | None = field(default=None, repr=False)
+    is_platform_admin: bool = False

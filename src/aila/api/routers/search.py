@@ -105,6 +105,7 @@ async def global_search(
                 select(SessionRecord)
                 .where(SessionRecord.title.ilike(pattern))  # type: ignore[attr-defined]
                 .where(SessionRecord.user_id == auth.user_id)
+                .where(SessionRecord.team_id == auth.team_id)
                 .limit(_MAX_PER_TYPE)
             )
             rows = (await session.exec(stmt)).all()
@@ -143,7 +144,7 @@ async def global_search(
                     snippet=f"Role: {row.role} -- Status: {'active' if row.is_active else 'disabled'}",
                 ))
 
-        if auth.role == ROLE_ADMIN and auth.team_id is None and (
+        if auth.is_platform_admin and (
             requested_types is None or "connector" in requested_types
         ):
             from sqlalchemy import or_
@@ -159,7 +160,10 @@ async def global_search(
                 )
                 .limit(_MAX_PER_TYPE)
             )
-            rows = (await session.exec(stmt)).all()
+            async with async_session_scope(
+                team_context=TeamContext(team_id=None, is_admin=True)
+            ) as connector_session:
+                rows = (await connector_session.exec(stmt)).all()
             for row in rows:
                 results.append(SearchResult(
                     entity_type="connector",

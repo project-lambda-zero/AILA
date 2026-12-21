@@ -40,9 +40,10 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from aila.api.auth import (
+    AuthContext,
     issue_user_jwt,
     issue_user_refresh_token,
-    require_role,
+    require_user_or_api_key,
 )
 from aila.api.constants import JWT_ALGORITHM, ROLE_ADMIN, ROLE_OPERATOR, VALID_ROLES
 from aila.api.limiter import limiter
@@ -737,7 +738,7 @@ async def oidc_callback(
             )
         elif not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated")
-        elif user.team_id is None:
+        elif user.team_id is None and user.role != ROLE_ADMIN:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This account has no team. Ask an administrator to assign one before signing in with OIDC.",
@@ -747,8 +748,8 @@ async def oidc_callback(
         role = user.role
         user_team_id = user.team_id
 
-    # #36: the issued JWT carries the user's team; the guards above ensure
-    # it is never None.
+    # The issued JWT carries the user's home team. NULL is reserved for a
+    # current home-less platform admin; regular users always carry a team.
     access_token, expires_in = issue_user_jwt(user_id, role, team_id=user_team_id)
     refresh_token = await issue_user_refresh_token(user_id, role, team_id=user_team_id)
 
@@ -774,10 +775,22 @@ async def oidc_callback(
 # ---------------------------------------------------------------------------
 
 
+async def _require_platform_admin(
+    ctx: AuthContext = Depends(require_user_or_api_key),
+) -> AuthContext:
+    """OIDC providers and client secrets are global control-plane state."""
+    if not ctx.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="OIDC provider management is restricted to platform administrators.",
+        )
+    return ctx
+
+
 _admin_router = APIRouter(
     prefix="",
     tags=["oidc"],
-    dependencies=[Depends(require_role(ROLE_ADMIN))],
+    dependencies=[Depends(_require_platform_admin)],
 )
 
 

@@ -39,30 +39,40 @@ let sessionGeneration = 0;
 export interface ApiSessionIdentity {
   readonly token: string | null;
   readonly generation: number;
+  readonly teamId: string | null;
+  readonly teamScopeGeneration: number;
 }
 
 export class ApiSessionChangedError extends Error {
   constructor() {
-    super("The signed-in identity changed. The ICUHUB operation was cancelled.");
+    super("The signed-in identity or team scope changed. The operation was cancelled.");
     this.name = "ApiSessionChangedError";
   }
 }
 
 /** Observe every token transition as a new generation. In particular, a
  * logout/login between two asynchronous checkpoints cannot inherit an older
- * operation, even when the raw token was refreshed by another request. */
+ * operation, even when the raw token was refreshed by another request. Team
+ * scope has its own generation so a token refresh never hides a scope switch. */
 export function currentApiSession(): ApiSessionIdentity {
   const token = tokenGetter();
   if (observedToken === undefined || token !== observedToken) {
     observedToken = token;
     sessionGeneration += 1;
   }
-  return { token, generation: sessionGeneration };
+  return {
+    token,
+    generation: sessionGeneration,
+    teamId: getTeamScope(),
+    teamScopeGeneration: getTeamScopeSnapshot().generation,
+  };
 }
 
 export function isApiSessionCurrent(identity: ApiSessionIdentity): boolean {
   const current = currentApiSession();
-  return current.generation === identity.generation && current.token === identity.token;
+  return current.generation === identity.generation
+    && current.token === identity.token
+    && current.teamScopeGeneration === identity.teamScopeGeneration;
 }
 
 export function assertApiSessionCurrent(identity: ApiSessionIdentity): void {
@@ -102,16 +112,139 @@ export function renewAccessToken(): Promise<string | null> {
   return renewal;
 }
 
-const PENTEST_TEAM_SCOPE_KEY = "aila.pentest-team-scope";
+export const TEAM_SCOPE_CHANGED_EVENT = "aila:team-scope-changed";
+export const TEAM_SCOPE_STORAGE_KEY = "aila.team-scope";
 const TEAM_SCOPE_HEADER = "X-AILA-Team-ID";
 
-export function getPentestTeamScope(): string | null {
-  return sessionStorage.getItem(PENTEST_TEAM_SCOPE_KEY);
+export interface TeamScopeUserIdentity {
+  id?: string;
+  role?: string;
+  team_id?: string | null;
 }
 
-export function setPentestTeamScope(teamId: string | null): void {
-  if (teamId) sessionStorage.setItem(PENTEST_TEAM_SCOPE_KEY, teamId);
-  else sessionStorage.removeItem(PENTEST_TEAM_SCOPE_KEY);
+export interface TeamScopeSnapshot {
+  readonly userId: string | null;
+  readonly teamId: string | null;
+  /** False until the user has an explicit default or stored selection. */
+  readonly hasSelection: boolean;
+  readonly generation: number;
+}
+
+interface StoredTeamScope {
+  user_id: string;
+  role: string | null;
+  home_team_id: string | null;
+  team_id: string | null;
+}
+
+interface NormalizedTeamScopeUser {
+  userId: string;
+  role: string | null;
+  homeTeamId: string | null;
+}
+
+let teamScopeUser: NormalizedTeamScopeUser | null = null;
+let teamScopeSnapshot: TeamScopeSnapshot = {
+  userId: null,
+  teamId: null,
+  hasSelection: false,
+  generation: 0,
+};
+
+function sameTeamScopeUser(a: NormalizedTeamScopeUser | null, b: NormalizedTeamScopeUser | null): boolean {
+  return a === b || (
+    a !== null && b !== null
+    && a.userId === b.userId && a.role === b.role && a.homeTeamId === b.homeTeamId
+  );
+}
+
+function publishTeamScope(teamId: string | null, hasSelection: boolean): void {
+  teamScopeSnapshot = {
+    userId: teamScopeUser?.userId ?? null,
+    teamId,
+    hasSelection,
+    generation: teamScopeSnapshot.generation + 1,
+  };
+  window.dispatchEvent(new CustomEvent(TEAM_SCOPE_CHANGED_EVENT, { detail: teamScopeSnapshot }));
+}
+
+function readStoredTeamScope(user: NormalizedTeamScopeUser): StoredTeamScope | null {
+  const raw = sessionStorage.getItem(TEAM_SCOPE_STORAGE_KEY);
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") throw new Error("invalid team scope");
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.user_id !== user.userId
+      || record.role !== user.role
+      || record.home_team_id !== user.homeTeamId
+      || (record.team_id !== null && typeof record.team_id !== "string")
+    ) {
+      throw new Error("stale team scope");
+    }
+    return {
+      user_id: user.userId,
+      role: user.role,
+      home_team_id: user.homeTeamId,
+      team_id: record.team_id,
+    };
+  } catch {
+    sessionStorage.removeItem(TEAM_SCOPE_STORAGE_KEY);
+    return null;
+  }
+}
+
+/** Bind persisted scope to the canonical user, role, and home team. Account or
+ * privilege transitions invalidate the previous selection and all its work. */
+export function syncTeamScopeIdentity(user: TeamScopeUserIdentity | null): void {
+  const next = user?.id
+    ? { userId: user.id, role: user.role ?? null, homeTeamId: user.team_id ?? null }
+    : null;
+  if (sameTeamScopeUser(teamScopeUser, next)) return;
+  teamScopeUser = next;
+  const stored = next ? readStoredTeamScope(next) : null;
+  if (!next) sessionStorage.removeItem(TEAM_SCOPE_STORAGE_KEY);
+  publishTeamScope(stored?.team_id ?? null, stored !== null);
+}
+
+/** Clear an explicit login/logout selection even when the same user signs in. */
+export function clearTeamScope(): void {
+  sessionStorage.removeItem(TEAM_SCOPE_STORAGE_KEY);
+  publishTeamScope(null, false);
+}
+
+export function setTeamScope(teamId: string | null): void {
+  const user = teamScopeUser;
+  if (!user) {
+    clearTeamScope();
+    return;
+  }
+  const stored: StoredTeamScope = {
+    user_id: user.userId,
+    role: user.role,
+    home_team_id: user.homeTeamId,
+    team_id: teamId,
+  };
+  sessionStorage.setItem(TEAM_SCOPE_STORAGE_KEY, JSON.stringify(stored));
+  publishTeamScope(teamId, true);
+}
+
+export function getTeamScope(): string | null {
+  return teamScopeSnapshot.hasSelection ? teamScopeSnapshot.teamId : null;
+}
+
+export function getTeamScopeSnapshot(): TeamScopeSnapshot {
+  return teamScopeSnapshot;
+}
+
+export function subscribeTeamScope(listener: () => void): () => void {
+  window.addEventListener(TEAM_SCOPE_CHANGED_EVENT, listener);
+  return () => window.removeEventListener(TEAM_SCOPE_CHANGED_EVENT, listener);
+}
+
+export function isTeamScopeGenerationCurrent(generation: number): boolean {
+  return teamScopeSnapshot.generation === generation;
 }
 
 /** Fetch `path` (relative to API_BASE) with the Bearer token. An unguarded 401
@@ -123,18 +256,26 @@ export function setPentestTeamScope(teamId: string | null): void {
 export async function authorizedFetch(path: string, init: AuthorizedRequestInit = {}): Promise<Response> {
   const { authSession, ...requestInit } = init;
   if (authSession) assertApiSessionCurrent(authSession);
+  const scope = getTeamScopeSnapshot();
+  const requestScopeGeneration = authSession?.teamScopeGeneration ?? scope.generation;
+  const requestTeamId = authSession?.teamId ?? (scope.hasSelection ? scope.teamId : null);
+  const assertScopeCurrent = (): void => {
+    if (!isTeamScopeGenerationCurrent(requestScopeGeneration)) throw new ApiSessionChangedError();
+  };
 
   const send = (token: string | null): Promise<Response> => {
+    assertScopeCurrent();
     const headers = new Headers(requestInit.headers);
 
     if (token) headers.set("Authorization", `Bearer ${token}`);
-    const teamScope = path.startsWith("/pentest/") ? getPentestTeamScope() : null;
-    if (teamScope && !headers.has(TEAM_SCOPE_HEADER)) headers.set(TEAM_SCOPE_HEADER, teamScope);
+    if (requestTeamId) headers.set(TEAM_SCOPE_HEADER, requestTeamId);
+    else headers.delete(TEAM_SCOPE_HEADER);
 
     return fetch(API_BASE + path, { ...requestInit, headers });
   };
   const sent = authSession?.token ?? tokenGetter();
   const res = await send(sent);
+  assertScopeCurrent();
   if (authSession) assertApiSessionCurrent(authSession);
 
   if (res.status !== 401) return res;
@@ -149,8 +290,10 @@ export async function authorizedFetch(path: string, init: AuthorizedRequestInit 
     sessionExpirationHandler();
     return res;
   }
+  assertScopeCurrent();
 
   const retry = await send(token);
+  assertScopeCurrent();
   if (retry.status === 401) sessionExpirationHandler();
   return retry;
 }

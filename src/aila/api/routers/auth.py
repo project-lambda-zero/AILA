@@ -22,6 +22,7 @@ from starlette.requests import Request
 
 from aila.api.auth import (
     AuthContext,
+    TeamContext,
     decode_and_blacklist_check,
     generate_api_key,
     hash_api_key,
@@ -193,6 +194,13 @@ async def refresh_token(request: Request, body: RefreshRequest) -> RefreshRespon
     )
 
 
+def _admin_team_context(admin: AuthContext) -> TeamContext:
+    """Global administration follows platform identity, not selected data scope."""
+    if admin.is_platform_admin:
+        return TeamContext(team_id=None, is_admin=True)
+    return TeamContext.from_auth(admin)
+
+
 @protected_router.post("/keys", response_model=ApiKeyCreateResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("60/minute")
 async def create_api_key(
@@ -207,11 +215,10 @@ async def create_api_key(
             detail=f"Invalid role '{body.role}'. Must be one of: {sorted(VALID_ROLES)}",
         )
 
-    # #36: a god-tier admin (JWT team_id null) binds the key to whatever
-    # team the request specifies (None => team-less god-tier key). A
-    # team-scoped admin can only mint keys within its own team; a body
-    # team_id naming any other team is refused.
-    if admin.team_id is None:
+    # Platform admins retain global API-key administration even with an
+    # effective team selected. Permanent team admins can only mint keys in
+    # their own team.
+    if admin.is_platform_admin:
         target_team_id = body.team_id
     else:
         if body.team_id is not None and body.team_id != admin.team_id:
@@ -237,7 +244,7 @@ async def create_api_key(
     )
 
     async def _persist() -> tuple[str, str, str, datetime]:
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=_admin_team_context(admin)) as session:
             session.add(record)
             # #52-3.2: stage the audit row inside the SAME transaction as
             # the record insert. The previous flow (`commit(); audit;
@@ -298,13 +305,13 @@ async def list_api_keys(
         List of ApiKeyListItem records.
     """
     async def _query() -> list[ApiKeyRecord]:
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=_admin_team_context(admin)) as session:
             stmt = select(ApiKeyRecord)
             if active_only:
                 stmt = stmt.where(ApiKeyRecord.revoked_at.is_(None))  # type: ignore[union-attr]
-            # #36: a team-scoped admin sees only its own team's keys; a
-            # god-tier admin (team_id=None) sees every team's keys.
-            if admin.team_id is not None:
+            # Permanent team admins see only their effective team's keys;
+            # platform admins retain global visibility while a team is selected.
+            if not admin.is_platform_admin:
                 stmt = stmt.where(ApiKeyRecord.team_id == admin.team_id)
             return list((await session.exec(stmt)).all())
 
@@ -312,7 +319,7 @@ async def list_api_keys(
     creator_ids = {r.created_by for r in records if r.created_by}
     creator_names: dict[str, str] = {}
     if creator_ids:
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=_admin_team_context(admin)) as session:
             users = await session.exec(
                 select(UserRecord.id, UserRecord.username).where(UserRecord.id.in_(creator_ids))
             )
@@ -361,14 +368,14 @@ async def revoke_api_key(
         HTTPException(409): If key is already revoked.
     """
     async def _revoke() -> str | None:
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=_admin_team_context(admin)) as session:
             record = await session.get(ApiKeyRecord, key_id)
             if record is None:
                 return "not_found"
-            # #36: a team-scoped admin may only revoke its own team's key;
-            # god-tier (team_id=None) may revoke any. Returning "not_found"
-            # (404, not 403) avoids a cross-team existence oracle.
-            if admin.team_id is not None and getattr(record, "team_id", None) != admin.team_id:
+            # Permanent team admins may only revoke their effective team's
+            # key. Platform admins retain global revocation with a selected team.
+            # Returning 404 avoids a cross-team existence oracle.
+            if not admin.is_platform_admin and getattr(record, "team_id", None) != admin.team_id:
                 return "not_found"
             # Atomic conditional update: flip revoked_at only while it is still
             # NULL and check the affected row count. Two concurrent revocations

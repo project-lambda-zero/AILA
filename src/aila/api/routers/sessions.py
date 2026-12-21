@@ -97,6 +97,7 @@ async def _emit_session_changed(
         auth.user_id,
         SESSION_CHANGED,
         {"session_id": session_id, "change": change},
+        team_id=auth.team_id,
     )
 
 
@@ -116,6 +117,7 @@ async def _emit_session_message_changed(
             "role": message.role,
             "change": change,
         },
+        team_id=auth.team_id,
     )
 
 
@@ -136,9 +138,17 @@ def _session_to_response(record: SessionRecord) -> SessionResponse:
     )
 
 
-async def _owned_session(db: AsyncSession, session_id: str, user_id: str) -> SessionRecord:
+def _session_matches_auth(record: SessionRecord | None, auth: AuthContext) -> bool:
+    return (
+        record is not None
+        and record.user_id == auth.user_id
+        and record.team_id == auth.team_id
+    )
+
+
+async def _owned_session(db: AsyncSession, session_id: str, auth: AuthContext) -> SessionRecord:
     record = await db.get(SessionRecord, session_id)
-    if record is None or record.user_id != user_id:
+    if not _session_matches_auth(record, auth):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     return record
 
@@ -163,6 +173,7 @@ def _operation_context(
         team_id=auth.team_id,
         role=auth.role,
         auth_type=auth.auth_type,
+        is_platform_admin=auth.is_platform_admin,
         asgi_app=request.app,
         auth_headers=auth_headers,
         session_id=session_id,
@@ -461,6 +472,7 @@ async def list_sessions(
             sess_stmt = (
                 select(SessionRecord)
                 .where(SessionRecord.user_id == auth.user_id)
+                .where(SessionRecord.team_id == auth.team_id)
                 .where(SessionRecord.archived_at.is_not(None) if archived else SessionRecord.archived_at.is_(None))
                 .order_by(SessionRecord.created_at.desc())  # type: ignore[attr-defined]
             )
@@ -540,6 +552,7 @@ async def create_session(
         async with async_session_scope() as db:
             record = SessionRecord(
                 user_id=auth.user_id,
+                team_id=auth.team_id,
                 title=req.title or "Untitled",
             )
             db.add(record)
@@ -575,7 +588,7 @@ async def get_session(
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[SessionResponse]:
     async with async_session_scope() as db:
-        record = await _owned_session(db, session_id, auth.user_id)
+        record = await _owned_session(db, session_id, auth)
         return DataEnvelope(data=_session_to_response(record))
 
 
@@ -586,7 +599,7 @@ async def update_session(
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[SessionResponse]:
     async with async_session_scope() as db:
-        record = await _owned_session(db, session_id, auth.user_id)
+        record = await _owned_session(db, session_id, auth)
         if req.title is not None:
             record.title = req.title
         if req.archived is not None:
@@ -614,7 +627,7 @@ async def export_session(
     from sqlmodel import select
 
     async with async_session_scope() as db:
-        record = await _owned_session(db, session_id, auth.user_id)
+        record = await _owned_session(db, session_id, auth)
         messages = list((await db.exec(
             select(SessionMessageRecord)
             .where(SessionMessageRecord.session_id == session_id)
@@ -643,7 +656,7 @@ async def delete_session(
     from sqlalchemy import delete as delete_rows
 
     async with async_session_scope() as db:
-        record = await _owned_session(db, session_id, auth.user_id)
+        record = await _owned_session(db, session_id, auth)
         await db.execute(delete_rows(SessionOperationRecord).where(SessionOperationRecord.session_id == session_id))
         await db.execute(delete_rows(SessionMessageRecord).where(SessionMessageRecord.session_id == session_id))
         await db.delete(record)
@@ -726,7 +739,7 @@ async def _sync_message(
         async def _check_session() -> bool:
             async with async_session_scope() as db:
                 rec = await db.get(SessionRecord, session_id)
-                return rec is not None and rec.user_id == auth.user_id
+                return _session_matches_auth(rec, auth)
 
         exists = await _check_session()
         if not exists:
@@ -742,7 +755,7 @@ async def _sync_message(
 
         async with async_session_scope() as db:
             sess_record = await db.get(SessionRecord, session_id)
-            if sess_record is None or sess_record.user_id != auth.user_id:
+            if not _session_matches_auth(sess_record, auth):
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Session '{session_id}' not found or belongs to another user -- verify the session_id via POST /sessions",
@@ -817,16 +830,12 @@ async def _stream_message(
     from aila.api.metrics import ACTIVE_SSE
     from aila.api.sse_gate import enforce_sse_cap
 
-    # #60 global SSE ceiling: refuse new streams when ACTIVE_SSE is at
-    # or above the configured cap.
-    enforce_sse_cap()
-
     platform = request.app.state.platform
 
     async def _check_session() -> bool:
         async with async_session_scope() as db:
             rec = await db.get(SessionRecord, session_id)
-            return rec is not None and rec.user_id == auth.user_id
+            return _session_matches_auth(rec, auth)
 
     exists = await _check_session()
     if not exists:
@@ -837,6 +846,10 @@ async def _stream_message(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Platform not initialized -- check server logs for startup errors and restart the API server",
         )
+
+    # #60 global SSE ceiling applies only after session authorization and
+    # platform availability have been established.
+    enforce_sse_cap()
 
     async def _add_user_msg() -> str:
         async with async_session_scope() as db:
@@ -1025,7 +1038,7 @@ async def get_messages(
     ]:
         async with async_session_scope() as db:
             sess_record = await db.get(SessionRecord, session_id)
-            if sess_record is None or sess_record.user_id != auth.user_id:
+            if not _session_matches_auth(sess_record, auth):
                 return False, 0, [], {}
             count_stmt = select(func.count(SessionMessageRecord.id)).where(
                 SessionMessageRecord.session_id == session_id,
@@ -1078,7 +1091,7 @@ async def get_messages(
 async def _require_owned_session(session_id: str, auth: AuthContext) -> None:
     async with async_session_scope() as db:
         record = await db.get(SessionRecord, session_id)
-    if record is None or record.user_id != auth.user_id:
+    if not _session_matches_auth(record, auth):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Session '{session_id}' not found or belongs to another user",
@@ -1102,6 +1115,7 @@ async def _operation_replay_response(
             .where(
                 SessionOperationRecord.session_id == session_id,
                 SessionOperationRecord.user_id == auth.user_id,
+                SessionOperationRecord.team_id == auth.team_id,
                 SessionOperationRecord.request_id == hashlib.sha256(
                     execution_id.encode("utf-8")
                 ).hexdigest(),
@@ -1274,7 +1288,7 @@ async def _load_owned_action(
 
     async with async_session_scope() as db:
         session_record = await db.get(SessionRecord, session_id)
-        if session_record is None or session_record.user_id != auth.user_id:
+        if not _session_matches_auth(session_record, auth):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
         stmt = select(SessionOperationRecord).where(
             SessionOperationRecord.id == action_id,
@@ -1283,7 +1297,7 @@ async def _load_owned_action(
         if for_update:
             stmt = stmt.with_for_update()
         record = (await db.exec(stmt)).first()
-        if record is None or record.user_id != auth.user_id:
+        if record is None or record.user_id != auth.user_id or record.team_id != auth.team_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
         return record
 
@@ -1321,7 +1335,7 @@ async def reject_session_action(
 
     async with async_session_scope() as db:
         session_record = await db.get(SessionRecord, session_id)
-        if session_record is None or session_record.user_id != auth.user_id:
+        if not _session_matches_auth(session_record, auth):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
         stmt = (
             select(SessionOperationRecord)
@@ -1332,7 +1346,7 @@ async def reject_session_action(
             .with_for_update()
         )
         record = (await db.exec(stmt)).first()
-        if record is None or record.user_id != auth.user_id:
+        if record is None or record.user_id != auth.user_id or record.team_id != auth.team_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
         _check_action_principal(record, auth)
         if record.status == "cancelled":
@@ -1403,18 +1417,12 @@ async def confirm_session_action(
 
     from aila.platform.contracts._common import utc_now
 
-    if request.app.state.platform is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Platform not initialized",
-        )
-
     # The row lock and running claim commit before any nested ASGI/MCP call.
     # A concurrent or retried confirmation observes running/terminal state and
     # returns without replaying the provider.
     async with async_session_scope() as db:
         session_record = await db.get(SessionRecord, session_id)
-        if session_record is None or session_record.user_id != auth.user_id:
+        if not _session_matches_auth(session_record, auth):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
         stmt = (
             select(SessionOperationRecord)
@@ -1425,9 +1433,14 @@ async def confirm_session_action(
             .with_for_update()
         )
         record = (await db.exec(stmt)).first()
-        if record is None or record.user_id != auth.user_id:
+        if record is None or record.user_id != auth.user_id or record.team_id != auth.team_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Action not found")
         _check_action_principal(record, auth)
+        if request.app.state.platform is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Platform not initialized",
+            )
         claimed = (
             record.confirmed_at is None
             and record.status in ("pending", "pending_approval")

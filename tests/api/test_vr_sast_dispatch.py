@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from httpx import AsyncClient
 from sqlmodel import select
 
-from aila.api.auth import issue_jwt_token
+from aila.api.auth import issue_jwt_token, issue_user_jwt
 from aila.modules.vr.contracts import InvestigationKind, InvestigationStatus
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
@@ -17,7 +18,8 @@ from aila.modules.vr.db_models import (
 )
 from aila.modules.vr.sast import SAST_DETECTION_SKILLS, SAST_SKILLS, load_sast_skill
 from aila.platform.uow import UnitOfWork
-from aila.storage.db_models import ApiKeyRecord
+from aila.storage.database import async_session_scope
+from aila.storage.db_models import ApiKeyRecord, TeamRecord, UserRecord
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -114,6 +116,68 @@ class _Queue:
 
     async def submit(self, *, kwargs: dict[str, str], **_: object) -> None:
         self.submitted.append(kwargs["investigation_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [True, False], ids=["current-grant", "unlinked"])
+async def test_sast_root_queue_preserves_current_grant_and_unlinked_absence(
+    async_client: AsyncClient,
+    test_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+    linked: bool,
+) -> None:
+    del test_db
+    monkeypatch.setattr(
+        "aila.platform.events.persistence._append_domain_event", AsyncMock()
+    )
+    team = TeamRecord(id="admin", name="sast-selected-team")
+    user = UserRecord(
+        username="sast-identity", role="operator", team_id=team.id, is_active=True
+    )
+    async with async_session_scope() as session:
+        session.add(team)
+        session.add(user)
+        await session.flush()
+        await session.commit()
+        token, _ = issue_user_jwt(user.id, user.role, team_id=user.team_id)
+        user_id = user.id
+
+    class _IdentityQueue:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def submit(self, **kwargs: object) -> None:
+            self.calls.append(kwargs)
+
+    queue = _IdentityQueue()
+    monkeypatch.setattr(
+        "aila.modules.vr.api_router.get_task_queue", lambda *_args: queue
+    )
+    root_resolver = AsyncMock(
+        return_value="grant-sast-current" if linked else None
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.queue.resolve_root_icuhub_grant", root_resolver
+    )
+    target_id = await _source_target(f"identity-{linked}")
+    response = await _dispatch(async_client, token, target_id)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["data"]["enqueue_errors"] == {}
+    assert len(queue.calls) == 1
+    call = queue.calls[0]
+    assert call["user_id"] == user_id
+    assert call["team_id"] == team.id
+    assert call["icuhub_grant_id"] == (
+        "grant-sast-current" if linked else None
+    )
+    root_resolver.assert_awaited_once_with(
+        auth_type="user",
+        user_id=user_id,
+        team_id=team.id,
+        grant_id=None,
+        required=False,
+    )
 
 
 async def _complete_child(child: VRInvestigationRecord, marker: str) -> None:

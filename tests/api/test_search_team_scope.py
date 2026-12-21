@@ -6,8 +6,8 @@ and a god-tier caller (team_id=None) sees every team's rows. Findings come
 from the module ``latest_findings`` capability; malware targets and VR
 investigations come from each module ``search_entities`` hook, which applies
 its own team predicate. Each finding is returned once. SessionRecord is
-already user-scoped and is left alone (the query already restricts to
-auth.user_id).
+user-scoped and additionally filtered by the exact effective team, including
+NULL platform scope.
 
 The handler is invoked directly with an explicit AuthContext because the
 router-level dependency is not resolved on direct invocation, and every
@@ -17,6 +17,7 @@ sentinels).
 from __future__ import annotations
 
 import types
+from dataclasses import replace
 from uuid import uuid4
 
 import pytest
@@ -42,6 +43,7 @@ from aila.storage.db_models import (
     IcuHubAccountLinkRecord,
     IcuHubConnectionMetadataRecord,
     ManagedSystemRecord,
+    SessionRecord,
     UserRecord,
 )
 
@@ -52,6 +54,8 @@ def _auth(team_id: str | None) -> AuthContext:
         role="admin" if team_id is None else "operator",
         auth_type="user",
         team_id=team_id,
+        home_team_id=team_id,
+        is_platform_admin=team_id is None,
     )
 
 
@@ -201,6 +205,32 @@ async def test_search_systems_god_tier_sees_all_teams() -> None:
     titles = {r.title for r in systems}
     assert name_a in titles
     assert name_b in titles
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_search_sessions_match_same_god_admin_exact_effective_team() -> None:
+    suffix = uuid4().hex[:6]
+    needle = f"chat-search-{suffix}"
+    god = _auth(None)
+    records = [
+        SessionRecord(user_id=god.user_id, team_id=None, title=f"{needle}-platform"),
+        SessionRecord(user_id=god.user_id, team_id="team-a", title=f"{needle}-a"),
+        SessionRecord(user_id=god.user_id, team_id="team-b", title=f"{needle}-b"),
+    ]
+    async with async_session_scope() as session:
+        session.add(records[0])
+        session.add(records[1])
+        session.add(records[2])
+        await session.commit()
+
+    for team_id, expected in (
+        (None, f"{needle}-platform"),
+        ("team-a", f"{needle}-a"),
+        ("team-b", f"{needle}-b"),
+    ):
+        selected = replace(god, team_id=team_id)
+        envelope = await _search(selected, needle, entity_types="session")
+        assert [row.title for row in envelope.data] == [expected]
 
 
 @pytest.mark.usefixtures("test_db")
@@ -461,3 +491,7 @@ async def test_search_connectors_require_god_tier_admin() -> None:
     assert team_results.data == []
     god_results = await _search(_auth(None), suffix, entity_types="connector")
     assert [r.title for r in god_results.data] == [f"connector-{suffix}"]
+
+    selected_admin = replace(_auth(None), team_id="team-a")
+    selected_results = await _search(selected_admin, suffix, entity_types="connector")
+    assert [r.title for r in selected_results.data] == [f"connector-{suffix}"]

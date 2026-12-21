@@ -1,6 +1,6 @@
 """Admin router for the trajectory -> SFT/DPO corpus export (issue #158).
 
-Two endpoints, both god-tier admin (``team_id=None``):
+Two endpoints, both platform admin (``is_platform_admin=True``):
 
 * ``POST /platform/eval/corpus/export`` -- enqueues the
   :func:`aila.platform.tasks.corpus_export.run_corpus_export` platform
@@ -55,7 +55,7 @@ async def _require_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
