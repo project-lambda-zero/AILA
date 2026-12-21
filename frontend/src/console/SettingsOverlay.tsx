@@ -63,7 +63,8 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
   const logout = useAuth((s) => s.logout);
   useAuth((s) => s.token);
   const teamScope = useTeamScope();
-  const authGeneration = currentApiSession().generation;
+  const apiSession = currentApiSession();
+  const connectorTeamId = teamScope.ready ? teamScope.teamId : apiSession.teamId;
   const [theme, setTheme] = useState<string>(() => loadTheme());
   const [section, setSection] = useState<SettingsTab>(initialSection);
   const id = useId();
@@ -199,18 +200,14 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
 
             <TabsContent value="connectors">
               <SettingsSection id={`${id}-connectors`} title="Connectors">
-                {user?.id && teamScope.ready ? (
+                {user?.id ? (
                   <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">loading personal connectors…</p>}>
                     <IcuHubConnectors
-                      key={`${user.id}:${teamScope.teamId ?? ""}:${authGeneration}:${teamScope.generation}`}
+                      key={`${user.id}:${connectorTeamId ?? ""}:${apiSession.generation}:${teamScope.generation}`}
                       userId={user.id}
-                      teamId={teamScope.teamId}
+                      teamId={connectorTeamId}
                     />
                   </Suspense>
-                ) : user?.id ? (
-                  <p role="status" className="m-0 text-sm text-muted-foreground">
-                    Resolving the execution team before loading personal connectors…
-                  </p>
                 ) : (
                   <p className="m-0 text-sm text-muted-foreground">
                     Personal connector settings require a signed-in user.

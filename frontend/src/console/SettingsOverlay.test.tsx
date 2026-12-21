@@ -34,7 +34,9 @@ vi.mock("../api/admin", () => ({
 }));
 
 vi.mock("./IcuHubConnectors", () => ({
-  default: ({ userId }: { userId: string }) => <div data-testid="icuhub-connectors">personal connectors: {userId}</div>,
+  default: ({ userId, teamId }: { userId: string; teamId: string | null }) => (
+    <div data-testid="icuhub-connectors">personal connectors: {userId}; team: {teamId ?? "none"}</div>
+  ),
 }));
 
 function Harness() {
@@ -139,6 +141,36 @@ describe("SettingsOverlay identity and actions", () => {
 
     expect(screen.getByRole("tab", { name: "Connectors" }).getAttribute("aria-selected")).toBe("true");
     expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
+  });
+
+  it.each([
+    {
+      state: "pending",
+      query: { isPending: true, isError: false, error: null },
+    },
+    {
+      state: "error",
+      query: { isPending: false, isError: true, error: new Error("scope unavailable") },
+    },
+  ])("keeps connectors available while team scope is $state", async ({ query }) => {
+    Object.assign(mocks.teamScope, {
+      query,
+      teamId: null,
+      ready: false,
+      hasUsableScope: false,
+    });
+    render(
+      <SettingsOverlay
+        user={{ id: "user-operator", username: "operator", role: "operator", team_id: "team-1" }}
+        initialSection="connectors"
+        onClose={vi.fn()}
+      />,
+    );
+
+    const connectors = await screen.findByTestId("icuhub-connectors");
+    expect(connectors.textContent).toContain("user-operator");
+    expect(screen.queryByText(/Resolving the execution team/)).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Administration" })).toBeNull();
   });
 
   it("lets god-tier choose platform or any team without losing administration", async () => {
