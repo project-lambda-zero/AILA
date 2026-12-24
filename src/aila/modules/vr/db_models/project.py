@@ -12,7 +12,7 @@ All target metadata (target_class, target_path, binary_id, mitigations,
 ingestion descriptor) lives on VRTargetRecord and is read via the
 target_id FK at workflow execution time.
 
-Written by: POST /api/vr/projects (after the api_router creates the
+Written by: POST /vr/projects (after the api_router creates the
 underlying vr_targets row first).
 Consumed by: workflow states, agent, advisory builder.
 """

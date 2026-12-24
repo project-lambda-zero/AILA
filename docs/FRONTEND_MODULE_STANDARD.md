@@ -1,217 +1,205 @@
 # Frontend Module Standard
 
-This document defines how AILA's browser UI is structured and how a module's surface is added to it.
+## Purpose and scope
 
-The frontend is a single React SPA, `@aila/shell`, in `frontend/`. There are no per-module frontend packages: no module owns a `frontend/` directory, and modules contribute UI by adding entries to the shell's console navigation and page registry.
+AILA has one browser application, `@aila/shell`, in `frontend/`. Backend modules do not ship frontend packages. A module contributes navigation, registered pages, typed API functions and hooks, and optionally wizards or widgets to that shell.
 
-It exists to keep the frontend:
-- cohesive
-- truthful
-- compatible with the permanent FastAPI backend boundary
+This document defines the implemented module boundary. Backend discovery, routes, contracts, and ownership rules are specified in [MODULE_STANDARD.md](MODULE_STANDARD.md). Shell behavior is detailed in [AI_FIRST_FRONTEND_DESIGN.md](AI_FIRST_FRONTEND_DESIGN.md), and visual tokens in [../.interface-design/system.md](../.interface-design/system.md).
 
-## Core Principle
+## Current stack
 
-**The shell owns chrome, windows, and composition. A module surface is data plus page components registered inside the shell.**
+| Area | Implementation |
+| --- | --- |
+| Application | React 19, Vite 8, TypeScript 6 |
+| Workspace | pnpm workspace; `@aila/shell` is the only frontend runtime package |
+| Styling | Tailwind CSS 4 through `@tailwindcss/vite`, shadcn components, semantic CSS custom properties |
+| Controls | Local shadcn wrappers in `frontend/src/components/ui/`, Base UI primitives, Lucide icons |
+| Server state | TanStack Query with typed functions in `frontend/src/api/` |
+| Chat | assistant-ui `Thread`, `ThreadList`, and `ExternalStoreRuntime` in the shared workstream chat |
+| Navigation | History API and query-string deep links, not a router package |
+| Data views | Declarative `DataPage`, bespoke pages, AG Grid, XYFlow, and Monaco where their interaction models are needed |
+| Tests and lint | Vitest, jsdom, Testing Library, and oxlint with the workspace anti-slop plugin |
 
-The shell (`frontend/src/App.tsx`, `frontend/src/console/`) owns:
-- the login gate and auth/session store (`frontend/src/api/auth.ts`)
-- the left rail (`LeftRail.tsx`), chat console (`ChatConsole.tsx`), command palette, notifications, settings overlay
-- the window host: open windows, focus, z-order, minimize dock, fullscreen
-- page resolution (`resolvePage` in `frontend/src/console/pages/registry.tsx`)
-- the wizard catalog (`frontend/src/console/wizards/registry.ts`) and the widget catalog (`frontend/src/console/widgets/catalog.tsx`)
-- the API client, query hooks, and SSE client (`frontend/src/api/`)
+The Vite development server listens on port 3000. `API_BASE` uses the page's protocol and hostname with backend port 8000; there is no Vite API proxy. The preview server uses port 4173.
 
-A module's frontend surface consists of:
-- a `ModuleDef` entry in `MODULES` (`frontend/src/console/nav.ts`)
-- one page entry per rail page, either a declarative `PageConfig` (`frontend/src/console/pages/configs.ts`) or a bespoke component in `BESPOKE` (`frontend/src/console/pages/registry.tsx`)
-- optional wizard entries (`frontend/src/console/wizards/registry.ts`)
-- API hooks and types for its backend routes (`frontend/src/api/`)
-
-## Non-Negotiable Rules
-
-1. FastAPI stays. The frontend consumes existing HTTP and SSE endpoints.
-2. The frontend never talks to the database, storage internals, or local artifact paths directly.
-3. The frontend never infers success, progress, or availability that the backend did not confirm.
-4. Module-specific page components live under `frontend/src/console/pages/<module>/` (for example `pages/forensics/`, `pages/vulnerability/`, `pages/malware/`).
-5. Shared shell behavior (window chrome, rail, chat, wizards shell, widgets) is not forked per module.
-
-## Layout
+## Ownership and layout
 
 ```text
 frontend/
-  package.json                # @aila/shell
+  package.json
   vite.config.ts
-  tsconfig.json               # extends @aila/typescript-config
-  .oxlintrc.json              # oxlint + tools/oxlint anti-slop rules
+  vitest.config.ts
+  .oxlintrc.json
   src/
-    main.tsx                  # QueryClientProvider + mount
-    App.tsx                   # shell host: windows, rail, chat, routing of window keys
-    theme.ts                  # theme registry (slug -> [data-theme] block)
-    styles/globals.css        # design-system tokens, plain CSS
-    api/                      # fetch client, auth, SSE, react-query hooks, response types
+    main.tsx                    QueryClientProvider, TooltipProvider, auth restore
+    App.tsx                     auth gate, workstreams, navigation, active surface
+    theme.ts                    theme names, persistence, data-theme and mode
+    styles/                     global tokens and shell/page CSS
+    components/
+      ui/                       shadcn component wrappers
+      assistant-ui/             shared chat primitives and renderers
+    api/                        HTTP, auth, SSE, response types, query hooks
     console/
-      nav.ts                  # MODULES, ADMIN_CATS, GOD_TIER_ADMIN_ITEMS
-      contract.ts             # ModulePageProps and the other shell/panel prop contracts
-      css.ts                  # css("a:b;c:d") -> React style object
+      nav.ts                    MODULES, ADMIN_CATS, role-restricted entries
+      contract.ts               ModulePageProps and shell prop contracts
+      pageHistory.ts            query route parsing and formatting
       pages/
-        registry.tsx          # PAGE_REGISTRY, BESPOKE pages, resolvePage()
-        configs.ts            # PAGE_CONFIGS for declarative DataPage lists
-        formSpecs.ts          # create/edit form field specs
-        DataPage.tsx          # the generic list + detail + actions page
-        data/                 # DataPage parts: RowTable, FilterBar, DetailPanel, useDataRows, types
-        admin/ forensics/ malware/ vulnerability/ ...   # module- or area-specific pages
-      wizards/                # WizardShell, registry.ts (WIZARDS), field helpers
-      widgets/                # WidgetHost, catalog.tsx, layout.ts, one component per widget kind
-      window/                 # ConsoleWindow primitive
-    desktop/                  # decorative desktop background
-packages/typescript-config/   # @aila/typescript-config: ./base, ./react-vite, ./react-module
+        registry.tsx            lazy bespoke pages and configured page keys
+        configs.ts              PAGE_CONFIGS
+        ConfiguredDataPage.tsx   lazy DataPage/configuration boundary
+        DataPage.tsx            generic list, detail, filter, and action page
+        formSpecs.ts            configured create/edit forms
+        <module>/               module-specific page components when needed
+      wizards/                  WizardShell, wizard contracts, registry
+      widgets/                  widget catalog, host, layout contracts
+      window/                   ConsoleWindow and page chrome
+      workstreams/              workstream reducer, tabs, assistant-ui chat
+packages/typescript-config/     shared TypeScript configurations
+tools/oxlint/                   workspace oxlint rules
 ```
 
-The workspace members are listed in `pnpm-workspace.yaml`: `frontend`, `packages/*`, `tools/oxlint`.
+The shell owns authentication, workstreams, navigation, settings, chat, page resolution, and shared component behavior. A module must not fork those concerns or create a second frontend application.
 
-## Stack
+Each workstream focuses one surface: objective chat, a registered page or wizard, or a specialist transcript. Page components still use `ConsoleWindow` for consistent title, close, minimize, focus, and fullscreen behavior. This does not create a module-owned window manager.
 
-`frontend/package.json` runtime dependencies are `react`, `react-dom`, `@tanstack/react-query`, `zustand`, `monaco-editor`, and `@monaco-editor/react`. Styling is plain CSS custom properties in `frontend/src/styles/globals.css` plus inline styles built with `css()` from `frontend/src/console/css.ts`. There is no CSS framework, no client-side router, and no charting or drag-and-drop library; windows are managed by the shell host, not URL routes.
+## Adding a module surface
 
-Shared versions are pinned through the pnpm catalogs in `pnpm-workspace.yaml` (`typescript`, `react19`, `vite`, `query`, `ui`, `lint`, `types`). `frontend/package.json` references them as `catalog:<name>`; never write literal versions for catalog-managed packages. Adding a dependency means adding it to a catalog and referencing it from `frontend/package.json`. Do not hand-edit `pnpm-lock.yaml`; run `pnpm install`.
+1. Implement the backend module and its HTTP or SSE contracts first. Do not derive UI state from Python models, database tables, local artifact paths, or CLI payloads.
+2. Add TypeScript response and request types plus API functions under `frontend/src/api/`.
+3. Add TanStack Query hooks, stable query keys, mutations, and invalidation for the new contract.
+4. Add a `ModuleDef` to `MODULES` in `frontend/src/console/nav.ts` for a console module, or the appropriate admin declaration for an administrator surface.
+5. Register every navigable page as `<moduleId>:<pageId>`, using either `PAGE_CONFIGS` or a lazy bespoke entry.
+6. Add create/edit form specs only when the generic page supports the backend operation. Use a bespoke form for domain-specific validation or staged behavior.
+7. Add optional wizard or widget entries only when they open real surfaces and read real backend state.
+8. Add focused Vitest coverage for consumer-visible routing, validation, error, loading, empty, and mutation behavior.
+9. Run the focused tests and the frontend quality commands listed below.
 
-## Page Model
+A navigation declaration without a registry entry is a dead link. Add both in the same change. Do not special-case a module in `App.tsx` or `LeftRail.tsx` when the existing navigation and registry data can express it.
 
-A page is a window the shell opens. The window state (`WindowState` in `frontend/src/console/window/types.ts`) carries a `registryKey`, a `section`, and an optional `investigationId`. Page keys have the form `<moduleKey>:<section>`, for example `vr:targets`, `malware:observations`, `admin:users`. `openNamedPage` in `App.tsx` ignores a key that `resolvePage` cannot resolve.
+## Navigation and page identity
 
-A registered page is a `PageEntry`:
+`page()` in `nav.ts` derives a page id by replacing whitespace in its label with hyphens. `grouped()` adds a visual workflow group without changing the registry-key convention. Admin pages use the `admin:` prefix. Entries in `GOD_TIER_ADMIN_ITEMS` are hidden from other users in the rail, but the backend remains the authorization boundary and the page must also handle restricted state honestly.
 
-```ts
-interface PageEntry {
-  title: string;
-  render: (p: ModulePageProps) => JSX.Element;
-}
+A page receives `ModulePageProps` from `console/contract.ts`:
+
+- `WindowChromeProps`: window identity, title, focus, close, minimize, and fullscreen callbacks.
+- `SectionRouteProps`: the current opaque `section` string and `onNavigate`.
+- `EntityBindingProps`: an optional `investigationId`, also used for other bound entity types.
+- `PageOpenerProps`: handoff to another registered page.
+
+A bespoke page spreads the applicable chrome props into `ConsoleWindow`. It does not implement a second title bar, shell, router, or page host.
+
+### History API deep links
+
+`pageHistory.ts` parses and formats these query parameters:
+
+| Parameter | Meaning |
+| --- | --- |
+| `module` | Console module or `admin` |
+| `page` | Full registry key |
+| `section` | Page-local nested route, encoded as one query value |
+| `entity` | Bound investigation, project, assessment, or other entity id |
+| `workstream` | Selected durable workstream |
+| `thread` | Generic session id when chat, not a page, is focused |
+| `specialist` | `vr` or `malware` specialist mode |
+| `branch` | Specialist branch id |
+
+Unknown or module-mismatched page keys resolve to `platform:not-found`. Investigation detail routes require a non-nil UUID entity. A page-specific parser owns the inner `section` grammar; the shell must not interpret domain stages or attempt ids.
+
+Use the existing route parser and formatter instead of hand-building `window.location` strings. Preserve unrelated query parameters and the hash through `formatConsolePageUrl`.
+
+## Declarative pages
+
+Use `PAGE_CONFIGS` in `pages/configs.ts` for conventional backend collections. `ConfiguredDataPage` lazily imports the configuration map and `DataPage`, keeping that machinery out of the eager shell.
+
+A configuration can declare:
+
+- endpoint, title, item key, row identity, columns, semantic cell kinds, and empty copy;
+- local or server filters, server pagination, offset or page parameters, and full-page fetching when supported;
+- create/edit forms, row actions, page actions, bulk actions, downloads, confirmation, and one-time response reveals;
+- detail bodies, row viewers, grouping, and parent scopes.
+
+Use `server: true` only when the endpoint implements the corresponding query parameters. Do not present filtering or totals as collection-wide when only the loaded slice was examined. Use a bespoke page when the workflow cannot be represented truthfully by these contracts.
+
+`DATA_PAGE_KEYS` in `registry.tsx` must include the configured key. The registry derives the `ConfiguredDataPage` renderer and wraps it in the shared `Suspense` fallback.
+
+## Bespoke pages and lazy loading
+
+Place substantial module components under `frontend/src/console/pages/<module>/`. Register them in `BESPOKE` with `lazy(() => import(...))`. A bespoke entry overrides a configured entry with the same key.
+
+```tsx
+const ExamplePage = lazy(() => import("./example/ExamplePage"));
+
+const BESPOKE = {
+  "example:review": {
+    title: "example · review",
+    render: (props) => <ExamplePage {...props} />,
+  },
+} satisfies Record<string, PageEntry>;
 ```
 
-`ModulePageProps` (`frontend/src/console/contract.ts`) is what the shell supplies to every page: window chrome (`windowId`, `title`, `isFocused`, `onFocus`, `onBack`, `onMinimize`, `isFullscreen`, `onToggleFullscreen`), in-window sub-routing (`section`, `onNavigate`), the bound entity (`investigationId`), and `onOpenPage` to hand off to another registered window. A bespoke page spreads the chrome props into `<ConsoleWindow>` (`frontend/src/console/window/`); it does not draw its own title bar or window frame.
+Keep page imports behind the registry boundary. `App.tsx` must not eagerly import a bespoke page. Lazy detail bodies can use the same shared page-level `Suspense` boundary. Small wrappers may compose `ConfiguredDataPage` with a bespoke detail body or toolbar action instead of duplicating list behavior.
 
-### Declarative pages (`DataPage`)
+## Typed API and server-state rules
 
-Most list pages need no component. Add a `PageConfig` to `PAGE_CONFIGS` in `frontend/src/console/pages/configs.ts`:
+Page components do not call `fetch()` directly. Use the appropriate API-layer function:
 
-```ts
-"vr:targets": {
-  title: "vr \u00b7 targets",
-  endpoint: "/vr/targets",
-  columns: [c("display_name", "name"), c("kind"), c("status")],
-  filters: [{ name: "status", label: "status", type: "select" }],
-},
+| Function or module | Use |
+| --- | --- |
+| `apiFetch` | Typed JSON requests |
+| `apiFetchEnvelope` | Endpoints returning an envelope |
+| `authorizedFetch` | Raw `Response` needs such as downloads and streams |
+| `sse.ts`, `liveEvents.tsx`, `sessionEvents.ts` | Authenticated SSE and live invalidation |
+| Area modules such as `pentest.ts`, `malwareHooks.ts`, `sessions.ts` | Domain contracts, functions, keys, and hooks |
+
+The API client holds bearer tokens in memory, shares one refresh across concurrent 401 responses, retries eligible requests after renewal, and tracks identity and team-scope generations. Refresh uses the HttpOnly session cookie. Cookie-authenticated session calls also use the CSRF double-submit header. Team-scoped requests use `X-AILA-Team-ID` when an explicit scope is selected.
+
+Query hooks own query keys and enabled/polling behavior. Mutations invalidate or update affected queries after server confirmation. Stop polling terminal resources where the existing contract supports it. Use `useInfiniteQuery` for cursor-backed history and attempts rather than concatenating pages in component-local fetch logic.
+
+Render pending, error, empty, partial, disabled, and stale states distinctly. Never turn a failed query into an empty inventory or infer successful creation, launch, activation, cancellation, or completion before the backend confirms it.
+
+## Shared visual and interaction components
+
+Use shadcn wrappers from `@/components/ui/` and Tailwind semantic utilities. Reuse `DataPage`, `ConsoleWindow`, shared badges, form fields, wizard parts, and toast behavior before adding local variants. Use `cn` for conditional class composition.
+
+Specialized libraries have specific integration points:
+
+- `CampaignDataGrid.tsx` wraps AG Grid Community with registered modules, themed Quartz parameters, typed columns, stable row ids, sorting, text selection, and keyboard row activation.
+- `CampaignGraph.tsx` uses XYFlow for campaign nodes, edges, layout, selection, controls, and detail inspection. Import `@xyflow/react/dist/style.css` with the graph.
+- `CodeBlock.tsx` and `SastCodeWorkbench.tsx` use self-hosted Monaco, not the CDN loader. Monaco remains lazy and isolated from the entry bundle; preserve its worker and fallback behavior.
+
+Do not add AG Grid, XYFlow, or Monaco to a page solely for visual consistency. Use semantic HTML lists and shadcn `Table` for simpler interactions, and use the specialized library only for its grid, graph, or editor capabilities.
+
+The shared workstream chat is the assistant-ui integration point. Module pages must not create an unrelated chat runtime or replace AILA session, operation-review, attachment, or specialist APIs with a generic demo adapter.
+
+## Wizards and widgets
+
+`WIZARDS` maps each offered flow to either the existing intake host or a registered page and section. A wizard that resolves to no surface must not appear in the picker. Platform-scoped wizards are available alongside module wizards through `wizardsForModule`.
+
+Widget kinds are declared in `WIDGET_KINDS`, with a matching `WIDGET_CATALOG` entry for every kind. Widget bodies read their own live data and render content only; `WidgetHost` owns chrome. Layout is stored through `PUT /widgets/layout` and edited on `admin:widget-layout`. New workstreams do not enable widgets by default.
+
+## Styling, accessibility, and honesty
+
+- Use semantic utilities such as `bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`, and `bg-destructive`.
+- Use AILA-only tokens through CSS or arbitrary values such as `text-[var(--status-warn)]`; do not invent unregistered Tailwind color names.
+- Keep locally hosted font families and theme palettes in `globals.css` and `theme.ts` synchronized.
+- Preserve visible focus, labels, keyboard operation, dialog focus containment and restoration, accessible names, and live announcements for asynchronous status.
+- Respect reduced-motion, forced-colors, narrow-layout, and coarse-pointer behavior already present in the shell.
+- Do not expose raw secrets. Write-only credentials must not reappear in queries, caches, logs, route parameters, or response summaries.
+- JSX text is verbatim. Use a real glyph or a string expression for escapes; a bare `\u00b7` child renders as literal text.
+
+## Dependencies and verification
+
+Shared versions come from catalogs in `pnpm-workspace.yaml`. Reference them as `catalog:<name>` in `frontend/package.json`. Do not use literal versions for catalog-managed dependencies, create a module `package.json`, or hand-edit `pnpm-lock.yaml`. Run `pnpm install` after manifest or catalog changes.
+
+Vitest uses jsdom and includes colocated `src/**/*.test.ts`, `src/**/*.test.tsx`, and `scripts/**/*.test.mjs` files. Prefer Testing Library interactions and assertions over implementation snapshots. Mock external API or heavy rendering boundaries narrowly; do not mock the behavior under test.
+
+```bash
+pnpm --filter @aila/shell exec vitest run src/path/to/change.test.tsx
+pnpm --filter @aila/shell run type-check
+pnpm --filter @aila/shell run lint
+pnpm --filter @aila/shell run test
+pnpm --filter @aila/shell run build
 ```
 
-`registry.tsx` wraps every `PAGE_CONFIGS` entry in `<DataPage config configKey {...p} />` automatically. Create/edit forms come from `frontend/src/console/pages/formSpecs.ts`. Server-side pagination and filters are enabled per filter (`server: true`) where the backend route supports `?q=` style filtering.
-
-### Bespoke pages
-
-When a page needs behavior `DataPage` cannot express, add a component under `frontend/src/console/pages/<module>/`, load it lazily in `registry.tsx` (`lazy(() => import(...))`), and add it to `BESPOKE` under the same `<moduleKey>:<section>` key. A bespoke entry overrides a `PAGE_CONFIGS` entry with the same key (for example `vr:patterns`, which wraps `DataPage` with extra controls). `registry.tsx` wraps every entry in one shared `Suspense` boundary, so pages must not add their own page-level loading shell.
-
-## Navigation
-
-The left rail is generated from `MODULES` in `frontend/src/console/nav.ts`:
-
-```ts
-interface ModuleDef { id: string; label: string; noun: string; pages: PageDef[] }
-interface PageDef   { id: string; label: string; href: string | null; group?: string }
-```
-
-A `PageDef.id` is the label with spaces replaced by `-` (helpers `page()` and `grouped()` build them), so the page labelled `fuzz campaigns` has id `fuzz-campaigns` and resolves to the registry key `vr:fuzz-campaigns`. `group` makes the rail render a separator before the first page of each contiguous group. Admin pages are listed in `ADMIN_CATS` and resolve under the `admin:` prefix; entries in `GOD_TIER_ADMIN_ITEMS` are hidden from non-god-tier admins in the rail and must also gate inside the page.
-
-A rail entry with no registry entry is a dead link. Add the page entry in the same change as the nav entry.
-
-## Adding a Module Surface
-
-1. Ship the backend routes first (see `docs/MODULE_STANDARD.md`, Frontend Endpoint Standard).
-2. Add response types and hooks under `frontend/src/api/` (for example `forensics.ts`, `malwareHooks.ts`, `vulnerability.ts`).
-3. Add a `ModuleDef` to `MODULES` in `frontend/src/console/nav.ts`.
-4. For each page: add a `PageConfig` to `configs.ts` (and a form spec in `formSpecs.ts` if rows are created or edited), or add a bespoke component and a `BESPOKE` entry in `registry.tsx`.
-5. For guided flows, add a `WizardDef` to `WIZARDS` in `frontend/src/console/wizards/registry.ts` and render the flow inside `WizardShell`. Each wizard entry must open a surface that exists (`{ kind: "intake" }` or `{ kind: "page", moduleKey, section }`).
-6. Run `pnpm --filter @aila/shell run type-check` and `pnpm --filter @aila/shell run lint`.
-
-Frontend dependencies for a module go in `frontend/package.json` through a catalog entry. There is no per-module `package.json`.
-
-## Widgets
-
-A widget is a read-only live-state surface docked around the chat panel as a floating `ConsoleWindow`. Kinds are declared in `WIDGET_KINDS` (`frontend/src/console/widgets/types.ts`); `WIDGET_CATALOG` in `catalog.tsx` is keyed by `Record<WidgetKind, WidgetCatalogEntry>`, so adding a kind forces a catalog entry. The layout is persisted through `PUT /widgets/layout` and edited on the `admin:widget-layout` page. Widgets read their own data and render body content only; `WidgetHost` owns the chrome.
-
-## API Consumption Rules
-
-Frontend code may consume only:
-- platform REST endpoints
-- module-owned REST endpoints
-- platform SSE endpoints
-- module-owned SSE endpoints
-
-Frontend code must not consume:
-- raw DB models
-- Python implementation details
-- CLI payload shapes
-- local filesystem paths
-- storage-layer data contracts that are not part of the HTTP surface
-
-The API base is derived from the page hostname on port 8000 (`API_BASE` in `frontend/src/api/client.ts`); requests carry a Bearer access token the auth store holds in memory. A 401 renews the token once through the refresh cookie (one refresh shared by concurrent requests) and retries the request; the user is signed out only when that renewal fails. A page load restores the session the same way. Module helpers that need the raw `Response` (downloads, SSE) call `authorizedFetch` to get the same handling.
-
-## Truthfulness Rules
-
-The frontend follows the same honesty rules as the backend:
-
-- no fake progress
-- no fake success state
-- no invented rows or counts
-- no silent fallback from live state to stale assumptions
-- no hidden re-analysis on read views
-
-If the backend cannot provide what the UI needs:
-- show an explicit unavailable/error state
-- record the backend gap separately
-- do not patch around it with guessed frontend behavior
-
-## Query and Mutation Rules
-
-Page components do not call `fetch()` directly. Reads and writes go through `frontend/src/api/`:
-- `client.ts` (`apiFetch`, `apiFetchEnvelope`, `ApiError`) is the only place that talks to `fetch`
-- react-query hooks (`hooks.ts`, `malwareHooks.ts`, and the per-area files) own query keys
-- `mutations.ts` owns shared write helpers
-- `sse.ts` and `liveEvents.tsx` own authenticated SSE streams (fetch-based, with backoff reconnect)
-
-Good:
-
-```ts
-// frontend/src/api/hooks.ts
-return useQuery({
-  queryKey: ["vr", "investigations"],
-  queryFn: () => /* apiFetch(...) */,
-});
-```
-
-Bad:
-
-```ts
-// inside a page component
-const data = await fetch("/vulnerability/findings")
-```
-
-## UI Component Standard
-
-- Use the shell's primitives: `ConsoleWindow`, `DataPage` and its `data/` parts, `WizardShell`, the shared badges (`frontend/src/console/pages/badges.tsx`), and the toast helper (`frontend/src/console/toast.tsx`).
-- Style with the design-system CSS custom properties from `frontend/src/styles/globals.css` (`var(--text-faint)`, `var(--font-mono)`, ...) and with `css()` inline style strings. Do not introduce a CSS framework or a second styling convention.
-- SVG attributes (`fill`, `stroke`) in custom visualizations must not rely on `var(--...)` unless the specific attribute is verified to resolve it; read the theme tokens at runtime instead.
-- Themes are slugs on `<html data-theme>` declared in `frontend/src/theme.ts` and styled in `globals.css`; add a theme in both places.
-- JSX text children are verbatim. An escape such as `\u00b7` written as bare JSX text renders literally; use the glyph or a string literal `{"\u00b7"}`.
-
-## Anti-Patterns
-
-- editing `LeftRail.tsx` or `App.tsx` to special-case one module instead of adding data to `MODULES` / the registries
-- a nav entry with no registry entry, or a wizard entry that opens nothing
-- a bespoke page drawing its own window title bar instead of using `ConsoleWindow`
-- raw `fetch()` in a page component
-- optimistic UI that reports success before the backend confirms
-- literal dependency versions in `frontend/package.json`
-- importing from a lazily loaded page in `App.tsx` (pages are reached only through `resolvePage`)
-
-## One-Sentence Rule
-
-**The shell owns the window and composition; a module adds nav data, page entries, and API hooks, and every claim the UI makes comes from the backend.**
+Use focused tests while developing, then run the applicable complete frontend gates before submission. The build includes TypeScript checking, Vite production output, and the entry-bundle budget check.

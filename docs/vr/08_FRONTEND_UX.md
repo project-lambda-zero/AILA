@@ -1,109 +1,120 @@
-# VR Module -- Frontend UX
+# VR Frontend UX
 
-What the researcher sees. The VR UI is not a separate application or package: it is a set of pages inside the shared console shell (`@aila/shell`, `frontend/`). The VR module contributes a left-rail entry, page registrations, and bespoke page components; window chrome, auth, the chat console, wizards, and widgets belong to the shell. See `docs/FRONTEND_MODULE_STANDARD.md` for the shell architecture.
+The console exposes VR through module pages, intake/upload wizards, investigation X-Ray, and the administrative evaluation page. Styling uses Tailwind 4 utilities and shadcn-style components together with the console's global CSS. This guide documents the implemented controls and their boundaries; the backend remains authoritative.
 
-Cross-references:
-- `docs/vr/01_REASONING_LOOP.md` -- what the LLM emits per turn (what the X-Ray turns stream renders)
-- `docs/vr/02_BINARY_RE_MCP.md` -- what produces the binary metadata the target pages render
-- `docs/vr/03_EXPLOIT_AUTOMATION.md` -- the exploit and PoC flow behind the finding layout
-- `docs/vr/04_MULTI_TARGET.md` -- the workspace / target / campaign hierarchy the list pages walk
-- `frontend/src/console/nav.ts` -- the `vr` entry in `MODULES`
-- `frontend/src/console/pages/registry.tsx` and `configs.ts` -- the `vr:*` page registrations
+## Navigation and page inventory
 
----
+The VR rail contains:
 
-## 0. Scope: What the UI Is Not
-
-The researcher already has an IDE, a terminal, and a disassembler. The VR UI is the place where the LLM's reasoning, the platform's evidence, and the workflow state are visible together. It does not provide a terminal, a file tree, or a decompilation browser; actions are typed and produce typed observations that the investigation transcript shows.
-
-What it does provide:
-
-- Live visibility into the investigation loop (turn-by-turn reasoning, ledger, hypotheses, dispatch).
-- Structured navigation across workspaces, targets, investigations, findings, patterns, disclosures, and fuzz campaigns.
-- Steering controls that change what the LLM sees on its next turn.
-- Review and triage surfaces for outcomes, findings, and proof-of-concept drafts.
-
----
-
-## 1. Page Inventory
-
-Pages are windows opened by the shell. Keys are `vr:<page-id>`. The rail entries come from the `vr` `ModuleDef` in `frontend/src/console/nav.ts` (workspaces, targets, investigations, cves, findings, patterns, disclosures, fuzz campaigns).
-
-| Registry key | Implementation | Notes |
-|---|---|---|
-| `vr:workspaces` | `DataPage` (`PAGE_CONFIGS`) with a bespoke detail body (`WorkspaceTargets`) | Row detail lists the workspace's targets; can open the X-Ray. |
-| `vr:targets` | `DataPage` + `VRTargetDetail` | Target detail with analysis state, failure reason, and re-enqueue actions; fetches `GET /vr/targets/{id}`. |
-| `vr:investigations` | `DataPage`; row activation opens `vr:xray` | Server-side pagination and filters (`?q=&status=&kind=`). |
-| `vr:cves` | `DataPage` + `CveReproduceDetail` | "reproduce" opens `vr:new-project` with the CVE id. |
-| `vr:findings` | `DataPage` | Findings list and detail. |
-| `vr:patterns` | `VrPatternsPage` | `DataPage` plus a "preview applicable" control that simulates the retrieval gate. |
-| `vr:disclosures` | `DataPage` | Disclosure submissions. |
-| `vr:fuzz-campaigns` | `DataPage` + `FuzzCampaignDetail` | Accordion with telemetry chart (`FuzzTelemetryChart`, `GET /vr/fuzz/campaigns/{id}/telemetry`), target proposals (accept/reject), and crashes with triage actions. |
-| `vr:xray` | `XRayPage` | The per-investigation analysis workspace (section 2). |
-| `vr:new-target` | `UploadForm module="vr"` | Upload a source or binary target. |
-| `vr:new-project` | `NdayProjectForm` | N-day reproduction: binds workspace, vulnerable target, optional patched build, CVE, analysis workstation, optional PoC executor; drives `POST /vr/projects`, which submits a `VR_INVESTIGATE_HUB` investigation seeded with the CVE. |
-
-Wizards reachable from the chat `+ open wizard` picker are defined in `frontend/src/console/wizards/registry.ts`: `vr-intake` (new investigation, via `IntakeWizard`) and `vr-upload` (opens `vr:new-target`).
-
----
-
-## 2. X-Ray
-
-`XRayPage` (`frontend/src/console/pages/XRayPage.tsx`, panels in `pages/xray/` and `pages/xray/vr/`) is a five-layout multi-panel workspace over one investigation. Layouts are switched by the status-bar buttons or number keys 1-5 (`KEY_TO_VIEW` in `pages/xray/layout.ts`), and the layout name is the page `section`:
-
-| Key | Layout | Panes (`VR_LAYOUT_PANES`) |
-|---|---|---|
-| 1 | overview | transcript, brief, records, engine, activity |
-| 2 | records | ledger, ledger detail, hypotheses, hypothesis detail |
-| 3 | graphs | phase graph |
-| 4 | oracle | oracle, dispatch, MCP calls, detail |
-| 5 | finding | finding, reachability, proof of concept, crash |
-
-Every data-backed panel reads the live `/vr/investigations/{id}` API through react-query hooks in `frontend/src/api/hooks.ts` (`useInvestigation`, `useBranches`, `useHypotheses`, `useMessages`, `useDispatch`, `useLedger`, `useMcpCalls`, `useVrOutcomes`, `useVrFinding`). Panels with no backing data render an honest empty note; nothing is fabricated.
-
-### Steering and controls
-
-- `SteeringBar` posts operator messages with an explicit intent (`steering`, `correction`, `dismissal`, `question`, `outcome_selection`, `branch_command`) to `POST /vr/investigations/{id}/messages` (`usePostMessage`).
-- `useInvestigationControl` issues the bodiless operator controls `POST /vr/investigations/{id}/{pause|resume|verify|reset}`.
-- `BranchOps` and `useBranchOp` / `useSpawnStrategyBranch` operate on branches (`/vr/investigations/{id}/branches/...`, `/strategy-branches`).
-- `OutcomeReviews` records review votes (`approve`, `reject`, `request_edit`, `abstain`, `not_ready`) on outcomes through `useCreateVrOutcomeReview`.
-- `DraftPoc` drafts a proof of concept on the VR worker via `useDraftPoc` and polls the finding until the draft lands or the poll window ends.
-
-### Liveness
-
-The shell holds one authenticated SSE subscription to `GET /events/stream` (`frontend/src/api/liveEvents.tsx`, transport in `frontend/src/api/sse.ts`). `investigation.status_changed` events invalidate the affected module's investigation list and detail caches; after a reconnect every investigation cache is invalidated because events emitted while the stream was down are not replayed. The SSE client reconnects with exponential backoff. Panels that need near-live transcript data also poll (`useMessages` refetches every 8 s). A stalled stream degrades liveness only; pages continue to work from their queries.
-
----
-
-## 3. Widgets
-
-Widgets are shell-level and module-agnostic. The shell defines seven kinds in `WIDGET_KINDS` (`frontend/src/console/widgets/types.ts`): `bound-case`, `queue-depth`, `budget`, `recent-findings`, `mcp-health`, `dante-actions`, `clock`. The VR module does not contribute its own widgets. The `bound-case` widget reflects the investigation currently bound in the left rail.
-
----
-
-## 4. Cross-Cutting UX Concerns
-
-- **Styling:** plain CSS custom properties from `frontend/src/styles/globals.css` plus inline `css()` styles; no CSS framework.
-- **Windows:** every page renders inside `ConsoleWindow` (close, minimize, fullscreen, z-order and focus managed by the shell host).
-- **Admin gating:** pages that are restricted (for example reconcile and the cross-team heatmap) are hidden from the rail for non-god-tier admins and also gate inside the page (`GOD_TIER_ADMIN_ITEMS` in `nav.ts`).
-- **Error and empty states:** list pages show explicit empty and error notes (`DataPage`); mutations surface errors through the shell toast (`frontend/src/console/toast.tsx`). Data-fetching components handle loading, error, and empty states honestly.
-- **Authentication:** requests carry an in-memory Bearer access token from the auth store; a 401 renews it once through the refresh cookie and retries, and only a failed renewal signs the user out (`frontend/src/api/client.ts`).
-
----
-
-## 5. Where the UI Talks to the Backend
-
-All calls go through `frontend/src/api/` (`apiFetch` / `apiFetchEnvelope`); page components never call `fetch()` directly. Query keys are module-scoped (`["vr", "investigations"]`, `["vr", "messages", id]`, ...) so mutations invalidate by prefix. Representative VR routes used by the UI:
-
-| Endpoint | Used by |
+| Page | Current surface |
 |---|---|
-| `GET /vr/investigations?limit=100`, `GET /vr/investigations/{id}` | investigation list, X-Ray |
-| `GET /vr/investigations/{id}/messages`, `POST .../messages` | transcript, steering |
-| `GET /vr/investigations/{id}/branches`, `POST .../branches/{branchId}/{op}`, `POST .../strategy-branches` | branch panels and ops |
-| `POST /vr/investigations/{id}/{pause\|resume\|verify\|reset}` | investigation controls |
-| `GET /vr/targets`, `GET /vr/targets/{id}` | `vr:targets`, `VRTargetDetail` |
-| `GET /vr/fuzz/campaigns/{id}/telemetry` | `FuzzTelemetryChart` |
-| `POST /vr/projects` | `NdayProjectForm` |
-| `GET /events/stream` (SSE) | shell live events |
+| `workspaces` | Create workspaces and drill into related targets and investigations. |
+| `targets` | List, search, inspect, edit, analyze, refresh, and delete targets; open target-specific audit operations. |
+| `investigations` | List investigations and open X-Ray for a selected investigation. |
+| `cves` | Inspect CVE registry records and open the N-day reproduction project form. |
+| `findings` | Inspect and enrich findings, manage triage workflow actions, and open disclosure tracks. |
+| `patterns` | Browse workspace-scoped reusable research patterns with their validation status. |
+| `disclosures` | Review disclosure tracks and operator-managed submission state. |
+| `fuzz-campaigns` | Inspect campaign configuration, telemetry, crashes, and campaign operations. |
+| `fuzz-proposals` | Review pending proposals, accept or reject them, prepare accepted harnesses, and optionally auto-launch. |
 
-The list pages (`vr:workspaces`, `vr:targets`, `vr:investigations`, `vr:patterns`, `vr:findings`, `vr:disclosures`, `vr:fuzz-campaigns`, `vr:cves`) read the `endpoint` declared in `PAGE_CONFIGS` (`frontend/src/console/pages/configs.ts`).
+The wizard registry adds **new investigation** (`vr-intake`) and **upload target** (`vr-upload`). Selecting **reproduce** on a CVE opens `vr:new-project`, which binds vulnerable and optional patched targets to a workspace and managed analysis systems.
+
+Targets support source, binary, mobile, capture, kernel, hypervisor, CVE, and patch-diff descriptors. The upload surface sends binary-like files to the target upload route, APKs to the single-shot APK route, and descriptor-only kinds as JSON.
+
+## Target detail
+
+The target pane shows identity, descriptor metadata, analysis state, stage progress, and available result domains. The operations menu includes applicable analysis and audit actions:
+
+- Analyze or retry staged target analysis.
+- Re-analyze or re-rank completed work where applicable.
+- Refresh source-derived artifacts.
+- Dispatch MASVS L1 for a prepared Android APK.
+- Dispatch the separate APK static audit.
+- Run source SAST for a source target.
+- Edit or delete through their guarded workflows.
+
+The MASVS action confirms and posts the dispatch request. It does not render a dedicated per-control progress card or report download. Use the created investigations for progress and the MASVS aggregate/task APIs for report output.
+
+The N-day project form requires a managed analysis system. A dedicated PoC system is optional; the backend falls back to the analysis system when resolving PoC execution. Selecting no PoC executor does not prevent project creation, but runtime verification can be skipped.
+
+## Investigation X-Ray
+
+X-Ray is the analysis and operator-review surface for one investigation. It has five layouts:
+
+| Layout | Views |
+|---|---|
+| `overview` | Transcript plus brief, records, engine, and activity drawers. |
+| `records` | Shared ledger, ledger detail, hypotheses, and hypothesis detail. |
+| `graphs` | The discovery-gated dispatch phase graph. |
+| `oracle` | Oracle requests, dispatch, MCP calls, and detail views. |
+| `finding` | Finding, reachability, PoC, and crash views. |
+
+### Live state and operator controls
+
+The header shows status, terminal polarity, budget, elapsed time, and configured persona panel. Operators can:
+
+- Send steering messages to the investigation.
+- Pause and resume the run.
+- Verify, reset, or re-enqueue through confirmation-gated actions.
+- Mark a favorite, generate a narrative, and export a JSON report.
+- Inspect branches and their status, turns, tool calls, cost, and role.
+- Review outcomes and record votes or decisions.
+- Apply ledger decisions where the exposed workflow permits them.
+
+Reset and re-enqueue can clear prior run state. They are not checkpoint resume controls. The narrative is a separate `investigation_narrative` artifact; it does not replace the panel summary or claim-verifier report.
+
+The JSON export is a point-in-time snapshot of the investigation, messages, ledger, and dispatch graph. It is not a PDF and does not recreate the execution environment. Investigation PDF download uses the task/artifact API rather than an X-Ray report button.
+
+### Polling and SSE
+
+When the investigation is active, messages, dispatch state, ledger entries, and MCP calls poll every 8 seconds; outcomes poll every 10 seconds. Finding detail, PoC drafts, and reachability checks add their own queries. A selected finding's PoC poll runs every 5 seconds for up to 180 seconds, then stops locally even if the worker continues.
+
+Global SSE invalidation supplements these queries so relevant views can refresh after events. It does not reconstruct a continuous event history after a disconnected client. Polling remains the recovery path, and manually reopening or refreshing a view can be necessary after background changes.
+
+### Finding and PoC surface
+
+The finding layout links stored finding fields, reachability observations, PoC metadata, and crash evidence. **Draft PoC** is available for an investigation-linked finding. It queues a background writer, shows the selected language and stored code, and reports generation or polling errors. It does not claim that generated code compiled or reproduced a crash.
+
+Severity is displayed only when supported by finding data. It is not inferred from the finding workflow status. Unknown severity remains unknown rather than being presented as low risk.
+
+## Fuzzing UI
+
+Campaign detail exposes configuration and launch state, target/workstation identity, telemetry, corpus and crash information, and available stop or triage operations. Crash entries retain stack-hash deduplication and triage history.
+
+Proposal review is the authorization boundary for harness preparation and remote launch. Acceptance can write and build supplied files over SSH and create or auto-launch a campaign. Rejection requires a reason. The UI does not imply that every engine enum has a launcher or telemetry scraper; the current matrices are in the [toolchain guide](../VR_MODULE_TOOLCHAIN.md).
+
+The current frontend has no crash-to-finding promotion button. Durable findings come from reviewed investigation outcomes.
+
+## Evaluation admin UI
+
+The **operations > eval suites** admin page is restricted to platform god-tier administrators. It can:
+
+- Start Cybench, NYU CTF, and HTB Lite runs.
+- List the latest 100 runs and open their task-result grids.
+- Trigger **collect now** for a selected run.
+- Show latest-run leaderboard aggregates.
+
+The page does not provision targets, download datasets, or ingest challenge files. Its queries do not automatically poll, so refresh or reopen the page after background work advances. Collection is operator-triggered, and a still-running run can appear in the leaderboard with partial aggregates. Full scoring and cost limitations are in the [evaluation README](../../src/aila/modules/vr/eval_suites/README.md).
+
+## Current UI limitations
+
+- X-Ray is not a terminal, source-tree browser, or decompiler editor. Use MCP views and exported evidence for inspection.
+- There is no X-Ray investigation PDF button; queue and download PDFs through task APIs.
+- MASVS aggregate and MASVS PDF controls are not present on the current target pane.
+- PoC polling stops after 180 seconds even when server-side drafting continues.
+- Evaluation results require manual page refresh; they are not a live-updating benchmark monitor.
+- Frontend status is not independent proof of exploitability, runtime reproduction, or external disclosure submission.
+
+## References
+
+- [VR overview](README.md)
+- [MASVS audit](../MASVS_AUDIT.md)
+- [Installation and operations](../VR_INSTALLATION_GUIDE.md)
+- [Evaluation harness](../../src/aila/modules/vr/eval_suites/README.md)
+- [Console navigation](../../frontend/src/console/nav.ts)
+- [Page registry](../../frontend/src/console/pages/registry.tsx)
+- [X-Ray layout](../../frontend/src/console/pages/xray/layout.ts)
+- [X-Ray implementation](../../frontend/src/console/pages/XRayPage.tsx)
+- [Target detail](../../frontend/src/console/pages/VRTargetDetail.tsx)
+- [Evaluation admin page](../../frontend/src/console/pages/admin/EvalSuitesPage.tsx)

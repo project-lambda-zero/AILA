@@ -10,7 +10,8 @@ plumbing below. The migration is deliberately deferred here because the
 sandbox has no configured host on the current deployment, and removing
 the local firejail/unshare fallback before that would leave VR PoC
 execution un-isolated -- exactly the failure mode the new primitive is
-supposed to prevent. See ``docs/CLAUDE.md`` follow-ups section.
+supposed to prevent. See ``docs/vr/README.md`` for safety and current
+limitations.
 
 Sandbox model (fix #51):
 

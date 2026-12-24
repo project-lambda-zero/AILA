@@ -1,196 +1,201 @@
 # Golden Rules
 
-60 non-negotiable code quality rules.
-Any code that enters this codebase must satisfy these.
-Derived from: Linus Torvalds, Guido van Rossum, Richard Stallman,
-an angry OSS standards developer, an AI slop detector, and a Reddit basher.
+[Documentation index](README.md) | [Production rubric](PRODUCTION_RUBRIC.md) | [Pitfall guide](PITFALL_GUIDE.md)
 
----
+These rules govern changes to AILA. Automated audits enforce some of them; review and behavioral tests enforce the rest. When an older example conflicts with current source and these rules, update the example rather than preserving the drift.
 
-## Six Non-Negotiables
+## 1. No legacy preservation
 
-These six rules sit above everything else in this document. They are the
-operator-stated baseline (`.claude/CLAUDE.md`) and override style preferences,
-convenience, and any of the numbered rules below if a conflict arises.
+Replace a contract cleanly.
 
-### 1. No legacy preservation
+- Delete superseded implementations, imports, aliases, compatibility fields, re-exports, and dead call sites.
+- Migrate every caller in the same change.
+- Do not keep parallel old/new execution paths or silent fallback behavior merely to avoid a cutover.
+- Do not preserve a test that pins a contract intentionally removed. Update tests for new behavior or delete obsolete contract tests.
 
-Delete old code when it is replaced. Do not add fallbacks, compatibility
-fields, alias fields, or shims that exist only to soften the cutover.
-Two paths to the same outcome doubles the maintenance surface and hides the
-real contract.
+## 2. No structural dishonesty
 
-### 2. No structural dishonesty
+The structure must tell the truth about behavior.
 
-No string-mirroring constants. No forwarding wrappers that add nothing.
-No "manager" / "coordinator" / "handler" classes that only delegate.
-No reflection for a fixed, knowable set. No `*Agent` naming for plain
-dispatch. The honesty audit (`docs/HONESTY_AUDIT.md`) enforces a subset of
-this; the rest is enforced at code review.
+- No string-mirroring constants, empty forwarding wrappers, fake managers, or classes that only rename one call.
+- No reflection to discover a fixed set that can be declared directly.
+- No `Agent`, `Manager`, or `Coordinator` naming for plain dispatch.
+- No unused parameters, aspirational TODOs, dead configuration fields, or placeholder public capabilities.
+- No comments or docstrings that merely restate a signature. Explain a non-obvious invariant or reason.
 
-### 3. No hidden smartness
+## 3. No hidden smartness
 
-No deceptive routing. No fake personalization. No confidence numbers the
-code did not compute. No silent deterministic parsing inserted to bypass
-the model behind a "model-driven" facade. If the behavior is rule-based,
-the code reads as rule-based.
+Do not present deterministic behavior as model reasoning or invent confidence/personalization.
 
-### 4. Explicit state machines over implicit flow
+- Rule-based routing and parsing must be visible as rule-based code.
+- Model-driven paths must actually invoke the declared model path.
+- Confidence, progress, health, cost, and success values need a real source and meaningful semantics.
+- Unavailable dependencies produce explicit unavailable/error states, not fabricated results.
+- UI state must not claim backend success before confirmation.
 
-Multi-step behavior is declared as a state machine with named stages, a
-`STAGE_ORDER`, and a `HANDLER_REGISTRY`. Nested `if`/`elif` chains that
-encode the same shape are rejected. See `docs/MODULE_STANDARD.md`
-(workflow handler contract) for the canonical pattern.
+## 4. Explicit state machines over implicit flow
 
-### 5. Respect ownership boundaries
+Name multi-step states and transitions.
 
-- Platform owns: routing, runtime, services, contracts, tools, task queue.
-- Modules own: domain logic, module-specific contracts/tools/services,
-  reports, workflow.
-- Platform never imports from `aila.modules.*`.
-- Modules never import from each other. Module UI lives in the shell
-  (`frontend/`), where each module's pages stay under their own
-  `frontend/src/console/pages/<module>/` directory.
+- Durable background work uses `WorkflowDefinition`, `StateSpec`, `StateResult`, and `@platform_task`.
+- Adaptive investigation graphs use the platform phase-graph substrate.
+- Simple synchronous flows use explicit `STAGE_ORDER` and handler registries where that is the existing model.
+- Avoid nested status-condition chains that reproduce a hidden workflow.
+- Keep domain state transitions in module handlers; keep generic cursor/retry/recovery mechanics in platform.
 
-Audit rules `import_boundary` and `api_imports_module_internals` enforce the
-Python side at CI time.
+See [Workflow Authoring Guide](WORKFLOW_GUIDE.md).
 
-### 6. Frontend dep ownership
+## 5. Respect ownership boundaries
 
-- The frontend is one pnpm workspace package, `@aila/shell`
-  (`frontend/package.json`). Every bare import in `frontend/src` MUST be
-  declared there (`dependencies` or `devDependencies`); pnpm strict mode fails
-  on undeclared imports.
-- Shared versions go through pnpm catalogs in `pnpm-workspace.yaml`, never
-  as literal versions in `frontend/package.json`.
-- No new UI framework, router, or styling convention without updating
-  `docs/FRONTEND_MODULE_STANDARD.md` in the same change.
+### Platform
 
----
+Platform owns routing, runtime assembly, shared contracts/services/tools, task registration and queues, workflow execution, persistence infrastructure, and generic reasoning machinery.
 
+### Modules
 
-## Linus Torvalds -- The Kernel Lord
+Modules own domain logic, contracts, tools, services, reports, persistence models, domain prompts/adapters, and workflow definitions. Python modules do not import each other.
 
-> *"Talk is cheap. Show me the code."*
+### Sanctioned composition exceptions
 
-1. **No abstraction without justification.** If a class wraps one function call, delete the class.
-2. **No inheritance chains deeper than 2.** If you need a third level, your design is wrong. *(Dismissed: framework inheritance is structural.)*
-3. **Functions do ONE thing.** If it has "and" in the description, split it.
-4. **No god objects.** A class with 10+ methods is a design failure.
-5. **Error paths are first-class citizens.** Silent swallows are bugs you chose to keep.
-6. **No clever code.** If a reviewer needs 30 seconds to understand a line, rewrite it.
-7. **Comments explain WHY, never WHAT.** If the code needs a WHAT comment, the code is bad.
-8. **Dead code is a lie.** If it's not called, it doesn't exist. Delete it.
-9. **No TODO in committed code.** A TODO is a promise you already broke.
-10. **Configuration belongs in ONE place.** Two sources of truth is zero sources of truth.
+The normal rule is that platform/runtime/services do not import feature-module internals. Two bootstrap locations intentionally cross that boundary for discovery only:
 
-## Guido van Rossum -- The BDFL
+1. `src/aila/platform/modules/builtin.py` imports/scans `aila.modules` to discover and validate module factories.
+2. `src/aila/platform/tasks/worker.py` scans non-underscored module packages and imports `<module>.workflow.task` so `@platform_task` decorators register before ARQ builds its function map. Its explicit platform task imports register platform-owned entry points.
 
-> *"There should be one -- and preferably only one -- obvious way to do it."*
+These exceptions do not authorize domain calls from platform services. Module behavior reaches platform through module protocols, contracts, registry capabilities, route specs, task declarations, and registered sweeps. Existing CLI composition code is not a reason to add new runtime dependencies on modules.
 
-11. **Follow PEP 8 without exception.** Not "mostly" -- entirely.
-12. **Type annotations on every public function.** `-> dict` is not a type, it's an abdication.
-13. **No bare `except Exception`.** Catch what you expect, let the rest propagate.
-14. **Flat is better than nested.** If indentation exceeds 4 levels, refactor.
-15. **Explicit is better than implicit.** `**kwargs` passthrough hides the contract.
-16. **Namespaces are honking great.** `__all__` on every module, no exceptions.
-17. **Simple is better than complex.** A 5-parameter function is suspicious. 10 is guilty.
-18. **Readability counts.** Variable names under 3 characters are banned outside loops.
-19. **Don't repeat yourself.** Same pattern in 3+ places = extract it.
-20. **`assert` is for tests, not production.** Production asserts are time bombs.
+### Automatic discovery
 
-## Richard Stallman -- The Freedom Enforcer
+A production module is a non-underscored top-level package under `src/aila/modules/`. It must satisfy the required layout, expose zero-argument `create_module()`, return `ModuleProtocol`, and use its folder name as `module_id`. There is no manual central registration list. `_template` is deliberately excluded.
 
-> *"Free software is a matter of liberty, not price."*
+## 6. Frontend dependency and architecture ownership
 
-22. **No vendor lock-in.** Hardcoded third-party URLs are dependency chains.
-23. **No telemetry, no phone-home.** Every outbound call must be documented and user-consented.
-24. **Documentation is not optional.** Every public API must be documented for the community.
-25. **Privacy by design.** Credentials, keys, and secrets must never appear in code or logs.
-26. **No proprietary dependencies without alternatives.** Every import must be replaceable.
-27. **Users must control their data.** DB schemas must be documented for data portability.
-28. **README must explain what, why, and how to build.** If a newcomer can't build in 5 minutes, you failed.
-29. **Contributor guidelines must exist.** OSS without contribution docs is a closed project pretending to be open.
-30. **CHANGELOG exists and is maintained.** Users deserve to know what changed.
+There is one runtime SPA: `@aila/shell` in `frontend/`. Modules do not ship frontend packages.
 
-## The Angry OSS Standards Developer
+- Every bare import in frontend source must be declared in `frontend/package.json`.
+- Shared dependency versions come from catalogs in `pnpm-workspace.yaml`, not literal versions in consumers.
+- Regenerate `pnpm-lock.yaml` with pnpm; never hand-edit it.
+- Add module UI through `frontend/src/api/`, `console/nav.ts`, page configs/registry, and optional wizard/widget registries.
+- Use the existing History API/query-string navigation model unless an explicit architecture change replaces it.
+- Page components use typed API helpers/hooks, not raw `fetch()`.
 
-> *"Your code violates 14 RFCs and I'm filing issues for each one."*
+See [Frontend Module Standard](FRONTEND_MODULE_STANDARD.md).
 
-31. **Every module has `__init__.py` with `__all__`.** No implicit namespace packages.
-32. **Imports are absolute, never relative across package boundaries.** Relative within a package is fine.
-33. **No circular imports.** Not even "lazy" ones. Restructure.
-34. **Test coverage floor is enforced and realistic.** A gate that always passes is decoration.
-35. **Fixtures, not inline setup.** Test helpers that call `session.commit()` without cleanup are leaks.
-36. **Semantic versioning.** If there's no version, there's no release discipline.
-37. **CI/CD or it didn't happen.** If tests only run when a dev remembers, they don't run. *(Deferred: post-MVP.)*
-38. **Dependency pinning.** Unpinned deps are reproducibility roulette.
-39. **No stale artifacts in the repo.** `.pyc`, `.coverage`, cache dirs = sloppy hygiene.
-40. **Docstrings follow ONE format.** Google, NumPy, or Sphinx -- pick one, enforce it.
+## Correctness before cleverness
 
-## The AI Slop Detector
+7. **Prefer boring, direct code.** Add abstraction only when it removes real complexity or establishes a required boundary.
 
-> *"This smells like it was generated at 3 AM by a model that doesn't understand the codebase."*
+8. **Delete deadweight.** Unused code, stale imports, dead branches, and obsolete comments are defects, not documentation.
 
-41. **No boilerplate docstrings that restate the function signature.** `"Args: x: The x value"` is noise.
-42. **No over-engineered abstractions for one-time operations.** A factory for one class is AI slop.
-43. **No defensive coding against impossible states.** `if x is not None` when x is always set is paranoia, not engineering.
-44. **No excessive type narrowing.** `isinstance` checks on values you just constructed are waste.
-45. **No symmetry for symmetry's sake.** Not every CRUD needs all four operations.
-46. **Naming must carry meaning.** `process_data`, `handle_request`, `do_thing` are non-names.
-47. **No copy-paste with slight variations.** If two functions differ by one line, parameterize.
-48. **No premature configurability.** A config option used by zero users is dead weight.
-49. **No aspirational comments.** "Phase 43 will handle this" -- no, either do it now or delete the comment.
-50. **No wrapper functions that add nothing.** If `def foo(x): return bar(x)`, just use `bar`.
+9. **Make error paths first-class.** Catch expected exception types at a layer that can act. Never silently swallow failure or return empty success.
 
-## The Reddit Basher
+10. **Use precise public types.** Avoid untyped `dict`/`Any` at public contracts when a Pydantic/TypeScript contract can express the shape.
 
-> *"I opened the repo and immediately closed my laptop."*
+11. **Keep names meaningful.** Name the domain operation and outcome; avoid `process_data`, `handle_request`, and generic manager wrappers.
 
-51. **If your `__init__.py` is 50+ imports, your package structure is wrong.**
-52. **If a test file imports from a deleted module, you have no CI.**
-53. **If the same URL appears in two files, you have a constants problem.**
-54. **If your ORM model has 15+ fields and no docstring, you wrote a CSV parser not a model.**
-55. **If your "service" class is a bag of static methods, it's not a service, it's a namespace.**
+12. **Avoid defensive code for impossible states.** Enforce invariants at construction/boundaries rather than repeatedly checking values the code just constructed.
 
-## v1.7 Additions -- Architecture Boundary Rules
+13. **No production `assert` for validation.** Raise explicit exceptions. Assertions can be disabled and do not produce a public error contract.
 
-> Added after 50-phase deep architecture review and quality assurance.
+14. **No copy-paste variants.** Parameterize genuine shared behavior, but do not merge unrelated domain semantics merely to reduce line count.
 
-56. **No sync DB calls inside async def.** `session_scope()` in an `async def` without `asyncio.to_thread()` blocks the event loop. Always wrap sync DB access in `asyncio.to_thread()`. Enforced by honesty audit rule `sync_in_async`.
-57. **Module endpoints must enforce platform auth through the platform mount/auth path.** Routes mounted from modules must rely on the platform-owned auth dependency injected at mount time (`spec.auth_required` → platform dependency) or an equivalent platform auth contract. Unprotected routes are security holes, not features.
-58. **Runtime constants come from ConfigRegistry.** If a constant has a corresponding `PlatformConfigSchema` field, read it via `get_task_tuning()` with the constant as fallback. Do not read `os.getenv()` directly for values that have a ConfigRegistry counterpart.
-59. **Platform/API/storage must not import module internals directly.** If platform-owned code needs module-specific behavior, the module injects a callable, contract model, route spec, or adapter. Direct imports from `aila.modules.<id>` into platform-, api-, or storage-owned infrastructure are boundary violations.
-60. **Platform owns reusable reasoning runtime; modules own domain reasoning adapters.** Shared reasoning machinery -- turn protocol, graph persistence, operator steering, strategy plumbing -- belongs in platform. Domain semantics -- evidence interpretation, prompt supplements, domain-specific validation, and tool execution meaning -- stay inside the module adapter. Do not hardcode module-specific cyber semantics into platform services.
+15. **No premature configurability.** A setting needs a real operational decision, schema, default, documentation, and consumer.
 
----
+16. **Keep public exports accurate.** Public modules/packages declare `__all__`; private names are not exported and stale exports are removed.
 
-## Enforcement
+17. **Avoid import cycles.** Restructure ownership. Deferred imports are appropriate at composition boundaries such as `route_specs()` and worker bootstrap, not a general way to hide cyclic domain design.
 
-17 of these 60 rules have direct programmatic enforcement by the honesty audit (which contains 33 structural checks total -- see `docs/HONESTY_AUDIT.md` for the full rule set):
+## Data, configuration, and security
 
-```
-python -m aila.tools.honesty_audit src/aila --whitelist honesty_whitelist.py
-```
+18. **Use async database access in async code.** Use `UnitOfWork` or `async_session_scope()`, not synchronous `session_scope()` on the event loop.
 
-| Audit Rule | Golden Rule # |
-|------------|---------------|
-| unused_parameter | 3, 15 |
-| misleading_name | 46 |
-| docstring_mismatch | 41 |
-| import_boundary | 32, 33 |
-| dead_isinstance | 44 |
-| redundant_conversion | 43 |
-| private_in_all | 16 |
-| bare_exception_wrap | 5, 13 |
-| always_true_default | 48 |
-| god_object_dispatch | 4 |
-| todo_in_code | 9, 49 |
-| silent_exception | 5, 13 |
-| production_assert | 20 |
-| do_nothing_wrapper | 50 |
-| dead_config_field | 48 |
-| sync_in_async | 56 |
-| api_imports_module_internals | 59 |
+19. **Keep database ownership in platform.** Modules use session/UoW boundaries rather than constructing driver engines or pools.
 
-The remaining rules are enforced by code review.
+20. **Pair model changes with Alembic.** Existing `create_all` bootstrap paths are not a replacement for an existing-database upgrade migration. Test upgrade behavior against PostgreSQL.
+
+21. **Use deliberate existing-row semantics.** Load/update or `session.merge()` when a primary key may already exist; do not blindly `session.add()`.
+
+22. **Use `ConfigRegistry` for runtime configuration.** Register schemas and resolve environment > database > default through the registry. Do not add direct environment reads for registry-owned knobs.
+
+23. **Enforce platform authentication and team scope.** Module routes use the platform route/mount auth contract. Background execution reauthorizes persisted personal identity and team scope.
+
+24. **Never expose secrets.** Keep credentials/tokens out of source, documentation, logs, cursor/audit payloads, URLs, and test fixtures. Use SecretStore and the existing redaction boundaries.
+
+25. **Keep responses truthful and typed.** Use current envelope/error contracts. Response models must include every emitted field, particularly under `extra="forbid"`.
+
+26. **Attribute external cost and effects.** LLM calls use `AilaLLMClient`, intentional task types, and run/team attribution where supported. State-changing operations use the required audit trail.
+
+## Workflow and queue invariants
+
+27. **All task and workflow payloads are strict JSON.** Serialize Pydantic models, UUIDs, datetimes, enums, and dataclasses before submission/output.
+
+28. **Use fully qualified task registration.** `@platform_task` owns `<python-module>.<qualname>` registration. Never enqueue a bare qualname or bypass `TaskQueue` from modules.
+
+29. **Bind durable definitions through the decorator.** Module code does not create another `DurableStateMachine.execute()` orchestration loop.
+
+30. **Return complete state output.** `StateResult.output` replaces cursor input and must be non-empty for non-terminal states.
+
+31. **Declare graph edges.** Production states declare `on_success` for static validation while handlers return the actual `next_state`.
+
+32. **Classify retry deliberately.** Retry only transient errors with bounded budgets. Use timeout retry only for handlers that reload durable progress.
+
+33. **Make side effects replay-safe.** Durable cursors do not guarantee exactly-once file, network, process, or remote API effects.
+
+34. **Preserve deduplication and identity.** Use active-input dedup/deterministic task ids appropriately. Reconcile ambiguous enqueue outcomes before replay.
+
+35. **Recover through supported controls.** Do not manually rewrite reserved cursor states, task rows, transition history, or ARQ locks. Use task/module lifecycle APIs and the admin reconciler.
+
+36. **Run every required queue.** The full set is `default`, `vr`, `vulnerability`, `forensics`, `malware`, `pentest`, `pentest_runtime`, `forensics_readiness`, `reporting`, and `sessions`. A module without a listener is not operational.
+
+37. **Restart workers after Python changes.** Workers do not auto-reload. Verify import-time task registration and module sweep registration after restart.
+
+## Frontend design-system rules
+
+38. **Use the declared stack.** The shell uses React 19, Vite, TanStack Query, Tailwind 4, shadcn, and assistant-ui alongside existing AG Grid, XYFlow, Monaco, Zustand, and product-specific CSS.
+
+39. **Use Tailwind and shadcn coherently.** `globals.css` imports Tailwind, shadcn, tw-animate, and tw-shimmer. Reuse `components/ui/`, shared console primitives, theme/status tokens, and existing utility/CSS patterns. Do not add a competing framework or parallel token system.
+
+40. **Extend assistant-ui for chat.** `WorkstreamChat` uses `@assistant-ui/react`, markdown support, and shell-owned thread/attachment/tool-approval elements. Do not write a second custom chat shell or introduce another chat framework.
+
+41. **Preserve shell composition.** Pages use `ModulePageProps`, `ConsoleWindow`, `DataPage`, shared forms/wizards, and existing navigation. Do not fork chrome for one module.
+
+42. **Register every navigable surface.** A rail page needs a matching `PAGE_CONFIGS` or `BESPOKE` key. Wizard and widget targets must also resolve.
+
+43. **Keep UI claims backend-backed.** Progress, findings, health, availability, and success come from API/SSE state. Show explicit loading, empty, error, and unavailable states.
+
+44. **Test real behavior.** Use the existing Vitest/jsdom/Testing Library suite for interaction, API contracts, navigation, errors, and accessibility. Do not describe jsdom tests as browser E2E certification.
+
+## Verification and documentation
+
+45. **Run gates that match the change.** Backend behavior needs pytest; frontend behavior needs Vitest; schema changes need migration/schema tests; queue changes need their real PostgreSQL/Redis prerequisites.
+
+46. **Know what `make check` means.** It runs Ruff, honesty, liveness, liveness guard, compileall, and workspace typecheck only. It does not run tests, frontend lint/build, or security scans.
+
+47. **Know what CI proves.** Current CI runs backend static audits and frontend typecheck/build. It runs neither pytest nor Vitest; frontend oxlint is non-blocking there.
+
+48. **Use safe test infrastructure.** Shared PostgreSQL fixtures destroy the target test schema. Use a dedicated disposable database. Redis is required only for tests exercising real broker behavior, not as a substitute for focused unit isolation.
+
+49. **Tests must catch consumer-visible regressions.** Do not add tautologies, source-text assertions, bare not-throw checks, or tests that merely echo implementation defaults.
+
+50. **Never fabricate verification.** Report only commands/tests actually run and their observed results. Separate static checks, unit tests, live tests, and unverified prerequisites.
+
+51. **Update the owning documentation.** Observable changes update user/operator contracts in the same change. Prefer links to the canonical guide over duplicated inventories.
+
+52. **Write neutral, current documentation.** Remove session history, fixed phase archaeology, private identifiers, secret values, unverified failure claims, and aspirational capability statements.
+
+## Enforcement map
+
+| Mechanism | Current coverage |
+|---|---|
+| Ruff | Python lint and configured static rules |
+| Honesty audit | Structural dishonesty, selected import boundaries, sync-in-async, exports, dead code, exception and wrapper patterns |
+| Liveness audit and guard | Liveness-authority and workflow/task liveness invariants |
+| compileall | Python syntax/import-independent compilation smoke check |
+| Workspace typecheck | TypeScript across live workspace packages |
+| Shell production build | TypeScript, Vite bundle, and entry-bundle budget/check |
+| pytest | Backend behavior with real PostgreSQL fixtures and test-specific Redis |
+| Vitest | Frontend units/components and frontend build scripts |
+| pip-audit and Bandit | Dependency advisory and Python security scanning |
+| Review | Ownership, truthfulness, idempotency, operator impact, migration safety, and documentation accuracy |
+
+The detailed pre-merge matrix is in [Production Rubric](PRODUCTION_RUBRIC.md), and concrete failure modes are in [Pitfall Guide](PITFALL_GUIDE.md).

@@ -3,7 +3,7 @@
 Wires MCP bridges into the
 ``FunctionRankingDispatcher`` and exposes via ``@platform_task``.
 Enqueued by:
-  * api_router on operator-initiated /api/vr/targets/<id>/rank
+  * api_router on operator-initiated /vr/targets/<id>/rank
   * M3.T-4 capability_profile_builder orchestrator (will land later)
 """
 from __future__ import annotations

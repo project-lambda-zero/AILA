@@ -328,7 +328,7 @@ async def reaper(ctx: dict[str, object]) -> None:
     # at import time via aila.platform.tasks.sweeps.register_periodic_sweep.
     # The platform worker has zero awareness of which modules own which
     # sweeps; this restores the "platform never imports from modules"
-    # invariant (CLAUDE.md non-negotiable rule #5).
+    # invariant (``docs/GOLDEN_RULES.md`` non-negotiable rule 5).
     for sweep_name, sweep_fn in all_periodic_sweeps().items():
         try:
             result = await sweep_fn()

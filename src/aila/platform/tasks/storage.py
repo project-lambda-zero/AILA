@@ -223,7 +223,8 @@ class TaskRepository:
         # function map is keyed on the qualified registry name
         # (``_Registry.all_functions``); the historical bare
         # ``__qualname__`` would silently miss on any cross-module bare-name
-        # collision (CLAUDE.md #19), routing the resumed task id to whichever
+        # collision addressed by the qualified-name contract in
+        # ``docs/TASK_QUEUE_OPS.md``, routing the resumed task id to whichever
         # module was loaded last.
         if not record.fn_path or not record.track:
             _log.warning(

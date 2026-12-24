@@ -45,7 +45,8 @@ is O(1) per bucket and a window-scan on the aggregate is bounded.
 
 Every named constraint / index is module-prefixed
 (``router_hard_negative_``) because Postgres constraint names are
-schema-global (CLAUDE.md common mistake 21).
+schema-global (see the module-prefixed constraint rule in
+``docs/DATABASE_MIGRATIONS.md``).
 
 Revision ID: 129_router_hard_negatives
 Revises:     128_router_negative_examples

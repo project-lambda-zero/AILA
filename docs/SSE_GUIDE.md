@@ -1,363 +1,235 @@
-# SSE Integration Guide
+# Server-sent events guide
 
-How to consume Server-Sent Events from AILA's SSE endpoints.
+AILA uses Server-Sent Events for live notifications, task progress, durable session updates, and selected module streams. The endpoints do not share one cursor or replay contract. Choose the stream by resource and implement that stream's frame format exactly.
 
----
+See [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md) for chat commands, [API_ERRORS.md](API_ERRORS.md) for error bodies, and the [documentation index](README.md) for architecture links.
 
-## Overview
+## Authentication and event access
 
-AILA exposes six SSE surfaces across the platform and the production modules:
+Every stream listed here requires authentication. Most accept either an interactive-user or API-key bearer JWT; routes with a narrower role requirement apply it in addition. Do not put bearer tokens in SSE query strings.
 
-| Endpoint | Method | Owner | Notes |
-|----------|--------|-------|-------|
-| `/events/stream` | GET | platform | User-scoped lifecycle events |
-| `/scans/{run_id}/events` | GET | platform | Scan progress (Redis Streams, `last_id` cursor) |
-| `/tasks/{task_id}/events` | GET | platform | Task progress (Redis Streams, `last_id` cursor) |
-| `/sessions/{session_id}/messages` | POST | platform | Chat token stream (requires `Accept: text/event-stream`) |
-| `/vr/projects/{project_id}/events?since_iso=...` | GET | vr | Typed VR envelopes multiplexed across the project |
-| `/vr/investigations/{investigation_id}/messages/stream?since_iso=...&branch_id=...` | GET | vr | Per-investigation message tail |
+Authorization has two layers:
 
-All require a valid JWT Bearer token. SSE responses use `Content-Type: text/event-stream` with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+1. The route resolves the caller, role, and effective team scope.
+2. The route verifies access to the requested session, task, project, investigation, or campaign before opening the response.
 
----
+A 404 can mean the resource is absent or outside the caller's scope. Session streams are restricted to the owning user and team. Task and scan streams use `TaskRepository` visibility. The global stream is pinned to the authenticated user and effective team. Module streams apply their own resource and role checks.
 
-## 1. Scan Progress SSE
+Interactive users normally send the team scope through the shared API client. `GET /events/stream` additionally accepts an authorized `team_id` query parameter because it is the shell's long-lived global stream. Conflicting header and query scopes are rejected. API-key callers cannot use a team override.
 
-### Endpoint
+The browser uses `authorizedFetch()` and `useSseStream()` from `frontend/src/api/sse.ts`, not native `EventSource`, because the transport must set bearer and team headers. The hook parses SSE incrementally, reconnects with bounded exponential backoff, respects `Retry-After`, aborts on team-scope changes, and can send the last received event ID as a stream-specific query parameter on reconnect.
 
+## Stream inventory
+
+| Endpoint | Backing and purpose | Resume contract |
+| --- | --- | --- |
+| `GET /events/stream` | In-process user-and-team live notification fan-out | No replay; refetch affected queries after reconnect |
+| `GET /scans/{run_id}/events` | Redis `ProgressStream` for a visible scan task | `last_id` or `Last-Event-ID`; defaults to replay from `0` |
+| `GET /tasks/{task_id}/events` | Redis `ProgressStream` for a visible task | `last_id` or `Last-Event-ID`; defaults to replay from `0` |
+| `GET /sessions/{session_id}/events` | PostgreSQL transactional outbox for one owned chat session | Non-negative `after` sequence or `Last-Event-ID` |
+| `GET /vr/projects/{project_id}/events` | Database polling of typed project events | `since_iso` or composite `Last-Event-ID` |
+| `GET /vr/investigations/{investigation_id}/messages/stream` | Database polling of investigation messages | `since_iso`, optional `branch_id`, or composite `Last-Event-ID` |
+| `GET /malware/investigations/{investigation_id}/messages/stream` | Database polling of malware investigation messages | `since_id` message cursor |
+| `GET /pentest/live/campaigns/{campaign_id}/events` | PostgreSQL transactional outbox for a visible campaign | `last_id` sequence or `Last-Event-ID`; operator role required |
+
+Use the authenticated `/openapi.json` for any additional module streams exposed by a particular installation.
+
+## Global live notifications
+
+### `GET /events/stream`
+
+Frames have an SSE `event:` line and a JSON `data:` envelope:
+
+```text
+event: session.changed
+data: {"type":"session.changed","data":{"session_id":"<id>","change":"updated"},"user_id":"<id>","team_id":"<id>","timestamp":"<iso-8601>"}
+
+: ping
 ```
+
+Current shell-consumed event types include `investigation.status_changed`, `project.status_changed`, `session.changed`, and `session.message_changed`; other platform producers can use the same envelope.
+
+The connection sends comment pings every 15 seconds and closes after 300 seconds. The client should reconnect. This is a live fan-out, not a durable journal: events emitted while disconnected are not replayed. The shell invalidates relevant TanStack Query caches after reconnect rather than treating the ring buffer as complete history.
+
+The endpoint is rate limited, so the SPA maintains one shared subscription through `LiveEventsProvider` instead of opening one per page.
+
+## Scan and task progress
+
+### Endpoints
+
+```text
 GET /scans/{run_id}/events?last_id=0
-```
-
-### Authentication
-
-Bearer JWT token (reader+ role).
-
-### Query Parameters
-
-| Param | Default | Description |
-|-------|---------|-------------|
-| `last_id` | _(none)_ | Redis Stream ID to start from. `0` = replay all events. |
-
-### Resume Cursor (`last_id` vs `Last-Event-ID`)
-
-The starting cursor is resolved in this order:
-
-1. `last_id` query parameter, when present. Must be `0` or `<ms>-<seq>` (at most 64 characters); any other value returns `400`.
-2. `Last-Event-ID` request header, sent automatically by `EventSource` on reconnect. The stream resumes strictly after this id, so the event with that id is not replayed. A header that is not `0` or `<ms>-<seq>` is ignored and the stream starts from `0`.
-3. `0` (replay everything).
-
-An explicit `last_id=0` therefore replays all events even when a `Last-Event-ID` header is present. The same rules apply to the scan and task progress streams.
-
-### Event Format
-
-Each `data:` line contains JSON:
-
-```json
-{"stage": "inventory", "message": "Collecting packages from arch-vm", "percent": "25", "timestamp": "2026-04-05T08:00:00Z"}
-```
-
-Fields:
-- `stage` (str) -- workflow stage name (e.g., `inventory`, `advisory`, `scoring`, `reporting`)
-- `message` (str) -- human-readable progress message
-- `percent` (str) -- completion percentage 0-100
-- `timestamp` (str) -- ISO-8601 UTC timestamp
-
-Keepalive cadence depends on the transport backing the endpoint. Redis-backed
-SSE (scan progress, task progress, chat tokens) uses an `XREAD` block of 30 s
-(`src/aila/platform/tasks/constants.py:68`). Worker-stream-backed SSE
-(e.g. in-process progress) uses a 5 s heartbeat
-(`src/aila/platform/sse/worker_stream.py:27`, `heartbeat_interval: float = 5.0`).
-
-Keepalive payload:
-
-```json
-{"type": "ping"}
-```
-
-### curl Example
-
-```bash
-# Get a JWT token first -- primary path: username/password login (dev creds: admin/admin)
-TOKEN=$(curl -s -X POST http://localhost:8000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "admin"}' | jq -r .data.access_token)
-
-# Alternative: service-account API key
-# TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
-#   -H "Content-Type: application/json" \
-#   -d '{"api_key": "aila_sk_..."}' | jq -r .data.access_token)
-
-# Submit a scan
-RUN_ID=$(curl -s -X POST http://localhost:8000/analyze \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"query_text": "scan all systems"}' | jq -r .run_id)
-
-# Stream progress events
-curl -N -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:8000/scans/$RUN_ID/events?last_id=0"
-```
-
-### Late-Connect Replay
-
-If you connect after events have been emitted, all past events are replayed via Redis XRANGE before live streaming begins. This is the late-connect replay pattern (D-17/TASK-09). With no `last_id` and no `Last-Event-ID` header, the stream replays from `0`. On reconnect, the `Last-Event-ID` header resumes after the last delivered event (see Resume Cursor).
-
-### No-Redis Fallback
-
-If Redis is not configured, the endpoint returns a single informational event and closes:
-
-```
-data: {"message": "Redis not configured \u2014 no progress stream available"}
-```
-
----
-
-## 2. Task Progress SSE
-
-### Endpoint
-
-```
 GET /tasks/{task_id}/events?last_id=0
 ```
 
-Identical event format and behavior to scan progress. Uses the same `ProgressStream` infrastructure backed by Redis Streams.
+Progress data is JSON with `stage`, `message`, `percent`, and `timestamp` fields when supplied by the producer. Redis stream IDs are emitted on SSE `id:` lines:
 
-### curl Example
+```text
+id: 1712345678901-0
+data: {"stage":"inventory","message":"Collecting inventory","percent":25,"timestamp":"<iso-8601>"}
 
-```bash
-# Submit a scan
-TASK_ID=$(curl -s -X POST http://localhost:8000/analyze \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"query_text": "scan web01 for vulnerabilities", "targets": ["web01"]}' | jq -r .run_id)
-
-# Stream task progress
-curl -N -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:8000/tasks/$TASK_ID/events?last_id=0"
+event: done
+data: {"status":"DONE"}
 ```
 
-### Access Control
+Scan streams can also emit an initial connected frame and heartbeat/status frames while a stage is quiet. `event: done` reports the terminal task status. It is not a claim that every domain artifact is valid; fetch the task or result resource afterward.
 
-Task events are scoped by group_id. Admin role sees all tasks; other roles only see tasks belonging to their group.
+### Cursor precedence
 
----
+For both endpoints:
 
-## 3. Chat Streaming SSE
+1. An explicit `last_id` query parameter wins. It must be `0` or `<milliseconds>-<sequence>`, at most 64 characters. Invalid values return 400.
+2. Otherwise a valid `Last-Event-ID` header is used.
+3. Otherwise the cursor is `0`, which replays the retained progress stream from its beginning.
 
-### Endpoint
+Catch-up reads entries strictly after the cursor, then live reading resumes after the last replayed ID. This prevents the boundary event from being delivered twice by the normal catch-up/live handoff. Redis retention still bounds how much history exists.
 
+### Redis unavailable
+
+If the Redis pool is not configured, these routes return HTTP 200 with one informational SSE `data:` frame and close:
+
+```text
+data: {"message":"Redis not configured -- no progress stream available"}
 ```
-POST /sessions/{session_id}/messages
+
+This is an unavailable progress transport, not task completion. Poll the authoritative task or scan status instead.
+
+## Durable session events
+
+### Opening the stream
+
+```text
+GET /sessions/{session_id}/events?after=0
+Accept: text/event-stream
 ```
 
-### Content Negotiation
-
-Send `Accept: text/event-stream` to receive streaming tokens. Without this header, the endpoint returns a single JSON response.
-
-The console generates one `Idempotency-Key` per user message and reuses it when retrying a lost or incomplete stream. Completed streams are replayed with their original token and `done` events; the replay response carries `X-Idempotency-Replayed: true` and does not insert another user message or rerun the model.
-
-### Request Body
+Each event has a numeric SSE `id:` equal to its outbox sequence. The JSON body is:
 
 ```json
-{"content": "What are the most critical CVEs?"}
-```
-
-### Event Format (Token Stream)
-
-Each `data:` line during streaming:
-
-```json
-{"token": "The", "type": "token"}
-{"token": " most", "type": "token"}
-{"token": " critical", "type": "token"}
-```
-
-Final event on completion:
-
-```json
-{"type": "done", "run_id": "uuid-if-scan-triggered"}
-```
-
-The `done` sentinel is emitted OUTSIDE the finally block -- only on normal completion, never on client disconnect.
-
-### curl Example
-
-```bash
-# Create a session
-SESSION_ID=$(curl -s -X POST http://localhost:8000/sessions \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"title": "My session"}' | jq -r .session_id)
-
-# Stream chat response
-curl -N -X POST "http://localhost:8000/sessions/$SESSION_ID/messages" \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -d '{"content": "What are the most exploitable CVEs?"}'
-```
-
-### Persistence
-
-The complete assistant message is persisted to the database in the `finally` block after streaming completes. This ensures the full response is always saved regardless of how the stream ends.
-
-### Client Disconnect
-
-If the client disconnects mid-stream, `asyncio.CancelledError` is caught, the background task is cancelled, and the queue is discarded. The partial response is still persisted.
-
----
-
-## 4. VR Investigation Streams
-
-Two VR endpoints, both backed by DB polling (~1 s interval) over typed envelope rows rather than Redis Streams.
-
-### Project-wide
-
-```
-GET /vr/projects/{project_id}/events?since_iso=<ISO-8601>
-```
-
-Multiplexes typed envelopes across every investigation and fuzz campaign owned by the project. Bearer JWT (`require_auth`).
-
-### Per-investigation
-
-```
-GET /vr/investigations/{investigation_id}/messages/stream?since_iso=<ISO-8601>&branch_id=<branch>
-```
-
-Live tail of new `VRInvestigationMessageRecord` rows for one investigation, wrapped in the same envelope. `branch_id` is optional and filters by branch.
-
-### Event ids and resume cursor
-
-Every row-backed frame carries an SSE `id:` line of the form `<ISO-8601 UTC timestamp>|<row id>`, for example `id: 2026-05-14T12:34:56.789000+00:00|5f0c...`. The id is the row's position in stream order `(timestamp, row id)`. Row ids compare as raw strings (code-point order, matching `COLLATE "C"` in SQL), so rows that share a timestamp stream in a deterministic order.
-
-The starting cursor is resolved in this order:
-
-1. `since_iso` query parameter, when present. It keeps its original meaning: envelopes with a timestamp strictly newer than it. A value that is not ISO-8601 returns `422`.
-2. `Last-Event-ID` request header, sent automatically by `EventSource` on reconnect. The stream resumes strictly after the `(timestamp, row id)` it names. A row sharing that timestamp with a later row id is delivered; the represented row is not replayed. A header that is malformed, naive (no UTC offset), empty in either part, or longer than 128 characters is ignored and the stream starts fresh.
-3. A fresh connection: only envelopes created after the connection opens are delivered.
-
-An explicit `since_iso` therefore overrides a `Last-Event-ID` header. Clients that only use native `EventSource` reconnects need no `since_iso`; the frontend's persisted timestamp cursor is still accepted for clients that cannot use `Last-Event-ID`.
-
-### `VREventEnvelope`
-
-Fields:
-
-- `type` -- one of `message.created`, `operator.steering`, `hypothesis.state_changed`, `outcome.created`, `campaign.crash_found`.
-- `ts` -- ISO-8601 UTC timestamp.
-- `project_id`, `investigation_id`, `campaign_id`, `branch_id` -- scope identifiers (nullable depending on event type).
-- `payload` -- type-specific JSON body.
-
----
-
-## Module SSE Standard
-
-**Any AILA module that emits async progress MUST follow this pattern.**
-
-### Backend Checklist
-
-- [ ] Worker emits events via `ProgressStream.emit(task_id, {"stage": ..., "message": ..., "percent": ...})`
-- [ ] Router exposes `GET /{resource}/{id}/events?last_id=0` returning `StreamingResponse`
-- [ ] Endpoint does ownership check before opening the stream
-- [ ] No-Redis guard: return single informational event and close
-- [ ] Resolve the start cursor with `resolve_stream_cursor(last_id, request.headers.get("last-event-id"))` (`src/aila/api/sse_cursor.py`) and use it for both catchup and live streaming
-- [ ] Catchup via `stream.catchup(task_id, cursor)` on connect (late-join support)
-- [ ] Live stream via `stream.stream_events(task_id, cursor)` after catchup
-- [ ] On each `ping` event: check DB for terminal status, emit `event: done` and return if terminal
-- [ ] Terminal `event: done` emitted when resource reaches its terminal state
-- [ ] `Cache-Control: no-cache` + `X-Accel-Buffering: no` response headers
-
-### Frontend Checklist
-
-- [ ] Hook uses `streamJsonEvents()` from `@platform/api/sse` (NOT `EventSource` -- needs auth header)
-- [ ] Hook uses `getAuthTokenStandalone()` to inject Bearer token
-- [ ] `AbortController` for cleanup on unmount
-- [ ] Only open feed when resource is in a running state (pass empty string to disable)
-- [ ] Handle `"unavailable"` status gracefully (no Redis / not yet queued)
-- [ ] Handle `event: done` by triggering a React Query cache invalidation
-
-### asyncio Rules
-
-- **NEVER** wrap `await task_queue.submit()` in `asyncio.to_thread()` -- `submit` is `async def`
-- **NEVER** call sync `session_scope()` directly inside `async def` -- use `UnitOfWork` (async) or wrap in `asyncio.to_thread()`
-- `ProgressStream.catchup()` and `stream_events()` are `async` -- `await` / `async for` them directly
-
----
-
-## JavaScript EventSource Example
-
-For scan and task progress (GET endpoints):
-
-```javascript
-const token = 'your-jwt-token';
-const runId = 'scan-run-id';
-
-const eventSource = new EventSource(
-  `http://localhost:8000/scans/${runId}/events?last_id=0`,
-  { headers: { 'Authorization': `Bearer ${token}` } }
-);
-
-eventSource.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  if (data.type === 'ping') return; // keepalive
-  console.log(`[${data.stage}] ${data.percent}% - ${data.message}`);
-};
-
-eventSource.onerror = () => {
-  eventSource.close();
-};
-```
-
-Note: The standard `EventSource` API does not support custom headers. Use a library like `eventsource` (Node.js) or `fetch` with `ReadableStream` for browser clients that need auth headers.
-
-### Fetch-based SSE (Browser)
-
-```javascript
-async function streamSSE(url, token) {
-  const response = await fetch(url, {
-    headers: { 'Authorization': `Bearer ${token}` }
-  });
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const text = decoder.decode(value);
-    for (const line of text.split('\n')) {
-      if (line.startsWith('data: ')) {
-        const data = JSON.parse(line.slice(6));
-        console.log(data);
-      }
-    }
-  }
+{
+  "event_id": "event-identity",
+  "stream_id": "session:session-identity",
+  "sequence": 1,
+  "event_type": "turn.queued",
+  "payload": {},
+  "created_at": "2026-01-01T00:00:00+00:00"
 }
 ```
 
----
+Current event families include `turn.*`, `assistant.delta`, `tool.*`, `question.*`, and `operation.updated`. Payloads vary by event type. Clients should ignore unknown event types safely while preserving sequence order.
 
-## Redis Streams Architecture
+`assistant.delta` carries text deltas, not independent complete messages. The durable assistant message and terminal turn state remain authoritative for history.
 
-Most SSE progress is backed by Redis Streams, not pub/sub.
+### Cursor rules
 
-- Key format: `task:{task_id}:progress`
-- MAXLEN: 1000 events per stream (configurable via `AILA_PLATFORM_PROGRESS_STREAM_MAXLEN`)
-- XADD for emit, XRANGE for catchup, XREAD (block=30s) for live streaming
-- Late-connect clients replay the full event history from their `last_id`
+- `after` is a non-negative decimal sequence. Events strictly after it are replayed.
+- `Last-Event-ID` uses the same sequence format when `after` is absent.
+- If both are supplied, they must identify the same sequence or the route returns 400.
+- Missing both starts at sequence 0 and replays retained events from the beginning.
+- `Last-Event-ID` values longer than the accepted decimal range, non-decimal values, and values above the sequence ceiling return 400.
 
-### Polling-backed VR streams
+PostgreSQL rows are the payload source. Redis provides wake-up hints; if wake-ups fail, polling still delivers rows. Heartbeats are SSE comments. If the consumer falls too far behind, the server emits `event: resync` with `reason="slow_consumer"` and closes. If the cursor's successor was pruned, it emits `reason="cursor_expired"`. Replay infrastructure failure produces `event: error` with `reason="replay_unavailable"`.
 
-The per-project and per-investigation VR streams (`/vr/projects/{project_id}/events`, `/vr/investigations/{investigation_id}/messages/stream`) do NOT use Redis Streams. They poll Postgres at ~1 s intervals over typed envelope rows. Their resume cursor is the `(timestamp, row id)` pair carried in each frame's `id:` line (see section 4), with `since_iso` as the explicit timestamp override, instead of a Redis `last_id`. The Redis-backed `task:{task_id}:progress` stream still carries the VR worker's coarse task progress; the typed envelope stream is a separate surface.
+On any such terminal frame, discard assumptions about continuity and replay from the beginning or re-read authoritative session state. The frontend's session event journal accepts only strictly increasing sequences and resets on resync.
 
-### Tuning
+### JSON replay alternative
 
-| Config | Default | Env Var |
-|--------|---------|---------|
-| Stream max events | 1000 | `AILA_PLATFORM_PROGRESS_STREAM_MAXLEN` |
-| XREAD block timeout | 30000ms | derived from heartbeat interval |
-| Heartbeat interval | 30s | `AILA_PLATFORM_HEARTBEAT_INTERVAL_S` |
+Without `Accept: text/event-stream`, the same GET returns `DataEnvelope[SessionTurnEventsResponse]`. It accepts `after` and `limit`, where limit is 1 through 500. The body contains `events`, `next_sequence`, and `has_more`, which is useful for bounded backfill without holding a stream open.
 
----
+Closing either transport does not cancel chat execution. Use the explicit turn cancellation endpoint described in [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md).
 
-*Last updated: 2026-06-07 (v1.8)*
+## VR project and investigation streams
+
+```text
+GET /vr/projects/{project_id}/events?since_iso=<iso-8601>
+GET /vr/investigations/{investigation_id}/messages/stream?since_iso=<iso-8601>&branch_id=<branch>
+```
+
+These streams poll database rows and emit typed `VREventEnvelope` JSON. Project events multiplex investigation and campaign activity. Investigation messages can optionally be filtered by `branch_id`.
+
+Row-backed frames use a composite SSE ID:
+
+```text
+id: 2026-01-01T00:00:00+00:00|row-identity
+data: {"type":"message.created","ts":"2026-01-01T00:00:00+00:00","project_id":"<id>","payload":{}}
+```
+
+Cursor precedence:
+
+1. Explicit `since_iso` wins and selects rows with timestamps strictly newer than it. Invalid values return 422.
+2. Otherwise `Last-Event-ID` resumes strictly after its `(timestamp, row ID)` position, including later row IDs sharing that timestamp.
+3. Otherwise the stream starts fresh at the current time.
+
+Malformed, naive, or overlong header cursors are ignored and treated as fresh. An explicit `since_iso` therefore overrides the reconnect header.
+
+## Malware investigation messages
+
+```text
+GET /malware/investigations/{investigation_id}/messages/stream?since_id=<message-id>&poll_interval_s=1
+```
+
+This stream polls visible message rows and emits each message summary as a JSON `data:` frame. `since_id` names the last message the client processed. The poll interval is bounded by the route.
+
+This endpoint does not emit the composite VR SSE IDs or the numeric outbox envelope. Reconnect using the last applicable message ID and verify current route behavior rather than applying the session or VR cursor parser.
+
+## Pentest campaign events
+
+```text
+GET /pentest/live/campaigns/{campaign_id}/events?last_id=0
+Last-Event-ID: 0
+```
+
+The route requires operator role and campaign visibility. It uses the same PostgreSQL outbox replay machinery as session events: numeric sequences, SSE `id:` lines, JSON envelopes containing `event_id`, `stream_id`, `sequence`, `event_type`, `payload`, and `created_at`, heartbeat comments, and terminal resync behavior.
+
+An explicit `last_id` takes precedence over `Last-Event-ID`. Invalid decimal cursors return 400. PostgreSQL remains authoritative if Redis wake-ups are unavailable.
+
+## Connection and proxy behavior
+
+Core streaming routes use `Content-Type: text/event-stream`; platform, task, scan, and session streams set `Cache-Control: no-cache` and `X-Accel-Buffering: no`. Reverse proxies should disable response buffering and compression delays for every SSE route and allow long-lived responses.
+
+A process-wide SSE capacity guard can reject a new connection with 503 and `Retry-After`. Existing streams remain open. Endpoint rate limits can also produce 429. Honor either header and avoid immediate reconnect loops.
+
+The frontend treats persistent 403 and 404 as fatal for the current stream. A 401 after credential renewal is also fatal. Other failures use reconnect backoff. Consumers should additionally handle server-requested resync and terminal `done` frames according to the stream type.
+
+## Minimal curl patterns
+
+Assume `TOKEN` already contains a valid access token. Do not place credentials in shell history or documentation.
+
+Replay task progress:
+
+```bash
+curl -N "http://localhost:8000/tasks/$TASK_ID/events?last_id=0" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: text/event-stream"
+```
+
+Submit a durable chat turn, then follow its separate event stream:
+
+```bash
+curl -X POST "http://localhost:8000/sessions/$SESSION_ID/messages" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $MESSAGE_REQUEST_ID" \
+  -d '{"content":"Summarize current findings","attachment_ids":[]}'
+
+curl -N "http://localhost:8000/sessions/$SESSION_ID/events?after=0" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: text/event-stream"
+```
+
+The POST returns 202 JSON in both cases, regardless of whether the client also intends to open SSE.
+
+## Consumer checklist
+
+1. Authenticate with headers and authorize the resource before interpreting frames.
+2. Select the correct cursor type: Redis ID, numeric outbox sequence, VR timestamp/row ID, or malware message ID.
+3. Persist the last accepted ID and resume strictly after it where supported.
+4. Treat live-only global events as cache-invalidation hints, not history.
+5. Parse `event:`, `id:`, comments, and multi-frame chunks with an SSE parser, not line-fragile string splitting.
+6. Deduplicate replayed events by stream identity and sequence or event ID.
+7. Handle `done`, `resync`, replay errors, heartbeats, disconnects, 429, and 503 explicitly.
+8. Refetch authoritative resource state after terminal frames or reconnect gaps.
+9. Abort streams on logout, team-scope change, and component cleanup.
+10. Never cancel a durable chat turn merely because its SSE transport closed.
+
+Related documents: [DATA_FLOW.md](DATA_FLOW.md), [COMMATRIX.md](COMMATRIX.md), [OPENAPI_NOTES.md](OPENAPI_NOTES.md), and [PLATFORM_INTERNALS.md](PLATFORM_INTERNALS.md).

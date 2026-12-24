@@ -1,103 +1,64 @@
-# `.agents/` -- unified agent configuration
+# Shared agent configuration
 
-Canonical, tool-neutral home for prompts, agents, commands, rules, and
-skills shared across every AI coding harness this repo supports (Claude
-Code, OpenCode, Codex, Cursor, Gemini CLI, Aider, ...). Follows the
-`.agents/` convention popularised by cal.com's cal.diy: one source of
-truth, mirrored into each tool's own hidden directory via directory
-links, so shared content is authored and reviewed exactly once.
+`.agents/` is the canonical destination for agent definitions, commands, rules, and skills shared across supported AI coding tools. `scripts/setup_agent_links.py` connects eligible tool-specific directories to this location so shared content has one editable source.
+
+The script is optional. A fresh checkout can contain only this README and tool-local files until setup runs. Project-wide guidance also lives in [AGENTS.md](../AGENTS.md); Claude Code's entry point is [.claude/CLAUDE.md](../.claude/CLAUDE.md).
 
 ## Layout
 
-```
+After setup, shared categories are:
+
+```text
 .agents/
-  agents/     -- agent definitions (subagent personas, worker specs, ...)
-  commands/   -- slash commands (`/some-command` markdown files)
-  rules/      -- project rules the assistant must obey
-  skills/     -- installed skill packages (external + repo-authored)
-  README.md   -- this file
+  agents/     Agent and subagent definitions
+  commands/   Slash-command definitions
+  rules/      Shared project rules
+  skills/     Skill packages
+  README.md   This guide
 ```
 
-Any subdirectory listed in `SHARED_CATEGORIES` inside
-`scripts/setup_agent_links.py` is wired; add a new category by editing
-that tuple and re-running the setup script.
+`SHARED_CATEGORIES` in `scripts/setup_agent_links.py` defines the linked categories. The default tool directories are `.claude`, `.codex`, `.opencode`, `.cursor`, `.gemini`, and `.aider`.
 
-## Per-tool wiring
+## Set up links
 
-Each harness looks for its config under a tool-specific hidden directory:
+Run from the repository root:
 
-|Tool             |Directory   |
-|-----------------|------------|
-|Claude Code      |`.claude/`  |
-|Codex            |`.codex/`   |
-|OpenCode         |`.opencode/`|
-|Cursor           |`.cursor/`  |
-|Gemini CLI       |`.gemini/`  |
-|Aider            |`.aider/`   |
-
-Rather than duplicate content across those directories, the shared
-categories are directory links back into `.agents/`:
-
-```
-.claude/agents    -> .agents/agents      (junction on Windows, symlink on POSIX)
-.claude/commands  -> .agents/commands
-.claude/rules     -> .agents/rules
-.claude/skills    -> .agents/skills
-```
-
-Tool-specific runtime state (`.claude/CLAUDE.md`, `.claude/settings.json`,
-`.claude/memory.db*`, `.claude/helpers/`, `.claude/worktrees/`,
-`.codex/config.toml`, `.codex/hooks.json`, ...) stays tool-local and is
-NOT linked -- the setup script only touches the categorised subdirs.
-
-## Setup
-
-Run once per checkout (and whenever you add a new tool):
-
-```
+```bash
 python scripts/setup_agent_links.py
 ```
 
-Useful flags:
+Useful options:
 
-* `--dry-run` -- print the plan; touch nothing.
-* `--tools .claude .codex ...` -- restrict to the listed tools.
-* `--create-missing-tools` -- also create per-tool dirs that do not exist
-  yet (skipped by default so an unrelated harness is not materialised).
+```bash
+python scripts/setup_agent_links.py --dry-run
+python scripts/setup_agent_links.py --tools .claude .codex .opencode
+python scripts/setup_agent_links.py --categories agents rules
+python scripts/setup_agent_links.py --create-missing-tools
+```
 
-The script is idempotent:
+By default, absent tool directories are skipped. `--create-missing-tools` opts into creating them.
 
-* creates `.agents/<category>/` if missing;
-* if a per-tool subdir is already the correct link, does nothing;
-* if it is a real directory, moves each entry into `.agents/<category>/`
-  -- byte-identical duplicates are silently deduplicated, divergent files
-  are left in place and reported instead of clobbered -- then replaces
-  the drained directory with a link;
-* if the path is missing, creates the link directly.
+For each requested tool and category, the script:
 
-Windows uses `mklink /J` (directory junctions, no Administrator
-required); POSIX uses `os.symlink(..., target_is_directory=True)`.
+1. Creates the canonical `.agents/<category>/` directory when needed.
+2. Leaves an existing correct link unchanged.
+3. Moves entries from a real tool-local directory into the canonical directory, silently deduplicating byte-identical files.
+4. Reports divergent files and leaves the directory unlinked instead of overwriting either version.
+5. Creates a directory junction on Windows or a symbolic link on POSIX after the directory is ready.
+
+The script only manages the selected category directories. Tool-local files such as `.claude/CLAUDE.md`, `.claude/settings.json`, memory databases, worktrees, and tool configuration are outside its linking scope.
+
+## Author shared content
+
+1. Create or edit the file under `.agents/agents/`, `.agents/commands/`, `.agents/rules/`, or `.agents/skills/`.
+2. Preview or run the setup script if the relevant tool is not linked yet.
+3. Review the canonical file, not a copied tool-local version.
+4. Verify the consuming tool's behavior and commit only the intended source files.
+
+When adding a category, update `SHARED_CATEGORIES` and this guide. Keep harness-specific settings in their tool directory rather than forcing them into shared configuration.
 
 ## Version control
 
-Repo-authored, cross-tool content lives IN `.agents/` and IS tracked:
+`.gitignore` tracks this README and repo-authored `agents`, `commands`, and `rules` content. Bulk external skill installs under `.agents/skills/` remain ignored by default. To ship a specific skill, add an explicit unignore rule for that skill and review its provenance and license before committing it.
 
-* `.agents/README.md` (this file)
-* `.agents/rules/*.md`
-* `.agents/commands/*.md`
-* `.agents/agents/*.md`
-
-Bulk external skill installs (SPARC, agentdb, swarm-*, ...) land under
-`.agents/skills/` and remain untracked by default. If a specific
-external skill should ship with the repo, add an explicit un-ignore
-line in `.gitignore` (e.g. `!.agents/skills/my-skill/`).
-
-Per-tool directories (`.claude/`, `.codex/`, ...) remain gitignored for
-runtime state; only `.claude/CLAUDE.md` (harness-specific top-of-tree
-brief) is tracked from that side.
-
-## Adding a rule / command / agent
-
-1. Create the markdown file under the appropriate `.agents/<category>/`.
-2. Commit it. Every tool sees the new content immediately through its
-   junction/symlink -- no per-tool copies to keep in sync.
+Per-tool runtime state remains ignored. Never commit credentials, local memory databases, session state, generated logs, or private investigation data as agent configuration.

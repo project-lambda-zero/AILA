@@ -1,169 +1,208 @@
-# MCP Arsenal -- External Server Inventory
+# MCP Integration and Tool Arsenal
 
-Curated inventory of MCP servers evaluated for use alongside AILA's in-tree
-binary-analysis servers. Each entry lists its upstream source, license,
-wire transport, domain, maintainer status, and how to register it in AILA's
-MCP instance catalog.
+AILA's tool layer combines a generic client, server specifications, per-server middleware, response adapters, an approval-gated instance catalog, and a separate personal ICUHUB gateway. This document describes those implemented surfaces. It is not a third-party server popularity, maintenance, or license survey.
 
-## Built-in servers (the AILA baseline)
+For reasoning-client controls, see [LLM Integration](LLM_INTEGRATION.md). For personal account linking and browser-managed credentials, see [ICUHUB Self-Service Onboarding](ICUHUB_SELF_SERVICE_ONBOARDING.md).
 
-`rea` and `reverser_belt` are the two binary-analysis MCP servers AILA
-ships specs for. They are the canonical binary reverse-engineering surface
-and do not need a catalog registration to function; both are declared in
-`SERVER_SPECS` (`src/aila/platform/mcp/server_specs.py`, transport `stdio`).
-`rea` takes its command from `REA_MCP_COMMAND`. `reverser_belt` is the
-external `reverser_belt_mcp` package (repository `ida-headless-mcp-exp`)
-run as `python -m reverser_belt_mcp.server`, overridable with
-`REVERSER_BELT_MCP_COMMAND`; it replaces the archived ida-headless server
-and owns every analytic REA lacks. Every entry below is an external
-candidate, evaluated as a possible complement or replacement.
+## 1. Built-in integrations and prerequisites
 
-## Personal ICUHUB MCP gateway
+"Built-in" means AILA contains the specification and dispatch integration. It does not mean every external executable, analysis backend, or optional service is installed by the Python package.
 
-`icuhub` is a separate user-authenticated MCP surface, not a shared catalog server. `IcuHubMcpGateway` exposes only operations in the current user's live ICUHUB grant catalog. Catalog entries are keyed by deployment, client, user, team, ICUHUB subject, and grant, contain schemas only, expire after 30 seconds, and are invalidated when a grant is revoked or superseded.
+| Server id | Role | Default wire contract | Default endpoint or command | Operator prerequisites |
+|---|---|---|---|---|
+| `audit_mcp` | Source indexing, code search, call/data-flow analysis, and related audit tools | AILA legacy tool HTTP, not native MCP JSON-RPC | `http://127.0.0.1:18822` | A running compatible audit-mcp service and its own analysis dependencies |
+| `android_mcp` | Android application and device-analysis operations | AILA legacy tool HTTP, not native MCP JSON-RPC | `http://127.0.0.1:18823` | A running compatible android-mcp service and its platform tools |
+| `rea` | Native binary reverse engineering: procedures, decompilation, disassembly, cross-references, graphs, segments, strings, and bytes | Native MCP over stdio | `rea mcp` | The `rea-agents` executable on `PATH`, plus the selected provider and its dependencies |
+| `reverser_belt` | Complementary binary analytics, emulation, taint, symbolic checks, patching, diffing, and YARA-related tools | Native MCP over stdio | Current interpreter with `-m reverser_belt_mcp.server` | The separate `reverser_belt_mcp` package importable by the AILA interpreter and its analysis dependencies |
+| `icuhub` | Personal, grant-limited connector operations supplied by an ICUHUB deployment | Native MCP over streamable HTTP | Resolved from the configured ICUHUB deployment | Optional ICUHUB deployment, an authenticated AILA user, and an active personal grant |
 
-Every `tools/list` and `tools/call` receives a fresh single-use `icuhub-mcp` token with at most a five-minute lifetime. The gateway revalidates the exact persisted user, team, and grant at call time. It then enforces the live manifest catalog, input and output schemas, allowed operations, connection selection, and ICUHUB policy. Calls outside the grant catalog return a typed authorization error. An unlinked user sees an empty tool list; a missing grant on an explicit call returns `grant_required`. Neither case falls back to a service account, another user, a team connection, or a platform credential.
+The first four ids and their timeouts are declared in [`server_specs.py`](../src/aila/platform/mcp/server_specs.py). Default call timeouts are 300 seconds for `audit_mcp`, 1800 for `android_mcp`, and 900 for each native binary server. `android_mcp` uses a persistent HTTP connection pool; the other legacy HTTP calls open a client per call.
 
-Read-only calls are replay-safe. Writes and destructive actions require a stable execution idempotency namespace and receive a deterministic principal-bound idempotency key. ICUHUB `pending_approval` responses remain typed pending results and are never reported as completed mutations. Results are redacted and bounded before entering agent context.
+REA and reverser-belt stdio children are shared within an AILA process/event loop rather than spawned for every tool call. Backend and worker processes therefore have independent children and target state. The old `re_analytics` integration is not a current server id.
 
-Dante and the VR, malware, forensics, pentest, and template reasoning paths use this same gateway. Interactive calls use the authenticated user; background calls restore the exact execution user and grant persisted on the task or schedule. Re-linking an account does not silently substitute the new grant for old work. Binary source archives continue through bounded, user-authorized ICUHUB REST rather than a global source credential.
+### Overrides
 
-ICUHUB connection management is intentionally outside this MCP surface: the browser manages manifests, personal connections, and secrets directly against ICUHUB. This integration surface does not provide LLM BYOK.
+Each static spec has an environment variable and a module-scoped `ConfigRegistry` key:
 
-## Registering an external server in AILA
-
-AILA speaks the real Model Context Protocol through two transports,
-implemented in `aila.platform.mcp.mcp_session`:
-
-* `stdio` -- AILA spawns the server as a local child process. The catalog
-  row's `endpoint` carries the spawn command line.
-* `mcp-http` -- streamable-HTTP JSON-RPC against a running server. The
-  catalog row's `endpoint` carries the base URL.
-
-To register a server, an operator inserts a row into the
-`mcp_server_instances` catalog (administered through the RFC-11 MCP
-instance catalog router, god-tier admin only), or the module's boot
-reconciliation provisions it from its `SERVER_SPECS` declaration. The row
-carries `transport` (`mcp-http` or `stdio`), `endpoint`, and capability
-tags. For a static in-code registration, add a `ServerSpec` to
-`aila.platform.mcp.server_specs.SERVER_SPECS` with the matching transport
-and command or URL. A server that advertises a capability a module already
-binds dispatches through `GenericMiddleware` with no code change.
-
-Operational rules that apply to every entry below:
-
-* Pin versions and digests (npm, PyPI, Docker); vendor release tarballs
-  instead of running `npx` at runtime.
-* Run copyleft servers (GPL, AGPL, LGPL) as separate processes; get legal
-  review before distributing any combined work.
-* Isolate offensive and native-analysis servers in containers with minimal
-  capabilities.
-* Apply an egress allowlist and a data-classification policy to any server
-  that sends data off-host (VirusTotal, Hybrid Analysis, Censys).
-* Route long-running work (scans, auto-analysis) through ARQ worker
-  queues; do not hold an MCP call open for a multi-minute operation.
-
-Maintenance status reflects last push or release date observed during the
-survey (late October 2026). Stars are weak evidence and are not listed.
-
-## Binary reverse engineering
-
-| Server | Upstream | License | Transport | Maintained | Register in AILA |
-|---|---|---|---|---|---|
-| REA | github.com/morluto/rea; npm `rea-agents` | MIT | stdio | active (pushed 2026-10-30) | in-tree; `SERVER_SPECS["rea"]`, transport `stdio` |
-| Hex-Rays IDA MCP | github.com/HexRaysSA/ida-mcp | MIT | stdio; streamable HTTP | active (official, 2026-09-25 announcement) | `stdio` row (`uvx ida-mcp`) or `mcp-http` row on port 8737; sandbox IDAPython |
-| GhidraMCP | github.com/LaurieWired/GhidraMCP | Apache-2.0 | stdio; streamable-http | active (release 2.0, 2026-10-10) | `stdio` row; pin the git tag, not the stale PyPI build |
-| radare2-mcp | github.com/radareorg/radare2-mcp | MIT | stdio; HTTP with bearer, read-only, approvals | active (official radareorg org) | `stdio` row, or `mcp-http` row against `r2 -H` |
-| Binary Ninja built-in MCP | docs.binary.ninja/guide/mcp.html | Proprietary (BN license) | GUI HTTP 127.0.0.1:24642; headless stdio (Commercial/Ultimate, macOS/Linux only) | active (BN 6.0) | `mcp-http` row for the GUI server on Windows; `stdio` row for headless |
-| fosdickio/binary_ninja_mcp | github.com/fosdickio/binary_ninja_mcp | GPL-3.0 | stdio bridge to plugin HTTP | active | `stdio` row; copyleft, keep out-of-process |
-| angr built-in MCP | github.com/angr/angr (`angr.mcp.server`) | BSD-2-Clause | stdio; streamable HTTP (GUI, localhost:8642) | active | `stdio` row for symbolic execution |
-| Reversecore MCP | github.com/sjkim1127/Reversecore_MCP | MIT | stdio or HTTP | active but single maintainer | `stdio` row; verify before adopting |
-| Revula | github.com/president-xd/revula | GPL-3.0 | not captured | active | watch list only (copyleft) |
-
-## Code intelligence and audit
-
-| Server | Upstream | License | Transport | Maintained | Register in AILA |
-|---|---|---|---|---|---|
-| Semgrep MCP | github.com/semgrep/semgrep (`semgrep mcp` subcommand) | LGPL-2.1 | stdio; streamable-http | active (monorepo) | `stdio` row (`semgrep mcp`); deterministic SAST beside audit-mcp |
-| GitHub MCP server | github.com/github/github-mcp-server | MIT | remote `https://api.githubcopilot.com/mcp/` or local Docker | active (official) | `mcp-http` row against the remote, or local Docker row |
-| Serena | github.com/oraios/serena | GPL-3.0-or-later (application); MIT (SolidLSP core) | not captured | active | out-of-process registration; copyleft |
-| gopls MCP | go.dev/gopls/features/mcp | BSD-3-Clause | stdio; SSE | experimental | `stdio` row (`gopls mcp`); Go only |
-| CodeQL dev MCP | github.com/advanced-security/codeql-development-mcp-server | Other (unreviewed) | stdio and HTTP | active | hold until license text is reviewed |
-| Repomix | github.com/yamadashy/repomix | MIT | stdio (`--mcp`) | active | `stdio` row; optional context packer |
-
-## Offensive security
-
-| Server | Upstream | License | Transport | Maintained | Register in AILA |
-|---|---|---|---|---|---|
-| Burp MCP | github.com/PortSwigger/mcp-server | GPL-3.0 | local HTTP/SSE from the Burp extension | active (official) | `mcp-http` row against the extension listener; copyleft, out-of-process |
-| msfmcpd (Metasploit) | github.com/rapid7/metasploit-framework (`msfmcpd`) | BSD-3-Clause (main) | stdio or HTTP | active (official) | `stdio` row; isolate the msfrpcd host |
-| Censys Platform MCP | docs.censys.com/docs/platform-mcp-server | Proprietary service | remote HTTP (`https://mcp.platform.censys.io/platform/mcp/`) | active (hosted) | `mcp-http` row; credit-metered, OAuth or PAT |
-| kali-mcp (vxcontrol) | github.com/vxcontrol/kali-linux-image | MIT (image; upstream licenses apply) | streamable HTTPS plus SSE, stdio upstreams behind agentgateway | active | `mcp-http` row; review each of the 14 upstream servers separately |
-| MetasploitMCP | github.com/GH05TCREW/MetasploitMCP | Apache-2.0 | stdio to MSF RPC | stale (2026-02-05) | fallback only |
-
-## Defensive, SOC, and threat intel
-
-| Server | Upstream | License | Transport | Maintained | Register in AILA |
-|---|---|---|---|---|---|
-| Elastic MCP | github.com/elastic/mcp-server-elasticsearch | Apache-2.0 | not captured | active | `mcp-http` row against the Elasticsearch deployment |
-| Splunk MCP Server | splunkbase.splunk.com/app/7931 | Splunk General Terms (commercial) | platform-hosted | active (Splunk-supported; beta label) | platform-hosted registration |
-| Microsoft Sentinel MCP | learn.microsoft.com (Sentinel MCP docs) | Proprietary service | Microsoft-hosted | active (core GA, graph tools preview) | `mcp-http` row against the hosted endpoint |
-| VirusTotal MCP | github.com/VirusTotal/virustotal-mcp | Apache-2.0 | remote HTTP (`https://ai.virustotal.com/mcp`); local stdio | active | `mcp-http` remote row or `stdio` row (`vt-mcp`); egress policy required |
-| CrowdStrike falcon-mcp | github.com/CrowdStrike/falcon-mcp | MIT | not captured | active (pre-1.0, pin versions) | stdio or `mcp-http` row with scoped credentials |
-| Hybrid Analysis MCP | github.com/hybrid-analysis/hybrid-analysis-mcp-server | MIT | stdio; streamable-http on 127.0.0.1:8000 | young (2026-08) | `stdio` row; uploads leave the network |
-| OpenCTI via XTM One | docs.opencti.io (MCP server docs) | Vendor (Community Edition) | hosted HTTP (`https://<xtm-one>/mcp/opencti`) | active | `mcp-http` row; requires XTM One |
-| fleet-mcp (osquery) | github.com/fleetdm/fleet (`cmd/fleet-mcp`) | MIT (root LICENSE) | streamable HTTP `/mcp`; SSE; stdio | active | `mcp-http` row; terminate TLS in front |
-| cosmonic-labs/yara-x-wasm-mcp | github.com/cosmonic-labs/yara-x-wasm-mcp | Apache-2.0 | WASI component over the YARA-X HTTP API | not captured | only if the WASM pipeline is acceptable |
-
-## Web and app runtime
-
-| Server | Upstream | License | Transport | Maintained | Register in AILA |
-|---|---|---|---|---|---|
-| Playwright MCP | github.com/microsoft/playwright-mcp | Apache-2.0 | stdio | active (official) | `stdio` row; browser in an egress-limited sandbox |
-| CyberChef API MCP | github.com/slouchd/cyberchef-api-mcp-server | MIT | stdio | low activity | `stdio` row; wraps the CyberChef REST server |
-| CyberChef MCP | github.com/doublegate/CyberChef-MCP | Wrapper unverified; CyberChef core Apache-2.0 | stdio | young | hold until wrapper license is confirmed |
-| jwt-tools-mcp | github.com/mrfentmen/jwt-tools-mcp | Unverified | stdio | young (2026-09) | audit before use; local decode only |
-
-## Gateways and proxies (fronting, not catalog servers)
-
-These are infrastructure for exposing stdio servers over HTTP, enforcing
-auth, and namespacing tools. They are not registered as catalog servers.
-
-| Server | Upstream | License | Role |
+| Server | Environment endpoint override | Config key | Command override |
 |---|---|---|---|
-| agentgateway | github.com/agentgateway/agentgateway | Apache-2.0 | fronts stdio backends as one virtual MCP server with key auth |
-| Docker MCP Gateway | github.com/docker/mcp-gateway | MIT | container-per-server isolation, secrets, profiles |
-| supergateway | github.com/supercorp-ai/supergateway | MIT | stdio to SSE or streamable HTTP bridge |
-| mcp-proxy | github.com/sparfenyuk/mcp-proxy | MIT | streamable HTTP to stdio bridge |
+| `audit_mcp` | `AUDIT_MCP_URL` | `audit_mcp_url` | Not applicable |
+| `android_mcp` | `ANDROID_MCP_URL` | `android_mcp_url` | Not applicable |
+| `rea` | `REA_MCP_URL` | `rea_mcp_url` | `REA_MCP_COMMAND` |
+| `reverser_belt` | `REVERSER_BELT_MCP_URL` | `reverser_belt_mcp_url` | `REVERSER_BELT_MCP_COMMAND` |
 
-## No first-party server; build in-house wrappers
+Command overrides are split with POSIX `shlex` rules; use forward slashes in Windows paths. Pointing a static stdio spec at an HTTP(S) endpoint selects native streamable-HTTP MCP instead. The HTTP value is a server root: the native session appends `/mcp`.
 
-nuclei, nmap, sqlmap, ffuf, Shodan, Exploit-DB, Velociraptor, and YARA
-have no vendor-maintained MCP server. The recommended path is a thin
-in-house wrapper exposing the CLI or REST surface over stdio, following
-the `reverser_belt` pattern (a standalone MCP server package spawned over
-stdio per AILA process, registered as a `ServerSpec`, with real
-implementations and `isError` plus an install hint when a dependency is
-missing).
+A default timeout is not proof that an operation will finish within that period on every backend. Cold imports and analysis can be expensive. Keep process isolation, CPU/memory limits, and queue capacity aligned with the installed server.
 
-## Excluded
+## 2. Dispatch architecture
 
-| Server | Reason |
+```mermaid
+flowchart LR
+    A[Module tool executor] --> B[McpBridgeTool or IcuHubMcpGateway]
+    B --> C[Server middleware]
+    C --> D[McpClient]
+    D --> E[Legacy HTTP]
+    D --> F[Native stdio JSON-RPC]
+    D --> G[Native streamable HTTP]
+    E --> H[Normalized result]
+    F --> H
+    G --> H
+    H --> I[Specialized or generic adapter]
+    I --> J[Typed message payload and observables]
+```
+
+`McpBridgeTool` is the common `Tool` implementation for configured servers. The factory lazily loads server middleware, and unknown catalog-only server ids use `GenericMiddleware`. The module still decides which servers and tools its agent may invoke; registering a server does not bypass module allowlists or tool authority.
+
+### Client and resolution
+
+`McpClient` provides `list_tool_specs`, `call_tool`, lower-level `post`, health checks, recorder contexts, and shutdown. For ordinary static-server dispatch, endpoint precedence is:
+
+```text
+environment -> ConfigRegistry -> approved enabled catalog row -> static default
+```
+
+A constructor-supplied fixed base URL is a dependency-injection path and bypasses normal resolution. Resolved catalog `instance_id` and source are attached to call logs and telemetry when available.
+
+Capability registries provide two related views:
+
+- module declarations map server descriptors to advertised capabilities;
+- the database catalog maps enabled, approved instances to capability tags and supports round-robin `InstancePool` selection.
+
+A capability match is routing information, not evidence that two servers have identical schemas. Pooling is restricted to compatible middleware families, and callers must still bind tools appropriate to the selected instance.
+
+### Legacy HTTP normalization
+
+The legacy contract is `GET /tools` and `POST /tools/{action}`. `McpClient` normalizes successful dictionaries, bare results, explicit errors, pending states, and malformed responses into the dictionary envelope expected by middleware and adapters. This is why `audit_mcp` and `android_mcp` can share the client without being native MCP peers.
+
+### Native MCP sessions
+
+`mcp_session.py` implements MCP protocol revision `2025-06-18` negotiation over:
+
+- **Streamable HTTP:** lazy `initialize`, `notifications/initialized`, `tools/list`, and `tools/call`, accepting JSON or SSE-framed responses. The client retains `Mcp-Session-Id` and negotiated protocol headers. Safe reads can re-handshake once after a refused session.
+- **Stdio:** newline-delimited JSON-RPC with response demultiplexing by request id. The stdout line limit is 16 MiB. Child exit fails pending requests; a later request can respawn the child.
+
+Native results retain `structuredContent` as `_mcp_structured` and map text or `isError` content into the common envelope. Sessions are shared by event loop and endpoint/command key. Per-client `aclose` releases its reference and HTTP pool; shared-session shutdown owns final transport teardown.
+
+For a non-replay-safe HTTP mutation, a refused session does not trigger a second call. The outcome is treated as unknown because the first request may already have committed. This is distinct from a safe read retry.
+
+## 3. Server middleware
+
+Middleware owns behavior that does not belong in a wire client:
+
+| Middleware | Current responsibilities |
 |---|---|
-| MISP misp-mcp (github.com/MISP/misp-mcp) | no license grant detected |
-| SigmaHQ sigma-mcp-server | no LICENSE file |
-| FiligranHQ xtm-mcp | archived 2026-07-05 |
-| ThreatFlux YaraFlux | archived 2026-10-06 |
-| PhialsBasement nmap-mcp-server | archived |
-| Puppeteer MCP (@modelcontextprotocol/server-puppeteer) | deprecated and archived; use Playwright |
-| drvcvt/radare2-mcp | CC BY-NC-SA 4.0, non-commercial license |
-| karimodm/angrMCP | stale; superseded by the angr built-in server |
-| mrexodia/ida-pro-mcp | superseded by the official Hex-Rays IDA MCP |
-| standalone semgrep/mcp repo | archived 2025-10-28; use the `semgrep mcp` subcommand |
-| mitsuakki/reverse-mcp | unauthenticated gateway; requires SYS_PTRACE and seccomp:unconfined |
-| sudohakan/kali-mcp-server | runs as root in its container; 1 star |
-| Shodan community wrappers (w0h1v, daedalus, GangGreenTemperTatum, aethrox, ADEOSec) | low signals, unmaintained; wrap the REST API in-house |
-| Greptile MCP | SaaS only, no self-host path |
-| binwalk MCP wrappers (moonlightelite, Cossack9989) | a few commits each, unverified |
-| rea-ghidra-toolkit (io.github.ethanhunt1981) | remote served through third-party gitmcp.io |
-| Velociraptor community servers (mgreen27, Hackerobi) | proof-of-concept quality; socfortress option is AGPL-3.0 |
+| `AuditMcpMiddleware` | Argument aliases and validation, server-specific fallback and polling, prewarm/dedup behavior, cached catalogs, and the bridge-side virtual `read_lines` tool. |
+| `AndroidMcpMiddleware` | Android-specific request shaping, session/pipeline behavior, and per-tool schema discovery. |
+| `ReaMiddleware` | Converts server-injected `target_path` into REA active-target affinity. Calls for one active target can overlap; target switches wait for in-flight calls. Session loss clears target state. |
+| `ReverserBeltMiddleware` | Opens a path once per session, injects `binary_id`, handles two-target diffs, and polls explicit pending states within a wall-clock budget. |
+| `GenericMiddleware` | Pass-through catalog and call behavior for integrations without custom middleware. |
+
+Binary target paths and handles are supplied by trusted module/server plumbing, not invented by the model. Middleware must not turn an agent-provided arbitrary path into an authorized investigation target.
+
+Middleware wraps one logical operation in a recorder context. Polls, prewarm requests, and fallback requests use the unrecorded low-level primitive inside that envelope so the final call log describes the logical outcome rather than one row per internal poll.
+
+## 4. Response adapters and observables
+
+Adapters are pure functions from a normalized raw result plus `AdapterContext` to `AdapterResult`:
+
+- `payload_kind` and `payload` become the persisted operator-facing tool message;
+- `observables_delta` is merged into reasoning case state;
+- `summary` provides a compact result description;
+- provenance includes server id, tool name, and call id.
+
+Resolution prefers a specialized `(server, tool)` adapter. Otherwise a tool in the static or live runtime catalog uses the generic adapter. Unknown tools return no adapter and produce an explicit executor error rather than disappearing from the message stream.
+
+Specialized adapters exist for high-value audit, REA, reverser-belt, symbolic/dynamic, and ICUHUB result shapes. A generic adapter makes a newly catalogued tool callable, but it does not guarantee domain-specific rendering or validation.
+
+Observable previews are bounded. The shared rendering budget is 32 KiB, list previews are capped, and raw operator-facing responses remain in the message store. MCP observable strings are recursively sanitized before case-state merge, while platform-reserved directive, recall, and ledger keys retain their trusted contents. Raw tool output remains untrusted evidence even after rendering.
+
+## 5. Instance catalog and approval
+
+Platform administrators manage `/platform/mcp/instances` through the API. The surface supports create, list, patch, delete, live tool inspection, approval, and revocation.
+
+1. Create an instance with a name, module scope, endpoint, transport, capability tags, and optional team metadata.
+2. A new row starts `pending` and is absent from live resolution even when `enabled=true`.
+3. Inspect the live tools and schema hash.
+4. Approve the row to pin the observed schema. Approval and its audit event commit together.
+5. Revoke with a reason to remove it from resolution without deleting its history.
+
+The current admin router accepts `http` and `stdio` create requests. The catalog/client internals also understand `mcp-http`, and static stdio specs can switch to native HTTP through an HTTP(S) environment or config endpoint. Arbitrary native-HTTP catalog creation is not exposed by the current admin router; do not assume a remote MCP server can be added solely through that API.
+
+For stdio, the executable command comes from the static `ServerSpec` and its command override, not from an arbitrary catalog endpoint string. A catalog-only stdio server without a usable static command is not a complete integration.
+
+Tool descriptions and schemas also have a process-scoped hash tripwire. Non-strict mode warns and adopts a changed hash; `platform.mcp_tool_hash_strict=true` refuses changes. Personal ICUHUB catalogs always use strict per-principal verification. This complements, but does not replace, approval and server trust.
+
+## 6. Optional external integrations
+
+No third-party offensive, threat-intelligence, SaaS, or gateway inventory is pre-registered by this document. An external integration is optional code/configuration and must be evaluated against the current upstream artifact at adoption time.
+
+A complete integration normally requires:
+
+1. A pinned server package or deployment, reviewed credentials, network egress, filesystem access, and process isolation.
+2. A `ServerSpec` when a stable id, default endpoint/command, timeout, or command override is needed.
+3. A module descriptor/capability declaration and explicit inclusion in that module's tool allowlist and executor policy.
+4. `GenericMiddleware` for pass-through behavior, or custom middleware for target affinity, polling, authorization, and request shaping.
+5. Generic adaptation for basic results, or a specialized adapter for stable typed payloads and observables.
+6. Catalog approval where catalog routing is used, followed by health and schema inspection in every relevant worker environment.
+
+Adding only a database row does not install a server, authorize every module, make its operations safe, or create a specialized evidence contract. Likewise, an external MCP gateway is infrastructure, not an AILA tool adapter.
+
+Pin versions and digests, review upstream licenses and security terms at adoption time, and avoid runtime downloads from mutable tags. Use an egress allowlist for remote services and isolate offensive or native-analysis processes. This guide intentionally makes no current maintenance or licensing assertions about external projects.
+
+## 7. Personal ICUHUB typed tools
+
+`IcuHubMcpGateway` is not a process-global `McpBridgeTool` and does not fall back to a service account. Tool names and schemas come from the current user's live ICUHUB grant catalog; there is no fixed AILA-wide list of connector operations.
+
+### Principal and credential boundary
+
+- Interactive calls resolve the authenticated AILA user and team. API-key or system work without a user receives no personal tools.
+- Background work restores the exact persisted execution user, team, and grant. Re-linking does not silently replace the grant for old work.
+- Catalogs and sessions are partitioned by nonsecret deployment identity, user, team, subject, and grant. Schema-only catalogs expire after 30 seconds and are bounded; grant invalidation closes matching sessions and clears cached state.
+- Every HTTP write obtains a fresh single-use `icuhub-mcp` bearer token with a lifetime of at most 300 seconds. Tokens are not catalog entries or reusable session credentials.
+- The browser manages connections, manifests, consent, and vendor secrets directly with ICUHUB. This MCP gateway does not manage credentials or provide LLM bring-your-own-key behavior.
+
+An unlinked user gets an empty tool list. An explicit call without a usable grant returns `grant_required` or `grant_inactive`. Calls outside the live catalog return `not_authorized`; schema changes return `schema_drift` and require fresh approval.
+
+### Validation and mutation safety
+
+Before dispatch, the gateway rejects credential-management operations and secret-bearing agent arguments, checks input JSON Schema, and verifies the live operation. Output schemas are validated when declared. Results and errors are redacted and bounded before adaptation.
+
+Read-only operations are marked replay-safe. Other operations require a stable execution idempotency namespace. The gateway derives a deterministic key from the grant, operation, canonical arguments, and namespace, then sends it in MCP `_meta`, not as a model-visible tool argument.
+
+### Typed result states
+
+| State | Meaning |
+|---|---|
+| `ready` | A read completed. |
+| `completed` | A write reached terminal success. |
+| `no_op` | The operation completed without applying a change. |
+| `accepted` | Asynchronous execution was accepted; not complete. |
+| `pending` | Work is submitted or executing; not complete. |
+| `pending_approval` | Approval is required; not complete and not a successful mutation. |
+| `failed`, `denied`, `cancelled`, `conflict` | Terminal failure states. |
+| `outcome_unknown` | An attempted write needs reconciliation; automatic replay is forbidden. |
+| `error` | Typed transport, authorization, schema, or upstream failure; inspect `error_kind` and `outcome`. |
+
+`pending_approval`, `accepted`, and `pending` are nonterminal. `outcome_unknown` carries recovery guidance and must not be converted into success or blindly retried. The ICUHUB adapter preserves these distinctions in agent summaries and observables.
+
+## 8. Audit, privacy, and operations
+
+Module recorders persist one logical call row with server, action, resolved instance, duration, status, bounded redacted arguments, result size, and a bounded error excerpt. Ambient investigation, branch, and turn correlation is attached when present. Configured per-call MCP accounting is accrued separately from LLM token cost.
+
+Tool outputs can contain secrets, malicious instructions, and very large payloads. Redaction and bounded logs do not make the underlying analysis service trusted. Protect the message database, apply server-specific filesystem policies, and avoid placing credentials in tool arguments.
+
+For health checks, legacy registry probes inspect the service's HTTP surface, while native MCP probes use `tools/list`. A successful health check proves protocol reachability only; it does not prove every backend dependency or operation is functional.
+
+## 9. Focused verification
+
+```bash
+python -m pytest tests/platform/mcp/test_mcp_session.py tests/test_mcp_client.py -q
+python -m pytest tests/test_mcp_instance_catalog.py tests/api/test_mcp_instance_api.py -q
+python -m pytest tests/test_icuhub_mcp_gateway.py tests/test_icuhub_mcp_hardening.py -q
+python -m pytest tests/platform/operations/test_mcp.py tests/modules/test_icuhub_execution_matrix.py -q
+```
+
+Run adapter tests for the changed server as well. Live checks require explicitly installed test servers and non-production targets; unit tests do not validate Ghidra, Android, or third-party connector availability.
+
+Related documents: [Platform Internals](PLATFORM_INTERNALS.md), [Module Standard](MODULE_STANDARD.md), [Data Protection](DATA_PROTECTION.md), and [Security Model](SECURITY_MODEL.md).

@@ -1,570 +1,227 @@
 # AILA Security Model
 
-Reference for authentication, authorization, JWT issuance, and the request-time
-protections that wrap every endpoint.
+This document describes the authentication, authorization, team-isolation, credential, ICUHUB, request-middleware, and sandbox controls implemented in the current backend and console. It is a design and operator reference, not a proof that a deployment has been configured securely.
 
----
+Related references: [database domains](DB_SCHEMA.md), [platform persistence](database/platform.md), and [data protection](DATA_PROTECTION.md).
 
-## Overview
+## Trust boundaries and principals
 
-AILA accepts two credential types that resolve to the same JWT-Bearer auth
-context:
+AILA accepts two principal types through the unified `require_user_or_api_key` dependency:
 
-1. **User accounts** -- username + password (argon2id-hashed) → user JWT pair
-   (`typ=user_access` + `typ=user_refresh`). Created by an admin via
-   `POST /users` or auto-provisioned by OIDC. First-boot admin is created from
-   `AILA_ADMIN_PASSWORD`.
-2. **API keys** -- `aila_sk_<32 hex>` raw secrets (bcrypt-hashed) → API-key JWT
-   pair (`typ=access` + `typ=refresh`). Issued via `POST /auth/keys` (admin),
-   the CLI (`aila create-api-key`), or the optional `AILA_BOOTSTRAP_KEY`
-   first-boot path.
+| Principal | Long-term credential | Stored verifier | Request credential |
+|---|---|---|---|
+| Local user | Username and password, or OIDC identity | Argon2id password hash for local login; OIDC subject for federated identity | `user_access` Bearer JWT |
+| API key | One-time raw API key | bcrypt hash and short identification prefix | `access` Bearer JWT |
 
-Both paths land in the same place: an HS256-signed JWT carried as
-`Authorization: Bearer <token>`. The unified dependency `require_user_or_api_key`
-(`src/aila/api/auth.py`) decodes either token type and returns an `AuthContext`
-with `user_id`, `role`, `auth_type` (`"user"` or `"api_key"`), and `team_id`
-(`None` for admin tokens, which see across teams).
+Both produce an `AuthContext` containing principal id, current role, authentication type, home team, effective resource team, and permanent platform-admin status. Personal ICUHUB operations additionally require `auth_type == "user"` and an active `user_records` row.
 
-OIDC providers (Microsoft, Google, generic) are layered on top of the user
-account flow: a successful OIDC callback auto-provisions a `UserRecord` and
-returns the same user JWT pair.
+The main external boundaries are the browser-to-AILA API connection, AILA-to-PostgreSQL/Redis, worker-to-tool and SSH connections, optional OIDC providers, optional ICUHUB, and the remote sandbox host. Vendor credentials for ICUHUB connections do not cross the AILA API in the browser-direct flow.
 
-RBAC has three roles ordered by privilege:
+## Bootstrap and account lifecycle
 
-```
-admin (2) > operator (1) > reader (0)
-```
+### First boot
 
-Higher levels inherit lower-level access. `require_role("operator")` permits
-`operator` and `admin`; `require_role("reader")` permits everyone.
----
+When `user_records` is empty, startup requires `AILA_ADMIN_PASSWORD` and creates an active home-less `admin` user with the admin role. Startup fails if the password is absent. There is no default password. Remove the bootstrap password from the process environment after account creation.
 
-## User Account Lifecycle
+`AILA_BOOTSTRAP_KEY` is an independent optional path. If no API keys exist, its value is hashed and stored as an admin key. Remove it after bootstrap. When the first admin user is created, existing API keys with no user link are attached to that user.
 
-User accounts live in `user_records` (`UserRecord` in
-`src/aila/storage/db_models.py`). Each row carries:
+Set a stable high-entropy `AILA_JWT_SECRET_KEY` before issuing tokens. If it is absent, each process generates a random signing secret and existing tokens stop validating after restart.
 
-```
-UserRecord:
-  id:               UUID (used as user_id in user JWTs)
-  username:         unique, 3..64 chars
-  email:            optional
-  hashed_password:  argon2id hash, or NULL for OIDC-only accounts
-  role:             "admin" | "operator" | "reader"
-  group_id:         optional team-scoping label
-  is_active:        soft-delete flag (false = locked out)
-  oidc_sub:         OIDC `sub` claim, set on auto-provisioned accounts
-  last_login_at:    timestamp of last successful /auth/login
-  created_at:       creation timestamp
-  updated_at:       last modification timestamp
-```
+### Local users and OIDC
 
-### First-boot admin
+Administrators create and update users through `/users`. Deactivation is `is_active=false`; authentication checks the current row and rejects deactivated users. Password login returns the same client-facing failure for unknown, inactive, OIDC-only, and wrong-password cases, while recording a more specific server-side audit reason.
 
-On startup the lifespan hook checks `user_records`. If the table is empty:
+Administrator password creation and reset use the HaveIBeenPwned k-anonymity range check. Failure to reach that service does not block the operation, so it is a supplemental breached-password check, not the password policy's only control.
 
-1. Read `AILA_ADMIN_PASSWORD` from the environment.
-2. If unset, **startup fails with `RuntimeError`** -- no unprotected admin
-   account is ever created automatically.
-3. If set, create user `admin` with that password (argon2id-hashed via
-   `argon2-cffi`, OWASP defaults: time_cost=3, memory_cost=65536,
-   parallelism=4, hash_len=32).
-4. Any pre-existing `ApiKeyRecord` rows with a NULL `user_id` are attached to
-   the new admin account (legacy-key migration path).
-5. Log a notice instructing the operator to remove `AILA_ADMIN_PASSWORD` from
-   the environment.
+OIDC supports Microsoft, Google, and generic providers:
 
-Subsequent boots skip the hook because `user_records` is no longer empty.
+- Provider client secrets are stored through SecretStore and never returned by provider read APIs.
+- Authorization uses a ten-minute signed `oidc_state` value in both an HttpOnly SameSite=Lax cookie and the upstream state parameter. The callback requires an exact match.
+- Google and generic providers use issuer discovery and JWKS verification; Microsoft uses its confidential-client flow.
+- A newly provisioned user requires the provider's `default_team_id`.
+- A validated scalar `role` claim or the first valid entry in a `roles` claim supplies the initial role; absent or unrecognized values fall back to operator.
+- Successful callback issues the same in-memory access token and HttpOnly refresh-cookie session as password login.
 
-### Admin-issued accounts
+OIDC provider administration is restricted to permanent platform administrators.
 
-`POST /users` (admin only) creates additional accounts:
+## Token and cookie lifecycle
 
-- Password is validated against the HaveIBeenPwned k-anonymity range API
-  (T-138-09 / D-19). Hits are rejected with 422.
-- Password is hashed via `hash_user_password()` (argon2id) before storage.
-- `role` must be one of `admin`, `operator`, `reader`.
-- The creation event is dual-written to structlog and `AuditEventRecord`.
+| Token | Default lifetime | Transport and persistence |
+|---|---|---|
+| User access, `typ=user_access` | 1 hour | Returned in JSON and sent as Bearer. The console keeps it in memory only. |
+| User refresh, `typ=user_refresh` | 7 days | Sent in the HttpOnly `aila_refresh` cookie. Its SHA-256 hash, expiry, revocation, and client metadata are persisted. A non-browser caller can still use the legacy JSON-body field. |
+| API-key access, `typ=access` | 30 days | Returned in JSON. Configurable for new tokens through `platform.jwt_access_expiry_s`. |
+| API-key refresh, `typ=refresh` | 90 days | Returned in JSON and accepted by `/auth/refresh`. Configurable for new tokens through `platform.jwt_refresh_expiry_s`. |
 
-`PATCH /users/{user_id}` updates role, email, `is_active`, or password.
-Soft-delete is `is_active=false`; the record stays in the table.
+User login and refresh responses set `refresh_token` to NULL. Query-string refresh tokens are not accepted. Refresh validates the signature, token type, current user, and persisted hash row. The user refresh token value is not rotated, but its cookie Max-Age and CSRF cookie are reissued.
 
-### Login (`POST /auth/login`)
+API-key refresh returns a new access token, not a new refresh token. Revoking the key invalidates both its access and refresh tokens.
 
-Body: `{"username": ..., "password": ...}`. The handler:
+All access tokens carry a `jti`. Authentication performs these checks:
 
-1. Looks up `UserRecord` by `username`.
-2. Returns **401 "Invalid credentials"** on missing user, `is_active=false`,
-   OIDC-only account (no local password), or wrong password -- the response
-   string is identical for every failure mode (T-138-10: no username
-   enumeration).
-3. On success: issues a user JWT pair, updates `last_login_at`, writes a
-   `login_success` audit event.
-4. On failure: writes a `login_failed` audit event with the specific reason
-   in `details_json` (server-side only; never reflected to the client).
+1. Verify HS256 signature, expiry, and expected token type.
+2. Require a `jti` and query the Redis denylist.
+3. Fail with 503 if Redis cannot answer the revocation query; do not authenticate on an unknown revocation state.
+4. Load the current user or API-key record, with the auth-state cache as an optimization, and reject inactive or revoked identities.
+5. Resolve current role, home team, and authorized effective team.
 
-Response shape:
+Logout revokes the current access-token `jti` for its remaining lifetime, marks the presented refresh-token row revoked, and clears both auth cookies. Redis failure prevents a false successful revocation response. Session-management endpoints list and revoke the current user's refresh rows without exposing token hashes.
 
-```json
-{
-  "data": {
-    "access_token": "...",
-    "refresh_token": "...",
-    "token_type": "bearer",
-    "expires_in": 31536000
-  }
-}
+### Browser storage and CSRF
+
+- `aila_refresh`: HttpOnly, SameSite=Lax, Path=/, seven-day Max-Age.
+- `aila_csrf`: intentionally readable by the SPA, SameSite=Lax, Path=/, seven-day Max-Age.
+- Both are Secure when the request URL or first `X-Forwarded-Proto` value is HTTPS. Deployments must configure trusted proxy handling correctly.
+- The access token is not written to local storage, session storage, or cookies. A reload uses `/auth/refresh/user`; concurrent renewals share one request.
+- Cross-tab logout writes only a token-free invalidation signal.
+
+For POST, PUT, PATCH, and DELETE requests carrying `aila_refresh` without a Bearer token, `CSRFMiddleware` requires `X-CSRF-Token` to match `aila_csrf` using constant-time comparison. GET, HEAD, and OPTIONS are exempt. Bearer-authenticated requests are exempt because they are not cookie-authenticated. Requests with neither credential continue to the route, which still decides whether authentication is required.
+
+SameSite=Lax supports top-level OIDC callback GETs. The double-submit check protects cookie-authenticated mutations; it does not replace output encoding, CSP, or XSS prevention.
+
+## RBAC and administrative scope
+
+The role hierarchy is:
+
+```text
+admin > operator > reader
 ```
 
-The refresh token is **also persisted** as SHA-256 in `refresh_token_records`
-with the originating `ip_address` and `user_agent`, so refreshes can be
-revoked server-side independent of JWT expiry.
+`require_role` enforces a minimum role using the current database-backed `AuthContext`. A route's minimum role is not its complete authorization policy: routes can additionally require permanent platform-admin status, real-user authentication, team ownership, operation approval, or an active personal grant.
 
-### Refresh and logout
+Permanent platform administrator, also called god-tier in code, means:
 
-| Endpoint | Purpose |
-|----------|---------|
-| `POST /auth/refresh/user?refresh_token=...` | Verify the refresh token row is not revoked and the user is still active, then issue a new access token. Refresh token is NOT rotated. |
-| `POST /auth/logout` | Deny-list the current access token's `jti` in Redis for its remaining lifetime, mark the `RefreshTokenRecord` row revoked, and clear both auth cookies. |
-| `GET /auth/sessions` | List the caller's own non-revoked, non-expired refresh sessions (id, ip, user agent, timestamps -- never the token hash). |
-| `DELETE /auth/sessions/{session_id}` | Revoke one of the caller's own sessions by row id. |
-
----
-
-## API Key Lifecycle
-
-### Generation
-
-API keys are generated with the `aila_sk_` prefix followed by 32 hex characters:
-
-```
-aila_sk_a3f1b2c4d5e6f7a8b9c0d1e2f3a4b5c6
+```text
+role == admin AND home_team_id IS NULL
 ```
 
-The raw key is shown **exactly once** at creation time. It is never stored -- only
-its bcrypt hash is persisted in the `ApiKeyRecord` table.
+Selecting an effective team changes resource visibility, not this permanent identity. Global control-plane operations such as OIDC provider management, MCP catalog administration, prompt/lifecycle promotion, and direct platform sandbox execution can require this status explicitly. A team-scoped admin is not equivalent.
 
-### Creation paths
+Direct tool invocation also checks the tool's invocation declaration. An operator cannot invoke every registered tool merely by reaching the route.
 
-| Method | Command / Endpoint | Role Required |
-|--------|-------------------|---------------|
-| API | `POST /auth/keys` | admin |
-| CLI | `aila create-api-key --role admin` | N/A (direct DB access) |
-| Bootstrap | `AILA_BOOTSTRAP_KEY` env var | N/A (first start only) |
+## Effective teams and data isolation
 
-### Storage
+### Scope resolution
 
-```
-ApiKeyRecord:
-  id:          UUID (primary key, used as key_id in JWTs)
-  hashed_key:  bcrypt hash of raw key
-  key_prefix:  first 12 chars (e.g., "aila_sk_abcd") for identification
-  role:        "admin" | "operator" | "reader"
-  label:       optional human-readable label
-  created_by:  key_id of the admin who created this key (or "system"/"bootstrap")
-  created_at:  creation timestamp
-  revoked_at:  null if active, timestamp if revoked
-```
+`X-AILA-Team-ID` is the normal effective-team transport. `GET /events/stream` can instead accept `team_id` as a query parameter. Supplying both with different values is rejected.
 
-### Verification
+| Caller | No override | Authorized override |
+|---|---|---|
+| Permanent platform-admin user | Global resource view, `team_id=NULL` | Any active team; permanent platform-admin status remains true |
+| Other user with home team | Home team, after active-team validation | Another active team only with an explicit `team_member_records` edge |
+| Non-admin user or key without home team | Rejected | No global fallback |
+| API key with home team | Home team, after active-team validation | Overrides are rejected because they require user authentication |
+| Home-less admin API key | Global resource view | Overrides are rejected |
 
-On `POST /auth/token`, the client sends the raw API key. The server:
+`/me/team-scopes` returns the real user's authorized choices. Team registry and membership administration under `/admin/teams` is restricted to permanent platform administrators. Teams are soft-deleted, and deleted teams cannot be selected.
 
-1. Iterates active (non-revoked) `ApiKeyRecord` rows matching the key prefix
-2. Verifies the raw key against each `hashed_key` using bcrypt (`pwdlib`)
-3. On match, issues a JWT access token and refresh token
-4. On no match, returns 401
+The role label on `team_member_records` is administrative metadata. It does not independently elevate or reduce request RBAC; the user's current global role remains authoritative.
 
-### Revocation
+### ORM filtering and its limits
 
-`DELETE /auth/keys/{key_id}` sets `revoked_at` to the current timestamp. This
-immediately invalidates:
+Request and worker entry points bind `TeamContext` into a context variable. Sessions inherit it unless given an explicit context. A SQLAlchemy `do_orm_execute` listener adds `WHERE team_id = ...` to SELECT statements for entities with a `team_id` column when the context is non-global.
 
-- All access tokens issued from this key (blacklist check on every request)
-- All refresh tokens issued from this key (same key_id blacklist)
-- The API key itself (cannot issue new tokens)
+Important limits:
 
-Revocation is **permanent and instant**. There is no un-revoke operation.
+- The listener filters ORM reads, not arbitrary SQL or every write.
+- Models without `team_id` require owner-specific or global authorization logic.
+- Service code must stamp ownership correctly and must not use an unscoped session for ordinary tenant work.
+- Raw SQL, bulk operations, external objects, and filesystem artifacts need explicit scope checks.
+- Personal ICUHUB tables add forced PostgreSQL RLS; ordinary team-scoped tables do not thereby acquire RLS.
 
----
+## Secret and credential storage
 
-## JWT Token Lifecycle
+| Material | Control |
+|---|---|
+| Local passwords | Argon2id hashes in `user_records`; plaintext is not persisted. |
+| API keys | bcrypt hashes in `apikeyrecord`; only a short prefix is retained for identification. |
+| User refresh tokens | SHA-256 hash in `refresh_token_records`; raw token is in the HttpOnly cookie. |
+| AILA JWT signing | HS256 with `AILA_JWT_SECRET_KEY`; configure a stable deployment secret. |
+| Provider, SSH, OIDC, integration, and similar application secrets | AES-256-GCM ciphertext in `secretrecord`, with external keyring material. |
+| ICUHUB deployment client secret | SecretStore value referenced by `icuhub.client_secret_ref`; plaintext configuration is not the storage path. |
+| ICUHUB user and vendor credentials | ICUHUB-owned; browser-direct submission keeps them out of AILA's API and database. |
 
-### Access tokens
+`SecretStore` uses a fresh 12-byte nonce and binds ciphertext to scope, secret key, key version, and algorithm as associated data. The JSON keyring is outside PostgreSQL. Losing it makes stored ciphertext unrecoverable; a database backup alone is therefore not a complete secret backup.
 
-Issued in two flavours depending on the credential path:
+On POSIX, keyring writes request owner-only mode 0600. Windows uses `icacls` to remove inheritance and grant the current owner full control, but ACL hardening is best-effort and logs a warning on failure. Operators must verify filesystem permissions and protect keyring backups.
 
-| Path | Endpoint | `typ` claim | Default expiry |
-|------|----------|-------------|----------------|
-| User account | `POST /auth/login` | `user_access` | 1 year (`_USER_ACCESS_EXPIRY` in `auth.py`) |
-| API key | `POST /auth/token` | `access` | 30 days, configurable via `platform.jwt_access_expiry_s` |
+Rotation adds a version, re-encrypts each master-key record, retains old versions for failures, and journals counts and failed record identifiers without plaintext. A partial rotation result requires follow-up; it is not reported as complete success.
 
-Both tokens share the same envelope (HS256, `AILA_JWT_SECRET_KEY`-signed) and
-both are accepted by `require_user_or_api_key`.
+SecretStore itself has no environment-variable fallback. Individual callers can define an explicit fallback, as the LLM provider does for its API key, so review the consuming service rather than assuming one universal resolution chain.
 
-**User-token claims (`typ=user_access`):**
+## ICUHUB browser-direct boundary
 
-| Claim | Type | Purpose |
-|-------|------|---------|
-| `user_id` | str | `UserRecord.id` |
-| `role` | str | `admin` / `operator` / `reader` |
-| `team_id` | str \| null | Team scope; `null` = admin (cross-team) |
-| `typ` | str | `"user_access"` |
-| `exp`, `iat` | int | Expiry, issued-at |
+ICUHUB is optional and separately operated. AILA stores personal grant and nonsecret connection metadata; ICUHUB owns account credentials, vendor connections and secrets, offline grants, operation policy, and approval decisions.
 
-**API-key claims (`typ=access`):**
+### Account link and consent
 
-| Claim | Type | Purpose |
-|-------|------|---------|
-| `jti` | str | Unique token identifier (`uuid4().hex`) |
-| `key_id` | str | Issuing `ApiKeyRecord.id` |
-| `role` | str | Key's role |
-| `typ` | str | `"access"` |
-| `exp`, `iat` | int | Expiry, issued-at |
+1. A permanent platform administrator configures the deployment client's base URL, client id, callback and console return URLs, and secret. Only the SecretStore reference remains in ConfigRegistry.
+2. Account Connect and reauthorization default to `authorization_mode="full"`; they are not an initial management-only bootstrap grant.
+3. AILA creates state, nonce, and PKCE S256 verifier/challenge. It encrypts the ten-minute transaction into an HttpOnly, Secure, SameSite=Lax callback-path cookie.
+4. The AILA Settings account flow calls ICUHUB directly with credentialed CORS JSON for sign-in, signup, verification, recovery, and consent. ICUHUB passwords, account-session tokens, and email capabilities do not transit the AILA backend.
+5. Consent can return only to the exact allowed AILA callback path. The callback requires the existing AILA refresh cookie and a valid refresh row, validates the transaction, exchanges the code, stores opaque grant/subject/scope metadata, clears the transaction cookie, and redirects with a local result marker.
+6. Creating a connection sends its configuration and secret fields directly to ICUHUB, then validates connectivity. After successful validation, the UI starts another explicit `full` authorization so the operator selects the exact connections to authorize. Creation does not silently add the new connection to the grant.
 
-### Refresh tokens
+Verification and recovery capabilities arrive in the AILA URL fragment, are consumed by the connector, and are removed from browser history before use.
 
-Used to obtain new access tokens without re-presenting the original credential.
+### Per-call tokens and direct requests
 
-| Path | Endpoint | `typ` claim | Server-side row | Default expiry |
-|------|----------|-------------|-----------------|----------------|
-| User account | `POST /auth/refresh/user?refresh_token=...` | `user_refresh` | `RefreshTokenRecord` keyed by SHA-256 of the token | 1 year |
-| API key | `POST /auth/refresh` (Bearer = refresh JWT) | `refresh` | None -- revocation rides on `ApiKeyRecord.revoked_at` blacklist | 90 days, `platform.jwt_refresh_expiry_s` |
+Every ICUHUB-origin connection or credential request first calls `/me/integrations/icuhub/browser-token`. AILA resolves the exact active real-user grant and effective resource team and returns an `icuhub-api` token and service URL. Responses are marked private/no-store.
 
-The API-key refresh issues both a new access token AND a new refresh token. The
-old refresh token stays valid until its own `exp` -- there is no single-use
-enforcement.
+The console requires a 1 to 300 second lifetime and the requested scope. Each direct call requests a fresh token and uses:
 
-The user refresh endpoint does NOT rotate the refresh token; revocation is
-handled instead by setting `revoked_at` on the `RefreshTokenRecord` row
-(`POST /auth/logout` or `DELETE /auth/sessions/{id}`).
+- `Authorization: Bearer` with `credentials: "omit"`;
+- `cache: "no-store"`, `redirect: "error"`, and `referrerPolicy: "no-referrer"`;
+- exact-origin URL validation and bounded response bodies;
+- identity and team-generation checkpoints so a login or scope change cannot silently complete an old operation under a new identity.
 
-### Signing
+Tokens are not stored in React state, TanStack Query, cookies, or browser storage. Direct calls do not retry a mutation with another identity or token. Public catalog and manifest calls carry no credentials.
 
-- **Algorithm:** HS256 (symmetric HMAC-SHA256)
-- **Secret:** `AILA_JWT_SECRET_KEY` environment variable
-- **Library:** PyJWT
+MCP list and call paths obtain fresh `icuhub-mcp` tokens through the same broker contract. Revocation, disablement, or supersession marks only the affected grant inactive and invalidates dependent catalogs/sessions. Missing, foreign, inactive, or superseded grants fail closed. There is no shared team connection, service-account vendor credential, or global bearer fallback.
 
-**Production requirement:** `AILA_JWT_SECRET_KEY` MUST be set. Without it, a random
-secret is generated on each process start, invalidating all existing tokens on restart.
-
-### Blacklist check
-
-On every authenticated request, the decoder runs:
-
-1. Decode the JWT and verify the HS256 signature.
-2. Reject if `typ` does not match the expected type for the caller dependency.
-3. Check Redis for `aila:auth:revoked-jwt:{jti}` and reject a present key with
-   401. If Redis cannot provide a revocation answer, reject the request with
-   503 instead of allowing an unverified token.
-4. For API-key tokens (`typ=access`): look up `ApiKeyRecord` by `key_id` and
-   reject if the row is missing or `revoked_at` is set.
-5. For user tokens (`typ=user_access`): look up `UserRecord` by `user_id` and
-   reject if missing or `is_active=false`.
-6. Build `AuthContext(user_id, role, auth_type, team_id)` for the handler.
-
-Logout writes the deny-list key with a TTL equal to the access token's
-remaining lifetime, so revocation is immediate without accumulating expired
-entries. Both user and API-key access tokens pass through this check before
-any protected handler or mutation runs.
-
-API-key revocation is therefore **zero-cache-window**: setting `revoked_at`
-immediately invalidates every outstanding JWT signed against that key,
-regardless of the JWT's own `exp`.
-
-User refresh tokens add a second revocation surface: the SHA-256 hash row in
-`refresh_token_records`. A refresh token is rejected if its row is missing or
-`revoked_at` is set, even when the JWT signature itself is still valid.
-
-`safe_exc_message()` (`src/aila/platform/workflows/log.py`) governs how
-exception text is persisted in the audit log table -- exceptions are redacted
-to `type(exc).__name__` by default, so credential strings or stack traces
-cannot leak into `workflowauditrecord` rows. Handler crash text still lands
-in structlog server-side; only the durable audit row is sanitized.
-
-
----
-
-## RBAC Model
-
-### Role hierarchy
-
-```
-admin (level 2) > operator (level 1) > reader (level 0)
-```
-
-Higher roles inherit all permissions of lower roles. An operator token can access
-all reader endpoints. An admin token can access all endpoints.
-
-### Role levels
-
-| Role | Level | Typical permissions |
-|------|-------|-------------------|
-| `reader` | 0 | Read-only access: GET endpoints for systems, findings, reports, tasks, sessions |
-| `operator` | 1 | Reader + write operations: POST scans, create sessions, submit tasks, invoke tools declaring `operator_invocable` |
-| `admin` | 2 | Operator + administrative: create/revoke API keys, modify config, delete systems |
-
-### Enforcement
-
-**Router-level auth** (`require_api_key`):
-
-Every protected router is mounted with `dependencies=[Depends(require_api_key)]`.
-This ensures all endpoints under the router require a valid JWT. No per-endpoint
-auth wiring is needed -- the platform applies it at mount time.
-
-**Endpoint-level role check** (`require_role`):
-
-Endpoints that need a specific role use the `require_role()` dependency factory:
-
-```python
-@router.post("/keys")
-async def create_key(
-    admin: ApiKeyRecord = Depends(require_role("admin")),
-):
-    ...
-```
-
-`require_role("admin")` returns a dependency that:
-1. First runs `require_api_key` (JWT decode + blacklist check)
-2. Then checks `ROLE_LEVELS[key.role] >= ROLE_LEVELS["admin"]`
-3. Returns 403 if the caller's role level is too low
-
-**Direct tool invocation** (`POST /tools/{tool_key}`):
-
-The route requires the operator role, then refuses any tool that does not declare
-`operator_invocable = True` (`aila.platform.tools._common.Tool`, default `False`)
-unless the caller is a platform administrator (`admin` role with `team_id` unset).
-Refused calls return 403. An unknown tool key still returns 404 before the check runs.
-
-### Public endpoints
-
-These endpoints do NOT require authentication:
-
-| Endpoint | Purpose |
-|----------|---------|
-| `POST /auth/login` | Username/password login → user JWT pair |
-| `POST /auth/refresh/user` | Exchange a `user_refresh` token for a new access token |
-| `POST /auth/logout` | Revoke a refresh-token session |
-| `POST /auth/token` | Exchange an API key for the API-key JWT pair |
-| `POST /auth/refresh` | Refresh an API-key access token |
-| `GET /auth/oidc/providers/public` | List enabled OIDC providers for the login page |
-| `GET /auth/oidc/authorize` | Begin an OIDC login flow |
-| `GET /auth/oidc/callback` | Complete an OIDC login flow |
-| `GET /health`, `GET /health/comprehensive` | Liveness + per-module readiness |
-| `GET /status` | Server uptime + version |
-| `GET /metrics` | Prometheus scrape endpoint |
-
-All other endpoints require a valid Bearer JWT.
-
-The public auth endpoints are rate-limited per slowapi keys derived from the
-caller's `user_id`/`key_id` claim when present, otherwise the remote IP:
-`POST /auth/login` at 10/minute, `POST /auth/token` and `POST /auth/refresh`
-at 5/minute, the OIDC admin and provider-mutation endpoints at 60/minute.
-
-
----
-
-## Bootstrap
-
-First boot needs an admin credential of some kind. Two independent paths exist:
-
-**1. Admin user (required when `user_records` is empty)**
-
-- Set `AILA_ADMIN_PASSWORD=<strong-password>` before first start.
-- The lifespan hook creates user `admin` with that password (argon2id).
-- Startup raises `RuntimeError` if `user_records` is empty and the env var is
-  missing -- there is no implicit default password.
-- Remove `AILA_ADMIN_PASSWORD` from the environment after first boot.
-- Subsequent boots skip the hook because `user_records` is no longer empty.
-
-**2. Legacy API key (optional)**
-
-- Set `AILA_BOOTSTRAP_KEY=<long-random-secret>` before first start.
-- On startup, if `ApiKeyRecord` has zero rows, the value is bcrypt-hashed and
-  stored as an admin key with label `bootstrap`.
-- Exchange the raw value at `POST /auth/token` to receive the API-key JWT pair.
-- Remove `AILA_BOOTSTRAP_KEY` from the environment afterwards. The hook is
-  idempotent: once any API key exists, the env var is ignored on restart.
-- Pre-existing API keys with NULL `user_id` are auto-attached to the bootstrap
-  admin user the first time the user-bootstrap hook runs (legacy migration).
-
-Both bootstrap mechanisms are first-boot-only. Operators MUST also set
-`AILA_JWT_SECRET_KEY` (generate with `openssl rand -hex 32`); when unset the
-process logs a warning and synthesizes a random secret per start, which
-invalidates every issued JWT on restart.
-
-
----
-
-## Token Expiry Configuration
-
-Token expiry is configurable via ConfigRegistry (no restart needed):
-
-| Setting | Default | ConfigRegistry Key | Env Var Override |
-|---------|---------|-------------------|-----------------|
-| Access token | 30 days | `platform.jwt_access_expiry_s` | `AILA_PLATFORM_JWT_ACCESS_EXPIRY_S` |
-| Refresh token | 90 days | `platform.jwt_refresh_expiry_s` | `AILA_PLATFORM_JWT_REFRESH_EXPIRY_S` |
-
-Change at runtime:
-
-```
-PUT /config/platform/jwt_access_expiry_s
-{"value": "3600"}
-```
-
-New tokens issued after the change use the updated expiry. Existing tokens retain
-their original expiry.
-
----
-
-## OIDC
-
-`src/aila/api/routers/oidc.py` mounts an admin CRUD surface plus a public
-login surface for OIDC-backed authentication:
-
-| Route | Auth | Purpose |
-|-------|------|---------|
-| `GET /auth/oidc/providers/public` | none | Enabled providers for the login chooser (id, display name, type only) |
-| `GET /auth/oidc/authorize` | none | Returns the upstream authorization URL; sets a short-lived signed `oidc_state` cookie (CSRF) |
-| `GET /auth/oidc/callback` | none | Exchanges code, verifies `id_token` against the issuer JWKS, auto-provisions a `UserRecord` for a new subject, returns the user JWT pair. Refused with 403 when no team applies (see below) |
-| `GET /auth/oidc/providers` | admin | Full provider list (still never returns `client_secret`) |
-| `POST /auth/oidc/providers` | admin | Create a provider (`microsoft` / `google` / `generic`); `client_secret` is stored encrypted via `SecretStore` |
-| `PUT /auth/oidc/providers/{id}` | admin | Partial update |
-| `DELETE /auth/oidc/providers/{id}` | admin | Delete a provider and its `SecretRecord` |
-
-Implementation notes:
-
-- Every OIDC-issued token is team-scoped. A new subject is provisioned into
-  the provider's `default_team_id`; a provider without one refuses the sign-in
-  with 403 before any row is created. An existing account with no team is
-  refused with 403 as well. Assign a team to the account (or set the provider's
-  default team) and sign in again.
-- The console login page lists one "sign in with <name>" button per enabled
-  provider. The button calls `GET /auth/oidc/authorize` with the provider id and
-  the console's `/auth/callback` as `redirect_uri`, then navigates to the
-  returned authorization URL. `/auth/callback` exchanges the one-time `code` and
-  `state` and clears them from the address bar. Provider-list failure leaves
-  only the password form.
-- The `oidc_state` cookie is a 10-minute signed JWT (`AILA_JWT_SECRET_KEY`).
-- Provider secrets are encrypted at rest and never returned by any read
-  endpoint.
-- Well-known and JWKS documents are cached in-process for one hour and
-  invalidated on provider mutation.
-- Microsoft providers use `msal`; Google and generic providers build the
-  authorize URL from the well-known document directly.
-
----
-
-## Personal ICUHUB credentials and grants
-
-Personal ICUHUB integrations are available only to real authenticated AILA user accounts. API keys, system tasks, and callers without an active user record cannot create an account link or resolve a personal execution principal. ICUHUB owns the real integration user, personal connection, vendor credential, grant, operation policy, and approval decision.
-
-### Credential selection and storage boundary
-
-The Settings connector UI loads a metadata-only credential catalog scoped to the current owner and, for delegated calls, the active consumer grant. For each manifest-declared secret field, operators either choose a human-readable existing credential from an active source connection or create a named secret inline. Existing selection sends only the server-issued credential ID, never a caller-supplied `SecretRef`. ICUHUB atomically re-encrypts the selected value under the target connection and field binding instead of sharing the source reference.
-
-New connection secrets and secret rotations continue directly from the browser to ICUHUB with `credentials: "omit"`, `cache: "no-store"`, redirects disabled, and an exact-origin check. ICUHUB binds each new credential to its real owner, immutable personal connection, and manifest-declared secret field. Raw secret values do not transit the AILA API and are not retained in React state, TanStack Query, cookies, or browser storage. Selector state contains only nonsecret credential IDs; `SecretRef` objects are not retained there either. Jira Cloud secret fields become required according to the manifest's `x-required-when` rule for the selected authentication method. AILA's local `icuhub_connection_metadata` rows contain nonsecret projections and configured secret field names only.
-
-AILA stores one personal account link per user in `icuhub_account_links`. The stored secret-free identity is the opaque `grant_id`, ICUHUB subject, team, scopes, status, generation, and link timestamps. Both local ICUHUB tables enable and force PostgreSQL row-level security with an owner `user_id` policy. Access activates transaction-local `app.user_id`, and application ownership checks also require the current team to match. Resynchronization rejects foreign connections and connections outside the grant's selected set.
-
-AILA has one deployment-level confidential consumer credential for authenticating to ICUHUB. Only its `SecretRecord` reference is held in ConfigRegistry; the encrypted value is resolved through `SecretStore`. No plaintext environment fallback exists. This deployment credential never authorizes a user's vendor operation by itself.
-
-### Consumer authorization and token limits
-
-Account linking uses a confidential-client authorization-code flow with state, nonce, PKCE S256, the exact configured redirect URI, and a protected ten-minute transaction cookie. ICUHUB owns the first factor through independently enabled local signup/login/recovery or optional enterprise OIDC. Local verification activates the personal ICUHUB tenant; it does not create or merge an AILA identity. ICUHUB passwords, local session tokens, verification/recovery tokens, and vendor credentials never transit AILA. The initial bootstrap grant is management-only with zero selected connections. A second explicit full consent is required after connection creation before execution scopes are granted. ICUHUB owns the server-side offline grant and refresh material. AILA rejects account-link responses containing a refresh token or ID token and discards the initial access token. The local record retains only the grant and nonsecret identity metadata.
-
-Every direct browser request obtains a fresh single-use token for audience `icuhub-api`. Every MCP list or call obtains a fresh single-use token for audience `icuhub-mcp`. Both audiences have a maximum lifetime of 300 seconds. Token responses must match the expected grant and subject and cannot expand the requested scope. AILA treats access tokens as opaque bearer values and does not cache them; ICUHUB publishes JWKS for token signature verification. Revocation, disablement, or supersession invalidates principal-specific MCP catalogs and sessions.
-
-The account callback returns only a local success or failure marker and uses `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. ICUHUB is responsible for callback query redaction, distributed vendor refresh coordination, revocation, SSRF defenses, and DNS pinning. Jira 3LO and GitLab vendor OAuth enrollment use those ICUHUB controls; private on-premises DNS names require an explicit `private_hosts` policy.
-
-### No fallback
-
-ICUHUB tools are listed only for the current user's active, grant-selected connections. Calls recheck the exact user, team, and persisted grant and enforce ICUHUB scope, connection, operation, and policy decisions. A pending write is a typed pending-approval result, not a successful mutation. Missing, revoked, disabled, superseded, or foreign grants fail closed. There is no shared or team connection, service-account credential, global bearer, or platform-owned integration fallback. These settings do not implement LLM BYOK.
-
-Binary source-archive retrieval through ICUHUB remains bounded, user-authorized REST under the same principal. It is not a service-account source fetch and is not silently converted into an MCP or public-source operation.
-
----
-
-## Request-time protections
-
-Every request flows through the same middleware chain (see `create_app()`
-in `src/aila/api/app.py`):
-
-| Layer | Effect |
-|-------|--------|
-| `CORSMiddleware` | Origins from `AILA_CORS_ORIGINS` (CSV). Dev default covers Vite ports 3000/4173/5173 on localhost and 127.0.0.1. |
-| `IdempotencyMiddleware` | POSTs carrying an `Idempotency-Key` header are cached in Redis under `IDEM:{key}` for 24 h; duplicate requests replay the cached body with `X-Idempotency-Replayed: true`. Graceful degradation when Redis is down. |
-| `CorrelationIdMiddleware` | Reads or generates `X-Correlation-ID`, binds it to structlog contextvars alongside `path` and `method`, and echoes the header in the response. |
-| `_reject_oversized_requests` | Rejects any request with `Content-Length > 10 MB` with HTTP 413 + `PAYLOAD_TOO_LARGE`. |
-| `_catch_unhandled_exceptions` | Last-resort 500 wrapper so unhandled exceptions never leak a stack trace to the client. |
-| `_prometheus_request_middleware` | Counts requests and latency per `(method, endpoint, status_code)`. |
-| slowapi `Limiter` | Per-authenticated-user rate-limit buckets derived from the JWT `user_id`/`key_id` claim (signature unverified -- bucketing only) with IP fallback. Triggered limits return HTTP 429 via the slowapi exception handler. |
-
----
+See [ICUHUB persistence](database/platform.md#icuhub-metadata) for the owner-RLS records.
 
 ## Sandbox execution
 
-`SandboxSpec.output_globs` accepts only confined relative patterns. Shell metacharacters, substitution, quoting, whitespace, absolute paths, and parent traversal are rejected before a payload starts; collection validates the patterns again and resolves enumerated paths beneath the per-run workspace before downloading them.
+`SandboxService` is the platform entry point for untrusted or agent-derived execution. If no backend or SSH host is provisioned, it raises `SandboxUnavailableError`; it never falls back to an un-isolated local process. The SSH user must be explicitly configured and non-root.
 
-Sandbox run directories are created with owner-only permissions. nsjail payloads run as an unprivileged uid/gid with the existing read-only system binds, writable run workspace, and resource limits. Artifact downloads transfer at most the configured per-file cap plus one byte, allowing truncation to be reported without first downloading an unbounded file.
+Common controls include:
 
----
+- clamped wall-clock timeout and configured CPU/memory/process defaults;
+- validated relative input paths and confined output globs, rejecting traversal and shell metacharacters;
+- owner-only per-run remote workspaces and cleanup;
+- bounded stdout, stderr, and output-file collection, with truncation reporting;
+- network refusal unless platform policy allows it and the backend enforces egress.
 
-## Audit Trail
+| Backend | Isolation and networking |
+|---|---|
+| nsjail | Unprivileged uid/gid, read-only system binds, writable per-run workspace, tmpfs, and rlimits. It shares the host kernel. Its host-namespace networking has no per-run destination enforcement, so the service rejects networked specs. |
+| Firecracker | KVM microVM, read-only rootfs, separate work drive, configured vCPU/memory, and a guest-runner contract. Operator-provisioned tap networking has no per-run destination enforcement, so the service rejects networked specs. |
+| OCI | Digest-pinned local image with no pull, non-root numeric uid/gid, read-only root filesystem, all capabilities dropped, no-new-privileges, CPU/memory/pid limits, private tmpfs, and only the run workspace mounted read-write. |
 
-`AuditEventRecord` rows are immutable; query them via `GET /audit/events`
-(filterable) or `GET /audit/events/{run_id}` (full trail for a single run).
-The `auth` stage covers both credential paths:
+OCI networking is `none` by default. A networked run requires an exact numeric destination/port/protocol allowlist. The backend creates a per-run bridge and nftables rules, drops non-allowlisted forwarding and input, never joins the host network, and blanks image-baked proxy variables. Missing egress tooling fails the run.
 
-| Action | Stage | Trigger |
-|--------|-------|---------|
-| `login_success` | `auth` | `POST /auth/login` accepts a credential |
-| `login_failed` | `auth` | `POST /auth/login` rejects a credential -- reason recorded server-side in `details_json` |
-| `token_issue` | `auth` | `POST /auth/token` issues an API-key JWT |
-| `token_refresh` | `auth` | `POST /auth/refresh` rotates an API-key JWT |
-| `create_api_key` | `auth` | `POST /auth/keys` |
-| `revoke_api_key` | `auth` | `DELETE /auth/keys/{key_id}` |
+Live pentest actions use fixed manifest builders rather than accepting arbitrary shell, argv, image, or template text from the planner. Network, targets, capabilities, and credentials are independent scope grants. Networked manifests require exact bindings and a pinned image; budget counters and reservations constrain requests, authentication attempts, intrusive actions, concurrency, tokens, turns, cost, and traffic. Credential values are staged only for the sandbox run and their uses are audited by handle.
 
-Other stages (`config`, `scan`, `session`, `system`, `task`, `tool`,
-`finding`) carry the matching actions for their domain -- see
-`AUDIT_ACTION_*` constants in `src/aila/api/constants.py`.
+Direct `/platform/sandbox` administration requires permanent platform-admin status. Its history table stores argv and result shape, not stdin/stdout/stderr transcripts.
 
-Investigation modules write operator control actions under their module
-id as the stage (`vr`, `malware`, `forensics`). Each row names the actor
-(`user_id`, `team_id`) and a `<kind>:<id>` target, and commits in the same
-transaction as the state change; a refused request or a no-op writes none.
+## HTTP request protections
 
-| Action | Stages | Trigger |
-|--------|--------|---------|
-| `investigation_paused` | `vr`, `malware` | Operator pauses an investigation |
-| `investigation_resumed` | `vr`, `malware` | Operator resumes a paused investigation |
-| `investigation_cancelled` | `forensics` | Operator cancels a running investigation |
-| `investigation_deleted` | `vr`, `malware` | Operator deletes (vr) or archives (malware) an investigation |
-| `branch_paused` / `branch_resumed` | `vr` | Operator pauses or resumes a branch |
-| `target_analysis_resumed` | `vr`, `malware` | Operator resumes a target's analysis |
-| `project_deleted` | `vr`, `malware`, `forensics` | Operator deletes (vr, forensics) or archives (malware) a project |
-| `workspace_deleted` | `malware` | Operator archives a workspace |
+- CORS uses an explicit origin list. Credentialed CORS is disabled if a wildcard is configured.
+- Security headers, correlation ids, CSRF, ambient team context, idempotency, error envelopes, and Prometheus middleware are installed by the application factory.
+- The request-body middleware enforces the configured byte cap for both Content-Length and streamed bodies. The default is 200 MiB, not a per-route assumption.
+- Public health consists of `/health` and `/status`; `/health/comprehensive` requires an admin. `/metrics` is mounted without router authentication and should be restricted at the deployment edge if it must not be public.
+- `/docs`, `/redoc`, and `/openapi.json` require a user or API key.
+- Rate limits supplement, but do not replace, authentication and authorization.
 
-Seals for LLM
-calls live in `AuditSealRecord`, queryable via `GET /audit/seals` (admin).
+## Deployment checklist
 
-
----
-
-## Security Design Decisions
-
-| Decision | Rationale |
-|----------|-----------|
-| HS256 over RS256 | Single-process deployment; no external token verifiers |
-| Per-request blacklist check | Instant revocation without cache invalidation infrastructure |
-| bcrypt for key hashing | Industry-standard, hardware-resistant, via pwdlib |
-| No session cookies | Machine-to-machine auth; no browser dependency |
-| Router-level Depends | Prevents per-endpoint auth drift (Pitfall 5) |
-| key_prefix exposure | Operators can identify keys without seeing the raw value |
-| jti on every token | Enables future per-token revocation if needed |
-
----
-
-*Source: `src/aila/api/routers/auth.py`, `src/aila/api/routers/users.py`,
-`src/aila/api/routers/oidc.py`, `src/aila/api/auth.py`, `src/aila/api/app.py`,
-`src/aila/api/middleware/`, `src/aila/storage/db_models.py`.*
+1. Configure stable JWT and keyring material outside the database and verify file permissions.
+2. Remove first-boot password and API-key environment values after provisioning.
+3. Use TLS, a concrete CORS allowlist, and correct trusted-proxy scheme forwarding.
+4. Assign every non-admin identity a home team; grant additional teams only through explicit membership.
+5. Restrict `/metrics` and management ports at the deployment edge where required.
+6. Back up PostgreSQL, keyring, evidence, reports, and attachment storage as separate sensitivity domains.
+7. Provision a non-root sandbox host and verify the selected backend's isolation and egress prerequisites.
+8. Treat ICUHUB as a separate trust domain and test its callback, CORS, consent, revocation, and direct-token flow in the target deployment.
+9. Review [data protection](DATA_PROTECTION.md) before selecting transparent LLM posture or retaining full prompt/response content.

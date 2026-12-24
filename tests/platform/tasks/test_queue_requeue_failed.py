@@ -123,8 +123,8 @@ async def test_requeue_failed_enqueues_and_flips_status(tmp_path, monkeypatch) -
         pool.enqueue_job.assert_awaited_once()
         call = pool.enqueue_job.await_args
         # #40-5: enqueue with the fully-qualified fn_path so cross-module
-        # bare-name collisions (CLAUDE.md #19) cannot route the requeued
-        # task id to the wrong module's body.
+        # bare-name collisions (see ``docs/TASK_QUEUE_OPS.md``) cannot route
+        # the requeued task id to the wrong module's body.
         assert call.args == ("aila.platform.tasks.queue.some_fn",), (
             "requeue_failed must pass the fully-qualified fn_path as the ARQ "
             "function name (registry key, not bare __qualname__)"

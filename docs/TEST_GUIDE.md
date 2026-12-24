@@ -1,356 +1,270 @@
 # AILA Test Guide
 
-How to write and run tests for the AILA platform.
+[Documentation index](README.md) | [Production rubric](PRODUCTION_RUBRIC.md) | [Workflow testing](WORKFLOW_GUIDE.md#testing-a-workflow)
 
----
+This guide covers the declared test dependencies, real database/broker requirements, fixtures, frontend tests, and the difference between local quality commands and CI.
 
-## Test Stack
+## Test stack
 
-| Tool | Purpose |
-|------|---------|
-| pytest | Test runner and fixture framework |
-| pytest-asyncio | Async test support |
-| httpx (AsyncClient + ASGITransport) | HTTP client for FastAPI tests |
-| unittest.mock (MagicMock, patch) | Mocking and patching |
-| tmp_path | Per-test isolated temporary directories |
+| Layer | Tools and configuration |
+|---|---|
+| Backend runner | pytest, with `pythonpath = ["src"]` |
+| Async backend | `pytest-asyncio` is declared in the `dev` extra; `asyncio_mode = "auto"` is configured |
+| HTTP | `httpx.AsyncClient` with `ASGITransport` |
+| Database | Real PostgreSQL with asyncpg for runtime tests and psycopg for bootstrap/Alembic |
+| Data types | Native JSONB, TSVECTOR, and pgvector in the shared database fixtures |
+| Coverage | pytest-cov; the configured report threshold is currently 25 percent |
+| Additional pytest tools | pytest-randomly and pytest-timeout are declared in the `dev` extra |
+| Frontend | Vitest, jsdom, Testing Library, and user-event, all declared through the `test` pnpm catalog |
+| Frontend scripts | Vitest also covers build-script tests such as `frontend/scripts/check-entry-bundle.test.mjs` |
 
-**Do NOT use `TestClient` from Starlette.** It deadlocks on SSE endpoints and async routes. Always use `httpx.AsyncClient` with `ASGITransport`.
+Install both toolchains from the repository root:
 
-Note: `pytest-asyncio` is required (config sets `asyncio_mode = "auto"` in `pyproject.toml`) but is not currently declared in `pyproject.toml` `[project.optional-dependencies] dev`. Install explicitly with `pip install pytest-asyncio` if it isn't already in your environment.
-
----
-
-## Conftest Hierarchy
-
-```text
-tests/
-  conftest.py                           # Root -- minimal (just imports)
-  api/
-    conftest.py                         # API fixtures: session PG engine, test_db,
-                                        # tokens, async_client, seeded data
-  storage/
-    conftest.py                         # `pg_url`, `pg_engine`, `pg_session` for
-                                        # PostgreSQL-backed storage tests
-  modules/
-    vulnerability/
-      conftest.py                       # Module fixtures: mirrors test_db + module-specific seeds
+```bash
+pip install -e ".[dev]"
+corepack enable
+pnpm install
 ```
 
-Each conftest provides fixtures scoped to its directory. API tests use `tests/api/conftest.py`. Module-level tests use `tests/modules/<module_id>/conftest.py`. Storage tests use `tests/storage/conftest.py`.
----
+`pytest-asyncio` no longer needs a separate manual installation when the `dev` extra is installed.
 
-## Core Fixtures
+## Required test infrastructure
 
-### test_db
+### PostgreSQL is mandatory for shared database fixtures
 
-The foundation fixture. Every test that touches the database depends on `test_db`.
+The root, API, module, and storage database fixtures target `AILA_TEST_DATABASE_URL`, defaulting to a local PostgreSQL database named `aila_test`. SQLite is not a substitute for these integration fixtures.
 
-**What it does:**
-1. Targets PostgreSQL via `AILA_TEST_DATABASE_URL` (default `postgresql+asyncpg://postgres:admin@localhost:5432/aila_test`). The session-scoped `_session_async_engine` fixture drops and recreates every table once per pytest session so TSVECTOR and pgvector columns load natively.
-2. Overrides `AILA_DATABASE_URL` for the test, clears the Settings `lru_cache`, and registers the session engine in `_ASYNC_ENGINES` / `_INITIALIZED_URLS` so application code resolves to the test DB.
-3. Imports every module's `db_models` so `SQLModel.metadata` is complete (platform + vr + vulnerability + forensics).
-4. On teardown, truncates every table to isolate the next test, then restores the prior `AILA_DATABASE_URL` value.
+Start development services:
 
-**Scope:** `function`. The engine is session-scoped (one connection pool for the whole pytest run); per-test isolation is via `TRUNCATE`, not by reconnecting.
+```bash
+make dev-up
+```
 
-**Prerequisite:** a running PostgreSQL with pgvector. `make dev-up` brings up the `postgres` compose service on `127.0.0.1:5432` with the right extensions. Storage tests create the `aila_test` database on first run via `psql` (see `tests/storage/conftest.py` for the connection defaults -- `AILA_TEST_PG_HOST/PORT/USER/PASSWORD/DB` override them).
+Create the dedicated test database once if it does not exist. For the Compose service, for example:
+
+```bash
+docker compose -f infra/utilities/docker-compose.yml exec postgres \
+  psql -U postgres -d postgres -c "CREATE DATABASE aila_test"
+```
+
+Set the test DSN when local credentials, host, port, or database name differ:
+
+```bash
+export AILA_TEST_DATABASE_URL="postgresql+asyncpg://<user>@127.0.0.1:5432/aila_test"
+```
+
+On Windows, set the same variable using the shell that launches pytest. Do not put real credentials in documentation, source, or committed environment files.
+
+**The test bootstrap is destructive to its target database.** On its first use for a URL in a pytest process it:
+
+1. terminates other connections to that database;
+2. drops and recreates the `public` schema;
+3. creates the pgvector extension if needed;
+4. imports all platform and production module model packages;
+5. creates the current SQLModel schema;
+6. stamps the current Alembic head.
+
+Never point `AILA_TEST_DATABASE_URL` at development, staging, production, or any database containing data to preserve. Use separate database URLs for concurrent test runs.
+
+The bootstrap is cached per URL within a process. Function-scoped fixtures then point AILA's engine caches at the session engine and delete table rows after each test for isolation. They do not reconnect or rebuild the schema for every test.
+
+### Redis requirements are test-specific
+
+Redis is required for tests that exercise real ARQ submission, worker health, queue reconciliation, live SSE streams, or other broker-backed behavior. Start it with `make dev-up` and configure `AILA_PLATFORM_REDIS_URL` for those tests.
+
+Not every backend test needs a live broker:
+
+- the root autouse fixture replaces JWT revocation storage with an isolated in-memory denylist;
+- the shared Redis pool global is reset before each test;
+- many task, SSE, and health tests mock broker calls or use focused fakes;
+- some live Redis tests perform their own reachability check and skip when the configured endpoint is unavailable.
+
+A mocked unit test does not prove broker integration. For changes to enqueue, retry, cancellation, requeue, streams, or worker health, run the focused tests that exercise the real path and provide the infrastructure they declare.
+
+## Fixture layout
+
+| Location | Role |
+|---|---|
+| `tests/conftest.py` | Root PostgreSQL engine/`test_db`, Redis-pool reset, JWT revocation fake, and compatibility shims for legacy isolated SQLite unit fixtures |
+| `tests/api/conftest.py` | API `test_db`, API-key/JWT fixtures, teams, async clients, and seeded API data |
+| `tests/storage/conftest.py` | Storage-specific PostgreSQL URL, engine/session, and `storage_db` fixtures |
+| `tests/modules/<module>/conftest.py` | Module-specific database and domain fixtures where present |
+| `tests/_db_bootstrap.py` | Shared destructive schema bootstrap and Alembic stamping |
+
+Fixtures are directory-scoped by pytest's normal `conftest.py` rules. Prefer the nearest existing fixture and add domain setup to the relevant module conftest rather than duplicating engine construction.
+
+### `test_db`
+
+Use `test_db` whenever application code resolves its engine through AILA's database settings. It sets `AILA_DATABASE_URL` to the test URL, clears the settings cache, installs the session engine in the database caches, and restores the previous environment after cleanup.
+
+Do not construct a second cached engine for another URL inside such a test. That can make writes and cleanup target different databases.
+
+### Tokens and identity
+
+API fixtures create persisted API-key records and issue Bearer tokens through the real auth helpers. Admin and reader fixtures are available, along with team-scoped variants. Use the role/team identity required by the behavior under test instead of weakening authorization in the test.
+
+### `async_client`
+
+The API async-client fixture creates a fresh FastAPI app and uses `ASGITransport`, not Starlette `TestClient`.
 
 ```python
-@pytest_asyncio.fixture(scope="function")
-async def test_db(_session_async_engine) -> AsyncGenerator[None, None]:
-    ...
-    yield
-    # Cleanup: TRUNCATE every table, restore AILA_DATABASE_URL
-```
-
-**Why TRUNCATE over drop+recreate:** drop+recreate per test costs ~3s on Windows. TRUNCATE keeps the schema warm and runs in milliseconds.
-
-### Token Fixtures
-
-Three roles with cascading dependencies:
-
-```
-test_db -> admin_key_record -> admin_token
-test_db -> admin_key_record -> operator_key_record -> operator_token
-test_db -> admin_key_record -> reader_key_record -> reader_token
-```
-
-Each `*_key_record` fixture:
-1. Generates a raw API key via `generate_api_key()`.
-2. Creates an `ApiKeyRecord` with the hashed key.
-3. Persists it via `session_scope()`.
-4. Stashes the raw key on `record._raw_key` for fixtures that need it.
-
-Each `*_token` fixture calls `issue_jwt_token(record)` to produce a Bearer token string.
-
-```python
-@pytest.fixture(scope="function")
-def admin_token(admin_key_record) -> str:
-    token, _ = issue_jwt_token(admin_key_record)
-    return token
-```
-
-### async_client
-
-HTTP client for endpoint tests. Uses `ASGITransport`, not `TestClient`.
-
-```python
-@pytest_asyncio.fixture(scope="function")
-async def async_client(test_db) -> AsyncGenerator[AsyncClient, None]:
-    test_app = create_app()
-    test_app.state.platform = None
-    test_app.state.start_time = time.monotonic()
-
-    async with AsyncClient(
-        transport=ASGITransport(app=test_app),
-        base_url="http://testserver",
-    ) as client:
-        yield client
-```
-
-**Key details:**
-- `app.state.platform = None` because tests do not bootstrap the full platform.
-- Health and auth endpoints handle `None` gracefully.
-- Lifespan events are NOT triggered by ASGITransport (intentional).
-
-### async_client_with_registries
-
-For tests that need config or tool endpoints:
-
-```python
-@pytest_asyncio.fixture(scope="function")
-async def async_client_with_registries(test_db) -> AsyncGenerator[AsyncClient, None]:
-    config_registry = ConfigRegistry()
-    tool_registry = ToolRegistry()
-
-    stub_runtime = MagicMock()
-    stub_runtime.config_registry = config_registry
-    stub_runtime.tool_registry = tool_registry
-
-    stub_platform = MagicMock()
-    stub_platform.runtime = stub_runtime
-
-    test_app = create_app()
-    test_app.state.platform = stub_platform
-    ...
-```
-
-### Seeded Data Fixtures
-
-Pre-populate the test DB with domain data:
-
-| Fixture | Seeds | Depends On |
-|---------|-------|------------|
-| `seeded_run` | One completed WorkflowRunRecord | `test_db` |
-| `seeded_audit_events` | Three AuditEventRecords | `test_db`, `seeded_run` |
-| `seeded_config_entry` | One ConfigEntryRecord | `test_db` |
-| `seeded_system` | One ManagedSystemRecord | `test_db` |
-| `seeded_findings` | Three LatestFindingRecords | `test_db`, `seeded_system` |
-
----
-
-## Writing Tests
-
-### Endpoint Tests
-
-```python
-import pytest
 from httpx import AsyncClient
 
-pytestmark = pytest.mark.asyncio
 
-
-async def test_list_systems(async_client: AsyncClient, admin_token: str, seeded_system):
-    """GET /systems returns seeded system."""
+async def test_list_systems(
+    async_client: AsyncClient,
+    admin_token: str,
+    seeded_system,
+) -> None:
     response = await async_client.get(
         "/systems",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
-    assert data["total"] >= 1
+    assert response.json()["data"]
 ```
 
-**Pattern:**
-1. Declare fixtures in the function signature (pytest injects them).
-2. Use `async def` with the `pytestmark = pytest.mark.asyncio` module marker.
-3. Set `Authorization` header with the token fixture.
-4. Assert status code first, then response body structure.
+`ASGITransport` does not run the application's lifespan by default. The fixture sets test app state explicitly. If behavior depends on lifespan startup, initialize the required dependency in the test or use a lifespan-aware harness; do not assume the plain client did it.
 
-### RBAC Tests
+`async_client_with_registries` supplies config/tool registries for tests that need them. Use real registries when registry behavior is under test and narrow stubs only for unrelated dependencies.
 
-Test every endpoint against every role to prove access control:
-
-```python
-@pytest.mark.parametrize("role,expected", [
-    ("admin", 200),
-    ("operator", 200),
-    ("reader", 200),
-    ("none", 401),
-])
-async def test_rbac_list_systems(async_client, admin_token, operator_token, reader_token, role, expected):
-    tokens = {"admin": admin_token, "operator": operator_token, "reader": reader_token, "none": None}
-    headers = {"Authorization": f"Bearer {tokens[role]}"} if tokens[role] else {}
-    response = await async_client.get("/systems", headers=headers)
-    assert response.status_code == expected
-```
-
-### Parametrized Tests
-
-Use `pytest.mark.parametrize` for testing multiple inputs:
-
-```python
-@pytest.mark.parametrize("endpoint,method", [
-    ("/auth/token", "POST"),
-    ("/systems", "POST"),
-    ("/config/vulnerability", "PUT"),
-])
-async def test_empty_body_returns_422(async_client, admin_token, endpoint, method):
-    response = await getattr(async_client, method.lower())(
-        endpoint,
-        headers={"Authorization": f"Bearer {admin_token}"},
-        json={},
-    )
-    assert response.status_code == 422
-```
-
-### Unit Tests (Non-HTTP)
-
-For testing functions, utilities, and data transforms without HTTP:
-
-```python
-def test_seed_version_type():
-    """SEED_VERSION must be a string, not an int."""
-    from aila.modules.hello_world.module import SEED_VERSION
-    assert isinstance(SEED_VERSION, str)
-```
-
-### Stress Tests
-
-Concurrent endpoint testing:
-
-```python
-import asyncio
-
-async def test_concurrent_token_issuance(async_client, admin_token):
-    """10 concurrent POST /auth/token all produce valid JWTs."""
-    async def issue_one():
-        resp = await async_client.post(
-            "/auth/token",
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-        return resp.json()["access_token"]
-
-    tokens = await asyncio.gather(*[issue_one() for _ in range(10)])
-    assert len(set(tokens)) == 10  # all unique
-```
-
-### SSE / Streaming Tests
-
-Mock the ProgressStream and platform.handle to avoid real Redis:
-
-```python
-async def test_sse_scan_progress(async_client, admin_token):
-    """SSE stream emits stage events."""
-    with patch("aila.api.routers.scans.ProgressStream") as mock_stream:
-        mock_stream.return_value.stream_events = AsyncMock(
-            return_value=async_iter([b"data: {\"stage\": \"scan\"}\n\n"])
-        )
-        response = await async_client.get(
-            "/scans/run-001/progress",
-            headers={
-                "Authorization": f"Bearer {admin_token}",
-                "Accept": "text/event-stream",
-            },
-        )
-        assert response.status_code == 200
-```
-
-### Mocking Patterns
-
-**Patch at the import site, not the definition site:**
-
-```python
-# Module under test imports: from aila.tasks.progress import ProgressStream
-# Patch WHERE it is imported:
-with patch("aila.api.routers.tasks.ProgressStream") as mock:
-    ...
-```
-
-**MagicMock for complex objects:**
-
-```python
-stub_platform = MagicMock()
-stub_platform.runtime.config_registry = ConfigRegistry()
-```
-
----
-
-## Test File Naming
-
-| File Type | Test File | What to Test |
-|-----------|-----------|-------------|
-| Router (`routers/auth.py`) | `test_auth.py` | Endpoint status codes, response shapes, RBAC |
-| Schema (`schemas/auth.py`) | `test_auth_schemas.py` | Validation rules, extra="forbid", serialization |
-| Service (`services/export.py`) | `test_export.py` | Business logic, edge cases |
-| Module (`modules/*/module.py`) | `test_module.py` | Contract methods, registration |
-| Honesty audit rules | `test_honesty_audit.py` | Rule triggers on crafted AST |
-| Cross-cutting | `test_93_rbac_*.py` | Multi-endpoint, multi-role matrices |
-| Stress | `test_103_*.py` | Concurrency, failure resilience |
-
----
-
-## Running Tests
+## Running backend tests
 
 ```bash
-# All backend tests except e2e + integration (matches `make test`)
-pytest tests/ --ignore=tests/test_e2e.py --ignore=tests/test_e2e_live.py -x
-
-# Same gating via Make
+# Default local suite, stopping at first failure
 make test
 
-# E2E backend tests (require live infrastructure: PG + Redis + workers)
-pytest tests/test_e2e.py -v       # or: make test-e2e
+# Equivalent explicit command
+python -m pytest tests/ \
+  --ignore=tests/test_e2e.py \
+  --ignore=tests/test_e2e_live.py -x
 
-# Run one file or one test
-pytest tests/api/test_auth.py
-pytest tests/api/test_auth.py::test_token_issuance
+# One file or one test
+python -m pytest tests/api/test_auth.py
+python -m pytest tests/api/test_auth.py::test_token_issuance
 
-# Filter by keyword
-pytest tests/ -k auth
+# Keyword selection
+python -m pytest tests/api -k auth
+
+# Coverage
+make coverage
 ```
 
-Start Postgres and Redis (`make dev-up`) before running the suite. The unit tests use the real `aila_test` database, and tests that reach the task queue, rate limiter, or token blacklist dial Redis on `127.0.0.1:6379`. With Redis down, each of those connection attempts blocks for 2-4 seconds on Windows before failing, which can multiply suite time.
+`pyproject.toml` adds `-m 'not e2e and not integration'` globally. The Make test command additionally ignores the two named E2E files. A test selected by path can still be skipped by its module guard or marker expression; read the test's declared prerequisites before diagnosing it as a product failure.
 
-`pyproject.toml` sets `addopts = "-m 'not e2e and not integration'"`, so `pytest tests/` skips anything marked `e2e` or `integration`. The `e2e` and `integration` markers gate tests that need real API keys or live infrastructure. Coverage is not collected by default because line tracing slows the suite roughly ninefold; run `make coverage` when you need the report.
+### Live and integration tests
 
-The frontend has no unit or browser test suite. Its gates are `pnpm -r run type-check` and `pnpm --filter @aila/shell run build`.
+Live tests are not routine unit tests. Depending on the file, they require:
 
-## Coverage Targets
-
-- Backend: `[tool.coverage.report].fail_under = 25` in `pyproject.toml`, enforced when coverage runs. New endpoint code should land with enough tests that the project-wide threshold stays clear.
-
-Run with coverage:
+- the configured platform database and Redis;
+- registered SSH systems and reachable analyzer/target machines;
+- real LLM provider configuration;
+- outbound access to advisory services such as NVD, OSV, EPSS, and KEV;
+- workers or other services explicitly named by the test.
 
 ```bash
-make coverage    # pytest tests/ --cov=src/aila --cov-report=term-missing
+# test_e2e.py has its own live-infrastructure guard
+make test-e2e
+
+# Marked live suite; explicit marker overrides the default exclusion
+python -m pytest tests/test_e2e_live.py -m e2e -v
+
+# Integration-marked selection when its external prerequisites exist
+python -m pytest tests/ -m integration -v
 ```
 
-Focus coverage on:
-- Every endpoint returns expected status codes for valid and invalid inputs.
-- Every RBAC role combination is tested.
-- Every error path returns the correct ErrorResponse shape.
-- Schema validation rejects invalid input (extra fields, wrong types, missing required).
+These tests can make real SSH/HTTP requests, spend LLM budget, and write real records. Run them only against intentionally provisioned environments.
 
----
+## Writing backend tests
 
-## Common Testing Mistakes
+### Test public behavior
 
-1. **Using TestClient instead of AsyncClient** -- TestClient deadlocks on SSE and async routes.
-2. **Sharing engines across tests** -- registering an engine that points at a different URL than `_session_async_engine` desyncs the per-test TRUNCATE list.
-3. **Forgetting `test_db` dependency** -- database operations fail with "no such table" because `AILA_DATABASE_URL` still points at the dev DB.
-4. **Patching at definition site** -- patches must target the import site in the module under test.
-5. **Missing `pytest.mark.asyncio`** -- the project sets `asyncio_mode = "auto"`, but bare `def` tests that need an event loop still silently pass; mark them async or use `pytest_asyncio.fixture`.
-6. **Asserting response body before status code** -- status-code assertion gives a clearer failure message.
-7. **Skipping `make dev-up`** -- every backend test depends on the PostgreSQL container; without it the session fixture fails on first connect.
+A useful test would fail if a consumer-visible bug returned. Cover response bodies, domain records, authorization, retry/recovery, serialization, and error envelopes. Avoid tests that only assert a constant, object length, source text, or lack of an exception.
+
+For routes, assert status first and then the actual envelope and persisted effects. For RBAC, parameterize roles and team scope. For workflows, exercise real state transitions and recovery rather than only inspecting a definition.
+
+### Async tests and fixtures
+
+With `asyncio_mode = "auto"`, async test functions and `pytest_asyncio.fixture` are supported without adding a custom event-loop fixture. An explicit `pytest.mark.asyncio` marker is still valid when it improves clarity.
+
+Use async database scopes in async tests:
+
+```python
+from aila.storage.database import async_session_scope
+
+
+async with async_session_scope() as session:
+    # Perform async SQLModel work and commit explicitly.
+    await session.commit()
+```
+
+Do not call synchronous `session_scope()` directly in an async test or application handler. Keep blocking operations outside the event loop or use the platform's blocking-I/O boundary where appropriate.
+
+### Mocking
+
+Patch a dependency where the code under test imports it, not where it was originally defined. Mock external services such as SSH, HTTP providers, and LLM APIs at a narrow boundary. Avoid replacing the behavior being tested with a mock of AILA's own implementation.
+
+Clean up temporary state with fixtures and `tmp_path`. Do not commit raw credentials, live endpoint data, or machine-specific absolute paths in new tests.
+
+### SSE and streaming
+
+Test explicit stream behavior with controlled async iterators or the real Redis stream fixture required by the test. Distinguish endpoint response tests from long-lived streaming tests; reading an unbounded stream to completion is not a valid completion condition.
+
+## Frontend Vitest tests
+
+The shell has a substantial real unit/component suite. Tests live throughout `frontend/src/**/*.test.ts` and `frontend/src/**/*.test.tsx`, plus script tests such as `frontend/scripts/**/*.test.mjs`. They cover API clients, authentication, routing/history, workstreams, assistant-ui elements, forms, data pages, accessibility, and module-specific pages.
+
+```bash
+# All shell tests
+pnpm --filter @aila/shell test
+
+# Equivalent direct script
+pnpm --filter @aila/shell run test
+
+# Focused file
+pnpm --filter @aila/shell exec vitest run src/api/icuhub.test.tsx
+
+# Focused component test
+pnpm --filter @aila/shell exec vitest run src/console/pageHistory.test.ts
+```
+
+Vitest uses its standard test discovery. DOM-dependent files declare `// @vitest-environment jsdom` where needed and use Testing Library. Tests mock browser/network boundaries with Vitest APIs and reset stubs between cases.
+
+Frontend test rules:
+
+- test rendered behavior, navigation, accessibility, request contracts, and error states;
+- use `userEvent` for interaction where appropriate;
+- do not assert that a mutation succeeded before the mocked backend confirms it;
+- preserve the actual `@/` import alias and declared package dependencies;
+- keep tests deterministic and independent of local storage, timers, and network left by another test.
+
+These are Vitest/jsdom tests, not evidence of a real-browser E2E pass. Do not describe them as Playwright or cross-browser certification.
+
+## Make, local gates, and CI are different
+
+| Command/workflow | What it actually runs |
+|---|---|
+| `make check` | Ruff, honesty audit, liveness audit, liveness guard, compileall, and workspace typecheck |
+| `make test` | Backend pytest excluding the two E2E files, with `-x` |
+| `make coverage` | Backend pytest with coverage, excluding the two E2E files |
+| `make lint-frontend` | Shell oxlint/anti-slop lint |
+| `make build` or `make frontend-build` | Shell TypeScript check, Vite production build, and entry-bundle check |
+| `make security-scan` | `pip-audit --strict --desc` and Bandit |
+| Main GitHub CI backend job | Ruff, compileall, honesty, liveness, and liveness guard |
+| Main GitHub CI frontend job | Frozen pnpm install, workspace typecheck, shell production build, and oxlint |
+| Main GitHub CI test coverage | No pytest or Vitest step currently runs in that workflow |
+
+CI's frontend oxlint step is `continue-on-error`; local frontend lint is still required for a clean change. `make check` does **not** run pytest, Vitest, frontend lint, the production frontend build, or security scanning. Run those separately according to the changed surface. See [Production Rubric](PRODUCTION_RUBRIC.md) for the pre-merge matrix.
+
+## Common mistakes
+
+1. **Pointing tests at a valuable database.** The shared bootstrap drops `public` and terminates connections.
+2. **Assuming the Compose app database is the test database.** Create `aila_test` or set an explicit dedicated URL.
+3. **Claiming all tests are isolated from PostgreSQL.** The shared `test_db` fixtures require real PostgreSQL.
+4. **Claiming every test requires live Redis.** Many broker edges are mocked, while real queue/stream tests still need Redis.
+5. **Running concurrent pytest processes on one test URL.** Schema reset and row cleanup are not cross-process isolation.
+6. **Expecting ASGITransport to run lifespan.** Initialize lifespan-owned dependencies explicitly.
+7. **Patching the definition site.** Patch the import used by the code under test.
+8. **Using non-JSON task/workflow values in tests.** Use the same strict JSON boundary as production.
+9. **Treating `make check` as the test suite.** It contains static/build-oriented gates only.
+10. **Saying the frontend has no tests.** Run the real Vitest suite and focused files.

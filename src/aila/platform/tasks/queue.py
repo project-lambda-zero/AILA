@@ -1567,7 +1567,8 @@ class TaskQueue:
         a TaskRecord backing it. ``cursor_reaper`` only sweeps
         ``__crashed__`` cursors; this one would be at ``start_state``
         and linger forever, blocking re-submission per the
-        stale-cursor-blocks-resubmission rule in CLAUDE.md.
+        stale-cursor-blocks-resubmission rule in
+        ``docs/DURABLE_STATEMACHINE_DESIGN.md``.
 
         Best-effort: never raises. A failed cleanup just leaves the
         cursor for the cursor reaper to pick up on a later sweep.
@@ -1660,7 +1661,8 @@ class TaskQueue:
                 # fully-qualified ``{fn.__module__}.{fn.__qualname__}``
                 # registry name (see ``_Registry.all_functions``). Enqueue
                 # under that same key so two modules that share a bare
-                # callable name (CLAUDE.md #19) cannot cross-dispatch --
+                # callable name (see ``docs/TASK_QUEUE_OPS.md``) cannot
+                # cross-dispatch --
                 # the right task id would otherwise resolve to whichever
                 # module was imported last.
                 job = await pool.enqueue_job(
@@ -1741,7 +1743,7 @@ class TaskQueue:
         # #40-5: pass the fully-qualified ``fn_path`` -- ARQ's Function map
         # is keyed on the same qualified name via ``_Registry.all_functions``,
         # so the bare ``__qualname__`` would miss on any dual-module bare-name
-        # collision (CLAUDE.md #19).
+        # collision (see ``docs/TASK_QUEUE_OPS.md``).
         return await _enqueue_arq_job(
             track=track,
             task_id=task_id,

@@ -1,418 +1,152 @@
-# ConfigRegistry Guide
+# ConfigRegistry
 
-Runtime-configurable settings for AILA. Values can be changed without restarting
-the server, inspected via API, and overridden by environment variables.
+ConfigRegistry is AILA's typed, deployment-wide runtime configuration layer. It resolves Pydantic schema fields and declared dynamic-key families from environment variables, PostgreSQL, and schema defaults. It is separate from the process-start infrastructure settings in `src/aila/config.py`.
 
----
+## Resolution contract
 
-## What Is ConfigRegistry
+For `namespace.key`, the default environment variable is `AILA_<NAMESPACE>_<KEY>` with both components uppercased.
 
-ConfigRegistry is a typed key-value store backed by PostgreSQL (`ConfigEntryRecord` table).
-It stores runtime-tunable settings that modules and the platform declare via Pydantic
-schemas. Unlike `Settings` (8 infrastructure fields, read once at startup),
-ConfigRegistry values are resolved on every access and can be changed at runtime
-via the `/config` API.
-
-Module code MUST read its own settings through `ConfigRegistry.get()`, not direct
-`os.getenv` calls -- `os.getenv` bypasses the DB row and the schema default, and
-the honesty audit flags new occurrences.
-
-**Source:** `src/aila/storage/registry.py`
-
----
-
-## Resolution Chain
-
-When `ConfigRegistry.get(namespace, key)` is called, the value is resolved in this order:
-
-```
-1. Environment variable   AILA_{NAMESPACE}_{KEY}  (uppercased)
-1.5. In-process TTL cache  _CacheEntry per (namespace, key), default 60 s
-2. Database row           ConfigEntryRecord(namespace, key)
-3. Schema field default   Pydantic model field default
+```mermaid
+flowchart TD
+    R[Read namespace.key] --> E{Environment variable present?}
+    E -->|yes| C[Cast to declared type and return]
+    E -->|no| K{Fresh in-process cache entry?}
+    K -->|yes| V[Return cached value]
+    K -->|no| D{ConfigEntryRecord row exists?}
+    D -->|yes| DC[Cast, cache, and return DB value]
+    D -->|no| S{Schema default exists?}
+    S -->|yes| SD[Cache and return schema default]
+    S -->|no| N[Return None]
 ```
 
-**Environment variables always win.** This enables container orchestrators (Docker,
-Kubernetes) to inject config without touching the database.
+The effective precedence is therefore **environment > DB > default**. Environment reads bypass the DB and cache. A DB write does not remove an environment override, so the stored value can differ from the effective value.
 
-**Step 1.5 -- in-process TTL cache.** `ConfigRegistry.get()` consults a
-`_CacheEntry`-backed cache (default TTL 60 s, configurable via
-`ConfigRegistry(cache_ttl=...)`) before hitting the DB. The cache is
-invalidated on `set()` and pre-warmed at startup via `warm_cache()`.
-Source: `src/aila/storage/registry.py:51-55,67`.
+`get()` is asynchronous and `get_sync()` is the synchronous equivalent. An optional explicit `env_name` is supported by async `get()` for a caller-specific variable name. Unregistered reads can return a raw environment string or `None`; writes require a registered schema and a declared static field or dynamic family.
 
-**Database values** are set via `PUT /config/{namespace}/{key}` and take effect
-immediately on the next read. No server restart needed.
+### Type and constraint validation
 
-**Schema defaults** are the fallback when neither env var nor DB row exists.
+The registry's generic scalar casting supports `str`, `int`, `float`, and `bool`. Boolean text accepts `true/1/yes` and `false/0/no`, case-insensitively. Other annotation shapes are not a general environment serialization format; follow the owning schema's consumer contract.
 
-### Type casting
+`set()` casts and validates the full Pydantic field contract before writing, including bounds and length metadata. Schemas can declare a dependency closure so cross-field validators run against current dependent values. Invalid writes raise `ValueError`; the API translates that to HTTP 422 without echoing a potentially secret raw value.
 
-All values are stored as strings in the database. On read, `_cast_value()` converts
-to the field's declared type:
+## API operations
 
-| Python Type | Accepted Values | Example |
-|-------------|-----------------|---------|
-| `str` | Any string | `"AILA/0.1.0"` |
-| `int` | Numeric string | `"30"` -> `30` |
-| `float` | Numeric string | `"0.2"` -> `0.2` |
-| `bool` | `true/1/yes` or `false/0/no` | `"true"` -> `True` |
+All config reads require an authenticated user or API key. Writes require a platform-level, god-tier administrator because entries have no team column and affect the whole deployment. Selecting an effective team does not grant that privilege to a team-scoped admin.
 
-Invalid casts raise `ValueError`, which the config router converts to HTTP 422.
+| Operation | Endpoint |
+|---|---|
+| List entries, paginated | `GET /config?page=1&page_size=50` |
+| List one namespace | `GET /config/{namespace}` |
+| Read one entry | `GET /config/{namespace}/{key}` |
+| Inspect onboarding fields | `GET /config/platform/schema` (platform admin) |
+| Write a value | `PUT /config/{namespace}/{key}` |
 
----
-
-## How To Read Config Values
-
-### From application code
-
-`ConfigRegistry.get()` is async -- every caller must `await` it from inside an
-event loop (FastAPI handlers, ARQ task wrappers, `async def` services):
-
-```python
-# Direct ConfigRegistry access (requires a registry instance)
-value = await config_registry.get("platform", "redis_url")
-```
-
-Worker bootstrap paths that run before an event loop is available can use the
-`get_task_tuning(key, default)` shim, which returns the compiled default for a
-platform-namespace integer key:
-
-```python
-from aila.platform.tasks import get_task_tuning
-interval = get_task_tuning("heartbeat_interval_s", 30)
-```
-
-`get_task_tuning` deliberately skips the DB lookup so it can run during worker
-startup on Windows where `asyncio.run()` from a worker bootstrap creates stale
-asyncpg connections that crash ARQ. Use it only for tuning knobs that worker
-startup needs before the event loop exists.
-
-### From the API
-
-```
-GET /config
-```
-
-Returns all registered config entries with their resolved values and sources:
-
-```json
-[
-  {
-    "namespace": "platform",
-    "key": "redis_url",
-    "value": "redis://localhost:6379",
-    "value_type": "str",
-    "updated_at": "2025-01-15T10:30:00",
-    "source": "db"
-  },
-  {
-    "namespace": "platform",
-    "key": "heartbeat_interval_s",
-    "value": "30",
-    "value_type": "int",
-    "updated_at": "2025-01-15T10:30:00",
-    "source": "env"
-  }
-]
-```
-
-The `source` field shows whether the active value comes from an env var (`env`) or the
-database (`db`). When `source` is `env`, the DB value is shadowed.
-
-### From environment variables
-
-Set `AILA_{NAMESPACE}_{KEY}` (uppercased) to override any ConfigRegistry value:
+Example write:
 
 ```bash
-export AILA_PLATFORM_REDIS_URL=redis://localhost:6379
-export AILA_PLATFORM_HEARTBEAT_INTERVAL_S=60
+curl -X PUT http://127.0.0.1:8000/config/platform/heartbeat_interval_s \
+  -H "Authorization: Bearer $ADMIN_JWT" \
+  -H "Content-Type: application/json" \
+  -d '{"value":"45"}'
 ```
 
----
+A read response distinguishes the layers:
 
-## How To Change Config At Runtime
+| Field | Meaning |
+|---|---|
+| `value` | Stored DB fallback |
+| `env_key`, `env_value` | Derived environment name and its value, if present |
+| `default_value` | Materialized schema default |
+| `effective_value` | Value selected by precedence |
+| `effective_source` | `env`, `db`, or `default` |
+| `overridden_by_env` | Whether an environment value masks the DB row |
 
-### Via API
+List endpoints use `page` and `page_size` with a maximum page size of 250. Secret-shaped keys are redacted for non-admin readers; keys ending in `_secret_ref` display a reference label. Do not use config responses as a secret-distribution mechanism.
 
-```
-PUT /config/{namespace}/{key}
-Content-Type: application/json
+The write endpoint is rate-limited to 60 requests per minute. Platform onboarding writes also run their specific prerequisite and safety validation.
 
-{"value": "60"}
-```
+## CLI operations
 
-Requires a god-tier admin (`admin` role with no team scope): config entries carry no team, so every
-write applies to all teams and a team-scoped admin receives 403. The value is validated against the
-registered schema field type.
-Invalid values return 422. Unknown namespace or key returns 422 (ValueError from
-`ConfigRegistry.set()`).
-
-### Via environment variable
-
-Set the env var and restart the process. The env var takes precedence over DB values,
-so the runtime API change is effectively masked.
-
----
-
-## How To Add a New Configurable Value
-
-End-to-end walkthrough: adding a `max_retries` integer field to the platform config.
-
-### Step 1: Add the field to the schema
-
-Edit `src/aila/platform/config.py`:
-
-```python
-class PlatformConfigSchema(BaseModel):
-    # ... existing fields ...
-    max_retries: int = 5  # New field with default
-```
-
-### Step 2: Registration happens automatically
-
-`PlatformConfigSchema` is registered under namespace `"platform"` during platform
-startup via `register_tools()`. When the platform starts, `ConfigRegistry.register()`
-iterates all fields and creates a `ConfigEntryRecord` row for `max_retries` with
-value `"5"` and `value_type="int"`.
-
-If the row already exists (from a previous start), it is left unchanged -- operator
-overrides survive schema re-registration.
-
-# Option A: Via ConfigRegistry instance (await it -- get() is async)
-max_retries = await config_registry.get("platform", "max_retries")
-
-# Option B: Via get_task_tuning when no event loop is available
-from aila.platform.tasks import get_task_tuning
-max_retries = get_task_tuning("max_retries", 5)  # returns the compiled default
-
-### Step 4: Override via env var (optional)
+From a configured repository environment:
 
 ```bash
-export AILA_PLATFORM_MAX_RETRIES=10
+python -m aila config list
+python -m aila config get platform.redis_url
+python -m aila config set platform.heartbeat_interval_s 45
 ```
 
-This takes precedence over any DB-stored value.
+The CLI loads `.env`, registers known schemas, and talks directly to the configured database. It is an operator-local administration surface, not an unauthenticated remote API. `config get` returns the resolved value; `config list` annotates entries whose environment override is active.
 
-### Step 5: Override via API (optional)
+## Registration and schema ownership
 
-```
-PUT /config/platform/max_retries
-{"value": "10"}
-```
-
-Requires admin role. Takes effect immediately on next read.
-
----
-
-## Platform Config Fields
-
-The `platform` namespace is registered with `PlatformConfigSchema`. All fields:
-
-| Key | Type | Default | Purpose |
-|-----|------|---------|---------|
-| `request_timeout_seconds` | float | `20.0` | HTTP timeout for provider requests |
-| `user_agent` | str | `AILA/{version}` | User-Agent header for outbound HTTP |
-| `routing_min_confidence` | float | `0.2` | Minimum routing confidence threshold |
-| `routing_decision_cache_ttl_hours` | int | `72` | Routing decision cache TTL (hours) |
-| `http_proxy` | str | `""` | HTTP proxy URL (empty = no proxy) |
-| `https_proxy` | str | `""` | HTTPS proxy URL (empty = no proxy) |
-| `redis_url` | str | `""` | Redis connection URL (empty = sync fallback) |
-| `jwt_access_expiry_s` | int | `2592000` | JWT access token lifetime (seconds) |
-| `jwt_refresh_expiry_s` | int | `7776000` | JWT refresh token lifetime (seconds) |
-| `heartbeat_interval_s` | int | `30` | Worker heartbeat write interval |
-| `reaper_zombie_threshold_s` | int | `3300` | Worker-side zombie detection threshold |
-| `reaper_heartbeat_threshold_s` | int | `86400` | DB-side stale-heartbeat threshold |
-| `arq_job_timeout_s` | int | `3600` | Maximum ARQ job execution time |
-| `arq_max_tries` | int | `3` | Maximum retry attempts for failed jobs |
-| `arq_keep_result_s` | int | `3600` | Job result retention in Redis |
-| `progress_stream_maxlen` | int | `1000` | Max events per Redis progress stream |
-| `llm_default_model` | str | `antigravity/claude-opus-4-6-thinking` | Default LLM model id (provider/model) when no per-task override is set |
-| `llm_base_url` | str | `https://openrouter.ai/api/v1` | LLM provider API base URL |
-| `llm_default_max_tokens` | int | `4096` | Default max completion tokens |
-| `llm_default_temperature` | float | `0.0` | Default sampling temperature (deterministic) |
-| `prompt_cache_ttl_seconds` | int | `0` | Prompt-cache lifetime in seconds for the stable system prefix of Claude-family requests. `0` sends a bare marker (provider default, 5 minutes); `1`-`300` sends `5m`; `301` and above send `1h`. Other model families are not annotated. See LLM_INTEGRATION.md, "Prompt caching". |
-| `llm_tool_timeout_s` | float | `300.0` | Wall-clock ceiling for a single tool-calling step |
-| `llm_kill_switch` | bool | `False` | Operator circuit breaker; short-circuits every LLM call when true |
-| `llm_pipeline_classify_default` | bool | `True` | LLM pipeline classify stage default-on |
-| `llm_pipeline_validate_default` | bool | `True` | LLM pipeline validate stage default-on |
-| `llm_pipeline_gate_default` | bool | `True` | LLM pipeline gate stage default-on |
-| `llm_pipeline_seal_default` | bool | `True` | LLM pipeline seal stage default-on |
-| `llm_pipeline_verify_default` | bool | `False` | Cross-model verification default-off |
-| `llm_pipeline_verify_threshold_default` | float | `0.7` | Verification agreement threshold |
-| `llm_pipeline_verify_model_default` | str | `""` | Verifier model id (empty = same as task model) |
-| `llm_seal_hmac_key` | str | `""` | Audit-seal HMAC key (auto-generated when empty) |
-| `llm_seal_retention_days` | int | `90` | Audit-seal retention period |
-| `llm_budget_max_total_tokens_default` | int | `0` | Per-task-type token ceiling (0 = unlimited) |
-| `llm_cost_estimate_fallback_max_tokens` | int | `4096` | Fallback max-token assumption for cost estimation |
-| `llm_cost_estimate_fallback_price_per_1k` | float | `0.03` | Fallback per-1k token price for cost estimation |
-| `llm_human_consultant_hourly_rate` | float | `150.0` | USD/hr used for human-equivalent cost projections |
-| `data_posture_mode` | str | `"standard"` | `transparent` / `standard` / `paranoid` |
-| `data_direction_default` | str | `"bidirectional"` | `inbound` / `local_only` / `bidirectional` |
-| `knowledge_embedding_model` | str | `"bge-m3"` | Selects the KnowledgeService embedding provider: `bge-m3` (1024-dim, default) or `all-MiniLM-L6-v2` (384-dim, zero-padded to the 1024 column) |
-
-Per-task-type overrides land under namespaced keys (e.g.
-`llm_pipeline_classify_<task_type>`, `llm_pipeline_classify_fail_mode_<task_type>`,
-`llm_budget_max_total_tokens_<task_type>`) and are read through the same
-`platform` namespace.
-
----
-
-## Dynamic key families
-
-Some configuration is per-task-type or per-team, so the key space is open (for
-example `llm_model_{task_type}` or `llm_monthly_budget_usd_{team_id}`) and
-cannot be enumerated as a fixed set of schema fields. A namespace schema
-declares typed dynamic-key families in a `__dynamic_families__` class
-attribute; each family carries a prefix, a `value_type`, and a default. When a
-key does not match an exact static field, ConfigRegistry resolves it to the
-longest-matching family, so the key is settable through `PUT /config` and cast
-on read exactly as a static field is. A key that matches no static field and
-no family is rejected by `set`.
-
-The `platform` namespace declares the following families:
-
-| Prefix | Type | Purpose |
-|--------|------|---------|
-| `llm_model_` | str | Per-task-type model id |
-| `llm_max_tokens_` | int | Per-task-type max output tokens |
-| `llm_temperature_` | float | Per-task-type sampling temperature |
-| `llm_max_tool_steps_` | int | Per-task-type tool-call loop cap |
-| `llm_tool_timeout_s_` | float | Per-task-type per-tool timeout (seconds) |
-| `llm_data_direction_` | str | Per-task-type data-direction constraint |
-| `llm_budget_max_total_tokens_` | int | Per-task-type token budget ceiling |
-| `llm_monthly_budget_usd_` | float | Per-team monthly budget ceiling (USD) |
-| `llm_pipeline_gate_high_threshold_` | float | Per-task-type HIGH-confidence gate threshold |
-| `llm_pipeline_gate_medium_threshold_` | float | Per-task-type MEDIUM-confidence gate threshold |
-| `llm_pipeline_gate_reject_threshold_` | float | Per-task-type REJECT-confidence gate threshold |
-| `llm_pipeline_gate_consensus_strategy_` | str | Per-task-type consensus strategy (`same_model_high_temp` or `cross_model`) |
-| `llm_pipeline_gate_consensus_model_` | str | Per-task-type consensus model id for `cross_model` |
-| `llm_pipeline_gate_consensus_retries_` | int | Per-task-type consensus retry count |
-| `llm_pipeline_verify_threshold_` | float | Per-task-type cross-model verification threshold |
-| `llm_pipeline_verify_model_` | str | Per-task-type verifier model id |
-| `llm_pipeline_pre_call_steps_` | str | Per-task-type pre-call pipeline step order (comma-separated) |
-| `llm_pipeline_post_call_steps_` | str | Per-task-type post-call pipeline step order (comma-separated) |
-| `llm_pipeline_` | str | Generic pipeline step enable / fail-mode override (bool or `open` / `closed`; callers coerce) |
-
----
-
-## Module Config Schemas
-
-Modules register their own config schemas under their own namespace. For example,
-the vulnerability module might register a `VulnerabilityConfigSchema` under
-namespace `"vulnerability"`.
-
-Module namespaces carry no LLM model key. Every agent picks its model through the
-platform per task type keys (`llm_model_{task_type}` in the `platform` namespace,
-falling back to `llm_default_model`).
-
-### How modules register
-
-In the module's `register_tools()` method:
+A module registers its Pydantic schema under its module ID during tool/config registration. Registration is asynchronous:
 
 ```python
-def register_tools(self, tool_registry, config_registry, schema_registry):
-    config_registry.register("vulnerability", VulnerabilityConfigSchema)
+await config_registry.register("example", ExampleConfigSchema)
 ```
 
-This creates `ConfigEntryRecord` rows for each field in `VulnerabilityConfigSchema`
-under the `vulnerability` namespace.
+For every static field, registration inserts a missing `ConfigEntryRecord` containing the schema default. Existing rows are left unchanged, so operator values survive restarts and redeployments. Registration does not remove rows for fields deleted from a later schema.
 
-### Accessing module config
+Current schema locations are:
 
-```python
-value = config_registry.get("vulnerability", "some_field")
-```
+| Namespace | Source |
+|---|---|
+| `platform` | `src/aila/platform/config.py`, `PlatformConfigSchema` |
+| `vulnerability` | `src/aila/modules/vulnerability/config_schema.py` |
+| `vr` | `src/aila/modules/vr/config_schema.py` |
+| `malware` | `src/aila/modules/malware/config_schema.py` |
+| `forensics` | `src/aila/modules/forensics/config_schema.py` |
+| `pentest` | `src/aila/modules/pentest/config_schema.py` plus its inherited live schema |
+| `icuhub` | `src/aila/platform/services/icuhub/config.py`, registered by deployment-client provisioning |
 
-Or via env var:
+Module schemas inherit `ModuleConfigBase`, which sets `extra="forbid"`. LLM model selection remains platform-owned through `platform.llm_default_model` and dynamic per-task keys rather than module-specific model fields.
 
-```bash
-export AILA_VULNERABILITY_SOME_FIELD=new_value
-```
+## Dynamic keys and aliases
 
-### VR namespace (`vr`)
+Open-ended keys use `__dynamic_families__`. Each family declares a prefix, scalar type, and optional default. The longest matching prefix wins. Examples include:
 
-Registered by the VR module via `VRConfigSchema`. All keys are settable via
-`PUT /config/vr/{key}` and read through ConfigRegistry.
+- `platform.llm_model_<task_type>` and `platform.llm_max_tokens_<task_type>`.
+- `platform.llm_monthly_budget_usd_<team_id>`.
+- `platform.llm_cost_per_1k_prompt_<model_slug>` and the completion counterpart.
+- Pipeline thresholds, verifier models, gate consensus, and step-order controls.
+- `platform.calibration_threshold_<outcome_kind>`.
 
-| Key | Type | Purpose |
-|-----|------|---------|
-| `ssh_command_timeout_seconds` | float | Timeout for individual SSH commands on the analysis host |
-| `audit_mcp_url` | str | Base URL for the audit-mcp indexer bridge |
-| `android_mcp_url` | str | Base URL for the android-mcp bridge |
-| `max_branches_per_investigation` | int | Hard cap on active branches per investigation |
-| `claim_verifier_auto_promote_floor` | float | Minimum verifier confidence to auto-promote a claim |
-| `investigation_total_turn_cap` | int | Aggregate turn ceiling across all branches of one investigation |
-| `zombie_task_heartbeat_min` | int | Minutes without a heartbeat before a running task is treated as zombie |
-| `cursor_cleanup_batch` | int | Rows per batch when the cursor reaper deletes crashed cursors |
-| `stale_branch_frozen_min` | int | Minutes without progress before a branch is marked `frozen` |
-| `stale_branch_halted_min` | int | Minutes without progress before a branch is marked `halted` |
-| `ingestion_poll_timeout_s` | float | Wall-clock ceiling for target-ingestion poll loops |
+A dynamic key is validated and written through the same API as a static field. It appears in list results after a DB row exists. Unknown keys that match neither a field nor a family are rejected on write.
 
-### Forensics namespace (`forensics`)
+Schemas can also declare exact aliases in `__config_aliases__`. Reads, writes, DB rows, and environment names resolve to the canonical field. The pentest live schema uses this for its dotted operator-facing names. Aliases are not fuzzy matching and never create a second stored value.
 
-Registered by the forensics module via `ForensicsConfigSchema`. All keys are
-read through ConfigRegistry.
+## Cache and cross-process behavior
 
-| Key | Type | Purpose |
-|-----|------|---------|
-| `ssh_command_timeout_seconds` | float | Timeout for individual SSH commands on the analyzer machine |
-| `script_execution_timeout_seconds` | float | Timeout for agent-generated script execution |
-| `collection_timeout_seconds` | float | Timeout for the full artifact collection pipeline |
-| `freeflow_max_attempts` | int | Max script-execution attempts per free-flow investigation |
-| `freeflow_max_cost_usd` | float | Hard per-investigation LLM spend ceiling in USD; `0.0` disables the ceiling |
-| `max_turns_per_task` | int | Per-task turn cap for the forensics panel loop (default 3, range 1-50) |
+The default in-process TTL is 60 seconds. A successful `set()`:
 
----
+1. Validates the candidate and skips the write when the resolved old value already equals it.
+2. Inserts or updates the canonical DB row.
+3. Clears the local key cache.
+4. Increments a shared Redis invalidation version when Redis is available.
+5. Emits security-change audit/domain events where applicable.
 
-## ConfigRegistry vs Settings
+Peer processes poll the Redis version with a one-second throttle and discard entries populated before a newer version. If Redis is unavailable or unconfigured, peers rely on the normal TTL. `warm_cache()` pre-populates registered static values without exempting them from later invalidation.
 
-| Aspect | Settings | ConfigRegistry |
-|--------|----------|----------------|
-| **Purpose** | Infrastructure (DB, JWT secret, API bind) | Runtime tuning (timeouts, intervals, URLs) |
-| **Fields** | 8 fixed fields | Extensible via schemas |
-| **Read pattern** | Once at startup, cached via `lru_cache` | Per access, resolved each time, in-process TTL cache |
-| **Mutation** | Process restart required | API or env var, no restart |
-| **Source** | `src/aila/config.py` | `src/aila/storage/registry.py` |
-| **Env var pattern** | `AILA_{FIELD}` (e.g., `AILA_API_PORT`) | `AILA_{NS}_{KEY}` (e.g., `AILA_PLATFORM_REDIS_URL`) |
+Runtime-editable does not mean every consumer hot-reloads. Several services read at construction and several workflow schemas document that changes affect only new runs. Restart or rerun the relevant consumer when its ownership documentation requires it. Environment and `.env` edits always require process recreation.
 
-Do not add module-specific fields to Settings. Do not add infrastructure fields to ConfigRegistry.
+## Settings versus ConfigRegistry
 
----
+| Concern | `Settings` | `ConfigRegistry` |
+|---|---|---|
+| Purpose | Database URL, report/keyring paths, JWT secret, API binding, OIDC cookie policy | Runtime provider, queue, module, safety, and feature tuning |
+| Lifetime | Cached process-start object | Resolved on access with TTL/invalidation |
+| Mutation | Recreate the process | Authenticated DB write or environment override |
+| Storage | Environment only | Environment plus `ConfigEntryRecord` plus schema default |
+| Module ownership | Never add module fields | Module registers its own schema |
 
-## Diagnostics
+Do not bypass ConfigRegistry with new module-level `os.getenv()` reads. Doing so loses DB resolution, schema validation, source reporting, and invalidation behavior.
 
-### Check current config values
+## Operational checks
 
-```
-GET /config
-```
+- Inspect `effective_source` before concluding that a DB update did not apply.
+- Check `.env` as well as the inherited process environment; repository loading uses `override=True`.
+- Verify every API and worker receives the intended environment. Config rows are global, but environment overrides can differ by process.
+- After a write, allow for Redis propagation/TTL and consumer-specific snapshot behavior.
+- Keep secret material in `SecretStore` or the deployment's secret manager and store only references where the owning contract requires it.
 
-The response includes `source` (`env` or `db`) for each entry, showing where
-the active value originates.
-
-### Check if env var is overriding
-
-If `source` is `"env"`, the database value is being shadowed by an environment variable.
-Remove the env var to let the DB value take effect.
-
-### Warm cache at startup
-
-`warm_cache()` pre-populates the in-memory cache from all registered entries at
-startup. Called during platform init so the first access to each key avoids a
-DB round-trip. Source: `src/aila/storage/registry.py:241-248`.
-
-### Orphaned DB rows
-
-If a schema field is removed from the Pydantic model, its `ConfigEntryRecord` row
-remains in the database. These orphaned rows are harmless but can be cleaned up manually:
-
-```sql
-DELETE FROM configentryrecord
-WHERE namespace = 'platform' AND key = 'removed_field';
-```
-
----
-
-*Source: `src/aila/storage/registry.py`, `src/aila/platform/config.py`*
-*Last updated: 2026-06-07*
+Related: [ENV_VARS.md](ENV_VARS.md) and [DEPLOYMENT.md](DEPLOYMENT.md).

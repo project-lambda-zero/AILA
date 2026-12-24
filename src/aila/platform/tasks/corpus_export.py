@@ -6,11 +6,10 @@ runner, if the operator seeds a schedule that targets this task's
 qualified name) can enqueue it through the standard :class:`TaskQueue`
 path.
 
-Task name uniqueness (CLAUDE.md common mistake 19): the underlying
-``@platform_task`` wrapper sets ``_wrapper.__name__ = fn.__name__``.
-Two tasks named ``run_corpus_export`` would collide on ARQ's bare-name
-lookup, so this file is the ONLY producer of a task by that name in
-the codebase. Grep-verified before landing.
+Task registration follows the qualified-name contract in
+``docs/TASK_QUEUE_OPS.md``: ``@platform_task`` registers this task under
+``{fn.__module__}.{fn.__qualname__}`` and enqueueing uses that full key,
+so another module may define ``run_corpus_export`` without cross-dispatch.
 """
 from __future__ import annotations
 

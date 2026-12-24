@@ -1,308 +1,151 @@
-# API Error Catalog
+# API errors and redaction
 
-The AILA REST API ships two coexisting non-2xx envelopes. Which one a
-response uses depends on the exception class raised by the route, not the
-status code. Both are documented here.
+AILA has two principal route error envelopes plus middleware-specific JSON variants. The exception or middleware path, not the HTTP status alone, determines the shape. Clients must handle the documented variants and use the live [OpenAPI schema](OPENAPI_NOTES.md) for route-specific success and response declarations.
 
-## Envelope shapes
+## Envelope selection
 
-### `ErrorResponse` -- raised by `HTTPException` and the catch-all
+| Source | HTTP behavior | Body |
+| --- | --- | --- |
+| `fastapi.HTTPException` raised by a route or dependency | Preserves the exception status and headers | `ErrorResponse`: `detail`, `code`, `errors` |
+| Typed `AILAError` subclass | Uses its declared `http_status`, or 500 if the class does not declare one | `ErrorEnvelope`: `code`, `message`, `hint`, `trace_id` |
+| FastAPI `RequestValidationError` | 422 | `ErrorEnvelope` with `code="VALIDATION_ERROR"` |
+| Request body exceeds the configured limit | 413 | `ErrorEnvelope` with `code="PAYLOAD_TOO_LARGE"` |
+| Team-context middleware rejects the request | Middleware status | Direct JSON containing only `detail` |
+| Idempotency middleware detects a conflict | 409 | Direct JSON with `detail` and `code`; no `errors` field |
+| CSRF middleware rejects a cookie-authenticated mutation | 403 | Direct JSON with `detail` and non-null `code="csrf_invalid"` |
+| Otherwise-unhandled exception | 500 | `ErrorEnvelope` from the generic handler, or `ErrorResponse` if the outer middleware catches it first |
 
-Returned by the Phase 80 handlers in `src/aila/api/app.py` and the
-`_catch_unhandled_exceptions` middleware:
+Slowapi rate-limit responses are produced by the framework's rate-limit handler. A 429 can therefore have a framework-specific body and `Retry-After`; do not infer an AILA envelope solely from that status.
+
+## `ErrorResponse`
+
+Routes and authentication dependencies that raise `HTTPException` return:
 
 ```json
 {
-  "detail": "Human-readable error message",
-  "code": "MACHINE_READABLE_CODE_OR_NULL",
+  "detail": "Human-readable route or dependency message",
+  "code": null,
   "errors": null
 }
 ```
 
-`code` may be `null` for status codes where the API has no machine code
-(401, 403, 404, 409 -- see the catalog below). `errors` is `null` except for
-validation errors that flow through the Phase 80 handler.
+Fields:
 
-### `ErrorEnvelope` -- raised by typed `AILAError` and validation errors
+- `detail` is the route-authored exception detail. It must be safe for the caller and must not contain credentials, provider responses, SQL, stack traces, or sensitive local paths.
+- `code` is normally `null` on this path.
+- `errors` is normally `null`. Request validation no longer uses this shape because `RequestValidationError` is handled as `ErrorEnvelope`.
 
-Returned by `register_error_handlers()`
-(`src/aila/api/errors/handlers.py`) for every `AILAError` subclass, every
-`fastapi.RequestValidationError`, and any otherwise-unhandled `Exception`:
+The last-resort middleware can return status 500 with `detail="Internal server error"` and null `code` and `errors`.
 
-```json
-{
-  "code": "MISSING_API_KEY",
-  "message": "LLM API key is not configured.",
-  "hint": "Go to Admin -> API Keys and add the provider key for this operation.",
-  "trace_id": "5e7c1c4f3f8d4a4c8b9c0d1e2f3a4b5c"
-}
-```
+## `ErrorEnvelope`
 
-- `code` comes from the exception's `ClassVar code` for typed subclasses,
-  or a derived `_DERIVED_NAME_ERROR` token for pre-Phase-176a subclasses
-  that fall back to HTTP 500.
-- `message` is **always a safe static string** sourced from the exception's
-  `ClassVar user_message` (typed taxonomy) or `"An internal error occurred."`
-  for any 500-class path. `str(exc)` is **never** placed in `message` -- it
-  could leak file paths, provider identifiers, or other caller-supplied
-  context (Phase 178 S1).
-- `hint` resolves through `ERROR_HINTS` in
-  `src/aila/api/errors/hints.py`; falls back to the `DEFAULT` entry when no
-  code-specific hint is registered.
-- `trace_id` is the current `correlation_id` contextvar set by
-  `CorrelationIdMiddleware`; `None` when the exception fires before that
-  middleware binds the context.
-
-The Phase 178 redactor `safe_exc_message()` in
-`src/aila/platform/workflows/log.py` enforces the matching redaction for
-the audit log: exception text persisted to `workflow_state_transitions` is
-replaced with `type(exc).__name__` unless the exception inherits from
-`WorkflowSafeMessage`. Full stack traces always land in structlog
-server-side via `logger.exception(...)`.
-
-### Typed codes and HTTP status mapping
-
-| `code` | HTTP | Exception | When |
-|--------|------|-----------|------|
-| `MISSING_API_KEY` | 503 | `MissingApiKeyError` | LLM/provider API key is not configured. |
-| `SSH_CONNECTION_FAILED` | 502 | `SSHConnectionFailedError` | SSH to a target system fails. |
-| `ROUTER_ERROR` | 500 | `RouterError` | Internal LLM/OmniRoute routing failure. |
-| `MODULE_PLATFORM_NOT_READY` | 503 | `ModulePlatformNotReadyError` | A module runtime is still initializing. |
-| `CONFIG_VALUE_MISSING` | 500 | `ConfigValueMissingError` | A required `ConfigRegistry` entry is absent. |
-| `DUPLICATE_RESOURCE` | 409 | `DuplicateResourceError` | A record that must be unique already exists (e.g. a second operator review from the same reviewer branch on one outcome). |
-| `WORKER_UNREACHABLE` | 503 | `WorkerUnreachableError` | The background task worker is unreachable. |
-| `VALIDATION_ERROR` | 422 | `RequestValidationError` | Request body or query/path params fail Pydantic validation. |
-| `INTERNAL_ERROR` | 500 | any otherwise-unhandled `Exception` | The generic last-resort handler. |
-| *(derived)* | 500 | any legacy `AILAError` (`AuthenticationError`, `NotFoundError`, …) | Subclass lacks the `ClassVar code` / `http_status` pair; the handler derives a code from the class name and returns 500. |
-
-The legacy catalog below documents the `ErrorResponse` shape used by every
-route that raises `HTTPException` directly.
-
-
-## Authentication Errors (401)
-
-### Invalid or missing token
-
-- **When:** No `Authorization: Bearer <token>` header, or the token is malformed.
-- **Response:** `{"detail": "Not authenticated"}`
-- **Fix:** Present a valid Bearer JWT from `POST /auth/login` (user) or `POST /auth/token` (API key).
-
-### Invalid credentials (user login)
-
-- **When:** `POST /auth/login` with an unknown username, an inactive account, an OIDC-only account, or a wrong password.
-- **Response:** `{"detail": "Invalid credentials"}`
-- **Fix:** Verify username + password. The same string is returned for every failure mode to avoid username enumeration; check the server audit log for `login_failed` with the specific reason.
-
-### Invalid or expired refresh token
-
-- **When:** `POST /auth/refresh/user` with a missing, expired, revoked, or wrong-type refresh token, or whose user account is no longer active.
-- **Response:** `{"detail": "Invalid or expired refresh token"}`
-- **Fix:** Re-authenticate via `POST /auth/login`.
-
-### Expired token
-
-- **When:** JWT `exp` claim has passed.
-- **Response:** `{"detail": "JWT access token has expired -- obtain a new token via POST /auth/token or POST /auth/refresh"}`
-- **Fix:** Refresh via `POST /auth/refresh` (API key) or `POST /auth/refresh/user` (user), or re-authenticate.
-
-### Revoked API key
-
-- **When:** The `ApiKeyRecord` matched by the JWT's `key_id` claim has `revoked_at` set (zero-cache-window blacklist).
-- **Response:** `{"detail": "API key has been revoked"}`
-- **Fix:** Create a new API key via `POST /auth/keys` (admin) or `aila create-api-key` (CLI).
-
-### Invalid API key
-
-- **When:** `POST /auth/token` with a raw key that does not match any active `ApiKeyRecord` hash.
-- **Response:** `{"detail": "Invalid API key -- verify the key is correct and not revoked, then retry POST /auth/token"}`
-- **Fix:** Verify the key value or create a new key.
-
-### Rate limit exceeded (429)
-
-- **When:** slowapi rate limit triggered for the bucket derived from the JWT `user_id`/`key_id` claim or remote IP (e.g. >10 logins/min, >5 token exchanges/min).
-- **Response:** slowapi handler body (JSON with `error` + `Retry-After` header).
-- **Fix:** Back off and retry after the duration in `Retry-After`. For per-user limits, the bucket is identity-based, so a noisy peer cannot starve other callers.
-
-
----
-
-## Authorization Errors (403)
-
-### Insufficient role
-
-- **When:** Endpoint requires a higher role than the caller has (e.g., reader calling admin-only endpoint)
-- **Response:** `{"detail": "Insufficient permissions: requires <role> role"}`
-- **Fix:** Use a token from a key with the required role
-
-### Role hierarchy
-
-| Endpoint Category | Required Role |
-|-------------------|---------------|
-| `POST /auth/keys`, `DELETE /auth/keys/{id}` | admin |
-| `PUT /config/{ns}/{key}`, task queue depth, drain, and requeue | admin with no team scope (god-tier) |
-| `POST /analyze` | operator |
-| All GET endpoints, `POST /sessions` | reader |
-
----
-
-## Validation Errors (422)
-
-### Request body validation
-
-- **When:** Request body fails Pydantic schema validation (missing fields, wrong types, constraint violations)
-- **Code:** `VALIDATION_ERROR`
-- **Response:**
+Typed, validation, body-size, and generic-handler errors return:
 
 ```json
 {
   "code": "VALIDATION_ERROR",
   "message": "Request validation failed",
   "hint": "Fix the highlighted input fields and retry.",
-  "trace_id": "5e7c1c4f3f8d4a4c8b9c0d1e2f3a4b5c"
+  "trace_id": "request-correlation-id-or-null"
 }
 ```
 
-Phase 176a routes validation errors through `validation_error_handler`,
-which emits the `ErrorEnvelope` shape above. Pre-Phase-176a code paths
-that raise a custom 422 via `HTTPException` still return the older
-`ErrorResponse` shape with `detail` + `errors` populated. Refer to the
-route's OpenAPI documentation for the exact shape it returns.
+Fields:
 
-- **Fix:** Match the request body against the schema published at `/docs`.
+- `code` is the machine-readable taxonomy code.
+- `message` is a static operator-safe string. The typed handler does not copy `str(exc)` into this field.
+- `hint` comes from the central hint registry, with a default hint when no code-specific entry exists.
+- `trace_id` is the request correlation ID when that context has been bound. It can be `null`, including when an outer middleware rejects the request first.
 
+Request validation responses intentionally do not include Pydantic's rejected `input` or `ctx` values. Server-side validation logs project only location, message, and type and apply source-text redaction.
 
-### Config value validation
+## Typed error catalog
 
-- **When:** `PUT /config/{namespace}/{key}` with a value that fails ConfigRegistry validation
-- **Response:** `{"detail": "Invalid value for {namespace}.{key}: {reason}"}`
-- **Fix:** Check the expected type and constraints for the config field
+The current platform exception taxonomy includes:
 
----
+| Code | HTTP | Meaning |
+| --- | ---: | --- |
+| `AUTHENTICATION_ERROR` | 401 | Authentication failed in a service or provider boundary |
+| `RATE_LIMIT_ERROR` | 429 | An external provider asked the caller to back off |
+| `NOT_FOUND_ERROR` | 404 | The requested resource was not found |
+| `VALIDATION_ERROR` | 422 | Request or domain validation failed |
+| `UPSTREAM_ERROR` | 502 | An upstream dependency failed |
+| `TIMEOUT_ERROR` | 504 | The operation exceeded its deadline |
+| `MISSING_API_KEY` | 503 | A required model or provider key is not configured |
+| `SSH_CONNECTION_FAILED` | 502 | The target could not be reached over SSH |
+| `ROUTER_ERROR` | 500 | Internal request routing failed |
+| `MODULE_PLATFORM_NOT_READY` | 503 | A module runtime is not ready |
+| `CONFIG_VALUE_MISSING` | 500 | Required platform configuration is missing |
+| `DUPLICATE_RESOURCE` | 409 | A uniqueness rule rejected a duplicate write |
+| `WORKER_UNREACHABLE` | 503 | Background worker infrastructure cannot be reached |
+| `PAYLOAD_TOO_LARGE` | 413 | The streamed or declared body exceeded the configured limit |
+| `INTERNAL_ERROR` | 500 | The generic typed handler caught an otherwise-unhandled exception |
 
-## Not Found Errors (404)
+An `AILAError` subclass without declared `code` and `http_status` receives a class-name-derived code and HTTP 500. Its client message remains the generic internal-error message. New typed errors should declare `code`, `http_status`, and a safe static `user_message` rather than relying on that fallback.
 
-### Resource not found
+## Common HTTP paths
 
-- **When:** Requested resource does not exist or is not accessible to the caller
-- **Affected endpoints:** `GET /scans/{run_id}`, `GET /tasks/{task_id}`, `GET /sessions/{id}/messages`, `GET /systems/{id}`
-- **Response:** `{"detail": "Resource '{id}' not found or not accessible"}`
-- **Fix:** Verify the resource ID; check that the caller has access (same group_id, or admin role)
+These are frequent route outcomes, not a second error taxonomy. Inspect the body to determine which envelope applies.
 
-### Session not found
+| Status | Typical causes | Client action |
+| ---: | --- | --- |
+| 400 | Invalid cursor, conflicting scope selectors, or malformed route input | Correct the request; do not retry unchanged |
+| 401 | Missing, malformed, expired, revoked, or inactive caller credentials | Reauthenticate or refresh the interactive session |
+| 403 | Role too low, team override unauthorized, inactive scope, or grant not permitted | Use an authorized identity and scope |
+| 404 | Resource absent or deliberately hidden because it is outside caller scope | Verify identifiers and list resources through an authorized route |
+| 409 | Active-turn conflict, terminal task state, stale attempt, duplicate resource, idempotency-key reuse, or operation fingerprint drift | Read current state and create a fresh command where appropriate |
+| 413 | Body larger than `AILA_MAX_REQUEST_BYTES` | Reduce the body or change the operator-controlled limit |
+| 422 | Pydantic request validation or typed domain validation | Correct the declared request schema |
+| 429 | Endpoint or provider rate limit | Honor `Retry-After` when present and use bounded backoff |
+| 500 | Internal failure | Capture any `trace_id` and inspect server logs |
+| 502 | Upstream or SSH dependency failure | Check dependency reachability before retrying |
+| 503 | Runtime not ready, revocation state unavailable, worker unavailable, SSE capacity reached, or required key missing | Check health and retry only when the condition is transient |
+| 504 | Upstream deadline exceeded | Inspect the target and retry under the route's retry policy |
 
-- **When:** Session ID does not exist or belongs to another user (D-25: user isolation)
-- **Response:** `{"detail": "Session '{id}' not found or belongs to another user"}`
-- **Fix:** Verify the session_id via `POST /sessions`
+A 404 can be an access-control response. It does not prove that an object does not exist.
 
----
+## Authentication and scope failures
 
-## Conflict Errors (409)
+Interactive users authenticate through the user login flow and use user access JWTs. API-key callers exchange an active key for an API-key access JWT. Every authenticated request also checks current account or key state and JWT revocation state. Redis revocation-state failure is fail-closed with 503 rather than silently accepting a token.
 
-### Task already terminal
+Role order is `admin > operator > reader`. Effective team scope is separate from role. Non-admin callers require an active team. A user can select another authorized active team through the supported team-scope transport; API-key callers cannot override their team this way. Only an administrator without a home team receives the unscoped platform-administrator view.
 
-- **When:** `POST /tasks/{id}/cancel` on a task in done/failed/cancelled state
-- **Response:** `{"detail": "Task '{id}' is already in a terminal state"}`
-- **Fix:** Only cancel non-terminal tasks (queued, waiting, running, paused)
+Cookie-authenticated mutations additionally require the CSRF contract. Bearer-authenticated requests are not cookie CSRF requests. OpenAPI, session, operation, and event endpoints all require authentication even though their paths are readable in source.
 
-### Task not paused
+For identity details see [SECURITY_MODEL.md](SECURITY_MODEL.md).
 
-- **When:** `POST /tasks/{id}/resume` on a task not in paused state
-- **Response:** `{"detail": "Task '{id}' is not in PAUSED state"}`
-- **Fix:** Only resume paused tasks
+## Request-size enforcement
 
-### Duplicate key revocation
+`BodySizeLimitMiddleware` defaults to a 200 MiB ceiling, configurable with `AILA_MAX_REQUEST_BYTES`. It rejects an oversized declared `Content-Length` immediately and also counts actual ASGI body chunks, so chunked requests cannot bypass the cap by omitting or understating length.
 
-- **When:** `DELETE /auth/keys/{id}` on an already-revoked key
-- **Response:** `{"detail": "Key already revoked"}`
+The 413 response uses `ErrorEnvelope` and reports the configured rounded MiB limit. This middleware can run before correlation binding, so `trace_id` may be null.
 
-### Duplicate operator outcome review
+## Redaction and diagnostic handling
 
-- **When:** `POST /malware/outcomes/{outcome_id}/reviews` with a `reviewer_branch_id` that already has a review on that outcome
-- **Response:** `{"code": "DUPLICATE_RESOURCE", "message": "A matching record already exists.", "hint": "...", "trace_id": "..."}`
-- **Effect:** No review row is written and the outcome's state and dispatch status are unchanged
-- **Fix:** Reuse the existing review, or submit from a different reviewer branch
+### Client responses
 
-### DAG cycle detected
+- Typed errors expose only their declared static `user_message`, except 500-class and undeclared legacy classes, which use `An internal error occurred.`
+- Generic internal errors never include a stack trace or raw exception string.
+- Validation responses omit rejected values and validation context.
+- `HTTPException.detail` is returned by design. Route authors are responsible for making it non-sensitive.
 
-- **When:** Task submission creates a dependency cycle
-- **Response:** `{"detail": "Dependency cycle detected"}`
-- **Fix:** Remove the circular dependency from `depends_on`
+### Workflow persistence
 
----
+`safe_exc_message()` normally persists only the exception class name. A workflow can expose a deliberate message by raising `WorkflowSafeMessage`; the writer bounds that text. This prevents arbitrary handler text, identifiers, paths, and provider content from entering workflow transition records by default.
 
-## Payload Too Large (413)
+### Server logs and chat operations
 
-### Oversized request
+Server-side logs retain diagnostic exception information for operators. Protect log access accordingly. Operation errors use a separate sanitized `OperationError` contract; an interrupted confirmed mutation can have status `unknown` so the UI does not claim either success or a safely repeatable failure.
 
-- **When:** Request body exceeds 10 MB (Content-Length header check in `_reject_oversized_requests`).
-- **Response:** `{"detail": "Request body too large (max 10MB)", "code": "PAYLOAD_TOO_LARGE", "errors": null}`
-- **Fix:** Reduce payload size; for bulk operations, use smaller batches.
+Do not put secrets in URLs, exception details, operation arguments, idempotency keys, or test fixtures. Declared secure HTTP JSON chat inputs use the confirmation-only mechanism in [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md).
 
+## Client handling pattern
 
----
+1. Check transport status and `Content-Type`; SSE and downloads are not JSON error bodies after streaming begins.
+2. If the JSON has `detail`, read that field plus optional `code` and `errors`; middleware variants can omit fields from `ErrorResponse`.
+3. If it has `message` and `code`, read it as `ErrorEnvelope` and retain `trace_id` for support.
+4. For operation invocation responses, inspect the nested operation result status rather than treating HTTP 200 as proof that the operation completed.
+5. Retry only transient statuses and explicitly retryable results. Never automatically repeat a consequential operation with `unknown` outcome.
+6. On 409, fetch current state or rediscover the operation instead of blindly reusing stale input.
 
-## Service Unavailable (503)
-
-### Platform not initialized
-
-- **When:** `POST /analyze` or session message endpoints called before platform startup completes
-- **Response:** `{"detail": "Platform not initialized -- check server logs for startup errors and restart the API server"}`
-- **Fix:** Wait for startup to complete; check server logs for initialization errors
-
----
-
-## Internal Server Errors (500)
-
-### Unhandled exception
-
-- **When:** The exception bubbles past every typed handler.
-- **Response (`ErrorEnvelope` path):** `{"code": "INTERNAL_ERROR", "message": "An internal error occurred.", "hint": "...contact support with the trace ID shown below.", "trace_id": "..."}`
-- **Response (legacy `_catch_unhandled_exceptions` path):** `{"detail": "Internal server error", "code": null, "errors": null}`
-- **Fix:** Capture the `trace_id` and correlate against server-side structlog. `safe_exc_message()` redacts persisted audit text to the exception class name; full traceback only ever reaches structlog.
-
-`register_error_handlers()` covers `AILAError`, `RequestValidationError`,
-and bare `Exception`. The middleware-level `_catch_unhandled_exceptions`
-exists as a belt-and-suspenders 500 wrapper for any path that escapes the
-handler chain (e.g. errors raised in middleware itself).
-
-
----
-
-## SSE-Specific Responses
-
-### Redis not configured
-
-- **When:** SSE endpoint called but `AILA_PLATFORM_REDIS_URL` is not set
-- **Response:** Single SSE event then close:
-
-```
-data: {"message": "Redis not configured \u2014 no progress stream available"}
-```
-
-- **Fix:** Configure Redis URL via `AILA_PLATFORM_REDIS_URL` env var or `PUT /config/platform/redis_url`
-
----
-
-## HTTP Status Code Summary
-
-| Status | Meaning | Common Causes |
-|--------|---------|---------------|
-| 200 | Success | GET, PUT, POST (sync responses) |
-| 201 | Created | POST /sessions, POST /auth/keys |
-| 202 | Accepted | POST /analyze (async) |
-| 401 | Unauthorized | Missing/invalid/expired/revoked token |
-| 403 | Forbidden | Insufficient role for endpoint |
-| 404 | Not Found | Resource missing or not accessible |
-| 409 | Conflict | Terminal state, already revoked, cycle |
-| 413 | Payload Too Large | Request body > 10 MB |
-| 422 | Validation Error | Schema validation failure (`ErrorEnvelope`, `code=VALIDATION_ERROR`) |
-| 429 | Too Many Requests | slowapi rate limit triggered |
-| 500 | Internal Error | Unhandled exception (`ErrorEnvelope`, `code=INTERNAL_ERROR`) |
-| 503 | Service Unavailable | Platform not initialized |
-
----
-
-*Source: `src/aila/api/errors/` (envelope handlers + hint registry),
-`src/aila/platform/exceptions.py` (typed taxonomy),
-`src/aila/api/app.py` (Phase 80 handlers + middleware),
-`src/aila/platform/workflows/log.py` (`safe_exc_message`).*
+Related documents: [OpenAPI notes](OPENAPI_NOTES.md), [SSE guide](SSE_GUIDE.md), [chat operations](CHAT_OPERATIONS.md), and [documentation index](README.md).
