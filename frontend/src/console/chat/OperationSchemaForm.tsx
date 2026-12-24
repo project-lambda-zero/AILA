@@ -1,5 +1,28 @@
 import { useId, useState, type ChangeEvent, type JSX, type ReactNode } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  FieldTitle,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { JsonSchema } from "../../api/operations";
 import { isOperationBinarySchema } from "./operationBinary";
 
@@ -359,27 +382,33 @@ interface FieldProps {
   value: unknown;
   present: boolean;
   required: boolean;
+  disabled: boolean;
   onChange: (value: unknown) => void;
   onUnset?: () => void;
 }
 
-function JsonValueField({ label, value, onChange, description }: {
+function JsonValueField({ label, value, onChange, description, disabled }: {
   label: string;
   value: unknown;
   onChange: (value: unknown) => void;
   description?: string;
+  disabled: boolean;
 }): JSX.Element {
   const id = useId();
   const [draft, setDraft] = useState(() => value === undefined ? "" : JSON.stringify(value, null, 2) ?? "");
   const [invalid, setInvalid] = useState(false);
   return (
-    <div className="operation-field operation-field--wide">
-      <label htmlFor={id}>{label} <span className="operation-field__hint">JSON value</span></label>
-      <textarea
+    <Field className="border-b border-border/60 pb-3">
+      <FieldLabel htmlFor={id}>
+        {label} <Badge variant="outline">JSON value</Badge>
+      </FieldLabel>
+      <Textarea
         id={id}
         aria-invalid={invalid}
         aria-describedby={description ? `${id}-description` : undefined}
         value={draft}
+        disabled={disabled}
+        className="min-h-24 font-mono"
         onChange={(event) => {
           const text = event.target.value;
           setDraft(text);
@@ -393,88 +422,132 @@ function JsonValueField({ label, value, onChange, description }: {
           }
         }}
       />
-      {invalid ? <small role="alert">Enter a complete JSON value before submitting.</small> : null}
-      {description ? <small id={`${id}-description`}>{description}</small> : null}
-    </div>
+      {invalid ? <FieldError>Enter a complete JSON value before submitting.</FieldError> : null}
+      {description ? <FieldDescription id={`${id}-description`}>{description}</FieldDescription> : null}
+    </Field>
   );
 }
 
 function FieldShell({ children, controls }: { children: ReactNode; controls: ReactNode }): JSX.Element {
-  return <>{children}<div className="operation-field__controls">{controls}</div></>;
+  return <>{children}<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{controls}</div></>;
 }
 
 function SchemaField(props: FieldProps): JSX.Element {
-  const { root, path, name, value, present, required, onChange, onUnset } = props;
+  const { root, path, name, value, present, required, disabled, onChange, onUnset } = props;
   const { schema, nullable } = normalizeSchema(root, props.schema);
   const id = useId();
   const label = fieldLabel(name, schema);
   const descriptionId = schema.description ? `${id}-description` : undefined;
   const nullToggle = nullable ? (
-    <label className="operation-field__inline">
-      <input
-        type="checkbox"
+    <FieldLabel htmlFor={`${id}-null`} className="inline-flex items-center gap-2">
+      <Checkbox
+        id={`${id}-null`}
+        aria-label="null"
         checked={value === null}
-        onChange={(event) => onChange(event.target.checked ? null : defaultValue(root, schema, true))}
+        disabled={disabled}
+        onCheckedChange={(checked) => onChange(checked ? null : defaultValue(root, schema, true))}
       />
       null
-    </label>
+    </FieldLabel>
   ) : null;
   const unsetToggle = !required && onUnset ? (
-    <button type="button" className="operation-link-button" onClick={onUnset}>unset</button>
+    <Button type="button" variant="link" size="xs" disabled={disabled} onClick={onUnset}>unset</Button>
   ) : null;
 
   if (!required && !present) {
     return (
-      <div className="operation-field">
-        <span>{label}</span>
+      <Field className="border-b border-border/60 pb-3">
+        <FieldTitle>{label}</FieldTitle>
         <FieldShell controls={<>
-          <button type="button" className="operation-link-button" onClick={() => onChange(defaultValue(root, props.schema, true))}>set value</button>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={disabled}
+            onClick={() => onChange(defaultValue(root, props.schema, true))}
+          >set value</Button>
           {nullToggle}
         </>}>
-          {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+          {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         </FieldShell>
-      </div>
+      </Field>
     );
   }
   if (value === null) {
-    return <div className="operation-field"><span>{label}</span><FieldShell controls={<>{nullToggle}{unsetToggle}</>}>null</FieldShell></div>;
+    return (
+      <Field className="border-b border-border/60 pb-3">
+        <FieldTitle>{label}</FieldTitle>
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>null</FieldShell>
+      </Field>
+    );
   }
 
   if (schema.const !== undefined) {
-    return <div className="operation-field"><span>{label}</span><code>{String(schema.const)}</code><FieldShell controls={<>{nullToggle}{unsetToggle}</>}>constant</FieldShell></div>;
+    return (
+      <Field className="border-b border-border/60 pb-3">
+        <FieldTitle>{label}</FieldTitle>
+        <code>{String(schema.const)}</code>
+        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}><Badge variant="outline">constant</Badge></FieldShell>
+      </Field>
+    );
   }
   if (schema.enum?.length) {
     const selected = schema.enum.findIndex((option) => JSON.stringify(option) === JSON.stringify(value));
     return (
-      <div className="operation-field">
-        <label htmlFor={id}>{label}</label>
-        <select
-          id={id}
-          required={required}
-          aria-describedby={descriptionId}
+      <Field className="border-b border-border/60 pb-3">
+        <FieldLabel id={`${id}-label`}>{label}</FieldLabel>
+        <Select
           value={selected}
-          onChange={(event) => onChange(cloneJson(schema.enum?.[Number(event.target.value)]))}
+          required={required}
+          disabled={disabled}
+          onValueChange={(next: number | null) => {
+            if (next !== null && next >= 0) onChange(cloneJson(schema.enum?.[next]));
+          }}
         >
-          {selected < 0 ? <option value={-1}>select a value</option> : null}
-          {schema.enum.map((option, index) => <option key={index} value={index}>{typeof option === "string" ? option : JSON.stringify(option)}</option>)}
-        </select>
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+          <SelectTrigger
+            id={id}
+            aria-labelledby={`${id}-label`}
+            aria-describedby={descriptionId}
+            className="w-full"
+          >
+            <SelectValue>
+              {(current: number | null) => {
+                if (current === null || current < 0) return "select a value";
+                const option = schema.enum?.[current];
+                return typeof option === "string" ? option : JSON.stringify(option);
+              }}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {selected < 0 ? <SelectItem value={-1}>select a value</SelectItem> : null}
+            {schema.enum.map((option, index) => (
+              <SelectItem key={index} value={index}>{typeof option === "string" ? option : JSON.stringify(option)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
-      </div>
+      </Field>
     );
   }
 
   const type = schemaType(schema);
   if (type === "boolean") {
     return (
-      <div className="operation-field">
-        <label htmlFor={id} className="operation-field__inline">
-          <input id={id} type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} />
+      <Field className="border-b border-border/60 pb-3">
+        <FieldLabel htmlFor={id} className="inline-flex items-center gap-2">
+          <Checkbox
+            id={id}
+            aria-label={label}
+            checked={value === true}
+            disabled={disabled}
+            onCheckedChange={(checked) => onChange(checked)}
+          />
           {label}
-        </label>
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        </FieldLabel>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
-      </div>
+      </Field>
     );
   }
 
@@ -490,57 +563,63 @@ function SchemaField(props: FieldProps): JSX.Element {
     if (normalizedItems && isBinary(normalizedItems.schema)) {
       const files = items.filter(isFile);
       return (
-        <div className="operation-field operation-field--wide">
-          <label htmlFor={id}>{label}</label>
-          <input
+        <Field className="border-b border-border/60 pb-3">
+          <FieldLabel htmlFor={id}>{label}</FieldLabel>
+          <Input
             id={id}
             type="file"
             multiple
             required={required && (schema.minItems ?? 0) > 0}
             aria-describedby={descriptionId}
+            disabled={disabled}
+            className="h-auto py-2"
             onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(Array.from(event.target.files ?? []))}
           />
-          <small>{files.length ? `${files.length} file(s) selected` : "No files selected."}</small>
-          {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+          <FieldDescription>{files.length ? `${files.length} file(s) selected` : "No files selected."}</FieldDescription>
+          {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
           <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
-        </div>
+        </Field>
       );
     }
     return (
-      <fieldset className="operation-fieldset">
-        <legend>{label}</legend>
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+      <FieldSet className="rounded-lg border border-border bg-muted/20 p-3">
+        <FieldLegend>{label}</FieldLegend>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         {items.map((item, index) => (
-          <div className="operation-array-row" key={index}>
-            <SchemaField
-              {...props}
-              schema={itemSchema}
-              path={[...path, index]}
-              name={`${label} ${index + 1}`}
-              value={item}
-              present
-              required
-              onChange={(next) => onChange(updateAt(items, [index], next))}
-              onUnset={undefined}
-            />
-            <button
+          <div className="flex flex-wrap items-start gap-2 border-l-2 border-border bg-muted/30 p-2" key={index}>
+            <div className="min-w-0 flex-1 basis-64">
+              <SchemaField
+                {...props}
+                schema={itemSchema}
+                path={[...path, index]}
+                name={`${label} ${index + 1}`}
+                value={item}
+                present
+                required
+                onChange={(next) => onChange(updateAt(items, [index], next))}
+                onUnset={undefined}
+              />
+            </div>
+            <Button
               type="button"
-              className="operation-link-button"
-              disabled={schema.minItems !== undefined && items.length <= schema.minItems}
+              variant="outline"
+              size="xs"
+              disabled={disabled || (schema.minItems !== undefined && items.length <= schema.minItems)}
               onClick={() => onChange(items.filter((_, at) => at !== index))}
-            >remove item</button>
+            >remove item</Button>
           </div>
         ))}
         <FieldShell controls={<>
-          <button
+          <Button
             type="button"
-            className="operation-link-button"
-            disabled={schema.maxItems !== undefined && items.length >= schema.maxItems}
+            variant="outline"
+            size="xs"
+            disabled={disabled || (schema.maxItems !== undefined && items.length >= schema.maxItems)}
             onClick={() => onChange([...items, defaultValue(root, itemSchema, true)])}
-          >add item</button>
+          >add item</Button>
           {nullToggle}{unsetToggle}
-        </>}>{items.length === 0 ? <small>No items.</small> : null}</FieldShell>
-      </fieldset>
+        </>}>{items.length === 0 ? <FieldDescription>No items.</FieldDescription> : null}</FieldShell>
+      </FieldSet>
     );
   }
 
@@ -554,9 +633,9 @@ function SchemaField(props: FieldProps): JSX.Element {
       : (typeof schema.additionalProperties === "object" ? schema.additionalProperties : null);
     const dynamicKeys = dynamicSchema ? Object.keys(object).filter((key) => !(key in properties)) : [];
     return (
-      <fieldset className="operation-fieldset">
-        <legend>{label}</legend>
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+      <FieldSet className="rounded-lg border border-border bg-muted/20 p-3">
+        <FieldLegend>{label}</FieldLegend>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         {Object.entries(properties).map(([childName, childSchema]) => (
           <SchemaField
             key={childName}
@@ -572,65 +651,72 @@ function SchemaField(props: FieldProps): JSX.Element {
           />
         ))}
         {dynamicKeys.map((key) => (
-          <div className="operation-map-row" key={key}>
-            <label>key<input defaultValue={key} onBlur={(event) => {
-              const nextKey = event.target.value.trim();
-              if (!nextKey || nextKey === key) {
-                event.target.value = key;
-                return;
-              }
-              if (nextKey in object) {
-                event.target.value = key;
-                return;
-              }
-              const renamed = { ...object, [nextKey]: object[key] };
-              delete renamed[key];
-              onChange(renamed);
-            }} /></label>
-            <SchemaField
-              {...props}
-              schema={dynamicSchema ?? {}}
-              path={[...path, key]}
-              name={key}
-              value={object[key]}
-              present
-              required
-              onChange={(next) => onChange(updateAt(object, [key], next))}
-            />
-            <button type="button" className="operation-link-button" onClick={() => {
+          <div className="flex flex-wrap items-start gap-2 border-l-2 border-border bg-muted/30 p-2" key={key}>
+            <Field className="min-w-40 flex-1">
+              <FieldLabel htmlFor={`${id}-${key}-key`}>key</FieldLabel>
+              <Input id={`${id}-${key}-key`} defaultValue={key} disabled={disabled} onBlur={(event) => {
+                const nextKey = event.target.value.trim();
+                if (!nextKey || nextKey === key) {
+                  event.target.value = key;
+                  return;
+                }
+                if (nextKey in object) {
+                  event.target.value = key;
+                  return;
+                }
+                const renamed = { ...object, [nextKey]: object[key] };
+                delete renamed[key];
+                onChange(renamed);
+              }} />
+            </Field>
+            <div className="min-w-0 flex-1 basis-64">
+              <SchemaField
+                {...props}
+                schema={dynamicSchema ?? {}}
+                path={[...path, key]}
+                name={key}
+                value={object[key]}
+                present
+                required
+                onChange={(next) => onChange(updateAt(object, [key], next))}
+              />
+            </div>
+            <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={() => {
               const removed = { ...object };
               delete removed[key];
               onChange(removed);
-            }}>remove value</button>
+            }}>remove value</Button>
           </div>
         ))}
         <FieldShell controls={<>
-          {dynamicSchema ? <button type="button" className="operation-link-button" onClick={() => {
+          {dynamicSchema ? <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={() => {
             let index = dynamicKeys.length + 1;
             while (`key_${index}` in object) index += 1;
             onChange({ ...object, [`key_${index}`]: defaultValue(root, dynamicSchema, true) });
-          }}>add value</button> : null}
+          }}>add value</Button> : null}
           {nullToggle}{unsetToggle}
-        </>}>{Object.keys(properties).length === 0 && dynamicKeys.length === 0 ? <small>No declared fields.</small> : null}</FieldShell>
-      </fieldset>
+        </>}>{Object.keys(properties).length === 0 && dynamicKeys.length === 0 ? <FieldDescription>No declared fields.</FieldDescription> : null}</FieldShell>
+      </FieldSet>
     );
   }
 
   if (isBinary(schema)) {
     return (
-      <div className="operation-field">
-        <label htmlFor={id}>{label}</label>
-        <input
+      <Field className="border-b border-border/60 pb-3">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+        <Input
           id={id}
           type="file"
           required={required}
           aria-describedby={descriptionId}
+          disabled={disabled}
+          className="h-auto py-2"
           onChange={(event: ChangeEvent<HTMLInputElement>) => onChange(event.target.files?.[0])}
         />
-        <small>{isFile(value) ? value.name : "No file selected."}</small>
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        <FieldDescription>{isFile(value) ? value.name : "No file selected."}</FieldDescription>
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
-      </div>
+      </Field>
     );
   }
 
@@ -641,16 +727,17 @@ function SchemaField(props: FieldProps): JSX.Element {
     const common = {
       id,
       required,
+      disabled,
       minLength: schema.minLength,
       maxLength: schema.maxLength,
       pattern: schema.pattern,
       "aria-describedby": descriptionId,
     };
     return (
-      <div className={`operation-field${longText ? " operation-field--wide" : ""}`}>
-        <label htmlFor={id}>{label}</label>
+      <Field className="border-b border-border/60 pb-3">
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
         {numeric ? (
-          <input
+          <Input
             {...common}
             type="number"
             step={type === "integer" ? 1 : "any"}
@@ -660,9 +747,9 @@ function SchemaField(props: FieldProps): JSX.Element {
             onChange={(event) => onChange(event.target.value === "" ? undefined : event.target.valueAsNumber)}
           />
         ) : longText ? (
-          <textarea {...common} value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} />
+          <Textarea {...common} className="min-h-24" value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} />
         ) : (
-          <input
+          <Input
             {...common}
             type={secure ? "password" : "text"}
             autoComplete={secure ? "off" : undefined}
@@ -670,15 +757,15 @@ function SchemaField(props: FieldProps): JSX.Element {
             onChange={(event) => onChange(event.target.value)}
           />
         )}
-        {secure ? <small>{OPERATION_SECURE_INPUT_HELP}</small> : null}
-        {schema.description ? <small id={descriptionId}>{schema.description}</small> : null}
+        {secure ? <FieldDescription>{OPERATION_SECURE_INPUT_HELP}</FieldDescription> : null}
+        {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
         <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
-      </div>
+      </Field>
     );
   }
 
   return <>
-    <JsonValueField label={label} value={value} onChange={onChange} description={schema.description} />
+    <JsonValueField label={label} value={value} onChange={onChange} description={schema.description} disabled={disabled} />
     <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
   </>;
 }
@@ -697,23 +784,30 @@ export default function OperationSchemaForm({ root, value, onChange, disabled = 
     errors = [error instanceof Error ? error.message : "The operation schema is invalid."];
   }
   return (
-    <fieldset className="operation-schema-form" disabled={disabled}>
-      <SchemaField
-        root={root}
-        schema={root}
-        path={[]}
-        name="arguments"
-        value={value}
-        present
-        required
-        onChange={(next) => onChange(next && typeof next === "object" && !Array.isArray(next) ? next as Record<string, unknown> : {})}
-      />
-      {showErrors && errors.length > 0 ? (
-        <div className="operation-form-errors" role="alert">
-          <strong>Correct the operation arguments:</strong>
-          <ul>{errors.map((error, index) => <li key={`${index}:${error}`}>{error}</li>)}</ul>
-        </div>
-      ) : null}
-    </fieldset>
+    <FieldSet disabled={disabled} className="min-w-0 border-0 p-0">
+      <FieldGroup>
+        <SchemaField
+          root={root}
+          schema={root}
+          path={[]}
+          name="arguments"
+          value={value}
+          present
+          required
+          disabled={disabled}
+          onChange={(next) => onChange(next && typeof next === "object" && !Array.isArray(next) ? next as Record<string, unknown> : {})}
+        />
+        {showErrors && errors.length > 0 ? (
+          <Alert variant="destructive">
+            <AlertTitle>Correct the operation arguments:</AlertTitle>
+            <AlertDescription>
+              <ul className="ml-4 mt-1 list-disc">
+                {errors.map((error, index) => <li key={`${index}:${error}`}>{error}</li>)}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+      </FieldGroup>
+    </FieldSet>
   );
 }

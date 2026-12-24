@@ -48,7 +48,7 @@ function backend(calls: Call[], task: { status: string; error: string | null } =
     }
 
     if (path.startsWith("/tasks/")) {
-      return new Response(JSON.stringify({ task_id: path.split("/")[2], status: task.status, error: task.error }), {
+      return new Response(JSON.stringify({ data: { task_id: path.split("/")[2], status: task.status, error: task.error }, error: null, meta: {} }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -60,6 +60,12 @@ function backend(calls: Call[], task: { status: string; error: string | null } =
 
 const creates = (calls: Call[]): Call[] => calls.filter((c) => c.method === "POST" && c.path.endsWith("/forensics/projects"));
 const readinessPaths = (calls: Call[]): string[] => calls.flatMap((c) => (c.path.endsWith("/readiness-check") ? [c.path] : []));
+
+async function chooseAnalyzer(): Promise<void> {
+  const picker = await screen.findByRole("combobox", { name: "Analyzer Machine" });
+  fireEvent.click(picker);
+  fireEvent.click(await screen.findByRole("option", { name: /lab-01/ }));
+}
 
 async function fillAndCheck(evidenceDirectory: string): Promise<void> {
   fireEvent.change(screen.getByPlaceholderText("Absolute path on the analyzer"), { target: { value: evidenceDirectory } });
@@ -83,8 +89,7 @@ describe("ForensicsWizard readiness retry", () => {
     render(<ForensicsWizard onBind={() => {}} />);
 
     fireEvent.change(screen.getByPlaceholderText("Project name"), { target: { value: "case" } });
-    await screen.findByText(/lab-01/);
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "7" } });
+    await chooseAnalyzer();
     await fillAndCheck("/evidence/a");
     // The not-ready message lands in the error row, which carries the retry.
     fireEvent.click(await screen.findByText("retry"));
@@ -121,8 +126,7 @@ describe("ForensicsWizard readiness worker failure", () => {
     render(<ForensicsWizard onBind={() => {}} />);
 
     fireEvent.change(screen.getByPlaceholderText("Project name"), { target: { value: "case" } });
-    await screen.findByText(/lab-01/);
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "7" } });
+    await chooseAnalyzer();
     await fillAndCheck("/evidence/a");
 
     // The message renders in both the inline error row and the global alert.

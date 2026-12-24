@@ -118,7 +118,7 @@ async def test_list_tools_with_registered_tool(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert isinstance(data, list)
     assert len(data) >= 1
 
@@ -139,7 +139,7 @@ async def test_list_tools_empty_registry(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    assert resp.json() == []
+    assert resp.json() == {"data": [], "error": None, "meta": {}}
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +173,7 @@ async def test_get_tool_detail_found(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["tool_key"] == "vuln.detail_tool"
     assert data["name"] == "detail_tool"
     assert data["module_id"] == "vuln"
@@ -224,7 +224,7 @@ async def test_get_tool_detail_no_inputs_attr(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["inputs"] == {}
     assert data["output_type"] == "string"  # default
 
@@ -255,7 +255,7 @@ async def test_invoke_tool_success(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["tool_key"] == "vuln.invoke_test"
     assert data["result"] == {"echo": {"x": 1}}
     assert data["error"] is None
@@ -297,7 +297,7 @@ async def test_invoke_tool_error(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] is None
     assert "tool invocation error" in data["error"]
 
@@ -319,7 +319,7 @@ async def test_invoke_tool_awaits_async_forward(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["tool_key"] == "vuln.async_invoke"
     assert data["result"] == {"echo": {"x": 1}}
     assert data["error"] is None
@@ -342,7 +342,7 @@ async def test_invoke_tool_async_error_returns_error_field(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] is None
     assert data["error"] == "async tool invocation error"
 
@@ -365,7 +365,7 @@ async def test_invoke_tool_sync_forward_runs_off_event_loop(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] == {"echo": {}}
     assert data["error"] is None
     assert len(tool.seen_threads) == 1

@@ -1,4 +1,5 @@
-        import sys, os, json, hashlib, subprocess, time, shutil, pathlib, tempfile
+        import sys, os, json, hashlib, subprocess, time, shutil, pathlib, tempfile, logging
+        _LOG = logging.getLogger("aila.forensics.binary_analysis")
         sys.stdout.reconfigure(encoding="utf-8")
         from dissect.target import Target
         target = Target.open({image_path!r})
@@ -33,13 +34,15 @@
             for root in WALK_ROOTS:
                 try:
                     rp = target.fs.path(root)
-                except Exception:
+                except Exception as exc:
+                    _LOG.warning("candidate root resolution failed for %s: %s", root, exc)
                     continue
                 if not rp.exists():
                     continue
                 try:
                     it = rp.rglob("*")
-                except Exception:
+                except Exception as exc:
+                    _LOG.warning("candidate root iteration failed for %s: %s", root, exc)
                     it = []
                 for p in it:
                     try:
@@ -50,7 +53,8 @@
                             continue
                         try:
                             size = p.stat().st_size
-                        except Exception:
+                        except Exception as exc:
+                            _LOG.warning("candidate stat failed for %s: %s", p, exc)
                             size = 0
                         if size == 0 or size > MAX_BYTES_EXTRACT:
                             continue
@@ -62,8 +66,8 @@
                                     head = f.read(4)
                                 if _magic_hit(head):
                                     interesting = True
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                _LOG.warning("candidate magic read failed for %s: %s", s, exc)
                         if not interesting:
                             continue
                         if s not in seen:
@@ -71,7 +75,8 @@
                             cands.append((s, size))
                         if len(cands) >= MAX_CAND:
                             return cands
-                    except Exception:
+                    except Exception as exc:
+                        _LOG.warning("candidate inspection failed for %s: %s", p, exc)
                         continue
 
             # Windows per-user AppData walk for Users\*\AppData\{{Local\Temp,Roaming}}.
@@ -85,13 +90,15 @@
                             for sub in (r"AppData\\Local\\Temp", r"AppData\\Roaming"):
                                 try:
                                     rp = target.fs.path(f"Users\\\\{{u.name}}\\\\{{sub}}")
-                                except Exception:
+                                except Exception as exc:
+                                    _LOG.warning("AppData root resolution failed for %s/%s: %s", u, sub, exc)
                                     continue
                                 if not rp.exists():
                                     continue
                                 try:
                                     it = rp.rglob("*")
-                                except Exception:
+                                except Exception as exc:
+                                    _LOG.warning("AppData iteration failed for %s: %s", rp, exc)
                                     continue
                                 for p in it:
                                     try:
@@ -110,17 +117,19 @@
                                                     head = f.read(4)
                                                 if not _magic_hit(head):
                                                     continue
-                                            except Exception:
+                                            except Exception as exc:
+                                                _LOG.warning("AppData magic read failed for %s: %s", s, exc)
                                                 continue
                                         if s not in seen:
                                             seen.add(s)
                                             cands.append((s, size))
                                         if len(cands) >= MAX_CAND:
                                             return cands
-                                    except Exception:
+                                    except Exception as exc:
+                                        _LOG.warning("AppData candidate inspection failed for %s: %s", p, exc)
                                         continue
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _LOG.warning("AppData candidate walk failed: %s", exc)
             return cands
 
         def _sha256_of(data):
@@ -217,9 +226,11 @@
                 if floss_r["ok"]:
                     try:
                         result["floss"] = json.loads(floss_r["stdout"])
-                    except Exception:
-                        # Older FLOSS prints mixed text+json -- take first decoded_strings block we can parse.
+                    except Exception as exc:
+                        # Older FLOSS prints mixed text+json -- retain the raw
+                        # head for diagnosis and make the decode failure visible.
                         result["floss_raw_head"] = floss_r["stdout"][:4000]
+                        result["tool_errors"].append({{"tool": "floss", "err": f"json parse: {{exc}}"}})
                 else:
                     result["tool_errors"].append({{"tool": "floss", "exit": floss_r["exit"], "err": floss_r["stderr"][:400]}})
 
@@ -266,8 +277,8 @@
                                 syms.append(nm)
                             if len(syms) >= 400:
                                 break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        _LOG.warning("ELF symbol enumeration failed: %s", exc)
                     result["elf"] = {{
                         "class": getattr(ef.header, "ei_class", None),
                         "machine": str(getattr(ef.header, "e_machine", None)),
@@ -283,8 +294,8 @@
                         entry_off = 0x18 if ei_class == 2 else 0x18
                         entry = int.from_bytes(data[entry_off:entry_off+8], "little") if len(data) > entry_off+8 else 0
                         result["elf"] = {{"class": ei_class, "machine": machine, "entry": hex(entry)}}
-                    except Exception:
-                        result["tool_errors"].append({{"tool": "elf", "err": f"{{type(e).__name__}}: {{e}}"}})
+                    except Exception as exc:
+                        result["tool_errors"].append({{"tool": "elf", "err": f"{{type(exc).__name__}}: {{exc}}"}})
 
             return result
 

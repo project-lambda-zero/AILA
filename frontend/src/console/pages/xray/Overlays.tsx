@@ -1,8 +1,25 @@
-import { useRef, type ChangeEvent, type JSX, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, type JSX, type KeyboardEvent } from "react";
+import { X } from "lucide-react";
 
-import { useDialogFocus } from "../../useDialogFocus";
+import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandShortcut,
+} from "@/components/ui/command";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { SHORTCUTS, VIEWS, VIEW_INDEX, type LayoutPanes, type XRayView } from "./layout";
-import { emptyNote } from "./theme";
 import type { XRayShell } from "./useXRayShell";
 
 export interface PalCmd {
@@ -32,15 +49,22 @@ export function shellCommands(view: XRayView, panes: LayoutPanes, shell: XRayShe
 export function CommandPalette({ commands, shell }: { commands: readonly PalCmd[]; shell: XRayShell }): JSX.Element {
   const { palQuery, setPalQuery, palSel, setPalSel, setPalette } = shell;
   const inputRef = useRef<HTMLInputElement>(null);
+  const commandRef = useRef<HTMLDivElement>(null);
+  const invokerRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  const helpRef = useRef(shell.help);
+  helpRef.current = shell.help;
+  useEffect(() => () => {
+    if (!helpRef.current) invokerRef.current?.focus({ preventScroll: true });
+  }, []);
   const palQ = palQuery.trim().toLowerCase();
   const palFiltered = (palQ ? commands.filter((c) => c.label.toLowerCase().includes(palQ)) : commands).slice(0, 40);
   const palIdx = palFiltered.length ? Math.min(palSel, palFiltered.length - 1) : 0;
-  const optionId = (index: number): string => `xray-palette-option-${index}`;
   const closePalette = (): void => {
     setPalette(false);
     setPalQuery("");
   };
-  const dialogRef = useDialogFocus<HTMLDivElement>({ active: true, onEscape: closePalette, initialFocusRef: inputRef });
   const runPal = (c: PalCmd): void => {
     closePalette();
     c.run();
@@ -54,26 +78,26 @@ export function CommandPalette({ commands, shell }: { commands: readonly PalCmd[
     }
     if (e.key === "Tab") {
       const input = inputRef.current;
-      const selected = dialogRef.current?.querySelector<HTMLElement>(".xray-palette-option[aria-selected='true']") ?? null;
+      const selected = commandRef.current?.querySelector<HTMLElement>("[data-slot='command-item'][data-selected='true']") ?? null;
       if (!input) return;
-      const first = input;
       const last = selected ?? input;
       const current = document.activeElement;
       e.stopPropagation();
-      if (current !== first && current !== last) {
+      if (current !== input && current !== last) {
         e.preventDefault();
-        (e.shiftKey ? last : first).focus({ preventScroll: true });
-      } else if (e.shiftKey && current === first) {
+        (e.shiftKey ? last : input).focus({ preventScroll: true });
+      } else if (e.shiftKey && current === input) {
         e.preventDefault();
         last.focus({ preventScroll: true });
       } else if (!e.shiftKey && current === last) {
         e.preventDefault();
-        first.focus({ preventScroll: true });
+        input.focus({ preventScroll: true });
       }
       return;
     }
-    if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+    if (e.key === "Enter" && e.target === inputRef.current) {
       e.preventDefault();
+      e.stopPropagation();
       const command = palFiltered[palIdx];
       if (command) runPal(command);
       return;
@@ -85,111 +109,101 @@ export function CommandPalette({ commands, shell }: { commands: readonly PalCmd[
     const delta = e.key === "ArrowDown" ? 1 : -1;
     const next = (palIdx + delta + palFiltered.length) % palFiltered.length;
     setPalSel(next);
-    if (!(e.target instanceof HTMLInputElement)) {
-      document.getElementById(optionId(next))?.focus({ preventScroll: true });
+    if (e.target !== inputRef.current) {
+      commandRef.current?.querySelectorAll<HTMLElement>("[data-slot='command-item']")[next]?.focus({ preventScroll: true });
     }
   };
 
   return (
-    <div className="xray-overlay xray-overlay--palette" onClick={closePalette}>
-      <div
-        ref={dialogRef}
-        role="dialog"
+    <Dialog open onOpenChange={(open) => { if (!open) closePalette(); }}>
+      <DialogContent
         aria-modal="true"
+        finalFocus={false}
         aria-label="X-Ray command palette"
-        tabIndex={-1}
-        className="xray-dialog xray-palette-dialog"
-        onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-        onKeyDown={onPaletteKeyDown}
+        showCloseButton={false}
+        className="top-[28%] flex max-h-[70vh] w-full translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
       >
-        <div className="xray-palette-head">
-          <span aria-hidden="true" className="xray-palette-prompt">:</span>
-          <input
+        <DialogHeader className="sr-only">
+          <DialogTitle>X-Ray command palette</DialogTitle>
+          <DialogDescription>Search layouts, panes, and investigation actions.</DialogDescription>
+        </DialogHeader>
+        <Command
+          ref={commandRef}
+          label="command palette query"
+          shouldFilter={false}
+          value={palFiltered.length ? String(palIdx) : ""}
+          onValueChange={(next) => setPalSel(Number(next) || 0)}
+          onKeyDownCapture={onPaletteKeyDown}
+          className="rounded-none bg-popover"
+        >
+          <CommandInput
             ref={inputRef}
-            role="combobox"
+            autoFocus
             aria-label="command palette query"
-            aria-autocomplete="list"
-            aria-controls="xray-palette-list"
-            aria-expanded="true"
-            aria-activedescendant={palFiltered.length ? optionId(palIdx) : undefined}
             value={palQuery}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => { setPalQuery(e.target.value); setPalSel(0); }}
-            placeholder={"layout, pane, action\u2026"}
-            className="xray-palette-input"
+            onValueChange={(value) => { setPalQuery(value); setPalSel(0); }}
+            placeholder={"layout, pane, action…"}
           />
-          <span aria-hidden="true" className="xray-cell-meta">esc</span>
-        </div>
-        <div id="xray-palette-list" role="listbox" aria-label="X-Ray commands" className="xray-palette-list">
-          {palFiltered.length === 0 ? (
-            <div style={emptyNote}>no command matches.</div>
-          ) : (
-            palFiltered.map((c, i) => (
-              <button
-                id={optionId(i)}
-                key={`${c.group}-${c.label}`}
-                type="button"
-                role="option"
-                aria-selected={i === palIdx}
-                tabIndex={i === palIdx ? 0 : -1}
-                className="xray-palette-option"
-                onClick={() => runPal(c)}
-                onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
-                  if (e.key !== "Enter") return;
-                  e.preventDefault();
-                  runPal(c);
-                }}
-                onMouseEnter={() => setPalSel(i)}
-              >
-                <span className="xray-palette-group">{c.group}</span>
-                <span className="xray-palette-label">{c.label}</span>
-                {c.hint ? <span aria-label={`shortcut ${c.hint}`} className="xray-palette-hint">{c.hint}</span> : null}
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-    </div>
+          <CommandList aria-label="X-Ray commands" className="max-h-[50vh] border-t border-border">
+            <CommandEmpty>no command matches.</CommandEmpty>
+            <CommandGroup heading="commands">
+              {palFiltered.map((c, i) => (
+                <CommandItem
+                  key={`${c.group}-${c.label}`}
+                  value={String(i)}
+                  tabIndex={i === palIdx ? 0 : -1}
+                  keywords={[c.group, c.label]}
+                  onSelect={() => runPal(c)}
+                  onMouseEnter={() => setPalSel(i)}
+                  className="grid grid-cols-[72px_1fr_auto] gap-2 font-mono text-xs"
+                >
+                  <span className="uppercase text-muted-foreground">{c.group}</span>
+                  <span>{c.label}</span>
+                  {c.hint ? <CommandShortcut aria-label={`shortcut ${c.hint}`}>{c.hint}</CommandShortcut> : <span />}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 // Keymap help (? toggles, Esc / click-away closes).
-export function KeymapHelp({ onClose }: { onClose: () => void }): JSX.Element {
+export function KeymapHelp({ onClose, suspended = false }: { onClose: () => void; suspended?: boolean }): JSX.Element {
   const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>({ active: true, onEscape: onClose, initialFocusRef: closeRef });
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    e.stopPropagation();
-    onClose();
-  };
+  const invokerRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  useEffect(() => {
+    if (!suspended) closeRef.current?.focus({ preventScroll: true });
+  }, [suspended]);
+  useEffect(() => () => {
+    invokerRef.current?.focus({ preventScroll: true });
+  }, []);
 
   return (
-    <div className="xray-overlay xray-overlay--keymap" onClick={onClose}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="xray-keymap-title"
-        tabIndex={-1}
-        className="xray-dialog xray-keymap-dialog"
-        onClick={(e: ReactMouseEvent) => e.stopPropagation()}
-        onKeyDown={onKeyDown}
-      >
-        <div className="xray-keymap-head">
-          <span aria-hidden="true" style={{ width: 8, height: 8, background: "var(--accent-interactive)", flex: "0 0 auto" }} />
-          <span id="xray-keymap-title">keymap</span>
-          <span style={{ flex: 1 }} />
-          <button ref={closeRef} type="button" aria-label="close keymap" onClick={onClose} className="xray-close-button">{"\u2715"}</button>
-        </div>
-        <div className="xray-keymap-list">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} modal={!suspended}>
+      <DialogContent aria-modal="true" finalFocus={false} showCloseButton={false} className="sm:max-w-lg">
+        <DialogHeader className="flex-row items-center gap-2">
+          <span aria-hidden="true" className="size-2 flex-none bg-primary" />
+          <DialogTitle className="font-mono uppercase">keymap</DialogTitle>
+          <span className="flex-1" />
+          <DialogClose render={<Button ref={closeRef} variant="ghost" size="icon-sm" aria-label="close keymap" />}>
+            <X aria-hidden="true" />
+          </DialogClose>
+        </DialogHeader>
+        <DialogDescription className="sr-only">Keyboard shortcuts for the X-Ray investigation workspace.</DialogDescription>
+        <div className="divide-y divide-border rounded-md border border-border">
           {SHORTCUTS.map(([k, v]) => (
-            <div key={k} className="xray-keymap-row">
-              <span className="xray-keymap-key">{k}</span>
+            <div key={k} className="grid grid-cols-[140px_1fr] gap-4 px-3 py-2 text-sm">
+              <kbd className="font-mono text-xs text-primary">{k}</kbd>
               <span>{v}</span>
             </div>
           ))}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

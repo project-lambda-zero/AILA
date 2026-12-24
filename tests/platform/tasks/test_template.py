@@ -9,9 +9,12 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
 
 from aila.api.auth import TeamContext
 from aila.platform.services.icuhub import ICUHUB_EXECUTION_PRINCIPAL
@@ -20,9 +23,9 @@ from aila.platform.tasks.context import TaskContext
 from aila.platform.tasks.hooks import _OUTCOME_STASH, _pop_outcome
 from aila.platform.tasks.template import (
     _REGISTRY,
-    _DirectDispatchIdentity,
-    _direct_dispatch_scope,
     PlatformTask,
+    _direct_dispatch_scope,
+    _DirectDispatchIdentity,
     platform_task,
 )
 from aila.platform.workflows import (
@@ -32,7 +35,12 @@ from aila.platform.workflows import (
     WorkflowServices,
 )
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import WorkflowRunRecord
+from aila.storage.db_models import (
+    TeamMemberRecord,
+    TeamRecord,
+    UserRecord,
+    WorkflowRunRecord,
+)
 
 # --- TaskContext shape -----------------------------------------------------
 
@@ -177,6 +185,13 @@ async def test_direct_dispatch_identity_ignores_task_kwargs_and_task_records(
         "aila.platform.tasks.template._load_task_identity",
         fail_identity_lookup,
     )
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth",
+        AsyncMock(return_value=SimpleNamespace(
+            team_id="team-a", is_platform_admin=False
+        )),
+        raising=False,
+    )
     observed: list[tuple[TaskContext, TeamContext | None, dict[str, Any]]] = []
 
     @platform_task(track="vulnerability", module_id="vulnerability")
@@ -237,6 +252,13 @@ async def test_direct_dispatch_resolves_only_the_request_grant(
         "aila.platform.services.icuhub.resolve_icuhub_principal",
         fake_resolve,
     )
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth",
+        AsyncMock(return_value=SimpleNamespace(
+            team_id="team-a", is_platform_admin=False
+        )),
+        raising=False,
+    )
     observed: list[tuple[TaskContext, object]] = []
 
     @platform_task(track="vulnerability", module_id="vulnerability")
@@ -257,6 +279,209 @@ async def test_direct_dispatch_resolves_only_the_request_grant(
     assert len(observed) == 1
     assert observed[0][1] is principal
     assert observed[0][0].icuhub_grant_id == "grant-a"
+
+
+@pytest.mark.asyncio
+async def test_selected_god_tier_task_revalidates_scope_without_global_orm_bypass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current_auth = AsyncMock(return_value=SimpleNamespace(
+        team_id="team-selected", is_platform_admin=True
+    ))
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth", current_auth, raising=False
+    )
+    observed: list[TeamContext | None] = []
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def selected_task(_ctx: TaskContext) -> dict[str, object]:
+        observed.append(current_team_context())
+        return {"ok": True}
+
+    identity = _DirectDispatchIdentity(
+        user_id="god-user", team_id="team-selected", auth_type="user"
+    )
+    with _direct_dispatch_scope(identity):
+        result = await selected_task({"job_id": "run-selected", "job_try": 1})  # type: ignore[arg-type]
+
+    assert result == {"ok": True}
+    current_auth.assert_awaited_once_with(
+        "god-user", requested_team_id="team-selected"
+    )
+    assert observed[0] is not None
+    assert observed[0].team_id == "team-selected"
+    assert observed[0].is_admin is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_grant", [False, True])
+@pytest.mark.parametrize(
+    ("team_id", "current_result"),
+    [
+        ("team-a", HTTPException(status_code=401, detail="deactivated")),
+        (None, HTTPException(status_code=403, detail="demoted")),
+        ("team-a", HTTPException(status_code=403, detail="membership revoked")),
+        (
+            None,
+            SimpleNamespace(team_id="new-home", is_platform_admin=False),
+        ),
+    ],
+    ids=["deactivated", "demoted", "membership-revoked", "home-moved"],
+)
+async def test_stale_personal_task_identity_prevents_handler_and_grant_use(
+    monkeypatch: pytest.MonkeyPatch,
+    team_id: str | None,
+    current_result: object,
+    with_grant: bool,
+) -> None:
+    current_auth = AsyncMock(
+        side_effect=current_result
+        if isinstance(current_result, BaseException)
+        else None,
+        return_value=None
+        if isinstance(current_result, BaseException)
+        else current_result,
+    )
+    grant_resolver = AsyncMock()
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth", current_auth, raising=False
+    )
+    monkeypatch.setattr(
+        "aila.platform.services.icuhub.resolve_icuhub_principal", grant_resolver
+    )
+    called = False
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def stale_task(_ctx: TaskContext) -> dict[str, object]:
+        nonlocal called
+        called = True
+        return {"ok": True}
+
+    identity = _DirectDispatchIdentity(
+        user_id="queued-user",
+        team_id=team_id,
+        auth_type="user",
+        icuhub_grant_id="grant-stale" if with_grant else None,
+    )
+    with _direct_dispatch_scope(identity):
+        with pytest.raises((HTTPException, PermissionError)):
+            await stale_task({"job_id": "run-stale", "job_try": 1})  # type: ignore[arg-type]
+
+    assert called is False
+    current_auth.assert_awaited_once_with(
+        "queued-user", requested_team_id=team_id
+    )
+    grant_resolver.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_grant", [False, True])
+@pytest.mark.parametrize(
+    "mutation", ["deactivated", "demoted", "home-moved", "membership-revoked"]
+)
+async def test_current_db_identity_changes_revoke_queued_personal_execution(
+    test_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+    with_grant: bool,
+) -> None:
+    del test_db
+    home = TeamRecord(name=f"home-{uuid4().hex}")
+    other = TeamRecord(name=f"other-{uuid4().hex}")
+    selected = TeamRecord(name=f"selected-{uuid4().hex}")
+    user = UserRecord(
+        username=f"queued-{uuid4().hex}",
+        role="admin" if mutation == "demoted" else "operator",
+        team_id=None if mutation == "demoted" else home.id,
+        is_active=True,
+    )
+    async with async_session_scope() as session:
+        session.add(home)
+        session.add(other)
+        session.add(selected)
+        session.add(user)
+        await session.flush()
+        membership = TeamMemberRecord(team_id=selected.id, user_id=user.id)
+        if mutation == "membership-revoked":
+            session.add(membership)
+            await session.flush()
+        if mutation == "deactivated":
+            user.is_active = False
+            task_team_id = home.id
+        elif mutation == "demoted":
+            user.role = "operator"
+            task_team_id = None
+        elif mutation == "home-moved":
+            user.team_id = other.id
+            task_team_id = home.id
+        else:
+            await session.delete(membership)
+            task_team_id = selected.id
+        await session.commit()
+        user_id = user.id
+
+    grant = "grant-stale" if with_grant else None
+    grant_resolver = AsyncMock(return_value=SimpleNamespace(
+        user_id=user_id,
+        team_id=task_team_id,
+        grant_id=grant,
+        icuhub_subject="subject-stale",
+    ))
+    monkeypatch.setattr(
+        "aila.platform.services.icuhub.resolve_icuhub_principal", grant_resolver
+    )
+    called = False
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def revoked_task(_ctx: TaskContext) -> dict[str, object]:
+        nonlocal called
+        called = True
+        return {"ok": True}
+
+    identity = _DirectDispatchIdentity(
+        user_id=user_id,
+        team_id=task_team_id,
+        auth_type="user",
+        icuhub_grant_id=grant,
+    )
+    with _direct_dispatch_scope(identity):
+        with pytest.raises((HTTPException, PermissionError)):
+            await revoked_task({"job_id": "run-revoked", "job_try": 1})  # type: ignore[arg-type]
+
+    assert called is False
+    grant_resolver.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_type", "user_id", "team_id"),
+    [("api_key", "key-id", "team-fixed"), ("system", "system", None)],
+)
+async def test_nonpersonal_tasks_do_not_acquire_current_user_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_type: str,
+    user_id: str,
+    team_id: str | None,
+) -> None:
+    current_auth = AsyncMock(
+        side_effect=AssertionError("non-personal work must remain separate")
+    )
+    monkeypatch.setattr(
+        "aila.api.auth.resolve_current_user_auth", current_auth, raising=False
+    )
+
+    @platform_task(track="vulnerability", module_id="vulnerability")
+    async def nonpersonal_task(ctx: TaskContext) -> dict[str, object]:
+        return {"execution_user_id": ctx.execution_user_id, "team_id": ctx.team_id}
+
+    identity = _DirectDispatchIdentity(
+        user_id=user_id, team_id=team_id, auth_type=auth_type
+    )
+    with _direct_dispatch_scope(identity):
+        result = await nonpersonal_task({"job_id": "run-system", "job_try": 1})  # type: ignore[arg-type]
+
+    assert result == {"execution_user_id": None, "team_id": team_id}
+    current_auth.assert_not_awaited()
 
 
 @pytest_asyncio.fixture

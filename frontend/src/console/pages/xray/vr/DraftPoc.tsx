@@ -1,5 +1,9 @@
 import { Suspense, useEffect, useState, type JSX } from "react";
 
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { useDraftPoc, useVrFinding } from "../../../../api/hooks";
 import { readStr } from "../../../../api/parse";
 import type { Investigation, Message } from "../../../../api/types";
@@ -7,7 +11,7 @@ import { css } from "../../../css";
 import { toast } from "../../../toast";
 import { ActButton, actionRow, formLabel } from "../actions";
 import { LazyCodeBlock } from "../LazyCode";
-import { H, emptyNote } from "../theme";
+import { H } from "../theme";
 
 // The draft runs on the VR worker; stop polling once it has had this long.
 const DRAFT_POLL_LIMIT_MS = 180_000;
@@ -23,6 +27,7 @@ interface PendingDraft {
 // queues an LLM draft and polls the finding until its PoC code changes.
 export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; pocMsg: Message | undefined }): JSX.Element {
   const findingIds = inv?.linked_finding_ids ?? [];
+  const findingItems = findingIds.map((value) => ({ value, label: value.slice(0, 8) }));
   const [picked, setPicked] = useState("");
   const findingId = findingIds.includes(picked) ? picked : (findingIds[0] ?? null);
   const [pending, setPending] = useState<PendingDraft | null>(null);
@@ -64,14 +69,19 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
   const language = poc?.language ?? (pocMsg ? readStr(pocMsg.payload, "language") : null) ?? "python";
 
   return (
-    <div style={css("padding:8px;display:flex;flex-direction:column;gap:8px;")}>
+    <div style={css("padding:var(--space-2);display:flex;flex-direction:column;gap:var(--space-2);")}>
       <div style={actionRow}>
         {findingIds.length > 1 ? (
           <>
             <span style={formLabel}>finding</span>
-            <select value={findingId ?? ""} onChange={(e) => setPicked(e.target.value)} aria-label="finding" className="xray-field">
-              {findingIds.map((id) => <option key={id} value={id}>{id.slice(0, 8)}</option>)}
-            </select>
+            <Field className="w-auto min-w-36">
+              <Select items={findingItems} value={findingId ?? ""} onValueChange={(next) => setPicked(next ?? "")}>
+                <SelectTrigger aria-label="finding" size="sm" className="w-full font-mono text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {findingIds.map((id) => <SelectItem key={id} value={id}>{id.slice(0, 8)}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
           </>
         ) : findingId ? (
           <span style={formLabel}>finding {findingId.slice(0, 8)}</span>
@@ -93,13 +103,13 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
           onClick={startDraft}
         />
       </div>
-      {polling ? <div style={css("font-size:13px;line-height:1.45;color:var(--status-warn);")}>drafting on the VR worker; polling the finding…</div> : null}
+      {polling ? <div role="status" className="flex items-center gap-2 text-sm text-[var(--status-warn)]"><Spinner /> drafting on the VR worker; polling the finding…</div> : null}
       {code ? (
-        <Suspense fallback={<div style={emptyNote}>loading editor…</div>}>
+        <Suspense fallback={<div role="status" className="flex items-center gap-2 p-3 text-sm text-muted-foreground"><Spinner /> loading editor…</div>}>
           <LazyCodeBlock code={code} language={language} />
         </Suspense>
       ) : (
-        <div style={emptyNote}>no proof-of-concept drafted yet.</div>
+        <Empty className="gap-0 border-0 p-4"><EmptyDescription>no proof-of-concept drafted yet.</EmptyDescription></Empty>
       )}
     </div>
   );

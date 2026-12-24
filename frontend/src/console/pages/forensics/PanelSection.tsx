@@ -2,6 +2,8 @@
 import type { JSX } from "react";
 
 import type { ForensicsPanelView } from "../../../api/forensics";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { DictPanel, Panel, StatusBadge } from "./panels";
 
 export function PanelSection({ view }: { view: ForensicsPanelView }): JSX.Element {
@@ -10,7 +12,7 @@ export function PanelSection({ view }: { view: ForensicsPanelView }): JSX.Elemen
       <div className="forensics-panel-content">
         <div className="forensics-branch-grid">
           {view.branches.map((branch) => (
-            <div key={branch.id} className="forensics-card" data-testid={`panel-branch-${branch.persona_voice}`}>
+            <Card key={branch.id} size="sm" className="forensics-card gap-2 py-2" data-testid={`panel-branch-${branch.persona_voice}`}>
               <div className="forensics-card-header">
                 <strong className="forensics-body-text">{branch.persona_voice}</strong>
                 <span className="forensics-panel-spacer" />
@@ -18,15 +20,19 @@ export function PanelSection({ view }: { view: ForensicsPanelView }): JSX.Elemen
               </div>
               <div className="forensics-metadata">{branch.turn_count} turns · {branch.id.slice(0, 8)}</div>
               {branch.closed_reason ? <div className="forensics-metadata">closed: {branch.closed_reason}</div> : null}
-            </div>
+            </Card>
           ))}
         </div>
 
         <section className="forensics-card-section">
           <div className="forensics-metadata">answers and sibling review</div>
-          {view.outcomes.length === 0 ? <div className="forensics-empty-note">no answer submitted yet.</div> : null}
+          {view.outcomes.length === 0 ? (
+            <Empty className="forensics-empty-note border-0">
+              <EmptyHeader><EmptyTitle>no answer submitted yet.</EmptyTitle></EmptyHeader>
+            </Empty>
+          ) : null}
           {view.outcomes.map((outcome) => (
-            <article key={outcome.id} className="forensics-card" data-testid="panel-outcome">
+            <Card key={outcome.id} size="sm" className="forensics-card gap-2 py-2" data-testid="panel-outcome">
               <div className="forensics-card-header">
                 <strong className="forensics-body-text">{outcome.proposer_persona}</strong>
                 <StatusBadge value={outcome.state} />
@@ -61,15 +67,19 @@ export function PanelSection({ view }: { view: ForensicsPanelView }): JSX.Elemen
                   ))}
                 </div>
               ) : <div className="forensics-metadata">awaiting sibling votes</div>}
-            </article>
+            </Card>
           ))}
         </section>
 
         <section className="forensics-card-section">
           <div className="forensics-metadata">recent branch messages</div>
-          {view.messages.length === 0 ? <div className="forensics-empty-note">no panel messages yet.</div> : null}
+          {view.messages.length === 0 ? (
+            <Empty className="forensics-empty-note border-0">
+              <EmptyHeader><EmptyTitle>no panel messages yet.</EmptyTitle></EmptyHeader>
+            </Empty>
+          ) : null}
           {view.messages.map((message) => (
-            <article key={message.id} className="forensics-card">
+            <Card key={message.id} size="sm" className="forensics-card gap-2 py-2">
               <div className="forensics-metadata">
                 {message.persona_voice} · turn {message.at_turn ?? "Not recorded"} · {message.payload_kind}
                 {message.action ? ` · ${message.action}` : ""}
@@ -79,7 +89,7 @@ export function PanelSection({ view }: { view: ForensicsPanelView }): JSX.Elemen
               {message.command ? <pre className="forensics-code-output">{message.command}</pre> : null}
               {message.stdout ? <pre className="forensics-code-output">{message.stdout}</pre> : null}
               {message.stderr ? <pre className="forensics-code-output forensics-tone-err">{message.stderr}</pre> : null}
-            </article>
+            </Card>
           ))}
         </section>
       </div>

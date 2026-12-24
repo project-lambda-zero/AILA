@@ -29,11 +29,9 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from sqlmodel import select as _select
 
@@ -62,16 +60,9 @@ from aila.platform.contracts.target_stages import (
 from aila.platform.mcp.factory import make_bridge
 from aila.platform.mcp.icuhub_gateway import current_icuhub_call_principal
 from aila.platform.services.git_source import redact_git_source_text
-from aila.platform.services.icuhub import (
-    IcuHubClient,
-    IcuHubPrincipalError,
-    IcuHubRequestError,
-    IcuHubUnavailableError,
-)
-from aila.platform.services.runtime import run_blocking_io
-from aila.platform.services.source_archive import (
-    SourceArchiveError,
-    extract_source_archive,
+from aila.platform.services.source_materialization import (
+    SourceMaterializationError,
+    stage_icuhub_source_archive,
 )
 from aila.platform.services.stage_tracker import _apply_stages_to_row
 from aila.platform.uow import UnitOfWork
@@ -160,113 +151,6 @@ async def _resolve_contained_staged_source(
             "Staged source path must exist inside the authorized target/source_generation directory",
         ) from exc
     return str(resolved_source)
-
-
-async def _stage_icuhub_source(
-    target_id: str,
-    descriptor: Mapping[str, Any],
-) -> tuple[str, str | None, str, int]:
-    """Download binary content through typed REST and extract it locally.
-
-    ICUHUB source bytes never become an MCP JSON argument or result. The typed
-    client uses the current execution principal and its explicit grant; AILA
-    stores only the resulting staging path and nonsecret source provenance.
-    """
-    principal = await current_icuhub_call_principal()
-    if principal is None:
-        raise TargetAnalysisError(
-            "ICUHUB source ingestion requires the execution user's active personal grant",
-        )
-    try:
-        archive = await IcuHubClient().source_archive(
-            principal,
-            descriptor["icuhub_connection_id"],
-            repository=descriptor.get("icuhub_repository"),
-            ref=descriptor.get("ref"),
-        )
-    except (IcuHubPrincipalError, IcuHubRequestError, IcuHubUnavailableError) as exc:
-        raise TargetAnalysisError(
-            f"ICUHUB source archive request failed ({type(exc).__name__})",
-        ) from exc
-    content = archive.content
-    max_bytes = await _cfg.get_int("upload_max_bytes")
-    if len(content) > max_bytes:
-        raise TargetAnalysisError("ICUHUB source archive exceeds the configured byte limit")
-    actual_sha256 = hashlib.sha256(content).hexdigest()
-    if archive.sha256 and archive.sha256.lower() != actual_sha256:
-        raise TargetAnalysisError("ICUHUB source archive digest does not match its response metadata")
-
-    staging_root = await _resolve_source_staging_root()
-    if not staging_root.is_absolute():
-        raise TargetAnalysisError("vr.source_staging_dir must be an absolute shared path")
-    staging_root = staging_root.resolve()
-    generation = source_descriptor_generation(descriptor)
-    candidate_dir = staging_root / target_id / f".icuhub-{uuid4().hex}"
-    archive_path = candidate_dir / f"icuhub-{actual_sha256[:16]}.zip"
-    extraction_dir = candidate_dir / "src"
-    final_generation_dir = staging_root / target_id / str(generation)
-    final_extraction = final_generation_dir / "src"
-    backup_dir: Path | None = None
-    previous_moved = False
-    final_created = False
-    try:
-        await run_blocking_io(archive_path.parent.mkdir, parents=True, exist_ok=True)
-        await run_blocking_io(archive_path.write_bytes, content)
-        extracted_root = await run_blocking_io(
-            extract_source_archive,
-            archive_path,
-            extraction_dir,
-            max_uncompressed_bytes=await _cfg.get_int(
-                "source_archive_max_uncompressed_bytes",
-            ),
-            max_members=await _cfg.get_int("source_archive_max_members"),
-        )
-        source_relative_root = extracted_root.relative_to(extraction_dir)
-        await run_blocking_io(
-            final_generation_dir.parent.mkdir,
-            parents=True,
-            exist_ok=True,
-        )
-        target_root = final_generation_dir.parent.resolve(strict=True)
-        if target_root != staging_root / target_id:
-            raise ValueError("ICUHUB staging target directory escapes the staging root")
-        if final_generation_dir.exists() or final_generation_dir.is_symlink():
-            resolved_final = final_generation_dir.resolve(strict=True)
-            if (
-                final_generation_dir.is_symlink()
-                or resolved_final.parent != target_root
-                or resolved_final.name != str(generation)
-                or not resolved_final.is_dir()
-            ):
-                raise ValueError("ICUHUB staging generation escapes its target directory")
-            backup_dir = target_root / f".icuhub-previous-{uuid4().hex}"
-            await run_blocking_io(final_generation_dir.rename, backup_dir)
-            previous_moved = True
-        await run_blocking_io(final_generation_dir.mkdir, exist_ok=False)
-        final_created = True
-        await run_blocking_io(extraction_dir.rename, final_extraction)
-    except (SourceArchiveError, OSError, ValueError) as exc:
-        await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
-        if final_created:
-            await run_blocking_io(
-                shutil.rmtree,
-                final_generation_dir,
-                ignore_errors=True,
-            )
-        if previous_moved and backup_dir is not None:
-            await run_blocking_io(backup_dir.rename, final_generation_dir)
-        raise TargetAnalysisError(
-            f"ICUHUB source archive staging failed: {exc}",
-        ) from exc
-    await run_blocking_io(shutil.rmtree, candidate_dir, ignore_errors=True)
-    if backup_dir is not None:
-        await run_blocking_io(shutil.rmtree, backup_dir, ignore_errors=True)
-    return (
-        str((final_extraction / source_relative_root).resolve()),
-        archive.resolved_ref,
-        actual_sha256,
-        len(content),
-    )
 
 
 def source_transition_handles(descriptor: Mapping[str, Any]) -> dict[str, Any]:
@@ -1636,14 +1520,29 @@ class TargetAnalysisService:
         icuhub_archive_sha256: str | None = None
         icuhub_archive_size = 0
         if source_type == "icuhub":
-            staged_path, resolved_ref, icuhub_archive_sha256, icuhub_archive_size = (
-                await _stage_icuhub_source(target_id, descriptor)
-            )
+            try:
+                staged = await stage_icuhub_source_archive(
+                    target_id,
+                    descriptor,
+                    principal=await current_icuhub_call_principal(),
+                    staging_root=await _resolve_source_staging_root(),
+                    generation=source_descriptor_generation(descriptor),
+                    max_archive_bytes=await _cfg.get_int("upload_max_bytes"),
+                    max_uncompressed_bytes=await _cfg.get_int(
+                        "source_archive_max_uncompressed_bytes",
+                    ),
+                    max_members=await _cfg.get_int("source_archive_max_members"),
+                )
+            except SourceMaterializationError as exc:
+                raise TargetAnalysisError(str(exc)) from exc
             mcp_path = await _resolve_contained_staged_source(
                 target_id,
                 descriptor,
-                staged_path,
+                staged.source_path,
             )
+            resolved_ref = staged.resolved_ref
+            icuhub_archive_sha256 = staged.archive_sha256
+            icuhub_archive_size = staged.archive_size_bytes
             ref = resolved_ref or descriptor.get("ref") or "HEAD"
 
         elif source_type == "archive":

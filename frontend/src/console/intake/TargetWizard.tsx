@@ -19,7 +19,6 @@ import type {
   VRInvestigationKind,
 } from "../../api/intake";
 import type { IntakeWizardProps } from "../contract";
-import { css } from "../css";
 import { WizardShell } from "../wizards";
 import type { WizardFieldIssue, WizardStepDef } from "../wizards";
 import type { GenericCfg } from "./config";
@@ -146,14 +145,6 @@ export function TargetWizard({
     if (question.trim() === "") genIssues.push({ label: "initial question", reason: "required" });
   }
 
-  const autoStyle = css(
-    `display:inline-flex;align-items:center;gap:6px;min-height:var(--control-h);padding:3px 9px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
-      auto ? "var(--accent)" : "var(--border-soft)"
-    };color:${auto ? "var(--accent)" : "var(--text-muted)"};background:${
-      auto ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "transparent"
-    };border-radius:2px;`,
-  );
-
   // Review-step target line: the picked target's real display name (or its id
   // as a fallback before the name resolves).
   const targetLine = targetName || (targetId ? targetId : "no target picked");
@@ -272,7 +263,6 @@ export function TargetWizard({
         onPickKind={pickKind}
         onPickTarget={pickTarget}
         onRequestUpload={onRequestUpload}
-        autoStyle={autoStyle}
         launchError={launchError}
         stage={stage}
       />

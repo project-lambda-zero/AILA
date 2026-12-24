@@ -17,15 +17,18 @@ import os
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from aila.api.auth import generate_api_key, hash_api_key, issue_jwt_token
-from aila.storage.db_models import ApiKeyRecord
+from aila.storage.database import async_session_scope
+from aila.storage.db_models import ApiKeyRecord, TeamRecord
 
 # Test database URL -- read from env var, default to local PostgreSQL test DB
 TEST_DB_URL: str = os.environ.get(
@@ -116,8 +119,10 @@ async def test_db(_session_async_engine) -> AsyncGenerator[None, None]:
         for table in reversed(SQLModel.metadata.sorted_tables):
             try:
                 await conn.execute(table.delete())
-            except Exception:  # noqa: BLE001
-                pass  # Table may not exist in this schema state
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+                if sqlstate != "42P01":
+                    raise
 
     # Restore DB URL env var and clear settings cache
     if old_db_url is None:
@@ -206,6 +211,34 @@ def admin_token(admin_key_record) -> str:
 def reader_token(reader_key_record) -> str:
     """Return a valid reader JWT Bearer token string."""
     token, _ = issue_jwt_token(reader_key_record)
+    return token
+
+
+@pytest_asyncio.fixture(scope="function")
+async def team_scoped_reader_token(reader_key_record: ApiKeyRecord) -> str:
+    """Return a reader JWT backed by a real team and team-scoped API key."""
+    team = TeamRecord(name=f"test-reader-team-{uuid4().hex}")
+    reader_key_record.team_id = team.id
+    async with async_session_scope() as session:
+        session.add(team)
+        await session.merge(reader_key_record)
+        await session.commit()
+    token, _ = issue_jwt_token(reader_key_record)
+    return token
+
+
+@pytest_asyncio.fixture(scope="function")
+async def team_scoped_admin_token(
+    admin_key_record: ApiKeyRecord,
+    reader_key_record: ApiKeyRecord,
+    team_scoped_reader_token: str,
+) -> str:
+    """Return an admin API-key JWT in the scoped reader's team."""
+    admin_key_record.team_id = reader_key_record.team_id
+    async with async_session_scope() as session:
+        await session.merge(admin_key_record)
+        await session.commit()
+    token, _ = issue_jwt_token(admin_key_record)
     return token
 
 

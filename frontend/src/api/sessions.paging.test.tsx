@@ -3,7 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useSessionMessages, type SessionMessagesResponse } from "./sessions";
+import { useSessionMessageHistory, useSessionMessages, useSessions, type SessionListResponse, type SessionMessagesResponse } from "./sessions";
 
 type FetchInput = RequestInfo | URL;
 
@@ -44,7 +44,7 @@ function stubMessagesRoute(count: () => number, status = 200) {
         actions: [],
       })),
     };
-    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ data: body, error: null, meta: {} }), { status: 200, headers: { "Content-Type": "application/json" } });
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -66,10 +66,107 @@ function renderWithClient() {
   return { ...rendered, client };
 }
 
+function renderMessageHistoryWithClient() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  }
+  const rendered = renderHook(() => useSessionMessageHistory(SESSION_ID), { wrapper: Wrapper });
+  return { ...rendered, client };
+}
+
+function renderSessionsWithClient() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  }
+  return renderHook(() => useSessions(), { wrapper: Wrapper });
+}
+
 afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.clear();
   vi.unstubAllGlobals();
+});
+
+describe("useSessions page-bounded history", () => {
+  it("loads only the first page instead of eagerly prefetching every session", async () => {
+    const total = 121;
+    const fetchMock = vi.fn(async (input: FetchInput) => {
+      const url = requestUrl(input);
+      if (url.pathname !== "/sessions") return new Response("{}", { status: 404 });
+      const page = Number(url.searchParams.get("page") ?? 1);
+      const pageSize = Number(url.searchParams.get("page_size") ?? 50);
+      const start = (page - 1) * pageSize;
+      const size = Math.max(0, Math.min(pageSize, total - start));
+      const body: SessionListResponse = {
+        total,
+        items: Array.from({ length: size }, (_, index) => {
+          const sessionNumber = start + index + 1;
+          return {
+            session_id: `session-${sessionNumber}`,
+            user_id: "user-1",
+            title: `Research ${sessionNumber}`,
+            created_at: new Date(2026, 0, 1, 0, 0, -sessionNumber).toISOString(),
+            message_count: 1,
+          };
+        }),
+      };
+      return new Response(JSON.stringify({ data: body, error: null, meta: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderSessionsWithClient();
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(50));
+    expect(result.current.data?.total).toBe(total);
+    expect(result.current.data?.items.at(-1)?.session_id).toBe("session-50");
+    expect(fetchMock.mock.calls.map(([input]) => Number(requestUrl(input).searchParams.get("page")))).toEqual([1]);
+  });
+});
+
+describe("useSessionMessageHistory earlier pages", () => {
+  it("starts at the latest page, prepends older messages, and keeps all IDs unique across refetches", async () => {
+    let total = 72;
+    const fetchMock = stubMessagesRoute(() => total);
+    const { result } = renderMessageHistoryWithClient();
+
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(22));
+    expect(result.current.data?.items[0].content).toBe("message-50");
+    expect(result.current.data?.items.at(-1)?.content).toBe("message-71");
+    expect(result.current.hasNextPage).toBe(true);
+    expect(requestedPages(fetchMock)).toEqual([1, 2]);
+
+    await act(async () => {
+      await result.current.fetchNextPage();
+    });
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(72));
+    expect(result.current.data?.items[0].content).toBe("message-0");
+    expect(result.current.hasNextPage).toBe(false);
+
+    let before = requestedPages(fetchMock).length;
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(requestedPages(fetchMock).slice(before)).toEqual([2, 1]);
+    expect(result.current.data?.items).toHaveLength(72);
+    expect(new Set(result.current.data?.items.map((message) => message.message_id)).size).toBe(72);
+
+    total = 122;
+    before = requestedPages(fetchMock).length;
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(requestedPages(fetchMock).slice(before)).toEqual([2, 3, 2, 1]);
+    await waitFor(() => expect(result.current.data?.items).toHaveLength(122));
+    expect(result.current.data?.items[0].content).toBe("message-0");
+    expect(result.current.data?.items.at(-1)?.content).toBe("message-121");
+    expect(new Set(result.current.data?.items.map((message) => message.message_id)).size).toBe(122);
+  });
 });
 
 describe("useSessionMessages latest-page delivery", () => {
@@ -140,6 +237,21 @@ describe("useSessionMessages latest-page delivery", () => {
     expect(requestedPages(fetchMock).slice(before)).toEqual([3, 1]);
     await waitFor(() => expect(result.current.data?.page).toBe(1));
     expect(result.current.data?.items).toHaveLength(50);
+  });
+
+  it("does not configure polling for latest-page or infinite-history queries", async () => {
+    stubMessagesRoute(() => 51);
+    const latest = renderWithClient();
+    await waitFor(() => expect(latest.result.current.data?.page).toBe(2));
+    const latestOptions = latest.client.getQueryCache().find({ queryKey: MESSAGES_KEY })?.options;
+    expect(latestOptions && "refetchInterval" in latestOptions ? latestOptions.refetchInterval : undefined).toBeUndefined();
+    latest.unmount();
+
+    const history = renderMessageHistoryWithClient();
+    await waitFor(() => expect(history.result.current.data?.items).toHaveLength(1));
+    const historyKey = ["sessions", SESSION_ID, "message-history"];
+    const historyOptions = history.client.getQueryCache().find({ queryKey: historyKey })?.options;
+    expect(historyOptions && "refetchInterval" in historyOptions ? historyOptions.refetchInterval : undefined).toBeUndefined();
   });
 
   it("propagates a failed messages request as a query error", async () => {

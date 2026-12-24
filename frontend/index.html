@@ -5,12 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AILA Console</title>
     <link rel="icon" type="image/svg+xml" href="/aila-monogram.svg" />
+    <link rel="preload" href="/fonts/familjen-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/MonaspaceXenon-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/Apoc-Revelations-Trial-Regular.otf" as="font" type="font/otf" crossorigin />
+    <link rel="preload" href="/fonts/Apoc-Revelations-Trial-Light.otf" as="font" type="font/otf" crossorigin />
 
     <!--
       #47 -- Content-Security-Policy (defence-in-depth XSS mitigation).
-      Clickjacking protection (frame-ancestors) is delivered by the backend
-      SecurityHeadersMiddleware, not here -- browsers ignore frame-ancestors
-      in a <meta> (#225).
+      The production TLS proxy also emits CSP as an HTTP header. Clickjacking
+      protection (frame-ancestors and X-Frame-Options) must be delivered there:
+      browsers ignore frame-ancestors in a <meta> (#225).
     -->
     <meta
       http-equiv="Content-Security-Policy"
@@ -18,7 +22,7 @@
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
 
-    <!-- Blocking, head-placed Carbon theme bootstrap prevents a first-paint flash. -->
+    <!-- Blocking, head-placed theme bootstrap prevents a first-paint flash. -->
     <script src="/theme-init.js"></script>
   </head>
   <body>

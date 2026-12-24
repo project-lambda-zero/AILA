@@ -239,8 +239,8 @@ describe("RowTable", () => {
     });
     const { container } = render(<RowTable {...props} />);
 
-    expect(screen.getByText(first)).toBeTruthy();
-    expect(screen.getByText(second)).toBeTruthy();
+    expect(screen.getByTitle(first)).toBeTruthy();
+    expect(screen.getByTitle(second)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sort by Seen" }));
     expect(visibleRowIds(container)).toEqual(["earlier", "later"]);
   });
@@ -257,7 +257,7 @@ describe("RowTable", () => {
     expect(firstRow.getAttribute("aria-selected")).toBe("true");
     expect(secondRow.getAttribute("aria-selected")).toBe("false");
     expect(screen.getByRole("checkbox", { name: "Select all rows on this page" })).toBeTruthy();
-    expect((screen.getByRole("checkbox", { name: "Select row row-b" }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Select row row-b" }).getAttribute("aria-checked")).toBe("true");
 
     firstRow.focus();
     fireEvent.keyDown(firstRow, { key: "Enter" });
@@ -323,14 +323,13 @@ describe("RowTable", () => {
     expect(visibleRowIds(container)).toEqual(["row-a", "row-b", "row-c"]);
   });
 
-  it("exposes mixed page selection and dispatches Carbon selection actions", () => {
+  it("exposes mixed page selection and dispatches selection actions", () => {
     const toggleRow = vi.fn();
     const toggleAll = vi.fn();
     render(<RowTable {...tableProps({ bulkEnabled: true, selected: new Set(["row-b"]), toggleRow, toggleAll })} />);
 
-    const selectAll = screen.getByRole("checkbox", { name: "Select all rows on this page" }) as HTMLInputElement;
-    expect(selectAll.checked).toBe(false);
-    expect(selectAll.indeterminate).toBe(true);
+    const selectAll = screen.getByRole("checkbox", { name: "Select all rows on this page" });
+    expect(selectAll.getAttribute("aria-checked")).toBe("mixed");
 
     fireEvent.click(selectAll);
     expect(toggleAll).toHaveBeenCalledTimes(1);
@@ -359,5 +358,73 @@ describe("RowTable", () => {
     const scoreCell = screen.getByText("1234").closest("td");
     expect(scoreCell?.getAttribute("style")).toContain("text-align: right");
     expect(screen.getByRole("button", { name: "Sort by Score" }).getAttribute("style")).toContain("text-align: right");
+  });
+
+  it.each([
+    {
+      label: "admin users",
+      columns: [
+        { field: "username", label: "Username" },
+        { field: "email", label: "Email" },
+        { field: "status", label: "Status", kind: "status" },
+        { field: "team_id", label: "Team ID", kind: "identifier", priority: "low" },
+        { field: "last_login_at", label: "Last login", kind: "time", priority: "low" },
+        { field: "created_at", label: "Created", kind: "time", priority: "low" },
+      ],
+      lowPriority: ["team_id", "last_login_at", "created_at"],
+      preserved: ["username", "status"],
+    },
+    {
+      label: "admin API keys",
+      columns: [
+        { field: "key_prefix", label: "Prefix" },
+        { field: "role", label: "Role" },
+        { field: "label", label: "Label" },
+        { field: "created_by", label: "Created by", priority: "low" },
+        { field: "created_at", label: "Created", kind: "time", priority: "low" },
+        { field: "revoked_at", label: "Revoked", kind: "time" },
+      ],
+      lowPriority: ["created_by", "created_at"],
+      preserved: ["key_prefix", "revoked_at"],
+    },
+  ] satisfies Array<{ label: string; columns: RowTableProps["columns"]; lowPriority: string[]; preserved: string[] }>)(
+    "pairs 1280px hiding metadata on $label headers and cells without hiding primary values",
+    ({ columns, lowPriority, preserved }) => {
+      const row = Object.fromEntries(columns.map((column) => [column.field, column.field === "status" ? "active" : `${column.field}-value`]));
+      const { container } = render(<RowTable {...tableProps({ rows: [row], columns, numericFields: new Set() })} />);
+      const headers = Array.from(container.querySelectorAll<HTMLElement>("thead th"));
+      const cells = Array.from(container.querySelectorAll<HTMLElement>("tbody td"));
+
+      for (const [index, column] of columns.entries()) {
+        const expectedPriority = lowPriority.includes(column.field) ? "low" : undefined;
+        expect(headers[index]?.dataset.columnPriority).toBe(expectedPriority);
+        expect(cells[index]?.dataset.columnPriority).toBe(expectedPriority);
+        expect(headers[index]?.classList.contains("data-table-column-low")).toBe(expectedPriority === "low");
+        expect(cells[index]?.classList.contains("data-table-column-low")).toBe(expectedPriority === "low");
+      }
+      for (const field of preserved) {
+        const index = columns.findIndex((column) => column.field === field);
+        expect(headers[index]?.classList.contains("data-table-column-low")).toBe(false);
+        expect(cells[index]?.classList.contains("data-table-column-low")).toBe(false);
+      }
+    },
+  );
+
+  it("preserves sticky headers, tabular numeric cells, and a non-scrolling inner table container", () => {
+    const { container } = render(
+      <div className="data-table-scroll">
+        <RowTable {...tableProps({ rows: [ROWS[0]] })} />
+      </div>,
+    );
+
+    const header = container.querySelector("thead");
+    expect(header?.classList.contains("[&_th]:sticky")).toBe(true);
+    expect(header?.classList.contains("[&_th]:top-0")).toBe(true);
+    const scoreCell = screen.getByText("10").closest("td");
+    expect(scoreCell?.dataset.numeric).toBe("true");
+    expect(scoreCell?.style.fontVariantNumeric).toBe("tabular-nums");
+    const tableContainer = container.querySelector('[data-slot="table-container"]');
+    expect(tableContainer?.classList.contains("overflow-visible")).toBe(true);
+    expect(tableContainer?.classList.contains("overflow-x-auto")).toBe(false);
   });
 });

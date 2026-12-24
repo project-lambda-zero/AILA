@@ -1,13 +1,20 @@
 import Editor, { loader, type OnMount } from "@monaco-editor/react";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight, FileCode2 } from "lucide-react";
 import type { MarkerSeverity } from "monaco-editor/esm/vs/editor/editor.api.js";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
-import { createPortal } from "react-dom";
 
 import { apiFetch } from "../../api/client";
 import { apiErrDetail, asRecord, readBool, readNum, readRecordArray, readStr } from "../../api/parse";
-import { useDialogFocus } from "../useDialogFocus";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import type { SastDiagnostic, SastDiagnosticLocation } from "./SastAuditResults";
+import { SeverityBadge } from "./badges";
 import { monaco } from "./monacoRuntime";
 import "./SastCodeWorkbench.css";
 
@@ -105,22 +112,27 @@ function TreeNodes({ node, depth, diagnostics, expanded, onToggle, onOpen, selec
   return <>{nodes.map((child) => {
     const count = nodeDiagnosticCount(child, diagnostics);
     if (child.file) return <div key={child.path}>
-      <button
+      <Button
         type="button"
+        variant="ghost"
         title={child.path}
         className="sast-workbench__file-button"
         data-selected={selectedPath === child.path}
         onClick={() => onOpen(child.path)}
         style={{ paddingLeft: 5 + depth * 13 }}
       >
-        <span className="sast-workbench__tree-icon">◇</span>{child.name}{count ? <span className="sast-workbench__diagnostic-count">{count}</span> : null}
-      </button>
+        <FileCode2 className="sast-workbench__tree-icon" aria-hidden="true" />
+        <span className="truncate">{child.name}</span>
+        {count ? <Badge variant="destructive" className="sast-workbench__diagnostic-count">{count}</Badge> : null}
+      </Button>
     </div>;
     const open = expanded.has(child.path);
     return <div key={child.path}>
-      <button type="button" className="sast-workbench__file-button" aria-expanded={open} onClick={() => onToggle(child.path)} style={{ paddingLeft: 5 + depth * 13 }}>
-        <span className="sast-workbench__tree-icon">{open ? "▾" : "▸"}</span>{child.name}{count ? <span className="sast-workbench__diagnostic-count">{count}</span> : null}
-      </button>
+      <Button type="button" variant="ghost" className="sast-workbench__file-button" aria-expanded={open} onClick={() => onToggle(child.path)} style={{ paddingLeft: 5 + depth * 13 }}>
+        {open ? <ChevronDown className="sast-workbench__tree-icon" aria-hidden="true" /> : <ChevronRight className="sast-workbench__tree-icon" aria-hidden="true" />}
+        <span className="truncate">{child.name}</span>
+        {count ? <Badge variant="destructive" className="sast-workbench__diagnostic-count">{count}</Badge> : null}
+      </Button>
       {open ? <TreeNodes node={child} depth={depth + 1} diagnostics={diagnostics} expanded={expanded} onToggle={onToggle} onOpen={onOpen} selectedPath={selectedPath} /> : null}
     </div>;
   })}</>;
@@ -166,12 +178,6 @@ export default function SastCodeWorkbench({ targetId, auditId, diagnostics, onCl
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const monacoRef = useRef<typeof monaco | null>(null);
   const [editorReady, setEditorReady] = useState(0);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: onClose,
-    initialFocusRef: closeRef,
-  });
 
   const filesQ = useQuery({
     queryKey: ["sast-workbench", "files", auditId],
@@ -275,32 +281,33 @@ export default function SastCodeWorkbench({ targetId, auditId, diagnostics, onCl
     setEditorReady((value) => value + 1);
   };
 
-  return createPortal(<div ref={dialogRef} role="dialog" aria-modal="true" aria-label="SAST code workbench" tabIndex={-1} className="sast-workbench" onKeyDown={(event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    event.stopPropagation();
-    onClose();
-  }}>
+  return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <DialogContent
+      showCloseButton={false}
+      aria-label="SAST code workbench"
+      aria-modal="true"
+      className="sast-workbench"
+    >
     <header className="sast-workbench__header">
-      <strong className="sast-workbench__title">SAST CODE WORKBENCH</strong>
-      <span className="sast-workbench__metadata">{diagnostics.length} problems · {files.length} files</span>
+      <DialogTitle className="sast-workbench__title uppercase">SAST code workbench</DialogTitle>
+      <DialogDescription className="sast-workbench__metadata">{diagnostics.length} problems · {files.length} files</DialogDescription>
       <div className="sast-workbench__header-spacer" />
-      <button type="button" className="sast-workbench__control" onClick={() => cycleProblem(-1)} disabled={!diagnostics.length}>Previous problem</button>
-      <button type="button" className="sast-workbench__control" onClick={() => cycleProblem(1)} disabled={!diagnostics.length}>Next problem</button>
-      <button ref={closeRef} type="button" className="sast-workbench__control" onClick={onClose}>Close</button>
+      <Button type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => cycleProblem(-1)} disabled={!diagnostics.length}>Previous problem</Button>
+      <Button type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => cycleProblem(1)} disabled={!diagnostics.length}>Next problem</Button>
+      <DialogClose render={<Button type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11" />}>Close</DialogClose>
     </header>
     <div className="sast-workbench__layout">
       <aside className="sast-workbench__explorer">
         <div className="sast-workbench__explorer-header">
           <div className="sast-workbench__metadata sast-workbench__section-label">EXPLORER</div>
-          <input aria-label="Filter repository files" className="sast-workbench__filter" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter files" />
+          <Input aria-label="Filter repository files" className="h-8 min-h-8 w-full [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-h-11" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter files" />
           {filesQ.data && !filesQ.data.complete ? <div className="sast-workbench__metadata sast-workbench__explorer-note">Evidence files only; full repository tree is unavailable on the API host.</div> : null}
         </div>
         <div className="sast-workbench__tree">
-          {filesQ.isPending ? <p className="sast-workbench__muted">Loading repository...</p> : null}
-          {filesQ.isError ? <p className="sast-workbench__muted">{apiErrDetail(filesQ.error)}</p> : null}
+          {filesQ.isPending ? <div className="sast-workbench__muted flex items-center gap-2" role="status"><Spinner aria-label="Loading repository" /><span>Loading repository...</span></div> : null}
+          {filesQ.isError ? <Alert variant="destructive" className="m-2"><AlertDescription>{apiErrDetail(filesQ.error)}</AlertDescription></Alert> : null}
           <TreeNodes node={tree} depth={0} diagnostics={diagnostics} expanded={expanded} selectedPath={selectedPath} onOpen={(path) => { setSelectedPath(path); setSelectedDiagnosticId(null); }} onToggle={(path) => setExpanded((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; })} />
-          {!filesQ.isPending && !files.length ? <p className="sast-workbench__muted">No source files match.</p> : null}
+          {!filesQ.isPending && !files.length ? <Empty className="sast-workbench__muted gap-0 border-0 p-3"><EmptyDescription>No source files match.</EmptyDescription></Empty> : null}
         </div>
       </aside>
       <main className="sast-workbench__main">
@@ -310,8 +317,8 @@ export default function SastCodeWorkbench({ targetId, auditId, diagnostics, onCl
             {currentSource?.truncated ? <span className="sast-workbench__truncated">Truncated · showing first {displayedLineCount}{currentSource.totalLines > displayedLineCount ? ` of ${currentSource.totalLines}` : ""} lines</span> : null}
           </div>
           <div className="sast-workbench__editor-host">
-            {sourceQ.isPending && selectedPath ? <div className="sast-workbench__muted sast-workbench__source-loading">Loading source...</div> : null}
-            {sourceQ.isError ? <p className="sast-workbench__muted sast-workbench__source-error">{apiErrDetail(sourceQ.error)}</p> : null}
+            {sourceQ.isPending && selectedPath ? <div className="sast-workbench__muted sast-workbench__source-loading flex items-center gap-2" role="status"><Spinner aria-label="Loading source" /><span>Loading source...</span></div> : null}
+            {sourceQ.isError ? <Alert variant="destructive" className="sast-workbench__source-error"><AlertDescription>{apiErrDetail(sourceQ.error)}</AlertDescription></Alert> : null}
             <Editor
               path={modelPath}
               language={currentSource?.language ?? "plaintext"}
@@ -325,18 +332,19 @@ export default function SastCodeWorkbench({ targetId, auditId, diagnostics, onCl
         <section className="sast-workbench__results">
           <div className="sast-workbench__problems">
             <div className="sast-workbench__metadata sast-workbench__problems-heading">PROBLEMS ({diagnostics.length})</div>
-            {diagnostics.map((diagnostic) => <button
+            {diagnostics.map((diagnostic) => <Button
               key={diagnostic.id}
               type="button"
+              variant="ghost"
               className="sast-workbench__file-button sast-workbench__problem"
               data-selected={selectedDiagnosticId === diagnostic.id}
               onClick={() => openLocation(diagnostic)}
             >
-              <span className={["critical", "high"].includes(diagnostic.severity.toLowerCase()) ? "sast-workbench__severity sast-workbench__severity--error" : "sast-workbench__severity"}>●</span>
-              {diagnostic.message}
+              <SeverityBadge value={diagnostic.severity} />
+              <span>{diagnostic.message}</span>
               <span className="sast-workbench__problem-meta">{diagnostic.path ?? "No source location"}{diagnostic.lineStart !== null ? `:${diagnostic.lineStart}` : ""} · {diagnostic.skillId} · {diagnostic.severity}</span>
-            </button>)}
-            {!diagnostics.length ? <p className="sast-workbench__muted sast-workbench__empty">No diagnostics have been emitted by the detector outcomes.</p> : null}
+            </Button>)}
+            {!diagnostics.length ? <Empty className="sast-workbench__muted gap-0 border-0 p-3"><EmptyDescription>No diagnostics have been emitted by the detector outcomes.</EmptyDescription></Empty> : null}
           </div>
           <div className="sast-workbench__details">
             {selectedDiagnostic ? <>
@@ -344,12 +352,13 @@ export default function SastCodeWorkbench({ targetId, auditId, diagnostics, onCl
               <div className="sast-workbench__metadata sast-workbench__detail-meta">{selectedDiagnostic.severity} · {selectedDiagnostic.confidence ?? "unrated confidence"} · {selectedDiagnostic.skillId}</div>
               <p className="sast-workbench__description">{selectedDiagnostic.description || "No additional explanation was persisted."}</p>
               <div className="sast-workbench__metadata">Investigation {selectedDiagnostic.investigationId}<br />Outcome {selectedDiagnostic.outcomeId}</div>
-              {selectedDiagnostic.relatedLocations.length ? <div className="sast-workbench__related"><div className="sast-workbench__metadata sast-workbench__related-heading">RELATED LOCATIONS</div>{selectedDiagnostic.relatedLocations.map((location, index) => <button key={`${location.path}:${location.lineStart}:${index}`} type="button" className="sast-workbench__file-button sast-workbench__related-link" onClick={() => openLocation(selectedDiagnostic, location)}>{location.path ?? "No source location"}{location.lineStart !== null ? `:${location.lineStart}` : ""}</button>)}</div> : null}
+              {selectedDiagnostic.relatedLocations.length ? <div className="sast-workbench__related"><div className="sast-workbench__metadata sast-workbench__related-heading">RELATED LOCATIONS</div>{selectedDiagnostic.relatedLocations.map((location, index) => <Button key={`${location.path}:${location.lineStart}:${index}`} type="button" variant="link" className="sast-workbench__file-button sast-workbench__related-link" onClick={() => openLocation(selectedDiagnostic, location)}>{location.path ?? "No source location"}{location.lineStart !== null ? `:${location.lineStart}` : ""}</Button>)}</div> : null}
               {!selectedDiagnostic.path || selectedDiagnostic.lineStart === null ? <p className="sast-workbench__warning">This finding has no verified source coordinate. No marker or navigation target was invented.</p> : null}
             </> : <p className="sast-workbench__muted">Select a problem to inspect its explanation, provenance, and related locations.</p>}
           </div>
         </section>
       </main>
     </div>
-  </div>, document.body);
+    </DialogContent>
+  </Dialog>;
 }

@@ -2,7 +2,7 @@ import { createElement } from "react";
 
 import { css } from "../css";
 import { AuditEventDetail } from "./AuditEventDetail";
-import { SeverityBadge, StatusBadge, WorkflowStateBadge } from "./badges";
+import { SeverityBadge, StatusBadge, WorkflowStateBadge, humanizeAction } from "./badges";
 import { formatFireTime, humanizeCron, nextRuns } from "./cronPreview";
 import type { PageAction, PageColumn, PageConfig } from "./data/types";
 import { LlmLogViewer } from "./LlmLogViewer";
@@ -38,7 +38,7 @@ const vrTransition = (target: string, sources: string[]): PageAction =>
 // carry status/severity/timestamp/cost semantics, so every table reads state
 // the same way without per-page wiring. Explicit `render` on a column still
 // wins in DataPage.
-const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
+const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost" | "boolean"> = {
   status: "status",
   analysis_state: "status",
   disclosure_status: "status",
@@ -49,22 +49,39 @@ const KIND_FIELDS: Record<string, "status" | "severity" | "time" | "cost"> = {
   severity_rating: "severity",
   cost_actual_usd: "cost",
   cost_budget_usd: "cost",
+  cost_usd: "cost",
   bounty_awarded_usd: "cost",
   created_at: "time",
   updated_at: "time",
   started_at: "time",
   completed_at: "time",
+  revoked_at: "time",
+  dead_lettered_at: "time",
+  timestamp: "time",
+  expires_at: "time",
+  published_at: "time",
   last_run_at: "time",
   last_login_at: "time",
   last_probed_at: "time",
   called_at: "time",
   last_seen_at: "time",
+  enabled: "boolean",
+  disabled: "boolean",
+  is_active: "boolean",
+  is_enabled: "boolean",
+  overridden_by_env: "boolean",
+  autonomy_enabled: "boolean",
+  llm_rotation_enabled: "boolean",
 };
 
 const c = (field: string, label?: string, numeric?: boolean): PageColumn => ({
   field,
   label: label ?? field.replace(/_/g, " "),
-  kind: KIND_FIELDS[field],
+  kind: KIND_FIELDS[field] ?? (
+    field.startsWith("is_") ? "boolean"
+      : field === "id" || field.endsWith("_id") || field.endsWith("_uuid") ? "identifier"
+        : undefined
+  ),
   numeric,
 });
 
@@ -423,6 +440,33 @@ export const PAGE_CONFIGS = {
       },
     ],
   },
+  "vr:fuzz-proposals": {
+    title: "vr \u00b7 fuzz proposals",
+    endpoint: "/vr/fuzz/proposals",
+    pagination: true,
+    paginationParams: "offset",
+    columns: [
+      c("profile"),
+      c("confidence"),
+      c("status"),
+      c("suggested_engine_id", "suggested engine"),
+      c("suggested_strategy_id", "suggested strategy"),
+      c("suggested_duration_hours", "suggested duration h", true),
+      c("target_id", "target"),
+      c("investigation_id", "investigation"),
+      c("created_at", "created"),
+    ],
+    filters: [
+      { name: "status", label: "status", type: "select", server: true, options: [
+        { value: "pending", label: "pending" },
+        { value: "accepted", label: "accepted" },
+        { value: "rejected", label: "rejected" },
+        { value: "superseded", label: "superseded" },
+      ] },
+      { name: "investigation_id", label: "investigation", type: "select", server: true, optionsFrom: "/vr/investigations", optionsValueField: "id", optionsLabelField: "title" },
+      { name: "target_id", label: "target", type: "select", server: true, optionsFrom: "/vr/targets", optionsValueField: "id", optionsLabelField: "display_name" },
+    ],
+  },
   // ---- Malware (prefix /malware) ---------------------------------------
   "malware:workspaces": {
     title: "malware \u00b7 workspaces",
@@ -486,7 +530,7 @@ export const PAGE_CONFIGS = {
     endpoint: "/malware/observations",
     pagination: true,
     paginationParams: "offset",
-    scopeFrom: { endpoint: "/malware/targets", param: "target_id" },
+    scopeFrom: { endpoint: "/malware/targets", param: "target_id", labelField: "display_name" },
     columns: [c("kind"), c("polarity"), c("source"), c("target_id", "target"), c("investigation_id", "investigation"), c("created_at", "created")],
     // Kind and polarity use the router's enum params. Created date has no
     // server param, so it scans the complete kind/polarity-filtered result.
@@ -582,14 +626,14 @@ export const PAGE_CONFIGS = {
   "malware:families": {
     title: "malware \u00b7 families",
     endpoint: "/malware/families",
-    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id" },
+    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id", labelField: "name" },
     columns: [c("name"), c("actor_cluster", "actor"), c("status"), c("sample_count", "samples"), c("playbook_count", "playbooks"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "malware:playbooks": {
     title: "malware \u00b7 playbooks",
     endpoint: "/malware/playbooks",
-    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id" },
+    scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id", labelField: "name" },
     columns: [c("name"), c("description"), c("status"), c("run_count", "runs"), c("last_run_at", "last run"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "last_run_at", label: "last run", type: "date-range" }],
     actions: [
@@ -633,7 +677,7 @@ export const PAGE_CONFIGS = {
   "admin:users": {
     title: "admin \u00b7 users",
     endpoint: "/users",
-    columns: [c("username"), c("email"), c("role"), c("team_id", "team"), c("is_active", "active"), c("last_login_at", "last login"), c("created_at", "created")],
+    columns: [c("username"), c("email"), c("role"), c("team_name", "team"), c("is_active", "active"), { ...c("last_login_at", "last login"), priority: "low" }, { ...c("created_at", "created"), priority: "low" }],
     filters: [{ name: "username", label: "username", type: "text" }, { name: "role", label: "role", type: "select" }, { name: "last_login_at", label: "last login", type: "date-range" }],
     actions: [
       {
@@ -656,7 +700,7 @@ export const PAGE_CONFIGS = {
   "admin:teams": {
     title: "admin \u00b7 teams",
     endpoint: "/admin/teams",
-    columns: [c("name"), c("description"), c("member_count", "members"), c("created_at", "created"), c("updated_at", "updated")],
+    columns: [c("name"), c("description"), c("member_count", "members"), { ...c("created_at", "created"), priority: "low" }, { ...c("updated_at", "updated"), priority: "low" }],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "admin:api-keys": {
@@ -664,7 +708,7 @@ export const PAGE_CONFIGS = {
     endpoint: "/auth/keys",
     itemsKey: "keys",
     idField: "key_id",
-    columns: [c("key_prefix", "prefix"), c("role"), c("label"), c("created_by", "by"), c("created_at", "created"), c("revoked_at", "revoked")],
+    columns: [c("key_prefix", "prefix"), c("role"), c("label"), { ...c("created_by_name", "by"), priority: "low" }, { ...c("created_at", "created"), priority: "low" }, c("revoked_at", "revoked")],
     filters: [
       { name: "role", label: "role", type: "multi-select" },
       {
@@ -747,11 +791,29 @@ export const PAGE_CONFIGS = {
   "admin:task-queue": {
     title: "admin \u00b7 task queue",
     endpoint: "/tasks",
-    itemsKey: "tasks",
+    itemsKey: "data",
+    pagination: true,
+    paginationParams: "offset",
     idField: "task_id",
     columns: [c("task_id", "task"), c("track"), c("status"), c("fn_path", "fn"), c("created_at", "created"), c("started_at", "started"), c("completed_at", "completed")],
-    filters: [{ name: "track", label: "track", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
+    filters: [{ name: "track", label: "track", type: "text", server: true }, { name: "status", label: "status", type: "select", server: true }, { name: "created_at", label: "created", type: "date-range" }],
     actions: [
+      {
+        label: "view result",
+        method: "GET",
+        endpoint: "/tasks/{id}/result",
+        whenField: "has_result",
+        whenStatus: ["true"],
+        reveal: { title: "task result" },
+      },
+      {
+        label: "download artifact",
+        method: "GET",
+        endpoint: "/tasks/{id}/artifact",
+        whenField: "has_artifact",
+        whenStatus: ["true"],
+        download: true,
+      },
       {
         label: "cancel",
         method: "POST",
@@ -803,6 +865,7 @@ export const PAGE_CONFIGS = {
   "admin:dead-letter": {
     title: "admin \u00b7 dead letter",
     endpoint: "/admin/tasks/dead-letter",
+    showRecordCount: false,
     idField: "task_id",
     columns: [c("task_id", "task"), c("track"), c("fn_path", "fn"), c("exception_class", "exception"), c("error"), c("attempts"), c("dead_lettered_at", "when")],
     filters: [{ name: "track", label: "track", type: "text" }],
@@ -967,7 +1030,7 @@ export const PAGE_CONFIGS = {
     // Each config PUT records an audit event with run_id="{namespace}/{key}"
     // (config.py:169-214); the detail panel shows that trail.
     detailEvents: { endpoint: "/audit/events?run_id={namespace}/{key}" },
-    columns: [c("namespace"), c("key"), c("value_type", "type"), c("effective_value", "value"), c("effective_source", "source"), c("overridden_by_env", "env override"), c("updated_at", "updated")],
+    columns: [c("namespace"), c("key"), c("value_type", "type"), c("effective_value", "value"), c("effective_source", "source"), c("overridden_by_env", "env override"), { ...c("updated_at", "updated"), priority: "low" }],
   },
   "admin:tools": {
     title: "admin \u00b7 tools",
@@ -993,7 +1056,7 @@ export const PAGE_CONFIGS = {
     columns: [
       c("created_at", "when"),
       c("stage"),
-      c("action"),
+      { ...c("action"), render: (value) => humanizeAction(value) },
       c("status"),
       {
         field: "severity",
@@ -1002,8 +1065,8 @@ export const PAGE_CONFIGS = {
         render: (_v, row) => createElement(SeverityBadge, { value: auditSeverity(row) }),
       },
       c("target"),
-      c("user_id", "user"),
-      c("run_id", "run"),
+      c("user_name", "user"),
+      { ...c("run_id", "run"), priority: "low" },
     ],
     filters: [
       { name: "stage", label: "stage", type: "multi-select", server: true },
@@ -1070,11 +1133,40 @@ export const PAGE_CONFIGS = {
   // the bespoke SystemsRegistryPage (registry.tsx) which owns the rich
   // registry surface (create/edit/tags/heartbeat + role filter + probe).
   "admin:sessions": {
-    title: "admin \u00b7 sessions",
-    endpoint: "/sessions",
-    itemsKey: "items",
-    columns: [c("session_id", "session"), c("user_id", "user"), c("title"), c("message_count", "messages"), c("last_message_at", "last msg"), c("created_at", "created")],
-    filters: [{ name: "title", label: "title", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
+    title: "admin \u00b7 active sessions",
+    endpoint: "/auth/sessions",
+    itemsKey: "data",
+    empty: "No active sessions.",
+    columns: [
+      {
+        field: "username",
+        label: "owner",
+        render: (value, row) => {
+          if (typeof value === "string" && value) return value;
+          return typeof row["user_id"] === "string" && row["user_id"] ? row["user_id"] : "Not recorded";
+        },
+      },
+      { ...c("id", "session"), priority: "low" }, c("ip_address", "IP address"), c("user_agent", "user agent"), { ...c("created_at", "created"), priority: "low" }, c("expires_at", "expires"),
+    ],
+    filters: [{ name: "user_agent", label: "user agent", type: "text" }, { name: "created_at", label: "created", type: "date-range" }],
+    pageActions: [
+      {
+        label: "revoke everywhere",
+        method: "DELETE",
+        endpoint: "/auth/sessions",
+        destructive: true,
+        confirm: "Revoke every active session for your account, including this one? Refresh tokens will stop working everywhere.",
+      },
+    ],
+    actions: [
+      {
+        label: "revoke",
+        method: "DELETE",
+        endpoint: "/auth/sessions/{id}",
+        destructive: true,
+        confirm: "Revoke this active session? Its refresh token will no longer be usable.",
+      },
+    ],
   },
   "admin:mcp-instances": {
     title: "admin \u00b7 mcp instances",
@@ -1458,6 +1550,7 @@ export const PAGE_CONFIGS = {
   "admin:queue-depth": {
     title: "admin \u00b7 queue depth",
     endpoint: "/tasks/queue-depth",
+    showRecordCount: false,
     columns: [],
     // No filters by design: /tasks/queue-depth returns a single dict[str,int]
     // aggregate, which toRows renders as exactly ONE row (status keys become

@@ -12,8 +12,10 @@ from datetime import UTC, datetime
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import event
 
-from aila.storage.db_models import AuditEventRecord
+from aila.storage.database import async_session_scope, get_async_engine
+from aila.storage.db_models import AuditEventRecord, UserRecord
 
 
 def _utc_now() -> datetime:
@@ -109,7 +111,7 @@ async def test_filter_stage_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 2
     assert all(item["stage"] == "ssh" for item in data["items"])
 
@@ -125,7 +127,7 @@ async def test_filter_stage_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3  # 2 ssh + 1 scan
     returned_stages = {item["stage"] for item in data["items"]}
     assert returned_stages == {"ssh", "scan"}
@@ -142,7 +144,7 @@ async def test_filter_action_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["action"] == "connect"
 
@@ -158,7 +160,7 @@ async def test_filter_action_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 2
     returned_actions = {item["action"] for item in data["items"]}
     assert returned_actions == {"connect", "persist"}
@@ -175,7 +177,7 @@ async def test_filter_status_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 4
     assert all(item["status"] == "completed" for item in data["items"])
 
@@ -191,7 +193,7 @@ async def test_filter_status_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
 
 
@@ -206,7 +208,7 @@ async def test_filter_user_id_single_value(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 3
     assert all(item["user_id"] == "system" for item in data["items"])
 
@@ -222,7 +224,7 @@ async def test_filter_user_id_no_match(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 
@@ -238,7 +240,7 @@ async def test_filter_cross_field_and(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["stage"] == "ssh"
     assert data["items"][0]["action"] == "connect"
@@ -258,7 +260,7 @@ async def test_pagination_first_page(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 2
     assert data["pages"] == 3
@@ -277,7 +279,7 @@ async def test_pagination_last_page_partial(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 1
     assert data["pages"] == 3
@@ -294,7 +296,7 @@ async def test_pagination_beyond_last_page(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 0
     assert data["pages"] == 3
@@ -311,7 +313,7 @@ async def test_pagination_large_page_size(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 5
     assert data["pages"] == 1
@@ -361,7 +363,7 @@ async def test_filter_whitespace_only_returns_all(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5  # all records returned
 
 
@@ -380,7 +382,7 @@ async def test_filter_empty_commas_returns_all(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5  # all records returned
 
 
@@ -398,7 +400,7 @@ async def test_filter_sql_injection_safe(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 
@@ -425,7 +427,7 @@ async def test_run_events_returns_all_for_run(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 5
     assert len(data["items"]) == 5
     # All events belong to the seeded run
@@ -446,6 +448,80 @@ async def test_run_events_nonexistent_run_returns_empty(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_actor_usernames_use_one_batched_lookup(
+    async_client: AsyncClient, admin_token: str, seeded_run
+) -> None:
+    actor = UserRecord(username="audit-actor")
+    events = [
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="auth",
+            action="create_api_key",
+            user_id=actor.id,
+            created_at=_utc_now(),
+        ),
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="system",
+            action="reconcile_state",
+            user_id="system",
+            created_at=_utc_now(),
+        ),
+        AuditEventRecord(
+            run_id=seeded_run.id,
+            stage="auth",
+            action="removed_actor_event",
+            user_id="removed-user",
+            created_at=_utc_now(),
+        ),
+    ]
+    async with async_session_scope() as session:
+        session.add(actor)
+        session.add_all(events)
+        await session.commit()
+
+    statements: list[str] = []
+    engine = get_async_engine()
+
+    def _capture(_conn, _cursor, statement, _params, _context, _executemany) -> None:
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        response = await async_client.get(
+            "/audit/events",
+            params={"run_id": seeded_run.id},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert response.status_code == 200
+        user_selects = [
+            statement for statement in statements
+            if statement.lstrip().upper().startswith("SELECT") and "FROM user_records" in statement
+        ]
+        assert len(user_selects) == 1
+        by_action = {item["action"]: item for item in response.json()["data"]["items"]}
+        assert by_action["create_api_key"]["user_name"] == "audit-actor"
+        assert by_action["reconcile_state"]["user_name"] is None
+        assert by_action["removed_actor_event"]["user_name"] is None
+
+        run_response = await async_client.get(
+            f"/audit/events/{seeded_run.id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert run_response.status_code == 200
+        assert {
+            item["action"]: item["user_name"] for item in run_response.json()["data"]["items"]
+        }["create_api_key"] == "audit-actor"
+        user_selects = [
+            statement for statement in statements
+            if statement.lstrip().upper().startswith("SELECT") and "FROM user_records" in statement
+        ]
+        assert len(user_selects) == 2
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _capture)

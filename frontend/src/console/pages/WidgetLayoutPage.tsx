@@ -6,85 +6,32 @@
  * calls PUT /widgets/layout and primes the query cache so the host reflects
  * the change immediately. Loading, saving, and error states are all live. */
 
-import { useEffect, useMemo, useState, type CSSProperties, type JSX } from "react";
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { ArrowDown, ArrowUp, LayoutGrid } from "lucide-react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import { WIDGET_CATALOG } from "../widgets/catalog";
 import { DEFAULT_LAYOUT, useSaveWidgetLayout, useWidgetLayout } from "../widgets/useWidgetLayout";
 import type { WidgetLayout, WidgetLayoutEntry } from "../widgets/types";
-
-const bodyStyle: CSSProperties = css(
-  "position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface-page);font-family:var(--font-mono);color:var(--text-primary);overflow:hidden;",
-);
-const headerStyle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
-);
-const dotStyle: CSSProperties = css(
-  "width:9px;height:9px;border-radius:1px;background:var(--accent);box-shadow:0 0 7px var(--accent);",
-);
-const titleStyle: CSSProperties = css(
-  "color:var(--text-primary);font-weight:700;letter-spacing:0.16em;",
-);
-const subtitleStyle: CSSProperties = css(
-  "color:var(--text-faint);text-transform:none;letter-spacing:0.04em;",
-);
-const scrollStyle: CSSProperties = css("flex:1;min-height:0;overflow:auto;padding:14px 16px;");
-const blurbStyle: CSSProperties = css(
-  "margin:0 0 14px 0;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);line-height:1.55;max-width:640px;",
-);
-const listStyle: CSSProperties = css(
-  "display:flex;flex-direction:column;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);max-width:720px;",
-);
-const rowStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--border-faint);font-family:var(--font-mono);font-size:13px;",
-);
-const rowLastStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;font-family:var(--font-mono);font-size:13px;",
-);
-const nameStyle: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:3px;min-width:0;",
-);
-const nameTitleStyle: CSSProperties = css(
-  "color:var(--text-primary);font-size:13px;letter-spacing:0.04em;",
-);
-const nameMetaStyle: CSSProperties = css(
-  "color:var(--text-faint);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;",
-);
-const checkStyle: CSSProperties = css(
-  "min-width:var(--control-h);min-height:var(--control-h);accent-color:var(--accent);cursor:pointer;",
-);
-const arrowBtnStyle: CSSProperties = css(
-  "background:transparent;border:1px solid var(--border-soft);border-radius:2px;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;cursor:pointer;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;",
-);
-const arrowBtnDisabled: CSSProperties = css(
-  "background:transparent;border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;cursor:not-allowed;min-width:var(--control-h);min-height:var(--control-h);display:inline-flex;align-items:center;justify-content:center;",
-);
-const actionsRowStyle: CSSProperties = css(
-  "display:flex;align-items:center;gap:10px;margin-top:14px;max-width:720px;",
-);
-const btnPrimary: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-);
-const btnPrimaryDisabled: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:not-allowed;",
-);
-const btnGhost: CSSProperties = css(
-  "min-height:var(--control-h);padding:6px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-);
-const statusOk: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);",
-);
-const statusErr: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-signal);",
-);
-const statusMuted: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
-);
-const loadingBox: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;",
-);
 
 function cloneDefault(): WidgetLayout {
   return { version: 1, widgets: DEFAULT_LAYOUT.widgets.map((w) => ({ ...w })) };
@@ -102,6 +49,7 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
   const [draft, setDraft] = useState<WidgetLayout | null>(null);
   const [seeded, setSeeded] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
 
   useEffect(() => {
     if (seeded || !query.data) return;
@@ -148,80 +96,124 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
 
   const body = (() => {
     if (query.isLoading && !draft) {
-      return <div style={loadingBox}>loading layout&hellip;</div>;
+      return (
+        <div className="flex flex-1 flex-col gap-3 p-4" role="status">
+          <span className="sr-only">loading layout…</span>
+          {Array.from({ length: 7 }, (_, index) => (
+            <Skeleton key={index} className="h-12 max-w-[720px] w-full" />
+          ))}
+        </div>
+      );
     }
     if (query.isError && !draft) {
-      return <div style={loadingBox}>failed to load widget layout</div>;
+      return (
+        <div className="flex flex-1 items-center justify-center p-4">
+          <Alert variant="destructive" className="max-w-sm">
+            <AlertTitle>failed to load widget layout</AlertTitle>
+            <AlertDescription>The saved widget visibility and order could not be read.</AlertDescription>
+          </Alert>
+        </div>
+      );
     }
-    if (!draft) {
-      return <div style={loadingBox}>&nbsp;</div>;
-    }
+    if (!draft) return <div className="flex-1" aria-hidden="true" />;
     return (
-      <div style={scrollStyle}>
-        <div style={listStyle}>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        <Card className="max-w-[720px] gap-0 rounded-md py-0">
           {rows.map((entry, i) => {
             const cat = WIDGET_CATALOG[entry.kind];
-            const cellStyle = i === rows.length - 1 ? rowLastStyle : rowStyle;
             const upDisabled = i === 0;
             const downDisabled = i === rows.length - 1;
             return (
-              <div key={entry.id} style={cellStyle}>
-                <input
-                  type="checkbox"
+              <div
+                key={entry.id}
+                className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-border px-3 py-2 font-mono text-[13px] last:border-b-0"
+              >
+                <Checkbox
                   checked={!entry.hidden}
-                  onChange={() => toggleHidden(entry.id)}
-                  style={checkStyle}
+                  onCheckedChange={() => toggleHidden(entry.id)}
                   aria-label={`show ${cat?.title ?? entry.kind}`}
                 />
-                <div style={nameStyle}>
-                  <span style={nameTitleStyle}>{cat?.title ?? entry.kind}</span>
-                  <span style={nameMetaStyle}>
-                    {entry.kind} &middot; {entry.side}
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="text-[13px] text-foreground">{cat?.title ?? entry.kind}</span>
+                  <span className="text-xs uppercase tracking-[0.1em] text-muted-foreground">
+                    {entry.kind} · {entry.side}
                   </span>
                 </div>
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-sm"
                   onClick={() => move(i, -1)}
                   disabled={upDisabled}
-                  style={upDisabled ? arrowBtnDisabled : arrowBtnStyle}
                   title="move up"
                   aria-label="move up"
                 >
-                  {"\u2191"}
-                </button>
-                <button
+                  <ArrowUp />
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-sm"
                   onClick={() => move(i, 1)}
                   disabled={downDisabled}
-                  style={downDisabled ? arrowBtnDisabled : arrowBtnStyle}
                   title="move down"
                   aria-label="move down"
                 >
-                  {"\u2193"}
-                </button>
+                  <ArrowDown />
+                </Button>
               </div>
             );
           })}
-        </div>
-        <div style={actionsRowStyle}>
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={save.isPending || !dirty}
-            style={save.isPending || !dirty ? btnPrimaryDisabled : btnPrimary}
-          >
-            {save.isPending ? "saving\u2026" : "save"}
-          </button>
-          <button type="button" onClick={onReset} style={btnGhost}>
-            reset to default
-          </button>
-          <span style={{ flex: 1 }} />
-          {save.isError ? <span style={statusErr}>save failed</span> : null}
-          {savedAt && !save.isPending && !save.isError ? <span style={statusOk}>saved</span> : null}
+        </Card>
+        <div className="mt-4 flex max-w-[720px] flex-wrap items-center gap-3">
+          <ButtonGroup aria-label="Widget layout actions">
+            <Button
+              type="button"
+              className="font-mono uppercase"
+              onClick={onSave}
+              disabled={save.isPending || !dirty}
+            >
+              {save.isPending ? "saving…" : "save"}
+            </Button>
+            <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
+              <AlertDialogTrigger
+                render={<Button type="button" variant="outline" className="font-mono uppercase">reset to default</Button>}
+              />
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Reset widget layout?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This replaces the current draft with the default widget layout. Save to apply it to your widgets.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>keep current layout</AlertDialogCancel>
+                  <AlertDialogAction
+                    variant="destructive"
+                    onClick={() => {
+                      onReset();
+                      setResetOpen(false);
+                    }}
+                  >
+                    reset to default
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </ButtonGroup>
+          {savedAt && !save.isPending && !save.isError ? (
+            <Badge variant="secondary" className="font-mono font-normal uppercase text-chart-3">saved</Badge>
+          ) : null}
           {dirty && !save.isPending && !save.isError && !savedAt ? (
-            <span style={statusMuted}>unsaved changes</span>
+            <Badge variant="outline" className="font-mono font-normal uppercase">unsaved changes</Badge>
           ) : null}
         </div>
+        {save.isError ? (
+          <Alert variant="destructive" className="mt-3 max-w-[720px]">
+            <AlertTitle>save failed</AlertTitle>
+            <AlertDescription>The widget layout was not persisted.</AlertDescription>
+          </Alert>
+        ) : null}
       </div>
     );
   })();
@@ -238,11 +230,11 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <div style={bodyStyle}>
-        <header style={headerStyle}>
-          <span style={dotStyle} />
-          <span style={titleStyle}>admin &middot; widget layout</span>
-          <span style={subtitleStyle}>chat-panel floaters &mdash; visibility and order</span>
+      <div className="absolute inset-0 flex flex-col overflow-hidden bg-background font-mono text-foreground">
+        <header className="flex shrink-0 items-center gap-3 border-b border-border bg-card px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
+          <LayoutGrid className="size-4 text-primary" aria-hidden="true" />
+          <span className="font-bold tracking-[0.16em] text-foreground">admin · widget layout</span>
+          <span className="normal-case tracking-[0.04em]">chat-panel floaters — visibility and order</span>
         </header>
         {body}
       </div>

@@ -87,7 +87,7 @@ describe("TurnList", () => {
     const disclosure = screen.getByRole("button", { name: /^Expand AGENT / });
     disclosure.focus();
     expect(document.activeElement).toBe(disclosure);
-    expect(disclosure.classList.contains("xray-icon-button")).toBe(true);
+    expect((disclosure as HTMLButtonElement).disabled).toBe(false);
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
 
     await user.keyboard("{Enter}");

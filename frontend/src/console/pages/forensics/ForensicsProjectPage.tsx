@@ -14,16 +14,30 @@
  * a placeholder that tells the analyst to open a project from the list.
  */
 import type { JSX, RefObject } from "react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { ChevronLeft, Play, Plus, ShieldCheck, X } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { apiFetch } from "../../../api/client";
 import { parseOne, parseProjectSummary } from "../../../api/forensics";
 import type { ProjectSummary } from "../../../api/forensics";
 import { fetchWorkerResult } from "../../../api/workerJobs";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../../contract";
-import { useDialogFocus } from "../../useDialogFocus";
 
 import {
   CtlBtn,
@@ -42,7 +56,7 @@ import { InvestigationsTab } from "./tabs/investigations";
 import { LeadsTab } from "./tabs/leads";
 import { OccurrencesTab } from "./tabs/occurrences";
 import { OverviewTab } from "./tabs/overview";
-import { DownloadBtn } from "./tabs/shared";
+import { DownloadBtn, forensicsErrorMessage } from "./tabs/shared";
 import { SolidEvidenceTab } from "./tabs/solidEvidence";
 import { NetworkAnalysisTab, RegistryAnalysisTab } from "./tabs/structuredAnalysis";
 import { SuppressionsTab } from "./tabs/suppressions";
@@ -125,7 +139,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
     onError: (e: unknown) => {
       setReadinessResult(null);
       setReadinessOpen(true);
-      setNotice({ tone: "err", msg: `readiness-check failed: ${e instanceof Error ? e.message : "request failed"}` });
+      setNotice({ tone: "err", msg: `readiness-check failed: ${forensicsErrorMessage(e)}` });
     },
   });
 
@@ -137,21 +151,32 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       setNotice({ tone: "ok", msg: `full-analysis queued: task ${res.task_id} (${res.status}).` });
     },
     onError: (e: unknown) => {
-      setNotice({ tone: "err", msg: `full-analysis failed: ${e instanceof Error ? e.message : "request failed"}` });
+      setNotice({ tone: "err", msg: `full-analysis failed: ${forensicsErrorMessage(e)}` });
     },
   });
 
   const openInvestigation = (invId: string): void => onNavigate(`inv:${invId}`);
   const backToTabs = (): void => onNavigate(tab === "overview" || !tab ? "overview" : tab);
+  const projectData: ProjectSummary | undefined = project.data;
+  const loadedProject: ProjectSummary | null = projectData !== undefined && projectData.id === projectId ? projectData : null;
+  const projectState = {
+    error: project.isError ? project.error : null,
+    loading: project.isLoading,
+    retry: () => void project.refetch(),
+  };
 
   // BODY selector ----------------------------------------------------
   let body: JSX.Element;
   if (!projectId) {
     body = (
-      <div className="forensics-empty-note">
-        {"no project selected. open one from the forensics \u00b7 projects list."}
-      </div>
+      <Empty className="forensics-empty-note border-0">
+        <EmptyHeader>
+          <EmptyTitle>{"no project selected. open one from the forensics · projects list."}</EmptyTitle>
+        </EmptyHeader>
+      </Empty>
     );
+  } else if (loadedProject === null) {
+    body = <ProjectUnavailable state={projectState} />;
   } else if (invSubId) {
     body = (
       <InvestigationSubView
@@ -161,18 +186,14 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       />
     );
   } else {
-    body = renderTab(tab, projectId, project.data ?? null, openInvestigation, {
-      error: project.isError ? project.error : null,
-      loading: project.isLoading,
-      retry: () => void project.refetch(),
-    });
+    body = renderTab(tab, projectId, loadedProject, openInvestigation, projectState);
   }
 
   const activeTab = invSubId ? "investigations" : tab;
-  const title = project.data?.name ?? (projectId ? `project ${projectId.slice(0, 8)}` : "no project selected");
-  const kind = project.data?.project_kind ?? "";
+  const title = loadedProject?.name ?? (projectId ? `project ${projectId.slice(0, 8)}` : "no project selected");
+  const kind = loadedProject?.project_kind ?? "";
   const isDiskEvidence = kind === "disk_evidence";
-  const projectMissing = !projectId;
+  const projectUnavailable = loadedProject === null;
   const busy = readiness.isPending || fullAnalysis.isPending;
 
   const statusStrip = (
@@ -202,22 +223,23 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       {/* HEADER BAND ------------------------------------------------- */}
       <div className="forensics-project-header">
         {invSubId ? (
-          <button type="button" className="forensics-back-button" onClick={backToTabs}>
-            {"\u2039 project"}
-          </button>
+          <Button type="button" variant="ghost" size="sm" className="forensics-back-button" aria-label="‹ project" onClick={backToTabs}>
+            <ChevronLeft aria-hidden="true" />
+            project
+          </Button>
         ) : null}
         <div className="forensics-project-identity">
           <span className="forensics-project-mark" aria-hidden="true" />
           <span className="forensics-project-title">{title}</span>
-          {project.data ? <StatusBadge value={project.data.status} /> : null}
-          {kind ? <span className="forensics-project-kind">{kind}</span> : null}
+          {loadedProject ? <StatusBadge value={loadedProject.status} /> : null}
+          {kind ? <Badge variant="outline" className="forensics-project-kind">{kind}</Badge> : null}
         </div>
-        {project.data ? (
+        {loadedProject ? (
           <div className="forensics-project-counters">
-            <Counter label="evidence" n={project.data.evidence_count} />
-            <Counter label="artifacts" n={project.data.artifact_count} />
-            <Counter label="leads" n={project.data.lead_count} />
-            <Counter label="investigations" n={project.data.investigation_count} />
+            <Counter label="evidence" n={loadedProject.evidence_count} />
+            <Counter label="artifacts" n={loadedProject.artifact_count} />
+            <Counter label="leads" n={loadedProject.lead_count} />
+            <Counter label="investigations" n={loadedProject.investigation_count} />
           </div>
         ) : null}
       </div>
@@ -225,35 +247,36 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       {/* PROJECT ACTION TOOLBAR ------------------------------------ */}
       <div className="forensics-project-toolbar">
         <CtlBtn
-          label="readiness check"
+          label={<><ShieldCheck aria-hidden="true" />readiness check</>}
           buttonRef={readinessTriggerRef}
           tone="accent"
           onClick={() => readiness.mutate()}
-          disabled={projectMissing || busy}
+          disabled={projectUnavailable || busy}
         />
         <CtlBtn
-          label={isDiskEvidence ? "full analysis" : "full analysis (disk_evidence only)"}
+          label={<><Play aria-hidden="true" />{isDiskEvidence ? "full analysis" : "full analysis (disk_evidence only)"}</>}
           tone={isDiskEvidence ? "accent" : "muted"}
           onClick={() => fullAnalysis.mutate()}
-          disabled={projectMissing || busy || !isDiskEvidence}
+          disabled={projectUnavailable || busy || !isDiskEvidence}
         />
         <CtlBtn
-          label="+ new investigation"
+          label={<><Plus aria-hidden="true" />new investigation</>}
+          ariaLabel="+ new investigation"
           tone="accent"
           onClick={() => setInvestigateOpen(true)}
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/writeups.md`}
           filename={`writeups-${(projectId ?? "").slice(0, 8)}.md`}
           label="download writeups.md"
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/directives.md`}
           filename={`directives-${(projectId ?? "").slice(0, 8)}.md`}
           label="download directives.md"
-          disabled={projectMissing}
+          disabled={projectUnavailable}
         />
         <span className="forensics-panel-spacer" />
         {fullAnalysisResult ? (
@@ -262,46 +285,59 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           </span>
         ) : null}
         {notice ? (
-          <div className={`forensics-notice forensics-tone-${notice.tone}`} role={notice.tone === "err" ? "alert" : "status"}>
-            <span className="forensics-notice-message">{notice.msg}</span>
-            <button
-              type="button"
-              className="forensics-notice-close"
-              aria-label="Dismiss notification"
-              onClick={() => setNotice(null)}
-            >
-              {"\u2715"}
-            </button>
-          </div>
+          <Alert
+            variant={notice.tone === "err" ? "destructive" : "default"}
+            className={`forensics-notice forensics-tone-${notice.tone} mt-1`}
+            role={notice.tone === "err" ? "alert" : "status"}
+            aria-live={notice.tone === "err" ? "assertive" : "polite"}
+          >
+            <AlertDescription className="forensics-notice-message">{notice.msg}</AlertDescription>
+            <AlertAction>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="Dismiss notification"
+                onClick={() => setNotice(null)}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </AlertAction>
+          </Alert>
         ) : null}
       </div>
 
-      {/* HORIZONTAL TAB STRIP -------------------------------------- */}
-      <div className="forensics-project-tabs" role="group" aria-label="Project sections">
-        {TAB_DEFS.map((t) => {
-          const on = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              aria-pressed={on}
-              className={`forensics-project-tab${on ? " is-active" : ""}`}
-              onClick={() => onNavigate(t.id)}
-              disabled={projectMissing}
+      {/* HORIZONTAL TAB STRIP + BODY ------------------------------- */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => onNavigate(String(next))}
+        className="contents"
+      >
+        <TabsList
+          variant="line"
+          aria-label="Project sections"
+          className="forensics-project-tabs h-auto min-h-10 w-full max-w-full justify-start"
+        >
+          {TAB_DEFS.map((tabDef) => (
+            <TabsTrigger
+              key={tabDef.id}
+              value={tabDef.id}
+              className="forensics-project-tab min-h-8 flex-none"
+              disabled={projectUnavailable}
             >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* BODY ------------------------------------------------------- */}
-      <main className="forensics-project-main">{body}</main>
+              {tabDef.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value={activeTab} className="contents">
+          <main className="forensics-project-main">{body}</main>
+        </TabsContent>
+      </Tabs>
 
       {/* Investigation form modal (opened from toolbar) ------------ */}
-      {investigateOpen && projectId ? (
+      {investigateOpen && loadedProject ? (
         <InvestigateForm
-          projectId={projectId}
+          projectId={loadedProject.id}
           onClose={() => setInvestigateOpen(false)}
           onCreated={openInvestigation}
         />
@@ -322,6 +358,28 @@ function Counter({ label, n }: { label: string; n: number }): JSX.Element {
       <span className="forensics-counter-label">{label}</span>
       <span className="forensics-counter-value">{n}</span>
     </span>
+  );
+}
+
+function ProjectUnavailable({ state }: { state: ProjectViewState }): JSX.Element {
+  if (state.loading) {
+    return (
+      <div className="forensics-empty-note gap-2" role="status">
+        <Spinner aria-hidden="true" />
+        <span>{"loading project…"}</span>
+      </div>
+    );
+  }
+  const detail = state.error === null
+    ? "project identity could not be verified."
+    : forensicsErrorMessage(state.error);
+  return (
+    <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+      <AlertDescription className="forensics-query-error-message">could not load project: {detail}</AlertDescription>
+      <AlertAction className="static">
+        <CtlBtn label="Retry" ariaLabel="Retry project" tone="accent" onClick={state.retry} />
+      </AlertAction>
+    </Alert>
   );
 }
 
@@ -405,14 +463,7 @@ function ReadinessModal({
   onClose: () => void;
   invokerRef: RefObject<HTMLElement | null>;
 }): JSX.Element {
-  const titleId = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: onClose,
-    initialFocusRef: closeRef,
-    invokerRef,
-  });
   const details: [string, string][] = [
     ["ready", result.ready ? "yes" : "no"],
     ["system", `${result.system_name} (#${result.system_id})`],
@@ -422,47 +473,51 @@ function ReadinessModal({
   ];
 
   return (
-    <div className="forensics-modal-backdrop">
-      <div
-        ref={dialogRef}
-        role="dialog"
+    <Dialog
+      open
+      modal
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
         aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="forensics-modal forensics-modal-wide"
+        initialFocus={closeRef}
+        finalFocus={invokerRef}
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"
       >
-        <div className="forensics-modal-header">
-          <span
-            className={`forensics-modal-dot ${result.ready ? "forensics-tone-ok" : "forensics-tone-warn"}`}
-            aria-hidden="true"
-          />
-          <span id={titleId} className="forensics-modal-title">machine readiness</span>
-          <button
+        <DialogHeader className="border-b border-border pb-3 pr-8">
+          <DialogTitle className="flex items-center gap-2">
+            <span
+              className={`inline-block size-2 rounded-sm ${result.ready ? "bg-[var(--status-ok)]" : "bg-[var(--status-warn)]"}`}
+              aria-hidden="true"
+            />
+            machine readiness
+          </DialogTitle>
+          <DialogClose
             ref={closeRef}
-            type="button"
-            className="forensics-modal-close"
+            render={<Button variant="ghost" size="icon" />}
+            className="forensics-dialog-close absolute top-2 right-2"
             aria-label="close readiness results"
-            onClick={onClose}
           >
-            {"\u2715"}
-          </button>
-        </div>
-        <div className="forensics-modal-body">
-          <dl className="forensics-readiness-details">
-            {details.map(([label, value]) => (
-              <div key={label} className="forensics-readiness-detail">
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-        <div className="forensics-readiness-tools">
+            <X aria-hidden="true" />
+          </DialogClose>
+        </DialogHeader>
+        <dl className="forensics-readiness-details">
+          {details.map(([label, value]) => (
+            <div key={label} className="forensics-readiness-detail">
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <div className="forensics-readiness-tools px-0 pb-0">
           <div className="forensics-readiness-tools-caption">tool checks ({result.tools.length})</div>
           <ToolsTable tools={result.tools} />
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

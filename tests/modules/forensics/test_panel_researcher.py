@@ -374,6 +374,7 @@ async def test_icuhub_action_uses_stable_idempotency_and_persists_operation_name
                 **kwargs,
             })
             return {
+                "status": "pending_approval",
                 "state": "pending_approval",
                 "pending_approval": True,
                 "is_error": False,
@@ -428,3 +429,93 @@ async def test_icuhub_action_uses_stable_idempotency_and_persists_operation_name
     assert len(steps) == 1
     assert steps[0].exit_code is None
     assert json.loads(steps[0].reasoning)["panel"]["branch_id"] == panel.branches["renzo"]
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "ready",
+        "completed",
+        "no_op",
+        "accepted",
+        "pending",
+        "pending_approval",
+        "failed",
+        "cancelled",
+        "outcome_unknown",
+        "error",
+    ],
+)
+async def test_forensics_icuhub_action_state_contract(status: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    panel = await _seed_panel()
+    is_error = status in {"failed", "cancelled", "outcome_unknown", "error"}
+
+    class _Gateway:
+        async def call(self, _tool_name: str, _arguments: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+            raw = {
+                "status": status,
+                "state": status,
+                "is_error": is_error,
+                "pending_approval": status == "pending_approval",
+                "action_id": "action-1",
+                "correlation_id": "correlation-1",
+                "result": {"public": "bounded"},
+            }
+            if is_error:
+                raw["error"] = f"ICUHUB {status}"
+            if status == "outcome_unknown":
+                raw.update({
+                    "outcome": "unknown",
+                    "recovery": "reconcile",
+                    "automatic_replay": False,
+                })
+            return raw
+
+    monkeypatch.setattr(panel_actions, "IcuHubMcpGateway", _Gateway)
+    result = await PanelActionDispatcher()(
+        investigation_id=panel.inv_id,
+        branch_id=panel.branches["renzo"],
+        decision=ReasoningTurnDecision(
+            reasoning="exercise the canonical action boundary",
+            action="tool_run",
+            command=json.dumps({
+                "tool": "icuhub.forcepoint_dlp.block_connection",
+                "args": {"connection_id": "conn-1"},
+            }),
+        ),
+        at_turn=3,
+        phase_allowed_servers=None,
+    )
+
+    assert result is not None
+    assert result.success is (status in {"ready", "completed", "no_op"})
+    assert result.pending_approval is (status == "pending_approval")
+    assert result.approval_id == ("action-1" if status == "pending_approval" else None)
+    if status in {"accepted", "pending", "pending_approval"}:
+        assert result.error == ""
+    elif is_error:
+        assert result.error
+
+    async with async_session_scope() as session:
+        message = (await session.exec(
+            select(ForensicsInvestigationMessageRecord).where(
+                ForensicsInvestigationMessageRecord.investigation_id == panel.inv_id,
+                ForensicsInvestigationMessageRecord.branch_id == panel.branches["renzo"],
+            ),
+        )).one()
+        step = (await session.exec(
+            select(AgentStepRecord).where(AgentStepRecord.investigation_id == panel.inv_id),
+        )).one()
+    payload = json.loads(message.payload_json)
+    assert payload["status"] == status
+    assert payload["is_error"] is is_error
+    assert payload["pending_approval"] is (status == "pending_approval")
+    expected_exit = 0 if result.success else (None if status in {"accepted", "pending", "pending_approval"} else 1)
+    assert payload["exit_code"] == expected_exit
+    assert step.exit_code == expected_exit
+    if status in {"accepted", "pending", "pending_approval"}:
+        assert "not completed" in payload["text"]
+    if status == "outcome_unknown":
+        assert payload["outcome"] == "unknown"
+        assert payload["recovery"] == "reconcile"
+        assert payload["automatic_replay"] is False

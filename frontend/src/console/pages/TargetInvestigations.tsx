@@ -7,9 +7,14 @@
  */
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 
 import { apiFetch } from "../../api/client";
 import type { Investigation } from "../../api/types";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import "./TargetInvestigations.css";
 
@@ -31,41 +36,57 @@ export default function TargetInvestigations({ targetId, endpoint, onOpenXray }:
   });
 
   if (q.isLoading) {
-    return <div className="target-investigations__state">loading investigations&#8230;</div>;
+    return (
+      <div className="target-investigations__state flex items-center gap-2 text-sm text-muted-foreground" role="status">
+        <Spinner aria-label="Loading investigations" />
+        <span>loading investigations…</span>
+      </div>
+    );
   }
   if (q.isError) {
     return (
-      <div className="target-investigations__state target-investigations__state--error">
-        could not load investigations &mdash; {q.error instanceof Error ? q.error.message : "request failed"}
-      </div>
+      <Alert variant="destructive" className="target-investigations__state target-investigations__state--error col-span-full">
+        <AlertTitle>could not load investigations</AlertTitle>
+        <AlertDescription>{q.error instanceof Error ? q.error.message : "request failed"}</AlertDescription>
+        <AlertAction>
+          <Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>
+            Retry investigations
+          </Button>
+        </AlertAction>
+      </Alert>
     );
   }
   const invs = q.data ?? [];
   if (invs.length === 0) {
-    return <div className="target-investigations__state">no investigation is running for this target.</div>;
+    return (
+      <Empty className="target-investigations__state col-span-full gap-0 border-0 p-3 text-left">
+        <EmptyDescription>no investigation is running for this target.</EmptyDescription>
+      </Empty>
+    );
   }
 
   return (
-    <div className="target-investigations">
-      <div className="target-investigations__heading">
+    <div className="target-investigations" role="region" aria-label="Target investigations" aria-live="polite">
+      <div className="target-investigations__heading text-xs uppercase tracking-widest text-muted-foreground">
         investigations ({invs.length})
       </div>
       {invs.map((inv) => (
-        <button
+        <Button
           key={inv.id}
           type="button"
-          className="target-investigations__row"
+          variant="ghost"
+          className="target-investigations__row h-auto w-full min-w-0 max-w-full justify-start rounded-none border-b border-border px-2 py-1.5 text-left font-mono text-[13px] font-normal"
           title={`open x-ray for ${inv.title}`}
           onClick={() => onOpenXray(inv)}
         >
           <StatusBadge value={inv.status} />
-          <span className="target-investigations__title">{inv.title}</span>
-          <span className="target-investigations__metadata">{inv.kind ?? "\u2014"}</span>
+          <span className="target-investigations__title min-w-0 flex-1 truncate">{inv.title}</span>
+          <span className="target-investigations__metadata shrink-0 text-xs uppercase tracking-wider text-muted-foreground">{inv.kind ?? "—"}</span>
           {typeof inv.branch_count === "number" ? (
-            <span className="target-investigations__branches">{inv.branch_count} br</span>
+            <span className="target-investigations__branches shrink-0 text-xs text-muted-foreground">{inv.branch_count} br</span>
           ) : null}
-          <span className="target-investigations__open">{"\u25b8"}</span>
-        </button>
+          <ChevronRight className="target-investigations__open shrink-0 text-muted-foreground" aria-hidden="true" />
+        </Button>
       ))}
     </div>
   );

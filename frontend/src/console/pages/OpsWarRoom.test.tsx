@@ -52,4 +52,25 @@ describe("OpsWarRoom authorization", () => {
     expect(screen.getByText("The ops war room is available to platform admins only.")).toBeTruthy();
     expect(apiFetchMock).not.toHaveBeenCalled();
   });
+
+  it("renders queue-status counts without fetching dead-letter table rows", async () => {
+    useAuth.setState({ user: { id: "platform-admin", role: "admin", team_id: null } });
+    apiFetchMock.mockImplementation(async (path) => {
+      if (path === "/tasks/queue-depth") return { queued: 8, running: 2, dead_letter: 513 };
+      if (path === "/tasks?status=running&limit=100") {
+        return [{ task_id: "task-running", track: "default", fn_path: "aila.tests.running", started_at: null, heartbeat_at: null }];
+      }
+      if (path === "/vr/investigations?status=running&limit=100" || path === "/malware/investigations?status=running&limit=100") return [];
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("dead_letter")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "513" })).toBeTruthy();
+    expect(screen.getByText("queued")).toBeTruthy();
+    expect(screen.getByText("8")).toBeTruthy();
+    expect(await screen.findByText("aila.tests.running")).toBeTruthy();
+    expect(apiFetchMock).not.toHaveBeenCalledWith("/admin/tasks/dead-letter");
+  });
 });

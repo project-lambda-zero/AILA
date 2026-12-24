@@ -74,14 +74,14 @@ async def test_task_queue_submit_creates_db_record(
     resp = await async_client.get("/tasks", headers=headers)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["total"] >= 1
-    task_ids = [t["task_id"] for t in body["tasks"]]
+    assert body["meta"]["total"] >= 1
+    task_ids = [t["task_id"] for t in body["data"]]
     assert record.id in task_ids
 
     # GET /tasks/{task_id} -- single task detail
     resp = await async_client.get(f"/tasks/{record.id}", headers=headers)
     assert resp.status_code == 200, resp.text
-    detail = resp.json()
+    detail = resp.json()["data"]
     assert detail["task_id"] == record.id
     assert detail["track"] == "vulnerability"
     assert detail["status"] == TaskStatus.QUEUED
@@ -112,7 +112,7 @@ async def test_task_status_visible_via_api(
     # Verify initial status via API
     resp = await async_client.get(f"/tasks/{record.id}", headers=headers)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == TaskStatus.QUEUED
+    assert resp.json()["data"]["status"] == TaskStatus.QUEUED
 
     # Update status to DONE directly in DB (simulates worker completion)
     with session_scope() as session:
@@ -129,12 +129,12 @@ async def test_task_status_visible_via_api(
     # Verify updated status via API
     resp = await async_client.get(f"/tasks/{record.id}", headers=headers)
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == TaskStatus.DONE
+    assert resp.json()["data"]["status"] == TaskStatus.DONE
 
     # Also verify the list endpoint reflects the change
     resp = await async_client.get("/tasks", headers=headers)
     assert resp.status_code == 200, resp.text
-    tasks_by_id = {t["task_id"]: t for t in resp.json()["tasks"]}
+    tasks_by_id = {t["task_id"]: t for t in resp.json()["data"]}
     assert tasks_by_id[record.id]["status"] == TaskStatus.DONE
 
 

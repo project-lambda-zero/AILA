@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useAuth } from "../../../api/auth";
 import type { SystemEnriched } from "../../../api/systems";
+import { ToastViewport } from "../../toast";
 import SystemForm from "./SystemForm";
 import SystemsPanel from "./SystemsPanel";
 import TagVocabularyModal from "./TagVocabularyModal";
@@ -68,48 +69,114 @@ function renderWithClient(children: ReactNode): void {
   render(<QueryClientProvider client={queryClient}>{children}</QueryClientProvider>);
 }
 
-function expectSharedControl(button: HTMLElement, className: "button-ghost" | "button-danger" | "button-primary"): void {
-  expect(button.classList.contains(className)).toBe(true);
-  expect(button.style.height).toBe("");
-  expect(button.style.minHeight).toBe("");
+function expectActionControl(button: HTMLElement): void {
+  expect(button).toHaveProperty("disabled", false);
 }
 
-describe("Systems operational control geometry", () => {
-  it("uses token-sized shared controls for SystemForm close and destructive confirmation", () => {
+describe("Systems operational controls", () => {
+  it("exposes named enabled controls for SystemForm close and destructive confirmation", async () => {
     renderWithClient(<SystemForm mode={{ edit: SYSTEM }} onClose={() => undefined} />);
 
-    expectSharedControl(screen.getByRole("button", { name: "close" }), "button-ghost");
+    expectActionControl(screen.getByRole("button", { name: "close" }));
     const deleteButton = screen.getByRole("button", { name: "delete" });
-    expectSharedControl(deleteButton, "button-danger");
+    expectActionControl(deleteButton);
 
     fireEvent.click(deleteButton);
-    expectSharedControl(screen.getByRole("button", { name: "confirm delete" }), "button-danger");
-    expectSharedControl(screen.getByRole("button", { name: "keep" }), "button-ghost");
+    expect(await screen.findByRole("alertdialog", { name: "Delete this system?" })).toBeTruthy();
+    expectActionControl(await screen.findByRole("button", { name: "confirm delete" }));
+    expectActionControl(screen.getByRole("button", { name: "keep" }));
   });
 
-  it("uses token-sized shared controls for registry and detail edit/delete/confirm actions", async () => {
+  it("exposes named enabled controls for registry and detail edit/delete/confirm actions", async () => {
     renderWithClient(<SystemsPanel />);
 
-    expectSharedControl(await screen.findByRole("button", { name: "refresh connectivity" }), "button-ghost");
-    expectSharedControl(screen.getByRole("button", { name: "+ register system" }), "button-primary");
+    const refresh = await screen.findByRole("button", { name: "refresh connectivity" });
+    await waitFor(() => expectActionControl(refresh));
+    expectActionControl(screen.getByRole("button", { name: "+ register system" }));
     fireEvent.click(await screen.findByText("edge-1"));
 
     const editButtons = await screen.findAllByRole("button", { name: "edit" });
     expect(editButtons).toHaveLength(2);
-    for (const button of editButtons) expectSharedControl(button, "button-ghost");
-    expectSharedControl(screen.getByRole("button", { name: "close system detail" }), "button-ghost");
+    for (const button of editButtons) expectActionControl(button);
+    expectActionControl(screen.getByRole("button", { name: "close system detail" }));
 
     const deleteButton = screen.getByRole("button", { name: "delete" });
-    expectSharedControl(deleteButton, "button-danger");
+    expectActionControl(deleteButton);
     fireEvent.click(deleteButton);
-    expectSharedControl(screen.getByRole("button", { name: "confirm" }), "button-danger");
-    expectSharedControl(screen.getByRole("button", { name: "cancel" }), "button-ghost");
+    expect(await screen.findByRole("alertdialog", { name: "Delete edge-1?" })).toBeTruthy();
+    expectActionControl(await screen.findByRole("button", { name: "confirm" }));
+    expectActionControl(screen.getByRole("button", { name: "cancel" }));
   });
 
-  it("uses token-sized shared controls for vocabulary close and remove", async () => {
+  it("exposes named enabled controls for vocabulary close and remove", async () => {
     renderWithClient(<TagVocabularyModal onClose={() => undefined} />);
 
-    expectSharedControl(screen.getByRole("button", { name: "close" }), "button-ghost");
-    expectSharedControl(await screen.findByRole("button", { name: "remove" }), "button-danger");
+    expectActionControl(screen.getByRole("button", { name: "close" }));
+    expectActionControl(await screen.findByRole("button", { name: "remove" }));
+  });
+});
+
+describe("Systems tag mutation feedback", () => {
+  beforeEach(() => {
+    useAuth.setState({
+      token: "test-token",
+      user: { id: "admin-1", username: "admin", role: "admin", team_id: "team-1" },
+      status: "authed",
+      error: null,
+    });
+  });
+
+  function renderSystemsWithToast(): void {
+    renderWithClient(<><SystemsPanel /><ToastViewport /></>);
+  }
+
+  it("announces an assigned system tag exactly once", async () => {
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(raw, "http://test");
+      if (url.pathname === "/tags/systems/1" && init?.method === "POST") {
+        return json({ id: 7, system_id: 1, tag_key: "environment", tag_value: "production", created_at: null });
+      }
+      if (url.pathname === "/tags/systems/1") return json([]);
+      return baseFetch(input, init);
+    }));
+    renderSystemsWithToast();
+
+    fireEvent.click(await screen.findByRole("button", { name: "select system edge-1" }));
+    const key = await screen.findByRole("combobox", { name: "tag key" });
+    fireEvent.click(key);
+    const environment = await screen.findByRole("option", { name: "environment" });
+    fireEvent.pointerDown(environment);
+    fireEvent.click(environment);
+    fireEvent.change(screen.getByRole("textbox", { name: "tag value" }), { target: { value: "production" } });
+    fireEvent.click(screen.getByRole("button", { name: "assign" }));
+
+    expect(await screen.findByText("tag environment assigned")).toBeTruthy();
+    expect(screen.getAllByText("tag environment assigned")).toHaveLength(1);
+    expect(screen.getByText("tag environment assigned").closest("[role=status]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+  });
+
+  it("announces a deleted system tag exactly once", async () => {
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const url = new URL(raw, "http://test");
+      if (url.pathname === "/tags/systems/1/7" && init?.method === "DELETE") return json({});
+      if (url.pathname === "/tags/systems/1") {
+        return json([{ id: 7, system_id: 1, tag_key: "environment", tag_value: "production", created_at: null }]);
+      }
+      return baseFetch(input, init);
+    }));
+    renderSystemsWithToast();
+
+    fireEvent.click(await screen.findByRole("button", { name: "select system edge-1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "remove tag environment" }));
+
+    expect(await screen.findByText("tag environment deleted")).toBeTruthy();
+    expect(screen.getAllByText("tag environment deleted")).toHaveLength(1);
+    expect(screen.getByText("tag environment deleted").closest("[role=status]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
   });
 });

@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LiveEventsProvider, useLiveEvents } from "./liveEvents";
+import { useAuth } from "./auth";
+import { clearTeamScope, setTeamScope, syncTeamScopeIdentity } from "./client";
 import type { SseMessage, SseOpenInfo, UseSseStreamOptions } from "./sse";
 
 const transport = vi.hoisted(() => ({
@@ -76,9 +78,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  clearTeamScope();
+  syncTeamScopeIdentity(null);
+  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
   for (const client of clients.splice(0)) client.clear();
   transport.options = null;
-  cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -280,5 +286,136 @@ describe("LiveEventsProvider generic investigation invalidation", () => {
     expect(isInvalidated(client, ["datapage", "/vr/investigations", 1])).toBe(true);
     expect(isInvalidated(client, ["datapage", "/vr/investigations?status=running", 1])).toBe(true);
     expect(isInvalidated(client, ["datapage", "/malware/investigations", 1])).toBe(false);
+  });
+});
+
+describe("LiveEventsProvider session invalidation", () => {
+  const SESSION_A = "session-aaaa";
+  const SESSION_B = "session-bbbb";
+  const SESSION_KEYS = [
+    ["sessions", "active"],
+    ["sessions", "archived"],
+    ["sessions", SESSION_A, "messages"],
+    ["sessions", SESSION_A, "message-history"],
+    ["sessions", SESSION_A, "detail"],
+    ["sessions", SESSION_B, "messages"],
+    ["sessions", SESSION_B, "message-history"],
+    ["sessions", SESSION_B, "detail"],
+  ] as const;
+
+  it("invalidates only the changed session's message queries plus both page-bounded lists", () => {
+    const { client, result } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onMessage(
+        frame("session.message_changed", {
+          session_id: SESSION_A,
+          message_id: "message-1",
+          role: "assistant",
+          change: "created",
+        }),
+      );
+    });
+    flushInvalidationWindow();
+
+    expect(isInvalidated(client, ["sessions", SESSION_A, "messages"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "message-history"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "active"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "archived"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "messages"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "message-history"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "detail"])).toBe(false);
+    expect(result.current.events[0]?.session).toEqual({
+      sessionId: SESSION_A,
+      messageId: "message-1",
+      change: "created",
+    });
+    expect(result.current.events[0]?.summary).not.toContain("message-1");
+  });
+
+  it("invalidates active and archived lists for lifecycle changes without touching message queries", () => {
+    const { client } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onMessage(
+        frame("session.changed", { session_id: SESSION_A, change: "archived" }),
+      );
+    });
+    flushInvalidationWindow();
+
+    expect(isInvalidated(client, ["sessions", "active"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", "archived"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "messages"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "message-history"])).toBe(false);
+    expect(isInvalidated(client, ["sessions", SESSION_A, "detail"])).toBe(true);
+    expect(isInvalidated(client, ["sessions", SESSION_B, "detail"])).toBe(false);
+  });
+
+  it("invalidates session caches on reconnect because missed events are not replayed", () => {
+    const { client } = renderLive();
+    seed(client, SESSION_KEYS);
+
+    act(() => {
+      transport.options?.onOpen?.({ reconnected: true });
+    });
+
+    for (const key of SESSION_KEYS) expect(isInvalidated(client, key)).toBe(true);
+  });
+});
+
+describe("LiveEventsProvider team scope isolation", () => {
+  it("cancels and clears old-scope queries and feed events while preserving scope metadata", async () => {
+    const { client, result } = renderLive();
+    const oldKey = ["vr", "investigation", "old-scope"] as const;
+    const scopesKey = ["me", "team-scopes", "root"] as const;
+    seed(client, [oldKey, scopesKey]);
+    act(() => {
+      transport.options?.onMessage(frame("investigation.status_changed", {
+        module: "vr",
+        investigation_id: "old-scope",
+        status: "running",
+        previous_status: "queued",
+      }));
+    });
+    expect(result.current.events).toHaveLength(1);
+
+    act(() => {
+      syncTeamScopeIdentity({ id: "root", role: "admin", team_id: null });
+      setTeamScope("team-new");
+    });
+    await act(async () => {});
+
+    expect(client.getQueryData(oldKey)).toBeUndefined();
+    expect(client.getQueryData(scopesKey)).toEqual({ seeded: true });
+    expect(result.current.events).toEqual([]);
+  });
+
+  it("opens the global stream only with a validated team and changes its query on switch", async () => {
+    vi.useRealTimers();
+    useAuth.setState({
+      token: "root-token",
+      user: { id: "root", username: "root", role: "admin", team_id: null },
+      status: "authed",
+    });
+    syncTeamScopeIdentity({ id: "root", role: "admin", team_id: null });
+    setTeamScope("team-blue");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        home_team_id: null,
+        is_platform_admin: true,
+        teams: [{ id: "team-blue", name: "Blue" }, { id: "team-red", name: "Red" }],
+        can_switch_team: true,
+      },
+    }), { headers: { "content-type": "application/json" } })));
+
+    renderLive();
+    await waitFor(() => expect(transport.options?.path).toBe("/events/stream"));
+    expect(transport.options?.teamId).toBe("team-blue");
+
+    act(() => setTeamScope("team-red"));
+    await waitFor(() => expect(transport.options?.teamId).toBe("team-red"));
+    expect(transport.options?.path).toBe("/events/stream");
   });
 });

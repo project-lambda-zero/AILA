@@ -3,14 +3,16 @@ credential so a replayed Idempotency-Key cannot read another tenant's
 cached response (issue #57)."""
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
 
+from aila.api.auth import AuthContext
 from aila.api.middleware import idempotency
 from aila.api.middleware.idempotency import (
     _IDEMPOTENCY_PREFIX,
@@ -108,6 +110,26 @@ class _Redis:
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
+    async def set(
+        self,
+        key: str,
+        value: str,
+        *,
+        ex: int | None = None,
+        nx: bool = False,
+    ) -> bool | None:
+        del ex
+        if nx and key in self.values:
+            return None
+        self.values[key] = value
+        return True
+
+    async def eval(self, _script: str, _numkeys: int, key: str, expected: str) -> int:
+        if self.values.get(key) != expected:
+            return 0
+        del self.values[key]
+        return 1
+
     async def setex(self, key: str, _ttl: int, value: str) -> None:
         self.values[key] = value
 
@@ -160,13 +182,23 @@ def _redis_backend(monkeypatch: pytest.MonkeyPatch, store: _Redis) -> None:
     monkeypatch.setattr(idempotency, "pool_available", lambda: True)
     monkeypatch.setattr(idempotency, "get_redis", redis_context)
 
-    async def authenticate(credentials) -> SimpleNamespace:
+    async def authenticate(_request, credentials) -> AuthContext:
         credential = credentials.credentials
-        if credential.startswith("alice-"):
-            return SimpleNamespace(auth_type="user", user_id="user-alice")
-        if credential.startswith("bob-"):
-            return SimpleNamespace(auth_type="user", user_id="user-bob")
-        return SimpleNamespace(auth_type="user", user_id=credential)
+        user_id = (
+            "user-alice"
+            if credential.startswith("alice-")
+            else "user-bob"
+            if credential.startswith("bob-")
+            else credential
+        )
+        return AuthContext(
+            auth_type="user",
+            user_id=user_id,
+            role="operator",
+            team_id="team-a",
+            home_team_id="team-a",
+            is_platform_admin=False,
+        )
 
     monkeypatch.setattr(idempotency, "require_user_or_api_key", authenticate)
 
@@ -215,9 +247,9 @@ async def test_browser_token_is_always_fresh_and_never_stored(monkeypatch: pytes
         )
 
     path = "/me/integrations/icuhub/browser-token"
-    first = await middleware.dispatch(_request(path, b'{"scope":"connections.read"}'), issue)
+    first = await middleware.dispatch(_request(path, b'{"scope":"connections:read"}'), issue)
     second = await middleware.dispatch(
-        _request(path, b'{"scope":"operations.execute"}', credential="alice-new"), issue
+        _request(path, b'{"scope":"operations:execute"}', credential="alice-new"), issue
     )
 
     assert json.loads(await _response_body(first))["data"]["access_token"] == "fresh-token-1"
@@ -247,7 +279,7 @@ async def test_no_store_response_is_not_cached_or_replayed(monkeypatch: pytest.M
         )
 
     request = _request("/targets", b'{"name":"one"}')
-    first = await middleware.dispatch(request, handler)
+    await middleware.dispatch(request, handler)
     second = await middleware.dispatch(_request("/targets", b'{"name":"one"}'), handler)
 
     assert calls == 2
@@ -329,3 +361,261 @@ async def test_replay_is_bound_to_route_body_and_stable_user(monkeypatch: pytest
     assert "x-idempotency-replayed" not in other_user.headers
     assert calls == 2
     assert len(store.values) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed_scope",
+    [
+        {"role": "reader"},
+        {"home_team_id": "team-b"},
+        {"team_id": "team-b"},
+    ],
+)
+async def test_current_role_home_and_effective_team_invalidate_replay(
+    monkeypatch: pytest.MonkeyPatch, changed_scope: dict[str, str]
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    current = {
+        "role": "operator",
+        "home_team_id": "team-a",
+        "team_id": "team-a",
+    }
+
+    async def authenticate(_request, _credentials) -> AuthContext:
+        return AuthContext(
+            auth_type="user",
+            user_id="user-alice",
+            is_platform_admin=False,
+            **current,
+        )
+
+    monkeypatch.setattr(idempotency, "require_user_or_api_key", authenticate)
+    middleware = IdempotencyMiddleware(app=None)
+    calls = 0
+
+    async def handler(_request: Request) -> StreamingResponse:
+        nonlocal calls
+        calls += 1
+        return StreamingResponse(
+            iter([json.dumps({"call": calls}).encode()]), media_type="application/json"
+        )
+
+    first = await middleware.dispatch(_request("/targets", b"{}"), handler)
+    current.update(changed_scope)
+    second = await middleware.dispatch(
+        _request("/targets", b"{}", credential="alice-new"), handler
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert "x-idempotency-replayed" not in second.headers
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_sse_is_yielded_before_completion_and_replayed_exactly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    middleware = IdempotencyMiddleware(app=None)
+    release_final = asyncio.Event()
+    calls = 0
+    first_frame = b'data: {"stage":"working","percent":50}\n\n'
+    final_frame = b'data: {"stage":"done","percent":100}\n\n'
+
+    async def handler(_request: Request) -> StreamingResponse:
+        nonlocal calls
+        calls += 1
+
+        async def chunks():
+            yield first_frame
+            await release_final.wait()
+            yield final_frame
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
+    iterator = first.body_iterator.__aiter__()
+    assert await iterator.__anext__() == first_frame
+    assert calls == 1
+    assert len(store.values) == 1
+    assert next(iter(store.values)).endswith(":inflight")
+
+    release_final.set()
+    remaining = b"".join([chunk async for chunk in iterator])
+    assert remaining == final_frame
+    assert len(store.values) == 1
+
+    replay = await middleware.dispatch(
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
+        handler,
+    )
+    assert replay.headers["x-idempotency-replayed"] == "true"
+    assert await _response_body(replay) == first_frame + final_frame
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_in_flight_request_conflicts_without_executing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    middleware = IdempotencyMiddleware(app=None)
+    release_final = asyncio.Event()
+    calls = 0
+
+    async def handler(_request: Request) -> StreamingResponse:
+        nonlocal calls
+        calls += 1
+
+        async def chunks():
+            yield b'data: {"stage":"working","percent":50}\n\n'
+            await release_final.wait()
+            yield b'data: {"stage":"done","percent":100}\n\n'
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
+    iterator = first.body_iterator.__aiter__()
+    await iterator.__anext__()
+
+    duplicate = await middleware.dispatch(
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
+        handler,
+    )
+    changed = await middleware.dispatch(
+        _request("/scans/s1/events", b'{"content":"Different"}', credential="alice-new"),
+        handler,
+    )
+
+    assert duplicate.status_code == 409
+    assert json.loads(duplicate.body)["code"] == "idempotency_in_progress"
+    assert changed.status_code == 409
+    assert json.loads(changed.body)["code"] == "idempotency_conflict"
+    assert calls == 1
+
+    release_final.set()
+    async for _ in iterator:
+        pass
+    replay = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
+    assert replay.headers["x-idempotency-replayed"] == "true"
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_client_cancellation_still_caches_one_completed_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    cache_written = asyncio.Event()
+    original_setex = store.setex
+
+    async def record_setex(key: str, ttl: int, value: str) -> None:
+        await original_setex(key, ttl, value)
+        cache_written.set()
+
+    store.setex = record_setex  # type: ignore[method-assign]
+    middleware = IdempotencyMiddleware(app=None)
+    release_final = asyncio.Event()
+    calls = 0
+    first_frame = b'data: {"stage":"working","percent":50}\n\n'
+    final_frame = b'data: {"stage":"done","percent":100}\n\n'
+
+    async def handler(_request: Request) -> StreamingResponse:
+        nonlocal calls
+        calls += 1
+
+        async def chunks():
+            yield first_frame
+            await release_final.wait()
+            yield final_frame
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
+    iterator = first.body_iterator.__aiter__()
+    assert await iterator.__anext__() == first_frame
+    await iterator.aclose()
+
+    release_final.set()
+    await asyncio.wait_for(cache_written.wait(), timeout=1)
+    replay = await middleware.dispatch(
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
+        handler,
+    )
+
+    assert replay.headers["x-idempotency-replayed"] == "true"
+    assert await _response_body(replay) == first_frame + final_frame
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_http_500_is_not_cached_and_same_key_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    middleware = IdempotencyMiddleware(app=None)
+    calls = 0
+
+    async def handler(_request: Request) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Response("upstream failed", status_code=500)
+        return Response('{"ok":true}', media_type="application/json")
+
+    first = await middleware.dispatch(_request("/targets", b"{}"), handler)
+    recovered = await middleware.dispatch(_request("/targets", b"{}"), handler)
+    replay = await middleware.dispatch(_request("/targets", b"{}"), handler)
+
+    assert first.status_code == 500
+    assert first.body == b"upstream failed"
+    assert recovered.status_code == 200
+    assert recovered.body == b'{"ok":true}'
+    assert replay.headers["x-idempotency-replayed"] == "true"
+    assert replay.body == recovered.body
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_sse_error_is_not_cached_and_same_key_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Redis()
+    _redis_backend(monkeypatch, store)
+    middleware = IdempotencyMiddleware(app=None)
+    calls = 0
+    failure = b"temporary"
+    success = b'{"data":{"turn":{"status":"queued"},"created":true}}'
+
+    async def handler(_request: Request) -> Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Response(failure, status_code=500)
+        return Response(success, media_type="application/json", status_code=202)
+
+    first = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
+    assert first.status_code == 500
+    assert first.body == failure
+    recovered = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
+    assert recovered.status_code == 202
+    assert recovered.body == success
+    replay = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
+
+    assert replay.headers["x-idempotency-replayed"] == "true"
+    assert replay.body == success
+    assert calls == 2
+    cached_records = [
+        json.loads(value)
+        for key, value in store.values.items()
+        if not key.endswith(":inflight")
+    ]
+    assert len(cached_records) == 1
+    assert cached_records[0]["body"].encode() == success

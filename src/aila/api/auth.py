@@ -6,9 +6,13 @@ Provides:
 - require_api_key FastAPI dependency: decodes JWT, validates non-revocation (D-11).
 - require_role dependency factory: enforces role hierarchy from JWT.
 
-Token blacklist (D-11): every authenticated request queries ApiKeyRecord by
-key_id. If revoked_at is set, the JWT is rejected immediately regardless of
-its expiry timestamp. This provides instant revocation with zero cache window.
+Token revocation has two layers. Every authenticated request checks Redis for
+its JWT ``jti`` and fails closed if that check is unavailable; logout writes the
+current access-token ``jti`` with a TTL equal to its remaining lifetime. Every
+request also checks the persisted user/API-key state. If a user's account is
+inactive or an API key's revoked_at is set, its JWT is rejected immediately
+regardless of its expiry timestamp. The database checks provide revocation with
+zero cache window.
 
 Signing algorithm: HS256 (symmetric HMAC-SHA256). RS256 is deferred to
 multi-worker / external-verifier scenarios.
@@ -26,18 +30,21 @@ reader credentials.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 from uuid import uuid4
 
 import jwt
 from argon2 import PasswordHasher as _ArgonPH
 from argon2.exceptions import VerifyMismatchError as _ArgonMismatch
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pwdlib.hashers.bcrypt import BcryptHasher
+from redis.exceptions import RedisError
 
 from aila.api.constants import (
     JWT_ALGORITHM,
@@ -50,6 +57,7 @@ from aila.api.constants import (
     ROLE_READER,
 )
 from aila.config import get_settings
+from aila.platform.services.redis_pool import get_redis
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ApiKeyRecord
 
@@ -66,9 +74,12 @@ __all__ = [
     "issue_refresh_token",
     "issue_user_jwt",
     "issue_user_refresh_token",
+    "is_god_tier",
     "require_api_key",
     "require_role",
     "require_user_or_api_key",
+    "resolve_current_user_auth",
+    "revoke_access_token",
     "verify_api_key",
     "verify_user_password",
 ]
@@ -77,41 +88,182 @@ __all__ = [
 # varies depending on installed extras. BcryptHasher guarantees bcrypt.
 _HASHER: PasswordHash = PasswordHash((BcryptHasher(),))
 _BEARER_SCHEME: HTTPBearer = HTTPBearer(auto_error=False)
+_TEAM_SCOPE_HEADER = "X-AILA-Team-ID"
+
+
+def _requested_team_id(request: Request) -> str | None:
+    """Return the requested effective team from the one transport allowed for the route."""
+    header_value = request.headers.get(_TEAM_SCOPE_HEADER)
+    query_value = None
+    if request.method.upper() == "GET" and request.url.path == "/events/stream":
+        query_value = request.query_params.get("team_id")
+    if (
+        header_value is not None
+        and query_value is not None
+        and header_value.strip() != query_value.strip()
+    ):
+        raise HTTPException(status_code=400, detail="Conflicting team scopes.")
+    requested = header_value if header_value is not None else query_value
+    if requested is None:
+        return None
+    team_id = requested.strip()
+    if not team_id:
+        raise HTTPException(status_code=400, detail="Team-scope override must name a team.")
+    return team_id
+
+
+async def _requested_team_scope(
+    *,
+    auth_type: str,
+    user_id: str,
+    home_team_id: str | None,
+    role: str,
+    requested_team_id: str | None,
+) -> str | None:
+    """Authorize effective scope and require every selected team to be active."""
+    if auth_type == "api_key":
+        if requested_team_id is not None:
+            raise HTTPException(
+                status_code=403, detail="Team-scope override requires user authentication."
+            )
+        if home_team_id is None:
+            if role != ROLE_ADMIN:
+                raise HTTPException(status_code=403, detail="Team membership required.")
+            return None
+        from aila.storage.db_models import TeamRecord
+
+        async with async_session_scope(
+            team_context=TeamContext(team_id=None, is_admin=True)
+        ) as session:
+            team = await session.get(TeamRecord, home_team_id)
+        if team is None or team.deleted_at is not None:
+            raise HTTPException(status_code=403, detail="Team scope is inactive or unavailable.")
+        return home_team_id
+
+    is_platform_admin = role == ROLE_ADMIN and home_team_id is None
+    if requested_team_id is None:
+        if is_platform_admin:
+            return None
+        if home_team_id is None:
+            raise HTTPException(status_code=403, detail="Team membership required.")
+        requested_team_id = home_team_id
+
+    from aila.storage.db_models import TeamMemberRecord, TeamRecord
+
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
+        if is_platform_admin:
+            team = await session.get(TeamRecord, requested_team_id)
+            if team is None or team.deleted_at is not None:
+                raise HTTPException(status_code=400, detail="Unknown team scope.")
+        elif requested_team_id != home_team_id:
+            from sqlmodel import select
+
+            membership = (
+                await session.exec(
+                    select(TeamMemberRecord)
+                    .join(TeamRecord, TeamRecord.id == TeamMemberRecord.team_id)
+                    .where(
+                        TeamMemberRecord.user_id == user_id,
+                        TeamMemberRecord.team_id == requested_team_id,
+                        TeamRecord.deleted_at.is_(None),
+                    )
+                )
+            ).first()
+            if membership is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Team-scope override is not authorized for this user.",
+                )
+        else:
+            team = await session.get(TeamRecord, requested_team_id)
+            if team is None or team.deleted_at is not None:
+                raise HTTPException(
+                    status_code=403, detail="Team scope is inactive or unavailable."
+                )
+    return requested_team_id
 
 # argon2id hasher for user passwords (D-13). Separate from _HASHER (bcrypt for API keys).
 _USER_PH: _ArgonPH = _ArgonPH()
 
 
+def is_god_tier(role: str, team_id: str | None) -> bool:
+    """Return whether a principal is an unscoped platform administrator."""
+    return role == ROLE_ADMIN and team_id is None
+
+
 @dataclass(frozen=True, slots=True)
 class AuthContext:
-    """Unified auth context returned by require_user_or_api_key.
-
-    auth_type is "user" for user JWT tokens, "api_key" for API key JWTs.
-    user_id is the UserRecord.id for user auth, or ApiKeyRecord.id for API key auth.
-    team_id is None for admin tokens (TEAM-06: god tier -- sees all teams' data).
-    """
+    """Canonical caller identity with separate home and effective resource teams."""
 
     user_id: str
     role: str
     auth_type: str  # "user" | "api_key"
-    team_id: str | None = None  # None = admin (TEAM-06)
+    team_id: str | None = None  # Effective resource team; None is the global ORM view.
+    home_team_id: str | None = None
+    is_platform_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class TeamContext:
-    """Team isolation context extracted from JWT claims (D-02).
+    """Team isolation context extracted from authenticated role and team claims.
 
-    team_id is None for admin tokens (TEAM-06: god tier).
-    is_admin is derived from team_id being None.
+    Only an admin without a team receives the god-tier unfiltered view.
     """
 
     team_id: str | None
     is_admin: bool
 
     @classmethod
-    def from_auth(cls, auth: AuthContext) -> TeamContext:
+    def from_claims(cls, *, role: str, team_id: str | None) -> TeamContext:
+        """Construct a context, refusing team-less non-admin principals."""
+        god_tier = is_god_tier(role, team_id)
+        if team_id is None and not god_tier:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Team membership required.")
+        return cls(team_id=team_id, is_admin=god_tier)
+
+    @classmethod
+    def from_auth(
+        cls,
+        auth: Annotated[AuthContext, Depends(require_user_or_api_key)],
+    ) -> TeamContext:
         """Construct TeamContext from AuthContext."""
-        return cls(team_id=auth.team_id, is_admin=auth.team_id is None)
+        return cls.from_claims(role=auth.role, team_id=auth.team_id)
+
+
+async def resolve_current_user_auth(
+    user_id: str, requested_team_id: str | None = None
+) -> AuthContext:
+    """Resolve active current-user identity and authorize its effective resource team."""
+    from aila.storage.db_models import UserRecord
+
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
+        user = await session.get(UserRecord, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account not found or deactivated",
+        )
+    home_team_id = getattr(user, "team_id", None)
+    effective_team_id = await _requested_team_scope(
+        auth_type="user",
+        user_id=user.id,
+        home_team_id=home_team_id,
+        role=user.role,
+        requested_team_id=requested_team_id,
+    )
+    return AuthContext(
+        user_id=user.id,
+        role=user.role,
+        auth_type="user",
+        team_id=effective_team_id,
+        home_team_id=home_team_id,
+        is_platform_admin=user.role == ROLE_ADMIN and home_team_id is None,
+    )
+
 
 _ACCESS_EXPIRY_DEFAULT: int = 2_592_000   # 30 days in seconds
 _REFRESH_EXPIRY_DEFAULT: int = 7_776_000  # 90 days in seconds
@@ -228,6 +380,74 @@ def issue_refresh_token(key_record: ApiKeyRecord) -> str:
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=JWT_ALGORITHM)
 
 
+_REVOKED_JWT_PREFIX = "aila:auth:revoked-jwt:"
+_ACCESS_TOKEN_TYPES = {JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS}
+
+
+def _revocation_store_error() -> HTTPException:
+    """Return the fail-closed response without exposing Redis internals."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Token revocation state is unavailable -- retry after Redis recovers",
+    )
+
+
+async def _reject_revoked_jwt(payload: dict[str, object]) -> None:
+    """Reject a revoked token and refuse authentication when Redis cannot answer."""
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT payload is missing the 'jti' claim",
+        )
+
+    try:
+        async with get_redis() as client:
+            revoked = await client.exists(f"{_REVOKED_JWT_PREFIX}{jti}")
+    except (RedisError, OSError, RuntimeError, ValueError) as exc:
+        raise _revocation_store_error() from exc
+
+    if revoked:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="JWT access token has been revoked -- sign in again",
+        )
+
+
+async def revoke_access_token(token: str) -> bool:
+    """Revoke an access JWT by ``jti`` for precisely its remaining lifetime.
+
+    Invalid, expired, non-access, or claim-incomplete tokens have nothing to
+    revoke and return False. Redis failures return 503 rather than falsely
+    acknowledging logout; protected requests fail closed in the same condition.
+    """
+    settings = get_settings()
+    try:
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        return False
+
+    if payload.get("typ") not in _ACCESS_TOKEN_TYPES:
+        return False
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not isinstance(jti, str) or not jti:
+        return False
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return False
+
+    remaining_seconds = math.ceil(exp - datetime.now(UTC).timestamp())
+    if remaining_seconds <= 0:
+        return False
+
+    try:
+        async with get_redis() as client:
+            await client.set(f"{_REVOKED_JWT_PREFIX}{jti}", "1", ex=remaining_seconds)
+    except (RedisError, OSError, RuntimeError, ValueError) as exc:
+        raise _revocation_store_error() from exc
+    return True
+
+
 async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACCESS) -> ApiKeyRecord:
     """Decode a JWT and verify the key_id is not revoked (D-11 blacklist check).
 
@@ -261,9 +481,8 @@ async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACC
 
     actual_typ = payload.get("typ")
     # Accept user_access tokens wherever access tokens are expected (unified auth)
-    _access_types = {JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS}
-    if expected_typ in _access_types:
-        if actual_typ not in _access_types:
+    if expected_typ in _ACCESS_TOKEN_TYPES:
+        if actual_typ not in _ACCESS_TOKEN_TYPES:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail=f"Expected access token but received '{actual_typ}'",
@@ -273,6 +492,8 @@ async def decode_and_blacklist_check(token: str, expected_typ: str = JWT_TYP_ACC
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Expected '{expected_typ}' token but received '{actual_typ}'",
         )
+
+    await _reject_revoked_jwt(payload)
 
     # Auth revocation cache integration (TEAM-09 / D-06)
     from aila.api.auth_cache import get_auth_cache
@@ -572,6 +793,7 @@ async def issue_user_refresh_token(
 
 
 async def require_user_or_api_key(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_BEARER_SCHEME),
 ) -> AuthContext:
     """FastAPI dependency: accept both user JWTs (user_access) and API key JWTs (access).
@@ -591,6 +813,10 @@ async def require_user_or_api_key(
     Raises:
         HTTPException(401): If credentials are missing or invalid.
     """
+    cached_context = getattr(request.state, "auth_context", None)
+    if isinstance(cached_context, AuthContext):
+        return cached_context
+
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -617,6 +843,7 @@ async def require_user_or_api_key(
     typ = payload.get("typ")
 
     if typ == JWT_TYP_USER_ACCESS:
+        await _reject_revoked_jwt(payload)
         # User JWT -- validate against UserRecord with cache (TEAM-09)
         from aila.api.auth_cache import get_auth_cache
         from aila.storage.db_models import UserRecord
@@ -634,7 +861,7 @@ async def require_user_or_api_key(
                 detail="User account not found or deactivated",
             )
 
-        async with async_session_scope() as session:
+        async with async_session_scope(team_context=TeamContext(team_id=None, is_admin=True)) as session:
             user: UserRecord | None = await session.get(UserRecord, user_id)
         is_valid = user is not None and user.is_active
         if cached is None:
@@ -644,7 +871,7 @@ async def require_user_or_api_key(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User account not found or deactivated",
             )
-        team_id = payload.get("team_id")  # TEAM-02: may be None for admin users
+        home_team_id = getattr(user, "team_id", None)
         # #124 user attribution: bind the resolved user id to the current
         # async task so downstream LLM cost writes (persist_cost_record)
         # capture the caller. Fire-and-forget -- each request runs in a
@@ -652,7 +879,23 @@ async def require_user_or_api_key(
         # is required.
         from aila.platform.llm.correlation import bind_user_id
         bind_user_id(user.id)
-        return AuthContext(user_id=user.id, role=user.role, auth_type="user", team_id=team_id)
+        scoped_team_id = await _requested_team_scope(
+            auth_type="user",
+            user_id=user.id,
+            home_team_id=home_team_id,
+            role=user.role,
+            requested_team_id=_requested_team_id(request),
+        )
+        auth = AuthContext(
+            user_id=user.id,
+            role=user.role,
+            auth_type="user",
+            team_id=scoped_team_id,
+            home_team_id=home_team_id,
+            is_platform_admin=user.role == ROLE_ADMIN and home_team_id is None,
+        )
+        request.state.auth_context = auth
+        return auth
 
     elif typ == JWT_TYP_ACCESS:
         # API key JWT -- delegate to existing blacklist check
@@ -662,12 +905,24 @@ async def require_user_or_api_key(
         # log filters can isolate one API caller's traffic.
         from aila.platform.llm.correlation import bind_user_id
         bind_user_id(key_record.id)
-        return AuthContext(
+        home_team_id = getattr(key_record, "team_id", None)
+        scoped_team_id = await _requested_team_scope(
+            auth_type="api_key",
+            user_id=key_record.id,
+            home_team_id=home_team_id,
+            role=key_record.role,
+            requested_team_id=_requested_team_id(request),
+        )
+        auth = AuthContext(
             user_id=key_record.id,
             role=key_record.role,
             auth_type="api_key",
-            team_id=getattr(key_record, "team_id", None),  # TEAM-01: from ApiKeyRecord
+            team_id=scoped_team_id,
+            home_team_id=home_team_id,
+            is_platform_admin=key_record.role == ROLE_ADMIN and home_team_id is None,
         )
+        request.state.auth_context = auth
+        return auth
 
     else:
         raise HTTPException(
@@ -681,6 +936,7 @@ async def get_team_context(
 ) -> TeamContext:
     """FastAPI dependency: extract TeamContext from authenticated request (D-02).
 
-    Returns TeamContext with team_id from JWT and is_admin derived from team_id=None.
+    Returns TeamContext with team_id from JWT and god-tier access derived
+    from both the admin role and the absence of a team scope.
     """
     return TeamContext.from_auth(auth)

@@ -19,10 +19,11 @@ import {
 import type { LifecycleAction, LifecycleTransition, VersionMetricsRow } from "../../../api/admin";
 import { StructuredData } from "../../StructuredData";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Input } from "@/components/ui/input";
 import { toast } from "../../toast";
-import { ActButton, ConfirmButton, actionRow, fieldStyle, formLabel } from "../xray/actions";
-import { AdminWindow, FAINT, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
+import { ActButton, ConfirmButton } from "../xray/actions";
+import { formatCost } from "../badges";
+import { AdminWindow, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 export default function LifecyclePage(props: ModulePageProps): JSX.Element {
   const keysQ = usePromptKeys();
@@ -66,7 +67,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
     { label: "eval", cell: (r: VersionMetricsRow) => r.eval_verdict ?? "—" },
     { label: "approvers", cell: (r: VersionMetricsRow) => `${r.approver_count} / ${r.evaluated_count}` },
     { label: "quorum", cell: (r: VersionMetricsRow) => `${(r.quorum_accept_rate * 100).toFixed(0)}%` },
-    { label: "cost", cell: (r: VersionMetricsRow) => `$${r.cost_usd_total.toFixed(4)} (${r.cost_call_count})` },
+    { label: "cost", cell: (r: VersionMetricsRow) => `${formatCost(r.cost_usd_total)} (${r.cost_call_count})` },
     { label: "drift", cell: (r: VersionMetricsRow) => r.drift_status ?? "—" },
   ] as const;
 
@@ -81,7 +82,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
   return (
     <AdminWindow page={props}>
       <form
-        style={actionRow}
+        className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           setKey(keyDraft.trim());
@@ -89,13 +90,14 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
           setInvId("");
         }}
       >
-        <span style={formLabel}>prompt key</span>
-        <input
+        <span className="text-xs font-medium text-muted-foreground">prompt key</span>
+        <Input
+          aria-label="prompt key"
           list="lifecycle-keys"
           value={keyDraft}
           onChange={(e) => setKeyDraft(e.target.value)}
           placeholder="e.g. vr.researcher.system"
-          style={{ ...fieldStyle, width: 340 }}
+          className="w-[min(340px,100%)]"
         />
         <datalist id="lifecycle-keys">
           {(keysQ.data ?? []).map((k) => (
@@ -106,7 +108,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:13px;")}>Load a prompt key to inspect its lifecycle.</div>
+        <div className="text-sm text-muted-foreground">Load a prompt key to inspect its lifecycle.</div>
       ) : (
         <>
           <Section title={`versions · ${key}`}>
@@ -123,24 +125,24 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
           </Section>
 
           <Section title="actions">
-            <div style={css("display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;")}>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <Field label="version">
-                <input value={version} onChange={(e) => setVersion(e.target.value)} style={fieldStyle} />
+                <Input value={version} onChange={(e) => setVersion(e.target.value)} />
               </Field>
               <Field label="benchmark id (evaluate)">
-                <input value={benchmarkId} onChange={(e) => setBenchmarkId(e.target.value)} style={fieldStyle} />
+                <Input value={benchmarkId} onChange={(e) => setBenchmarkId(e.target.value)} />
               </Field>
               <Field label="rollback target (optional)">
-                <input value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} style={fieldStyle} />
+                <Input value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} />
               </Field>
               <Field label="canary cohort %">
-                <input type="number" min={1} max={100} value={cohort} onChange={(e) => setCohort(e.target.value)} style={fieldStyle} />
+                <Input type="number" min={1} max={100} value={cohort} onChange={(e) => setCohort(e.target.value)} />
               </Field>
             </div>
             <Field label="reason">
-              <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4096} style={fieldStyle} />
+              <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4096} />
             </Field>
-            <div style={actionRow}>
+            <div className="flex flex-wrap items-end gap-2">
               <ActButton
                 label="evaluate"
                 tone="accent"
@@ -172,13 +174,13 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 onConfirm={() => run({ action: "rollback", body: { ...base, target_version: targetVersion.trim() || null } })}
               />
             </div>
-            <div style={css("display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;padding-top:6px;border-top:1px solid var(--border-soft);")}>
-              <div style={actionRow}>
+            <div className="flex flex-wrap items-end gap-5 border-t border-border pt-2">
+              <div className="flex flex-wrap items-end gap-2">
                 <Field label="drift">
-                  <input type="number" min={0} step="any" value={drift} onChange={(e) => setDrift(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                  <Input type="number" min={0} step="any" value={drift} onChange={(e) => setDrift(e.target.value)} className="w-24" />
                 </Field>
                 <Field label="cost usd">
-                  <input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                  <Input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} className="w-24" />
                 </Field>
                 <ActButton
                   label="send canary signal"
@@ -195,9 +197,9 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                   }
                 />
               </div>
-              <div style={actionRow}>
+              <div className="flex flex-wrap items-end gap-2">
                 <Field label="shadow samples">
-                  <input type="number" min={1} max={100} value={sampleN} onChange={(e) => setSampleN(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                  <Input type="number" min={1} max={100} value={sampleN} onChange={(e) => setSampleN(e.target.value)} className="w-24" />
                 </Field>
                 <ActButton
                   label="run shadow comparison"
@@ -240,13 +242,13 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
 
           <Section title="cohort route">
             <form
-              style={actionRow}
+              className="flex flex-wrap items-end gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 setInvId(invDraft.trim());
               }}
             >
-              <input value={invDraft} onChange={(e) => setInvDraft(e.target.value)} placeholder="investigation id" style={{ ...fieldStyle, width: 320 }} />
+              <Input className="w-[min(320px,100%)]" aria-label="investigation id" value={invDraft} onChange={(e) => setInvDraft(e.target.value)} placeholder="investigation id" />
               <SubmitButton label="resolve" disabled={invDraft.trim() === ""} pending={routeQ.isFetching} />
             </form>
             {invId !== "" ? (

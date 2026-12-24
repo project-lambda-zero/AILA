@@ -2,10 +2,21 @@
  * registered-target picker with workspace filter, review form, and the
  * launch-stage animation list. */
 
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
+import { Check, Plus } from "lucide-react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import type { TargetRow } from "../../api/intake";
-import { css } from "../css";
 import { FieldHelp } from "../wizards";
 import type { GenericCfg } from "./config";
 
@@ -37,7 +48,6 @@ export interface TargetStepsProps {
   onPickKind: (k: string) => void;
   onPickTarget: (t: TargetRow) => void;
   onRequestUpload?: () => void;
-  autoStyle: CSSProperties;
   launchError: string | null;
   stage: number;
 }
@@ -47,32 +57,32 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
     cfg, step, kd, hasInv, invKind, setInvKind, auto, setAuto, budget, setBudget,
     question, setQuestion, targetId, targetName, targetLine,
     workspaceFilter, setWorkspaceFilter, workspaceRows, targetsState,
-    onPickKind, onPickTarget, onRequestUpload, autoStyle, launchError, stage,
+    onPickKind, onPickTarget, onRequestUpload, launchError, stage,
   } = props;
 
   if (step === 0) {
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        {cfg.groups.map((g) => {
-          const items = cfg.kinds.filter((k) => k.g === g[0]);
+      <div className="flex flex-col gap-3">
+        {cfg.groups.map((group) => {
+          const items = cfg.kinds.filter((kindDef) => kindDef.g === group[0]);
           return (
-            <div key={g[0]}>
-              <div style={css("font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;")}>
-                {g[1]}
-              </div>
-              <div style={css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;")}>
-                {items.map((k) => (
-                  <button
-                    key={k.k}
-                    type="button"
-                    onClick={(): void => onPickKind(k.k)}
-                    style={css("min-height:var(--control-h);padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;color:var(--text-primary);background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;")}
-                  >
-                    <span>{k.l}</span>
-                  </button>
+            <section key={group[0]} aria-label={group[1]}>
+              <h3 className="mb-2 text-xs font-normal uppercase tracking-[0.16em] text-muted-foreground">{group[1]}</h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {items.map((kindDef) => (
+                  <Card key={kindDef.k} size="sm" className="gap-0 py-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-h-12 justify-start whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                      onClick={(): void => onPickKind(kindDef.k)}
+                    >
+                      {kindDef.l}
+                    </Button>
+                  </Card>
                 ))}
               </div>
-            </div>
+            </section>
           );
         })}
       </div>
@@ -81,84 +91,87 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
 
   if (step === 1 && kd !== null) {
     return (
-      <div style={css("display:flex;flex-direction:column;gap:11px;")}>
-        <div style={css("display:flex;align-items:center;gap:10px;")}>
-          <span style={css("font-size:12px;letter-spacing:0.06em;color:var(--text-muted);")}>
-            <span style={css("color:var(--accent);")}>{"kind \u00b7"}</span> {kd.l}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            <span className="text-primary">kind ·</span> {kd.l}
           </span>
-          <span style={css("flex:1;")} />
+          <span className="min-w-2 flex-1" />
           {workspaceRows.length > 0 && (
-            <select
-              value={workspaceFilter}
-              onChange={(e): void => setWorkspaceFilter(e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;min-height:var(--control-h);padding:4px 7px;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;border-radius:2px;")}
-              title="filter by workspace"
+            <Select
+              value={workspaceFilter || "__all_workspaces__"}
+              onValueChange={(value) => setWorkspaceFilter(value === null || value === "__all_workspaces__" ? "" : value)}
             >
-              <option value="">all workspaces</option>
-              {workspaceRows.map((w) => (
-                <option key={w.id} value={w.id}>{w.name}</option>
-              ))}
-            </select>
+              <SelectTrigger aria-label="filter by workspace" title="filter by workspace" className="font-mono text-[13px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all_workspaces__">all workspaces</SelectItem>
+                {workspaceRows.map((workspace) => (
+                  <SelectItem key={workspace.id} value={workspace.id}>{workspace.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           )}
           {onRequestUpload && (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              className="min-h-8 font-mono text-[13px] uppercase"
               onClick={onRequestUpload}
-              style={css("min-height:var(--control-h);padding:2px 8px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;")}
               title="close and open the upload window"
             >
-              + upload new target
-            </button>
+              <Plus aria-hidden="true" />
+              upload new target
+            </Button>
           )}
         </div>
         {targetsState.isLoading ? (
-          <div style={css("padding:22px;text-align:center;font-size:13px;color:var(--text-faint);")}>
-            {"loading targets\u2026"}
+          <div className="flex items-center justify-center gap-2 p-6 text-[13px] text-muted-foreground">
+            <Spinner aria-label="loading targets" />
+            <span>loading targets…</span>
           </div>
         ) : targetsState.isError ? (
-          <div style={css("padding:12px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;")}>
-            failed to load targets
-          </div>
+          <Alert variant="destructive">
+            <AlertDescription>failed to load targets</AlertDescription>
+          </Alert>
         ) : targetsState.matches.length === 0 ? (
-          <div style={css("padding:22px;text-align:center;font-size:13px;color:var(--text-faint);line-height:1.5;")}>
+          <Card size="sm" className="p-6 text-center text-[13px] leading-relaxed text-muted-foreground">
             no {kd.l} targets yet.
-            {onRequestUpload ? " use \u201c+ upload new target\u201d above to create one." : ""}
-          </div>
+            {onRequestUpload ? " use “upload new target” above to create one." : ""}
+          </Card>
         ) : (
-          <div style={css("display:flex;flex-direction:column;gap:5px;max-height:340px;overflow:auto;")}>
-            {targetsState.matches.map((t) => {
-              const on = t.id === targetId;
+          <div className="flex max-h-[340px] flex-col gap-1 overflow-auto">
+            {targetsState.matches.map((target) => {
+              const selected = target.id === targetId;
               return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={(): void => onPickTarget(t)}
-                  style={css(
-                    `display:flex;align-items:center;gap:10px;min-height:var(--control-h);padding:8px 11px;text-align:left;font-family:var(--font-mono);font-size:13px;color:${
-                      on ? "var(--accent)" : "var(--text-primary)"
-                    };background:${
-                      on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-sunk)"
-                    };border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-                  )}
-                >
-                  <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${on ? "var(--accent)" : "var(--text-faint)"};`)} />
-                  <span style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;")}>
-                    <span style={css("color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{t.display_name}</span>
-                    <span style={css("font-size:12px;color:var(--text-faint);letter-spacing:0.06em;")}>
-                      {t.workspace_name ?? t.workspace_id ?? ""}
-                      {t.analysis_state ? ` \u00b7 ${t.analysis_state}` : ""}
-                    </span>
-                    {t.analysis_state?.toLowerCase() === "failed" && t.analysis_state_message?.trim() ? (
-                      <span
-                        data-testid="intake-target-failure-reason"
-                        style={css("font-size:13px;line-height:1.4;color:var(--status-err,#d64545);white-space:pre-wrap;word-break:break-word;max-height:66px;overflow:auto;")}
-                      >
-                        {t.analysis_state_message}
+                <Card key={target.id} size="sm" className={`gap-0 py-0 ${selected ? "ring-primary" : ""}`}>
+                  <Button
+                    type="button"
+                    variant={selected ? "secondary" : "ghost"}
+                    className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                    aria-pressed={selected}
+                    onClick={(): void => onPickTarget(target)}
+                  >
+                    <span className={`size-1.5 shrink-0 rounded-sm ${selected ? "bg-primary" : "bg-muted-foreground"}`} aria-hidden="true" />
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate text-foreground">{target.display_name}</span>
+                      <span className="text-xs tracking-wide text-muted-foreground">
+                        {target.workspace_name ?? target.workspace_id ?? ""}
+                        {target.analysis_state ? ` · ${target.analysis_state}` : ""}
                       </span>
-                    ) : null}
-                  </span>
-                  <span style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>{t.kind}</span>
-                </button>
+                      {target.analysis_state?.toLowerCase() === "failed" && target.analysis_state_message?.trim() ? (
+                        <span
+                          data-testid="intake-target-failure-reason"
+                          className="max-h-[66px] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-snug text-destructive"
+                        >
+                          {target.analysis_state_message}
+                        </span>
+                      ) : null}
+                    </span>
+                    <Badge variant="outline">{target.kind}</Badge>
+                  </Button>
+                </Card>
               );
             })}
           </div>
@@ -169,117 +182,103 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
 
   if (step === 2) {
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <div style={css("padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:2px;")}>
-          <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            target
+      <FieldGroup>
+        <Card size="sm" className="gap-1 p-3">
+          <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">target</div>
+          <div className="text-[13px] text-foreground">
+            {kd?.l ?? "—"} <span className="text-muted-foreground">·</span> {targetLine}
           </div>
-          <div style={css("margin-top:4px;font-size:13px;color:var(--text-primary);")}>
-            {kd?.l ?? "\u2014"} <span style={css("color:var(--text-faint);")}>{"\u00b7"}</span> {targetLine}
-          </div>
-        </div>
-        <label style={css("display:flex;flex-direction:column;gap:4px;")}>
-          <span style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            initial question
-          </span>
-          <textarea
+        </Card>
+        <Field>
+          <FieldLabel htmlFor="initial-question">initial question</FieldLabel>
+          <Textarea
+            id="initial-question"
             value={question}
-            onChange={(e): void => setQuestion(e.target.value)}
+            onChange={(event): void => setQuestion(event.target.value)}
             placeholder="what should AILA find? e.g. memory-safety bugs reachable pre-auth"
             rows={2}
-            style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:8px 9px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.4;border-radius:2px;")}
+            className="resize-none text-[13px]"
           />
-        </label>
+        </Field>
         {hasInv && (
-          <div>
-            <span style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-              investigation kind
-            </span>
-            <div style={css("display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;")}>
-              {cfg.invKinds.map((k) => {
-                const on = k === invKind;
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={(): void => setInvKind(k)}
-                    style={css(
-                      `min-height:var(--control-h);padding:3px 8px;font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };color:${on ? "var(--accent)" : "var(--text-muted)"};background:${
-                        on ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "transparent"
-                      };border-radius:2px;`,
-                    )}
-                  >
-                    {k}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <FieldSet>
+            <FieldLegend variant="label">investigation kind</FieldLegend>
+            <RadioGroup
+              aria-label="investigation kind"
+              value={invKind}
+              onValueChange={(value) => setInvKind(value)}
+              className="flex flex-wrap gap-3"
+            >
+              {cfg.invKinds.map((kindOption) => (
+                <Field key={kindOption} orientation="horizontal" className="w-auto">
+                  <RadioGroupItem id={`inv-kind-${kindOption}`} value={kindOption} aria-label={kindOption} />
+                  <FieldLabel htmlFor={`inv-kind-${kindOption}`} className="font-mono text-xs font-normal normal-case">
+                    {kindOption}
+                  </FieldLabel>
+                </Field>
+              ))}
+            </RadioGroup>
+          </FieldSet>
         )}
-        <div style={css("display:flex;align-items:center;gap:14px;")}>
-          <button type="button" onClick={(): void => setAuto((a) => !a)} style={autoStyle}>
-            <span>auto-pilot</span>
-            <span>{auto ? "on" : "off"}</span>
-          </button>
-          <FieldHelp text="auto-pilot lets AILA plan and run turns without asking for confirmation each step. turn off to step through every turn manually." />
-          <label style={css("display:inline-flex;align-items:center;gap:7px;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
-            budget usd
-            <input
-              value={String(budget)}
-              onChange={(e): void => {
-                const n = Number(e.target.value);
-                setBudget(Number.isFinite(n) ? n : 0);
-              }}
-              style={css("width:70px;min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 8px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;")}
+        <div className="flex flex-wrap items-center gap-3">
+          <Field orientation="horizontal" className="w-auto">
+            <Checkbox
+              id="auto-pilot"
+              aria-label="auto-pilot"
+              checked={auto}
+              onCheckedChange={(checked) => setAuto(() => checked)}
             />
-          </label>
-          <FieldHelp text="hard ceiling for LLM spend on this investigation in USD. defaults to 50; edit before launching to override." />
+            <FieldLabel htmlFor="auto-pilot" className="font-mono text-[13px] font-normal uppercase">auto-pilot</FieldLabel>
+            <Badge variant={auto ? "default" : "secondary"}>{auto ? "on" : "off"}</Badge>
+            <FieldHelp text="auto-pilot lets AILA plan and run turns without asking for confirmation each step. turn off to step through every turn manually." />
+          </Field>
+          <Field orientation="horizontal" className="w-auto">
+            <FieldLabel htmlFor="budget-usd" className="font-mono text-xs font-normal uppercase text-muted-foreground">budget usd</FieldLabel>
+            <Input
+              id="budget-usd"
+              aria-label="budget usd"
+              type="number"
+              value={String(budget)}
+              onChange={(event): void => {
+                const value = Number(event.target.value);
+                setBudget(Number.isFinite(value) ? value : 0);
+              }}
+              className="w-24 font-mono text-[13px]"
+            />
+            <FieldHelp text="hard ceiling for LLM spend on this investigation in USD. defaults to 50; edit before launching to override." />
+          </Field>
         </div>
-      </div>
+      </FieldGroup>
     );
   }
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-      <div style={css("font-size:13px;letter-spacing:0.06em;color:var(--text-muted);")}>
-        {`creating investigation \u00b7 ${targetName || kd?.l || ""}`}
+    <div className="flex flex-col gap-2">
+      <div className="text-[13px] tracking-wide text-muted-foreground">
+        {`creating investigation · ${targetName || kd?.l || ""}`}
       </div>
       {launchError ? (
-        <div style={css("padding:8px 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:13px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;")}>
-          {launchError}
-        </div>
+        <Alert variant="destructive">
+          <AlertDescription className="whitespace-pre-wrap break-words">{launchError}</AlertDescription>
+        </Alert>
       ) : null}
-      {cfg.stages.map((st, i) => {
-        const done = stage > i;
-        const run = stage === i;
-        const dot = css(
-          `width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${
-            done ? "var(--status-ok)" : run ? "var(--accent)" : "var(--text-faint)"
-          };${run ? "animation:acbreathe 1s ease-in-out infinite;" : ""}`,
-        );
-        const textStyle = css(
-          `font-size:13px;letter-spacing:0.04em;color:${done || run ? "var(--text-primary)" : "var(--text-faint)"};`,
-        );
-        const stStyle = css(
-          `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${
-            done ? "var(--status-ok)" : run ? "var(--accent)" : "var(--text-faint)"
-          };`,
-        );
-        const stTxt = done ? "done" : run ? "running" : "pending";
+      {cfg.stages.map((stageDef, index) => {
+        const done = stage > index;
+        const running = stage === index;
+        const status = done ? "done" : running ? "running" : "pending";
         return (
-          <div
-            key={st[0]}
-            style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:2px;")}
-          >
-            <span style={dot} />
-            <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
-              <span style={textStyle}>{st[0].replace(/_/g, " ")}</span>
-              <span style={css("font-size:13px;color:var(--text-faint);letter-spacing:0.02em;")}>{st[1]}</span>
+          <Card key={stageDef[0]} size="sm" className="flex-row items-center gap-2 px-3 py-2">
+            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+              {done ? <Check className="size-4 text-primary" /> : running ? <Spinner /> : <span className="size-3 rounded-full border border-border" />}
             </span>
-            <span style={stStyle}>{stTxt}</span>
-          </div>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className={done || running ? "text-[13px] text-foreground" : "text-[13px] text-muted-foreground"}>
+                {stageDef[0].replace(/_/g, " ")}
+              </span>
+              <span className="text-[13px] text-muted-foreground">{stageDef[1]}</span>
+            </span>
+            <Badge variant={done ? "secondary" : running ? "default" : "outline"}>{status}</Badge>
+          </Card>
         );
       })}
     </div>

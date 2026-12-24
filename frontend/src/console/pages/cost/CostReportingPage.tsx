@@ -2,7 +2,7 @@
  * CostReportingPage -- bespoke admin window merging the former cost / cost-roi /
  * executive views into one page (req 47).
  *
- * Three in-page segments toggled by a button strip (not by nav):
+ * Three in-page segments exposed through an accessible tab strip (not by module nav):
  *   - overview: spend-over-time chart (/cost/history) + per-model / per-task /
  *     per-module breakdowns + the ROI trio (/cost/roi).
  *   - detail:   filterable, paginated LLM interaction log (/admin/llm-log) with
@@ -17,16 +17,14 @@
 import { useState } from "react";
 import type { JSX } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { WindowChromeProps } from "../../contract";
 import { ConsoleWindow } from "../../window";
 import CostConfigs from "./CostConfigs";
 import CostDetail from "./CostDetail";
 import CostOverview from "./CostOverview";
-import {
-  EMPTY_DETAIL_FILTERS,
-  SEGMENTS,
-  segButton,
-} from "./kit";
+import { EMPTY_DETAIL_FILTERS, SEGMENTS } from "./kit";
 import type { DetailFilters, Dim, Segment } from "./kit";
 
 const SEGMENT_LABEL: Record<Segment, string> = {
@@ -72,32 +70,11 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        admin &middot; cost
+      <Badge className="h-full rounded-none px-3 tracking-[0.14em]">admin · cost</Badge>
+      <span className="flex items-center px-3 text-muted-foreground">
+        /cost/* · /admin/llm-log · /config/platform
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        /cost/* &middot; /admin/llm-log &middot; /config/platform
-      </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -114,71 +91,33 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 13,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)", fontWeight: 400, letterSpacing: "0.16em" }}>
-          admin &middot; cost &amp; reporting
-        </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          spend, breakdowns, ROI, and cost configuration
-        </span>
+      <header className="flex flex-none flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
+        <span className="font-medium tracking-[0.16em] text-foreground">admin · cost &amp; reporting</span>
+        <span className="normal-case tracking-[0.04em]">spend, breakdowns, ROI, and cost configuration</span>
       </header>
 
-      <nav
-        aria-label="cost page segments"
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          gap: 8,
-          padding: "9px 14px",
-          borderBottom: "1px solid var(--border)",
-          background: "color-mix(in srgb,var(--surface-chrome) 60%,transparent)",
-        }}
-      >
-        {SEGMENTS.map((seg) => (
-          <button
-            key={seg}
-            type="button"
-            aria-current={segment === seg ? "page" : undefined}
-            onClick={() => goSegment(seg)}
-            style={segButton(segment === seg)}
-          >
-            {SEGMENT_LABEL[seg]}
-          </button>
-        ))}
-      </nav>
+      <Tabs value={segment} onValueChange={(value) => goSegment(value as Segment)} className="min-h-0 flex-1 gap-0">
+        <nav aria-label="cost page segments" className="flex flex-none border-b border-border bg-muted/30 px-4 py-2">
+          <TabsList variant="line">
+            {SEGMENTS.map((item) => (
+              <TabsTrigger key={item} value={item}>{SEGMENT_LABEL[item]}</TabsTrigger>
+            ))}
+          </TabsList>
+        </nav>
 
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 12 }}>
-        {segment === "overview" ? (
-          <CostOverview dim={dim} onDim={applyDim} />
-        ) : segment === "detail" ? (
-          <CostDetail filters={detailFilters} onFilters={setDetailFilters} />
-        ) : (
-          <CostConfigs />
-        )}
-      </main>
+        <main className="flex min-h-0 flex-1 flex-col p-3">
+          <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
+            <CostOverview dim={dim} onDim={applyDim} />
+          </TabsContent>
+          <TabsContent value="detail" className="flex min-h-0 flex-1 flex-col">
+            <CostDetail filters={detailFilters} onFilters={setDetailFilters} />
+          </TabsContent>
+          <TabsContent value="configs" className="flex min-h-0 flex-1 flex-col">
+            <CostConfigs />
+          </TabsContent>
+        </main>
+      </Tabs>
     </ConsoleWindow>
   );
 }

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type JSX } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { RenderResult } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import SastCodeWorkbench from "./SastCodeWorkbench";
@@ -101,22 +102,21 @@ const sharedCss = readFileSync("src/styles/globals.css", "utf8");
 const workbenchCss = readFileSync("src/console/pages/SastCodeWorkbench.css", "utf8");
 let workbenchStyle: HTMLStyleElement;
 
-function injectWorkbenchStyles(viewportWidth = 1200, coarsePointer = false): HTMLStyleElement {
+function injectWorkbenchStyles(viewportWidth = 1200): HTMLStyleElement {
   let componentCss = workbenchCss;
   // jsdom does not evaluate device media. Enable the real matching blocks so
   // assertions below exercise the parsed stylesheet and computed cascade.
   if (viewportWidth <= 700) componentCss = componentCss.replace("@media (max-width: 700px)", "@media all");
   if (viewportWidth <= 390) componentCss = componentCss.replace("@media (max-width: 390px)", "@media all");
-  if (coarsePointer) componentCss = componentCss.replace("@media (pointer: coarse)", "@media all");
   const style = document.createElement("style");
   style.textContent = sharedCss + componentCss;
   document.head.append(style);
   return style;
 }
 
-function renderWorkbench(onClose = vi.fn()): void {
+function renderWorkbench(onClose = vi.fn()): RenderResult {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(<QueryClientProvider client={client}><SastCodeWorkbench targetId="target-1" auditId="audit-1" diagnostics={diagnostics} onClose={onClose} /></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><SastCodeWorkbench targetId="target-1" auditId="audit-1" diagnostics={diagnostics} onClose={onClose} /></QueryClientProvider>);
 }
 
 beforeEach(() => {
@@ -198,27 +198,14 @@ describe("SastCodeWorkbench", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open workbench fixture" }));
   });
 
-  it("keeps the portal, read-only Monaco configuration, typography, and control targets", async () => {
-    renderWorkbench();
+  it("portals the dialog and keeps Monaco read-only", async () => {
+    const view = renderWorkbench();
     expect(await screen.findByText(/def handle/)).toBeTruthy();
     const dialog = screen.getByRole("dialog", { name: "SAST code workbench" });
-    expect(dialog.parentElement).toBe(document.body);
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(probe.options).toMatchObject({ readOnly: true, domReadOnly: true, fontSize: 13 });
-    expect(window.getComputedStyle(dialog).fontSize).toBe("13px");
-    const metadata = await screen.findByText("2 problems · 1 files");
-    expect(window.getComputedStyle(metadata).fontSize).toBe("12px");
-
-    const close = screen.getByRole("button", { name: "Close" });
-    const filter = screen.getByRole("textbox", { name: "Filter repository files" });
-    expect(window.getComputedStyle(close).minHeight).toBe("32px");
-    expect(window.getComputedStyle(close).minWidth).toBe("32px");
-    expect(window.getComputedStyle(filter).minHeight).toBe("32px");
-
-    workbenchStyle.remove();
-    workbenchStyle = injectWorkbenchStyles(1200, true);
-    expect(window.getComputedStyle(close).minHeight).toBe("44px");
-    expect(window.getComputedStyle(close).minWidth).toBe("44px");
-    expect(window.getComputedStyle(filter).minHeight).toBe("44px");
+    expect(await screen.findByText("2 problems · 1 files")).toBeTruthy();
   });
 
   it("computes contained vertical workbench layouts at 700px and 390px", async () => {

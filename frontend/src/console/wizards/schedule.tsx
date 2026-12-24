@@ -2,11 +2,13 @@
  * cron + live "resolved schedule" preview (cron, plain english, next 3 runs).
  * The preview computes with the same 5-field parser the backend uses. */
 
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
 
-import { css } from "../css";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { CRON_PRESETS, WEEKDAY_NAMES, formatFireTime, humanizeCron, nextRuns } from "../pages/cronPreview";
-import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "./fields";
 
 export interface ScheduleState {
   presetId: string;
@@ -41,122 +43,128 @@ export function cronFromSchedule(st: ScheduleState): string {
 export function SchedulePicker({
   st,
   onChange,
+  occurrencePolicy,
 }: {
   st: ScheduleState;
   onChange: (patch: Partial<ScheduleState>) => void;
+  occurrencePolicy?: string;
 }): JSX.Element {
   const preset = CRON_PRESETS.find((p) => p.id === st.presetId) ?? null;
   const expr = cronFromSchedule(st);
   const preview = nextRuns(expr, 3);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <p style={helpText}>
-        {
-          "pick a preset or supply a raw cron string. the preview below shows the next three fire times computed by the same 5-field parser the backend uses (croniter). schedules run in utc."
-        }
-      </p>
-      <label style={fieldCol}>
-        <span style={labelStyle}>preset</span>
-        <select
-          value={st.presetId}
-          onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange({ presetId: e.target.value })}
-          style={selectStyle}
-        >
-          {CRON_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label}
-            </option>
-          ))}
-          <option value="custom">custom cron (5 fields, utc)</option>
-        </select>
-      </label>
+    <FieldGroup className="automation-schedule-picker">
+      <FieldDescription>
+        pick a preset or supply a raw cron string. the preview below shows the next three fire times computed by the same 5-field parser the backend uses (croniter). schedules run in utc.
+      </FieldDescription>
+      {occurrencePolicy ? <FieldDescription>{occurrencePolicy}</FieldDescription> : null}
+      <Field>
+        <FieldLabel htmlFor="schedule-preset">preset</FieldLabel>
+        <Select value={st.presetId} onValueChange={(value) => {
+          if (value !== null) onChange({ presetId: value });
+        }}>
+          <SelectTrigger id="schedule-preset" aria-label="preset" className="w-full font-mono text-[13px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {CRON_PRESETS.map((item) => (
+              <SelectItem key={item.id} value={item.id}>
+                {item.label}
+              </SelectItem>
+            ))}
+            <SelectItem value="custom">custom cron (5 fields, utc)</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
       {preset && (preset.needsTime || preset.needsWeekday || preset.needsDayOfMonth) ? (
-        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;")}>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-2.5">
           {preset.needsTime ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>time (utc)</span>
-              <input
+            <Field>
+              <FieldLabel htmlFor="schedule-time">time (utc)</FieldLabel>
+              <Input
+                id="schedule-time"
                 type="time"
                 value={`${String(st.hour).padStart(2, "0")}:${String(st.minute).padStart(2, "0")}`}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                  const [h, m] = e.target.value.split(":");
-                  onChange({ hour: Number(h) || 0, minute: Number(m) || 0 });
+                onChange={(event): void => {
+                  const [hours, minutes] = event.target.value.split(":");
+                  onChange({ hour: Number(hours) || 0, minute: Number(minutes) || 0 });
                 }}
-                style={inputStyle}
+                className="font-mono text-[13px]"
               />
-            </label>
+            </Field>
           ) : null}
           {preset.needsWeekday ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>weekday</span>
-              <select
-                value={st.weekday}
-                onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange({ weekday: Number(e.target.value) })}
-                style={selectStyle}
-              >
-                {WEEKDAY_NAMES.map((n, i) => (
-                  <option key={n} value={i}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Field>
+              <FieldLabel htmlFor="schedule-weekday">weekday</FieldLabel>
+              <Select value={String(st.weekday)} onValueChange={(value) => {
+                if (value !== null) onChange({ weekday: Number(value) });
+              }}>
+                <SelectTrigger id="schedule-weekday" aria-label="weekday" className="w-full font-mono text-[13px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {WEEKDAY_NAMES.map((name, index) => (
+                    <SelectItem key={name} value={String(index)}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
           ) : null}
           {preset.needsDayOfMonth ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>day of month (1-28)</span>
-              <input
+            <Field>
+              <FieldLabel htmlFor="schedule-day-of-month">day of month (1-28)</FieldLabel>
+              <Input
+                id="schedule-day-of-month"
                 type="number"
                 min={1}
                 max={28}
                 value={st.dayOfMonth}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                  const n = Number(e.target.value);
-                  onChange({ dayOfMonth: Number.isFinite(n) ? Math.max(1, Math.min(28, n)) : 1 });
+                onChange={(event): void => {
+                  const value = Number(event.target.value);
+                  onChange({ dayOfMonth: Number.isFinite(value) ? Math.max(1, Math.min(28, value)) : 1 });
                 }}
-                style={inputStyle}
+                className="font-mono text-[13px]"
               />
-            </label>
+            </Field>
           ) : null}
         </div>
       ) : null}
       {st.presetId === "custom" ? (
-        <label style={fieldCol}>
-          <span style={labelStyle}>custom cron (minute hour dom month dow)</span>
-          <input
-            style={inputStyle}
+        <Field>
+          <FieldLabel htmlFor="schedule-custom-cron">custom cron (minute hour dom month dow)</FieldLabel>
+          <Input
+            id="schedule-custom-cron"
             value={st.customExpr}
             placeholder="0 9 * * 1-5"
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange({ customExpr: e.target.value })}
+            onChange={(event): void => onChange({ customExpr: event.target.value })}
+            className="font-mono text-[13px]"
           />
-          <span style={helpText}>
-            {
-              "the server (croniter) is still the validator. this preview understands the common shapes; anything more exotic still submits and the server will accept or reject it on POST."
-            }
-          </span>
-        </label>
+          <FieldDescription>
+            the server (croniter) is still the validator. this preview understands the common shapes; anything more exotic still submits and the server will accept or reject it on POST.
+          </FieldDescription>
+        </Field>
       ) : null}
-      <div
-        style={css(
-          "padding:9px 11px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:6px;",
-        )}
-      >
-        <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          {"resolved schedule"}
-        </span>
-        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:13px;")}>
-          <span style={css("color:var(--text-faint);")}>cron</span>
-          <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{expr || "\u2014"}</span>
-          <span style={css("color:var(--text-faint);")}>in plain english</span>
-          <span style={css("color:var(--text-primary);")}>{expr ? humanizeCron(expr) : "\u2014"}</span>
-          <span style={css("color:var(--text-faint);")}>next 3 runs</span>
-          <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
-            {preview.length > 0
-              ? preview.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
-              : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days -- check the expression"}</span>}
-          </span>
-        </div>
-      </div>
-    </div>
+      <Card size="sm" className="gap-2 bg-muted/30">
+        <CardHeader>
+          <CardTitle className="text-xs uppercase tracking-[0.14em] text-muted-foreground">resolved schedule</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <dl className="automation-schedule-preview grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
+            <dt className="text-muted-foreground">cron</dt>
+            <dd className="min-w-0 break-all font-mono text-foreground">{expr || "—"}</dd>
+            <dt className="text-muted-foreground">in plain english</dt>
+            <dd className="text-foreground">{expr ? humanizeCron(expr) : "—"}</dd>
+            <dt className="text-muted-foreground">next 3 runs</dt>
+            <dd className="flex flex-col gap-0.5 text-foreground">
+              {preview.length > 0
+                ? preview.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>)
+                : <span className="text-destructive">no fire time in the next 370 days -- check the expression</span>}
+            </dd>
+          </dl>
+        </CardContent>
+      </Card>
+    </FieldGroup>
   );
 }

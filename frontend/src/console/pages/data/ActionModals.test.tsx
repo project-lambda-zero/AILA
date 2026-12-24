@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ActionModals } from "./ActionModals";
@@ -72,32 +73,30 @@ function Harness({
 afterEach(cleanup);
 
 describe("ActionModals focus management", () => {
-  it("names the action dialog, traps Tab, makes the background inert, and restores the invoker", () => {
+  it("names the action dialog, traps Tab, isolates the background, and restores the invoker", async () => {
+    const user = userEvent.setup();
     render(<Harness />);
     const opener = screen.getByRole("button", { name: "open action" });
     opener.focus();
-    fireEvent.click(opener);
+    await user.click(opener);
 
     const dialog = screen.getByRole("dialog", { name: "Rotate credential" });
     const reason = screen.getByLabelText("Reason");
     const submit = screen.getByRole("button", { name: "Rotate credential" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(document.activeElement).toBe(reason);
-    expect(opener.inert).toBe(true);
-    expect(reason.classList.contains("data-action-modal-input")).toBe(true);
-    expect(reason.getAttribute("style")).toBeNull();
-    expect(dialog.getAttribute("style")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(reason));
+    expect(opener.closest("[inert], [data-base-ui-inert]")).not.toBeNull();
 
     submit.focus();
-    fireEvent.keyDown(submit, { key: "Tab" });
-    expect(document.activeElement).toBe(reason);
-    fireEvent.keyDown(reason, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(submit);
+    await user.tab();
+    await waitFor(() => expect(document.activeElement).toBe(reason));
+    await user.tab({ shift: true });
+    await waitFor(() => expect(document.activeElement).toBe(submit));
 
     fireEvent.keyDown(submit, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(opener.inert).toBe(false);
-    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(opener.closest("[inert], [data-base-ui-inert]")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it("does not dismiss a pending action on Escape", () => {
@@ -107,25 +106,26 @@ describe("ActionModals focus management", () => {
     expect(screen.getByRole("dialog", { name: "Rotate credential" })).toBeTruthy();
   });
 
-  it("focuses the reveal close control and contains navigation in both directions", () => {
+  it("focuses the reveal close control and contains navigation in both directions", async () => {
+    const user = userEvent.setup();
     render(<Harness reveal />);
     const opener = screen.getByRole("button", { name: "open reveal" });
     opener.focus();
-    fireEvent.click(opener);
+    await user.click(opener);
 
     expect(screen.getByRole("dialog", { name: "One-time credential" })).toBeTruthy();
     const copy = screen.getByRole("button", { name: "copy token" });
     const done = screen.getByRole("button", { name: "done" });
-    expect(document.activeElement).toBe(done);
+    await waitFor(() => expect(document.activeElement).toBe(done));
 
-    fireEvent.keyDown(done, { key: "Tab" });
-    expect(document.activeElement).toBe(copy);
-    fireEvent.keyDown(copy, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(done);
+    await user.tab();
+    await waitFor(() => expect(document.activeElement).toBe(copy));
+    await user.tab({ shift: true });
+    await waitFor(() => expect(document.activeElement).toBe(done));
 
     fireEvent.keyDown(done, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
   it("shows copied only after the clipboard write succeeds", async () => {
@@ -209,5 +209,39 @@ describe("ActionModals focus management", () => {
     expect(role.textContent).toBe("copy");
     expect(rawKey.closest(".data-action-modal-reveal-entry")?.querySelector("[role='alert']")).not.toBeNull();
     expect(prefix.closest(".data-action-modal-reveal-entry")?.querySelector("[role='alert']")).toBeNull();
+  });
+
+  it("collects select fields through the stock option popup", async () => {
+    const action: PageAction = {
+      label: "Change priority",
+      method: "POST",
+      endpoint: "/records/{id}/priority",
+      fields: [{
+        name: "priority",
+        label: "Priority",
+        type: "select",
+        options: [{ value: "high", label: "High" }, { value: "low", label: "Low" }],
+      }],
+    };
+    const setActionVals = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ActionModals
+        actionForm={{ action, row: null }}
+        actionVals={{}}
+        setActionVals={setActionVals}
+        actionErr={null}
+        visibleFields={(candidate) => candidate.fields ?? []}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+        actionPending={false}
+        reveal={null}
+        onRevealClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Priority" }));
+    await user.click(await screen.findByRole("option", { name: "High" }));
+    expect(setActionVals).toHaveBeenCalledWith({ priority: "high" });
   });
 });

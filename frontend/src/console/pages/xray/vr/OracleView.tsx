@@ -1,12 +1,14 @@
 import type { JSX } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 import type { Branch, DispatchState, LedgerRow, McpCall } from "../../../../api/types";
 import { css } from "../../../css";
 import { DispatchHubState, type NodeState } from "../dispatch";
 import { grid2, type PaneView } from "../layout";
 import { Panel } from "../Panel";
 import { personaTone } from "../persona";
-import { H, emptyNote, kLabel, kVal, kv } from "../theme";
+import { H, kLabel, kVal, kv } from "../theme";
 import { buildMcpDisplay, type ToolCallRow } from "./derive";
 import { OraclePanel, type DetailItem } from "./OraclePanel";
 
@@ -45,7 +47,7 @@ export function OracleView({
       </Panel>
       <Panel {...pv("mcp")} title="mcp calls" tag="M" signature="provider · persona" right={<span style={css("font-size:12px;color:var(--text-faint);")}>{mcpDisplay.length}</span>}>
         {mcpDisplay.length === 0 ? (
-          <div style={emptyNote}>no mcp calls yet.</div>
+          <Empty className="gap-0 border-0 p-4"><EmptyDescription>no mcp calls yet.</EmptyDescription></Empty>
         ) : (
           mcpDisplay.map((c) => {
             const stCol = c.status === "ok" ? H.mint : c.status === "pending" ? H.amber : H.err;
@@ -55,9 +57,9 @@ export function OracleView({
                 type="button"
                 onClick={() => setDetail({ title: c.label, rows: c.rows, body: c.body })}
                 className="xray-record-button"
-                style={css("display:flex;align-items:center;gap:8px;")}
+                style={css("display:flex;align-items:center;gap:var(--space-2);")}
               >
-                <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;padding:1px 5px;border-radius:2px;color:${stCol};border:1px solid color-mix(in srgb,${stCol} 40%,transparent);`)}>{c.status}</span>
+                <Badge variant="outline" className="h-5 flex-none rounded-sm px-1 font-mono text-[10px] font-normal uppercase" style={{ color: stCol, borderColor: `color-mix(in srgb, ${stCol} 40%, transparent)` }}>{c.status}</Badge>
                 <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{c.label}</span>
                 {c.latency !== null ? <span className="xray-numeric" style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{c.latency}ms</span> : null}
                 {c.server ? <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.04em;color:var(--text-faint);")}>{c.server}</span> : null}
@@ -77,10 +79,10 @@ export function OracleView({
             {detail.body ? (<><span style={kLabel}>detail</span><span style={kVal}>{detail.body}</span></>) : null}
           </div>
         ) : (
-          <div style={css("padding:13px;font-size:13px;color:var(--text-muted);line-height:1.5;")}>
-            Nothing selected.
-            <div style={css("margin-top:8px;font-size:13px;color:var(--text-muted);")}>Click any ledger row, hypothesis or MCP call. The record opens here — a pane, never a modal.</div>
-          </div>
+          <Empty className="gap-2 border-0 p-3">
+            <EmptyDescription>Nothing selected.</EmptyDescription>
+            <EmptyDescription>Click any ledger row, hypothesis or MCP call. The record opens here — a pane, never a modal.</EmptyDescription>
+          </Empty>
         )}
       </Panel>
     </div>

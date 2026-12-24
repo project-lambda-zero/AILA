@@ -18,18 +18,18 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 
 import type { ScheduledReportCreate, ScheduledReportRow } from "../../api/scheduledReports";
 import { useCreateScheduledReport, useScheduledReportKinds } from "../../api/scheduledReports";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import {
   apiErrMessage,
-  fieldCol,
-  inputStyle,
-  labelStyle,
   SchedulePicker,
   WizardShell,
   cronFromSchedule,
@@ -44,7 +44,7 @@ import { CreatedPanel, ReportReview } from "./scheduledReport/review";
 
 /* -------------------------------------------------------------------------- *
  * step chrome -- the five steps as WizardStepDefs the shared WizardShell reads
- * for its `step N of M` strip, purpose line, and progress segments.
+ * for its `step N of M` strip, purpose line, and progress bar.
  * -------------------------------------------------------------------------- */
 
 const WIZARD_STEPS: WizardStepDef[] = [
@@ -191,16 +191,17 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
   /* ---- per-step body ---------------------------------------------------- */
 
   const step1 = (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <label style={fieldCol}>
-        <span style={labelStyle}>report name</span>
-        <input
-          style={inputStyle}
+    <div className="flex flex-col gap-3">
+      <Field>
+        <FieldLabel htmlFor="scheduled-report-name">report name</FieldLabel>
+        <Input
+          id="scheduled-report-name"
           value={name}
           placeholder="fleet weekly summary"
-          onChange={(e: ChangeEvent<HTMLInputElement>): void => setName(e.target.value)}
+          onChange={(event): void => setName(event.target.value)}
+          className="font-mono text-[13px]"
         />
-      </label>
+      </Field>
       <KindCatalog
         kinds={kindsRows}
         loading={kindsQ.isLoading}
@@ -249,32 +250,13 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"admin \u00b7 new scheduled report"}
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">
+        admin · new scheduled report
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
         POST /scheduled-reports
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -292,33 +274,17 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
       footerExtras={statusStrip}
     >
       {created ? (
-        <main
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: 14,
-            overflow: "auto",
-            padding: 18,
-          }}
-        >
+        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
           <CreatedPanel created={created} recipients={recipients} />
           <div>
-            <button
-              type="button"
-              onClick={onBack}
-              style={css(
-                "padding:0 14px;min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
-              )}
-            >
+            <Button type="button" variant="outline" className="min-h-8 px-4 font-mono text-[13px] uppercase" onClick={onBack}>
               close
-            </button>
+            </Button>
           </div>
         </main>
       ) : (
-        <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <div style={{ flex: 1, minHeight: 0 }}>
+        <main className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
             <WizardShell
               heading="new scheduled report"
               steps={WIZARD_STEPS}

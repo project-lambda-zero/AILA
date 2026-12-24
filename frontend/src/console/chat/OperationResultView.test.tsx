@@ -3,12 +3,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { OperationActionStatus } from "../../api/operations";
-import { OperationStatusBadge } from "./OperationResultView";
+import type { OperationActionStatus, OperationResult } from "../../api/operations";
+import OperationResultView, { OperationStatusBadge } from "./OperationResultView";
 
 afterEach(cleanup);
 
-describe("OperationStatusBadge", () => {
+describe("OperationResultView", () => {
   it("uses truthful labels for every durable action state", () => {
     const states: OperationActionStatus[] = [
       "pending",
@@ -37,5 +37,30 @@ describe("OperationStatusBadge", () => {
     expect(screen.getByText("cancelled")).toBeTruthy();
     expect(screen.getByText("conflict")).toBeTruthy();
     expect(screen.getByText("expired")).toBeTruthy();
+  });
+
+  it("keeps result handles and safe external artifact links accessible", () => {
+    const result: OperationResult = {
+      status: "completed",
+      operation_id: "http.create_report",
+      data: {
+        task_id: "task-123",
+        artifacts: [{
+          artifact_id: "artifact-1",
+          label: "report.pdf",
+          url: "https://artifacts.example/report.pdf",
+        }],
+      },
+      error: null,
+      proposal: null,
+    };
+    render(<OperationResultView result={result} />);
+
+    expect(screen.getByRole("region", { name: "Operation result" })).toBeTruthy();
+    expect(screen.getByText("task-123")).toBeTruthy();
+    const link = screen.getByRole("link", { name: "open artifact" }) as HTMLAnchorElement;
+    expect(link.href).toBe("https://artifacts.example/report.pdf");
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toContain("noreferrer");
   });
 });

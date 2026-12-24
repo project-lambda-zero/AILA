@@ -19,7 +19,7 @@ const columns = [
   { label: "calls", cell: (row: Row) => row.count, numeric: true },
 ] as const;
 
-describe("admin Carbon table", () => {
+describe("admin table", () => {
   it("activates rows from the keyboard without giving tr button semantics", () => {
     const onRowClick = vi.fn();
     const view = render(
@@ -28,7 +28,7 @@ describe("admin Carbon table", () => {
     const region = screen.getByRole("region", { name: "Evaluation runs" });
     const row = screen.getByText("Alpha").closest("tr");
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("table", { name: "Evaluation runs" })).toBeTruthy();
     expect(row?.getAttribute("role")).not.toBe("button");
     expect(row?.tabIndex).toBe(0);
     expect(row?.getAttribute("aria-selected")).toBe("false");
@@ -43,19 +43,16 @@ describe("admin Carbon table", () => {
       <Table rows={rows} columns={columns} rowKey={(row) => row.id} onRowClick={onRowClick} selectedKey="run-1" caption="Evaluation runs" />,
     );
     expect(row.getAttribute("aria-selected")).toBe("true");
-    expect(row.classList.contains("cds--data-table--selected")).toBe(true);
   });
 
-  it("aligns declared numeric columns right and uses sentence-case headers", () => {
+  it("uses sentence-case headers and preserves numeric values", () => {
     render(<Table rows={rows} columns={columns} rowKey={(row) => row.id} />);
-    const header = screen.getByRole("columnheader", { name: "Calls" });
-    const cell = screen.getByText("2").closest("td");
-    expect(header.style.textAlign).toBe("right");
-    expect(cell?.style.textAlign).toBe("right");
+    expect(screen.getByRole("columnheader", { name: "Calls" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "2" })).toBeTruthy();
   });
 });
 
-describe("admin Carbon query states", () => {
+describe("admin query states", () => {
   it("distinguishes loading, failure, and empty results", () => {
     const view = render(<QueryState loading error={null} empty={false} emptyText="No runs" />);
     expect(screen.getByText("Loading…")).toBeTruthy();

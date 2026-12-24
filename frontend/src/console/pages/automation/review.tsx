@@ -1,10 +1,12 @@
 /** Step 5 (review) and the post-create confirmation panel for the automation
  * wizard. */
 
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field } from "@/components/ui/field";
 import type { AutomationActionInfo, AutomationSchedule } from "../../../api/automation";
-import { css } from "../../css";
 import { formatFireTime, humanizeCron } from "../cronPreview";
 
 /** Step 5: the review grid the operator confirms before submit. */
@@ -16,6 +18,8 @@ export function ScheduleReview({
   cronRuns,
   kwargsPreview,
   enabled,
+  securityAction,
+  grantRequired,
   onToggleEnabled,
 }: {
   actionId: string;
@@ -25,89 +29,73 @@ export function ScheduleReview({
   cronRuns: Date[];
   kwargsPreview: ReactNode;
   enabled: boolean;
+  securityAction: boolean;
+  grantRequired: boolean;
   onToggleEnabled: (enabled: boolean) => void;
 }): JSX.Element {
   const humanCron = cronExpr ? humanizeCron(cronExpr) : "\u2014";
+
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <div
-        style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:130px 1fr;gap:6px 12px;font-size:13px;",
+    <dl className="automation-review-grid grid grid-cols-[130px_1fr] gap-x-3 gap-y-2 rounded-md border border-border bg-muted/30 p-3 text-[13px]">
+      <dt className="text-muted-foreground">action</dt><dd className="font-mono">{actionId}</dd>
+      {selectedAction ? (
+        <>
+          <dt className="text-muted-foreground">module</dt><dd>{selectedAction.module_id}</dd>
+          <dt className="text-muted-foreground">description</dt><dd>{selectedAction.description}</dd>
+        </>
+      ) : null}
+      <dt className="text-muted-foreground">target</dt><dd className="font-mono">{targetName}</dd>
+      <dt className="text-muted-foreground">cron</dt><dd className="font-mono">{cronExpr || "—"}</dd>
+      <dt className="text-muted-foreground">plain english</dt><dd>{humanCron}</dd>
+      <dt className="text-muted-foreground">next runs</dt>
+      <dd className="flex flex-col gap-1">
+        {cronRuns.length > 0 ? cronRuns.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>) : <span className="text-destructive">no fire time in the next 370 days</span>}
+      </dd>
+      <dt className="text-muted-foreground">arguments</dt><dd className="min-w-0">{kwargsPreview}</dd>
+      {selectedAction?.requires_icuhub_grant ? (
+        <>
+          <dt className="text-muted-foreground">ICUHUB grant</dt>
+          <dd>{grantRequired ? "current active personal grant -- validated and attached on create" : "not attached while the schedule is created paused"}</dd>
+        </>
+      ) : null}
+      {securityAction ? (
+        <>
+          <dt className="text-muted-foreground">missed occurrences</dt>
+          <dd>coalesce to the latest occurrence only; no catch-up storm</dd>
+        </>
+      ) : null}
+      <dt className="text-muted-foreground">enabled</dt>
+      <dd>
+        {securityAction ? (
+          <span className="text-muted-foreground">no -- created paused; enable explicitly from Admin Automation</span>
+        ) : (
+          <Field orientation="horizontal" className="items-center">
+            <Checkbox aria-label="Schedule enabled" checked={enabled} onCheckedChange={onToggleEnabled} />
+            <span className="text-muted-foreground">{enabled ? "yes -- the runner will pick this up on its next tick" : "no -- created but paused"}</span>
+          </Field>
         )}
-      >
-        <span style={css("color:var(--text-faint);")}>action</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{actionId}</span>
-        {selectedAction ? (
-          <>
-            <span style={css("color:var(--text-faint);")}>module</span>
-            <span style={css("color:var(--text-primary);")}>{selectedAction.module_id}</span>
-            <span style={css("color:var(--text-faint);")}>description</span>
-            <span style={css("color:var(--text-primary);")}>{selectedAction.description}</span>
-          </>
-        ) : null}
-        <span style={css("color:var(--text-faint);")}>target</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{targetName}</span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanCron}</span>
-        <span style={css("color:var(--text-faint);")}>next runs</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
-          {cronRuns.length > 0
-            ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
-            : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
-        </span>
-        <span style={css("color:var(--text-faint);")}>arguments</span>
-        <div style={css("min-width:0;color:var(--text-primary);")}>{kwargsPreview}</div>
-        {selectedAction?.requires_icuhub_grant ? (
-          <>
-            <span style={css("color:var(--text-faint);")}>ICUHUB grant</span>
-            <span style={css("color:var(--text-primary);")}>
-              {enabled
-                ? "current active personal grant -- validated and attached on create"
-                : "not attached while the schedule is created paused"}
-            </span>
-          </>
-        ) : null}
-        <span style={css("color:var(--text-faint);")}>enabled</span>
-        <label style={css("display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-muted);cursor:pointer;")}>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => onToggleEnabled(e.target.checked)}
-          />
-          {enabled ? "yes -- the runner will pick this up on its next tick" : "no -- created but paused"}
-        </label>
-      </div>
-    </div>
+      </dd>
+    </dl>
   );
 }
 
 /** Post-submit confirmation panel: the created schedule's server-side fields. */
 export function CreatedSchedulePanel({ created }: { created: AutomationSchedule }): JSX.Element {
   return (
-    <div
-      style={css(
-        "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-      )}
-    >
-      <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
-        {"schedule created"}
-      </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
-        <span style={css("color:var(--text-faint);")}>id</span>
-        <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
-        <span style={css("color:var(--text-faint);")}>action</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.action_id}</span>
-        <span style={css("color:var(--text-faint);")}>target</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.target_name}</span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.cron_expression}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanizeCron(created.cron_expression)}</span>
-        <span style={css("color:var(--text-faint);")}>enabled</span>
-        <span style={css("color:var(--text-primary);")}>{created.enabled ? "yes" : "no"}</span>
-      </div>
-    </div>
+    <Alert className="border-primary bg-primary/10" role="status">
+      <AlertTitle className="uppercase tracking-[0.14em] text-primary">schedule created</AlertTitle>
+      <AlertDescription>
+        <dl className="automation-review-grid grid grid-cols-[130px_1fr] gap-x-3 gap-y-1 text-[13px] text-foreground">
+          <dt className="text-muted-foreground">id</dt><dd className="break-all">{String(created.id)}</dd>
+          <dt className="text-muted-foreground">action</dt><dd className="font-mono">{created.action_id}</dd>
+          <dt className="text-muted-foreground">target</dt><dd className="font-mono">{created.target_name}</dd>
+          <dt className="text-muted-foreground">cron</dt><dd className="font-mono">{created.cron_expression}</dd>
+          <dt className="text-muted-foreground">timezone</dt><dd>{created.cron_timezone}</dd>
+          <dt className="text-muted-foreground">plain english</dt><dd>{humanizeCron(created.cron_expression)}</dd>
+          <dt className="text-muted-foreground">revision</dt><dd>{created.revision}</dd>
+          <dt className="text-muted-foreground">enabled</dt><dd>{created.enabled ? "yes" : "no -- paused; creation did not execute an occurrence"}</dd>
+        </dl>
+      </AlertDescription>
+    </Alert>
   );
 }

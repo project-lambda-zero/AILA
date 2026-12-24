@@ -85,7 +85,8 @@ ENV PATH="/opt/venv/bin:$PATH"
 # only the data/report/backup directories and the service user's home are writable.
 WORKDIR /app
 COPY src/ ./src/
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md CHANGELOG.md ./
+COPY docs/ ./docs/
 COPY scripts/ ./scripts/
 COPY infra/ ./infra/
 

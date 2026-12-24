@@ -661,6 +661,8 @@ def _bootstrap_platform_tasks() -> None:
     # rejected with "function not found" and reaped as orphan-queued.
     for platform_module in (
         "aila.platform.tasks.entrypoints",
+        "aila.platform.tasks.chat",
+        "aila.platform.sessions.recovery",
         "aila.platform.tasks.report_tasks",
         "aila.platform.tasks.discovery",
         # Issue #158: nightly + on-demand trajectory -> SFT/DPO corpus export.
@@ -732,6 +734,12 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             "ARQ on_startup: builtin module registration failed: %s",
             exc, exc_info=True,
         )
+
+    # Duplicate or malformed action descriptors are fatal. The dispatcher uses
+    # this same builder, so API/default/pentest workers expose identical actions.
+    from aila.platform.automation.registration import build_automation_registry
+
+    build_automation_registry()
 
     await _sweep_orphan_running_tasks()
 

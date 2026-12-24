@@ -30,7 +30,7 @@ describe("task queue Resume", () => {
     const resumeBodies: unknown[] = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-      if (url.pathname === "/tasks") return json({ data: { tasks: rows, total: rows.length } });
+      if (url.pathname === "/tasks") return json({ data: rows, error: null, meta: { total: rows.length, offset: 0, limit: 50 } });
       if (url.pathname === "/me/integrations/icuhub") {
         return json({
           data: {
@@ -50,7 +50,7 @@ describe("task queue Resume", () => {
       }
       if (url.pathname === "/tasks/task-paused/resume" && init?.method === "POST") {
         resumeBodies.push(JSON.parse(String(init.body)));
-        return json({ data: { task_id: "task-paused", status: "queued" } });
+        return json({ data: { task_id: "task-paused", status: "queued" }, error: null, meta: {} });
       }
       return json({ detail: "not found" });
     });
@@ -84,6 +84,6 @@ describe("task queue Resume", () => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       return url.pathname === "/tasks/task-paused/resume";
     });
-    expect(resumeCall?.[1]?.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(new Headers(resumeCall?.[1]?.headers).get("Content-Type")).toBe("application/json");
   });
 });

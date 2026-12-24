@@ -8,30 +8,20 @@
 
 import type { JSX } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useInvestigations } from "../../api/hooks";
-import { css } from "../css";
 import { shortCaseId } from "../ids";
+import { moduleLabel } from "../nav";
 import type { WidgetProps } from "./types";
 
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
-);
-
-const LABEL = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);",
-);
-
-const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:13px;line-height:1.4;",
-);
-
-const KEY = css("color:var(--text-muted);");
-const VAL = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
+const ROW = "flex items-baseline justify-between gap-2 text-[13px] leading-snug";
+const KEY = "text-muted-foreground";
+const VALUE = "text-foreground tabular-nums";
 
 function formatTime(iso: string | undefined | null): string {
   if (!iso) return "";
@@ -49,38 +39,39 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
 
   if (q.isLoading) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>loading investigations...</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">bound case</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading investigations...</span>
+          <Skeleton className="h-3.5 w-3/4" />
+          <Skeleton className="h-3.5 w-full" />
+          <Skeleton className="h-3.5 w-5/6" />
+        </div>
+      </Card>
     );
   }
   if (q.isError) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>
-          failed to load investigations
-        </div>
-      </div>
-    );
-  }
-  if (!boundId) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>no bound investigation</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">bound case</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">failed to load investigations</AlertDescription>
+        </Alert>
+      </Card>
     );
   }
 
-  const inv = (q.data ?? []).find((row) => row.id === boundId);
+  const inv = boundId ? (q.data ?? []).find((row) => row.id === boundId) : undefined;
   if (!inv) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>no bound investigation</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">bound case</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">no bound investigation</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
     );
   }
 
@@ -89,52 +80,44 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
   const branches = inv.branch_count ?? 0;
 
   return (
-    <div style={ROOT}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={LABEL}>bound case</div>
+    <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">bound case</div>
         {onUnbind ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
+            className="font-mono text-xs font-normal uppercase"
             onClick={onUnbind}
             title="Unbind this investigation"
-            style={{
-              background: "transparent",
-              border: "1px solid var(--border-soft)",
-              borderRadius: "2px",
-              color: "var(--text-faint)",
-              fontFamily: "var(--font-mono)",
-              fontSize: 13,
-              letterSpacing: "0.08em",
-              textTransform: "uppercase",
-              padding: "1px 5px",
-              minHeight: "var(--control-h)",
-              cursor: "pointer",
-            }}
           >
             unbind
-          </button>
+          </Button>
         ) : null}
       </div>
-      <div style={ROW}>
-        <span style={KEY}>module</span>
-        <span style={VAL}>{moduleId}</span>
+      <div className={ROW}>
+        <span className={KEY}>module</span>
+        <span className={VALUE}>{moduleLabel(moduleId)}</span>
       </div>
-      <div style={ROW}>
-        <span style={KEY}>id</span>
-        <span style={VAL}>{shortCaseId(moduleId, inv.id)}</span>
+      <div className={ROW}>
+        <span className={KEY}>id</span>
+        <span className={VALUE}>{shortCaseId(moduleId, inv.id)}</span>
       </div>
-      <div style={ROW}>
-        <span style={KEY}>state</span>
-        <span style={VAL}>{state}</span>
+      <div className={ROW}>
+        <span className={KEY}>state</span>
+        <Badge variant="outline" className="max-w-[70%] font-mono text-[11px] font-normal uppercase">
+          {state}
+        </Badge>
       </div>
-      <div style={ROW}>
-        <span style={KEY}>last update</span>
-        <span style={VAL}>{lastUpdate || "--"}</span>
+      <div className={ROW}>
+        <span className={KEY}>last update</span>
+        <span className={VALUE}>{lastUpdate || "--"}</span>
       </div>
-      <div style={ROW}>
-        <span style={KEY}>live branches</span>
-        <span style={VAL}>{branches}</span>
+      <div className={ROW}>
+        <span className={KEY}>live branches</span>
+        <span className={VALUE}>{branches}</span>
       </div>
-    </div>
+    </Card>
   );
 }

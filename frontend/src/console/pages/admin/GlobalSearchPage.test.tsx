@@ -6,6 +6,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
+import { screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SearchResult } from "../../../api/admin";
@@ -18,6 +19,10 @@ const { ROWS } = vi.hoisted(() => ({
     { entity_type: "investigation", entity_id: "inv-9", title: "case alpha", snippet: "cve -- running", module_id: "vr", score: 1 },
     { entity_type: "finding", entity_id: "fnd-3", title: "unsafe copy", snippet: "high", module_id: "vulnerability", score: 1 },
     { entity_type: "target", entity_id: "tgt-8", title: "orphan target", snippet: "elf -- active", module_id: null, score: 1 },
+    { entity_type: "user", entity_id: "user-1", title: "operator one", snippet: "operator", module_id: null, score: 1 },
+    { entity_type: "campaign", entity_id: "campaign-1", title: "campaign one", snippet: "running", module_id: "pentest", score: 1 },
+    { entity_type: "connector", entity_id: "connector-1", title: "connector one", snippet: "http", module_id: null, score: 1 },
+    { entity_type: "connection", entity_id: "connection-1", title: "DLENS one", snippet: "connected", module_id: null, score: 1 },
   ] satisfies SearchResult[],
 }));
 
@@ -49,9 +54,9 @@ afterEach(async () => {
 
 /** Type a query and submit the search form so the results render. */
 async function search(text: string): Promise<void> {
-  const input = container.querySelector("input");
-  const form = container.querySelector("form");
-  if (!input || !form) throw new Error("search form not rendered");
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "query" });
+  const form = input.closest("form");
+  if (!form) throw new Error("search form not rendered");
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   if (!setValue) throw new Error("input value setter unavailable");
   await act(async () => {
@@ -64,12 +69,13 @@ async function search(text: string): Promise<void> {
 }
 
 function resultButton(title: string): HTMLButtonElement {
-  const found = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes(title));
-  if (!found) throw new Error(`no result row for ${title}`);
-  return found;
+  return screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(title) });
 }
 
-async function renderPage(onOpenPage: ModulePageProps["onOpenPage"]): Promise<void> {
+async function renderPage(
+  onOpenPage: ModulePageProps["onOpenPage"],
+  onOpenSettings?: ModulePageProps["onOpenSettings"],
+): Promise<void> {
   const props: ModulePageProps = {
     windowId: "global-search",
     title: "search",
@@ -78,6 +84,7 @@ async function renderPage(onOpenPage: ModulePageProps["onOpenPage"]): Promise<vo
     onBack: () => undefined,
     onMinimize: () => undefined,
     onOpenPage,
+    onOpenSettings,
   };
   await act(async () => {
     root.render(<GlobalSearchPage {...props} />);
@@ -115,18 +122,13 @@ describe("GlobalSearchPage result routing", () => {
     expect([moduleKey, section, label]).toEqual(["vulnerability", "findings", "vulnerability findings"]);
   });
 
-  it("uses shared result sizing with 13px operational text and 12px metadata", async () => {
+  it("exposes the result title, snippet, and module metadata in the result action", async () => {
     await renderPage(vi.fn());
     const button = resultButton("target-007");
-    expect(button.style.minHeight).toBe("var(--control-h)");
-    const spans = Array.from(button.querySelectorAll("span"));
-    const title = spans.find((el) => el.textContent === "target-007");
-    const snippet = spans.find((el) => el.textContent === "elf -- active");
-    const module = spans.find((el) => el.textContent === "malware");
-    if (!title || !snippet || !module) throw new Error("result content not rendered");
-    expect(getComputedStyle(title).fontSize).toBe("13px");
-    expect(getComputedStyle(snippet).fontSize).toBe("13px");
-    expect(getComputedStyle(module).fontSize).toBe("12px");
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toContain("target-007");
+    expect(button.textContent).toContain("elf -- active");
+    expect(button.textContent).toContain("malware");
   });
 
   it("renders a module-typed result without module_id as disabled and opens nothing", async () => {
@@ -135,6 +137,28 @@ describe("GlobalSearchPage result routing", () => {
     const button = resultButton("orphan target");
     expect(button.disabled).toBe(true);
     await activate("orphan target");
+    expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("opens admin users, pentest campaigns, and MCP connectors in their owning pages", async () => {
+    const onOpenPage = vi.fn();
+    await renderPage(onOpenPage);
+
+    await activate("operator one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "users", "users", "user-1");
+    await activate("campaign one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("pentest", "campaigns", "campaigns", "campaign-1");
+    await activate("connector one");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "mcp-instances", "MCP instances", "connector-1");
+  });
+
+  it("opens personal DLENS connections on the connectors settings tab", async () => {
+    const onOpenPage = vi.fn();
+    const onOpenSettings = vi.fn();
+    await renderPage(onOpenPage, onOpenSettings);
+
+    await activate("DLENS one");
+    expect(onOpenSettings).toHaveBeenCalledWith("connectors");
     expect(onOpenPage).not.toHaveBeenCalled();
   });
 });

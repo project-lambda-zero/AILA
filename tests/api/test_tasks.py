@@ -10,11 +10,15 @@ Pattern: use async_client from conftest.py (ASGITransport, no TestClient),
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from httpx import AsyncClient
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
+from aila.storage.db_models import WorkflowRunRecord, WorkflowStateCursor
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -45,6 +49,27 @@ def _seed_task(
     return record
 
 
+def _seed_workflow_cursor(task_id: str) -> None:
+    with session_scope() as session:
+        session.add(
+            WorkflowRunRecord(
+                id=task_id,
+                query_text="task checkpoint test",
+                action_id="test.task",
+                module_id="test",
+            )
+        )
+        session.add(
+            WorkflowStateCursor(
+                run_id=task_id,
+                current_state="__paused__",
+                state_input={"checkpoint": True},
+                definition_id="test.task.v1",
+            )
+        )
+        session.commit()
+
+
 # ---------------------------------------------------------------------------
 # 1. test_get_tasks_empty_returns_list
 # ---------------------------------------------------------------------------
@@ -54,17 +79,17 @@ def _seed_task(
 async def test_get_tasks_empty_returns_list(
     async_client: AsyncClient, admin_token: str, test_db
 ) -> None:
-    """GET /tasks returns 200 with {"tasks": [], "total": 0} when no tasks seeded."""
+    """GET /tasks returns a canonical envelope with real zero pagination metadata."""
     response = await async_client.get(
         "/tasks",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
-    assert "tasks" in data, "Response must have 'tasks' key"
-    assert isinstance(data["tasks"], list)
-    assert "total" in data, "Response must have 'total' key"
-    assert data["total"] == 0
+    body = response.json()
+    assert set(body) == {"data", "error", "meta"}
+    assert body["data"] == []
+    assert body["error"] is None
+    assert body["meta"] == {"total": 0, "offset": 0, "limit": 200}
 
 
 # ---------------------------------------------------------------------------
@@ -95,8 +120,8 @@ async def test_get_tasks_scoped_by_role(
     )
     assert admin_resp.status_code == 200
     admin_data = admin_resp.json()
-    assert admin_data["total"] >= 1, "Admin must see all tasks"
-    task_ids = [t["task_id"] for t in admin_data["tasks"]]
+    assert admin_data["meta"]["total"] >= 1, "Admin must see all tasks"
+    task_ids = [t["task_id"] for t in admin_data["data"]]
     assert task.id in task_ids, "Admin must see the reader task"
 
     # Reader sees it (group_id matches reader.role="reader")
@@ -106,8 +131,8 @@ async def test_get_tasks_scoped_by_role(
     )
     assert reader_resp.status_code == 200
     reader_data = reader_resp.json()
-    assert reader_data["total"] >= 1, "Reader must see tasks in their group"
-    reader_task_ids = [t["task_id"] for t in reader_data["tasks"]]
+    assert reader_data["meta"]["total"] >= 1, "Reader must see tasks in their group"
+    reader_task_ids = [t["task_id"] for t in reader_data["data"]]
     assert task.id in reader_task_ids, "Reader must see the reader-scoped task"
 
     # Operator does NOT see reader's task (operator.role="operator" != "reader")
@@ -117,10 +142,73 @@ async def test_get_tasks_scoped_by_role(
     )
     assert operator_resp.status_code == 200
     operator_data = operator_resp.json()
-    operator_task_ids = [t["task_id"] for t in operator_data["tasks"]]
+    operator_task_ids = [t["task_id"] for t in operator_data["data"]]
     assert task.id not in operator_task_ids, (
         "Operator must NOT see tasks scoped to reader group (MOD-13)"
     )
+
+
+@pytest.mark.asyncio
+async def test_task_list_total_is_unpaginated_and_enveloped(
+    async_client: AsyncClient, admin_token: str, test_db
+) -> None:
+    for _ in range(3):
+        _seed_task(status=TaskStatus.DONE, group_id="admin")
+
+    response = await async_client.get(
+        "/tasks?limit=2&offset=1",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"data", "error", "meta"}
+    assert len(body["data"]) == 2
+    assert body["meta"] == {"total": 3, "offset": 1, "limit": 2}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": -1},
+        {"limit": 0},
+        {"limit": 1001},
+        {"offset": -1},
+    ],
+)
+async def test_task_list_rejects_invalid_pagination(
+    async_client: AsyncClient, admin_token: str, test_db, params: dict[str, int]
+) -> None:
+    response = await async_client.get(
+        "/tasks",
+        params=params,
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_dead_letter_queue_count_matches_unpaginated_task_total(
+    async_client: AsyncClient, admin_token: str, test_db
+) -> None:
+    for _ in range(2):
+        _seed_task(status=TaskStatus.DEAD_LETTER, group_id="admin")
+    _seed_task(status=TaskStatus.QUEUED, group_id="admin")
+
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    depth_response = await async_client.get("/tasks/queue-depth", headers=headers)
+    list_response = await async_client.get(
+        "/tasks?status=dead_letter&limit=1", headers=headers
+    )
+
+    assert depth_response.status_code == 200
+    assert depth_response.json()["data"]["dead_letter"] == 2
+    assert list_response.status_code == 200
+    assert len(list_response.json()["data"]) == 1
+    assert list_response.json()["meta"]["total"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -170,28 +258,40 @@ async def test_get_task_by_id_wrong_group_returns_404(
 async def test_task_response_has_checkpoint(
     async_client: AsyncClient, admin_token: str, test_db
 ) -> None:
-    """TaskResponse includes has_checkpoint (Phase 179).
-
-    Phase 179: has_checkpoint is now always False (legacy cursor column
-    dropped; cursor state is in workflow_state_cursor and will surface via
-    Phase 180's wiring). #144 dropped the retired ``result_path`` field
-    entirely; ``extra='forbid'`` guarantees no consumer can revive it.
-    """
-    task = _seed_task(status=TaskStatus.DONE, group_id="admin")
+    """A workflow_state_cursor row makes the task detail checkpoint flag true."""
+    task = _seed_task(status=TaskStatus.PAUSED, group_id="admin")
+    _seed_workflow_cursor(task.id)
 
     response = await async_client.get(
         f"/tasks/{task.id}",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
 
-    # Phase 179: has_checkpoint field retained for wire compatibility; always False.
-    assert "has_checkpoint" in data
-    assert data["has_checkpoint"] is False
-
+    assert data["has_checkpoint"] is True
     # #144: result_path is gone from the response shape entirely.
     assert "result_path" not in data
+
+
+@pytest.mark.asyncio
+async def test_task_list_checkpoint_flags_use_cursor_presence(
+    async_client: AsyncClient, admin_token: str, test_db
+) -> None:
+    """The batched list lookup distinguishes existing and absent cursors."""
+    with_cursor = _seed_task(status=TaskStatus.PAUSED, group_id="admin")
+    without_cursor = _seed_task(status=TaskStatus.QUEUED, group_id="admin")
+    _seed_workflow_cursor(with_cursor.id)
+
+    response = await async_client.get(
+        "/tasks",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+
+    assert response.status_code == 200
+    rows = {row["task_id"]: row for row in response.json()["data"]}
+    assert rows[with_cursor.id]["has_checkpoint"] is True
+    assert rows[without_cursor.id]["has_checkpoint"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -201,16 +301,36 @@ async def test_task_response_has_checkpoint(
 
 @pytest.mark.asyncio
 async def test_cancel_queued_task_returns_200(
-    async_client: AsyncClient, admin_token: str, test_db
+    async_client: AsyncClient,
+    admin_token: str,
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """POST /tasks/{id}/cancel on a QUEUED task returns 200 and status=cancelled."""
     task = _seed_task(status=TaskStatus.QUEUED, group_id="admin")
+    dropped: list[str] = []
+
+    async def _successful_drop(task_id: str, _redis_url: str) -> bool:
+        dropped.append(task_id)
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://cancel-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._drop_arq_in_progress_key",
+        _successful_drop,
+    )
 
     cancel_resp = await async_client.post(
         f"/tasks/{task.id}/cancel",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["data"]["status"] == "cancelled"
+    assert cancel_resp.json()["error"] is None
+    assert dropped == [task.id]
 
     # Verify via GET that status is now cancelled
     get_resp = await async_client.get(
@@ -218,7 +338,57 @@ async def test_cancel_queued_task_returns_200(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert get_resp.status_code == 200
-    assert get_resp.json()["status"] == "cancelled"
+    assert get_resp.json()["data"]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_cancel_committed_when_redis_cleanup_times_out(
+    async_client: AsyncClient,
+    admin_token: str,
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Post-commit cleanup failure logs reconciliation and preserves HTTP 200."""
+    task = _seed_task(status=TaskStatus.RUNNING, group_id="admin")
+
+    class _TimeoutRedis:
+        async def delete(self, _key: str) -> None:
+            raise RedisTimeoutError("simulated Redis timeout")
+
+        async def aclose(self) -> None:
+            return None
+
+    redis_client = _TimeoutRedis()
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://cancel-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.queue.aioredis.Redis.from_url",
+        lambda *_args, **_kwargs: redis_client,
+    )
+    caplog.set_level(logging.WARNING, logger="aila.platform.tasks.queue")
+
+    cancel_resp = await async_client.post(
+        f"/tasks/{task.id}/cancel",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["data"]["status"] == "cancelled"
+
+    get_resp = await async_client.get(
+        f"/tasks/{task.id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json()["data"]["status"] == "cancelled"
+    assert any(
+        record.levelno >= logging.WARNING
+        and task.id in record.getMessage()
+        and "reaper will reconcile" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -249,10 +419,27 @@ async def test_cancel_done_task_returns_409(
 
 @pytest.mark.asyncio
 async def test_resume_paused_task_returns_200(
-    async_client: AsyncClient, admin_token: str, test_db
+    async_client: AsyncClient,
+    admin_token: str,
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """POST /tasks/{id}/resume on a PAUSED task returns 200; GET shows status=queued (MOD-09)."""
+    """A successful broker enqueue permits PAUSED -> QUEUED and HTTP 200."""
     task = _seed_task(status=TaskStatus.PAUSED, group_id="admin")
+    enqueued: list[dict[str, object]] = []
+
+    async def _successful_enqueue(**broker_options: object) -> bool:
+        enqueued.append(broker_options)
+        return True
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://resume-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._enqueue_arq_job",
+        _successful_enqueue,
+    )
 
     resume_resp = await async_client.post(
         f"/tasks/{task.id}/resume",
@@ -261,6 +448,10 @@ async def test_resume_paused_task_returns_200(
     assert resume_resp.status_code == 200, (
         f"MOD-09: resume of PAUSED task must return 200, got {resume_resp.status_code}"
     )
+    assert resume_resp.json()["data"]["status"] == "queued"
+    assert len(enqueued) == 1
+    assert enqueued[0]["task_id"] == task.id
+    assert enqueued[0]["fn_name"] == task.fn_path
 
     # Verify status is now queued
     get_resp = await async_client.get(
@@ -268,9 +459,45 @@ async def test_resume_paused_task_returns_200(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert get_resp.status_code == 200
-    assert get_resp.json()["status"] == "queued", (
+    assert get_resp.json()["data"]["status"] == "queued", (
         "MOD-09: resumed task must have status=queued"
     )
+
+
+@pytest.mark.asyncio
+async def test_resume_paused_task_enqueue_failure_preserves_paused(
+    async_client: AsyncClient,
+    admin_token: str,
+    test_db,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rejected broker enqueue returns 409 and rolls back the status flip."""
+    task = _seed_task(status=TaskStatus.PAUSED, group_id="admin")
+
+    async def _failed_enqueue(**_broker_options: object) -> bool:
+        return False
+
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._env_redis_url",
+        lambda: "redis://resume-test.invalid/0",
+    )
+    monkeypatch.setattr(
+        "aila.platform.tasks.storage._enqueue_arq_job",
+        _failed_enqueue,
+    )
+
+    resume_resp = await async_client.post(
+        f"/tasks/{task.id}/resume",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resume_resp.status_code == 409
+
+    get_resp = await async_client.get(
+        f"/tasks/{task.id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json()["data"]["status"] == "paused"
 
 
 # ---------------------------------------------------------------------------
@@ -355,12 +582,13 @@ async def test_get_task_by_id_returns_full_response(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
 
     # Verify all required fields are present
     required_fields = {
         "task_id", "track", "status", "user_id", "group_id",
         "fn_path", "fn_module", "created_at", "has_checkpoint",
+        "has_result", "has_artifact",
     }
     for field in required_fields:
         assert field in data, f"TaskResponse must include '{field}' field"
@@ -368,3 +596,6 @@ async def test_get_task_by_id_returns_full_response(
     assert data["task_id"] == task.id
     assert data["status"] == "queued"
     assert data["track"] == "vuln"
+    assert data["has_checkpoint"] is False
+    assert data["has_result"] is False
+    assert data["has_artifact"] is False

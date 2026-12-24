@@ -1,96 +1,81 @@
 /** The sandbox Recent Runs tab: the recent execution history table. */
 
+import type { JSX } from "react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import {
-  Button,
-  InlineLoading,
-  InlineNotification,
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
-} from "@carbon/react";
-import type { JSX } from "react";
-
+} from "@/components/ui/table";
 import { useSandboxHistory } from "../../../api/sandbox";
 import type { SandboxHistoryRow } from "../../../api/sandbox";
-import { css } from "../../css";
 import { fmtDuration } from "./helpers";
-import { chipOk, chipWarn } from "./styles";
 
 export function SandboxHistoryTab(): JSX.Element {
   const q = useSandboxHistory();
   const rows: SandboxHistoryRow[] = q.data ?? [];
 
   return (
-    <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;")}>
-        <span style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
+    <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[13px] text-muted-foreground">
           Recent executions dispatched across the platform{q.data === undefined ? "" : ` (${rows.length} records)`}:
-        </span>
-        <Button kind="ghost" size="sm" onClick={() => void q.refetch()} disabled={q.isFetching}>
+        </p>
+        <Button variant="outline" size="sm" onClick={() => void q.refetch()} disabled={q.isFetching}>
           {q.isFetching ? "Refreshing…" : "Refresh"}
         </Button>
       </div>
 
       {q.isPending ? (
-        <InlineLoading status="active" description="Loading recent executions…" />
+        <div className="flex items-center gap-2 text-muted-foreground" role="status">
+          <Spinner aria-hidden="true" /> <span>Loading recent executions…</span>
+        </div>
       ) : q.isError ? (
-        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
-          <InlineNotification
-            kind="error"
-            lowContrast
-            hideCloseButton
-            title="Could not load recent executions"
-            subtitle={q.error instanceof Error ? q.error.message : "Request failed"}
-          />
-          <Button kind="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+        <div className="flex flex-col items-start gap-2">
+          <Alert variant="destructive">
+            <AlertTitle>Could not load recent executions</AlertTitle>
+            <AlertDescription>{q.error instanceof Error ? q.error.message : "Request failed"}</AlertDescription>
+          </Alert>
+          <Button variant="outline" size="sm" onClick={() => void q.refetch()}>Retry</Button>
         </div>
       ) : rows.length === 0 ? (
-        <InlineNotification
-          kind="info"
-          lowContrast
-          hideCloseButton
-          title="No recent execution records found."
-        />
+        <Empty><EmptyHeader><EmptyTitle>No recent execution records found.</EmptyTitle></EmptyHeader></Empty>
       ) : (
-        <TableContainer
-          title="Recent sandbox executions"
-          role="region"
-          aria-label="Recent sandbox executions"
-          tabIndex={0}
-          style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
-        >
-          <Table size="sm">
-            <TableHead>
+        <div role="region" aria-label="Recent sandbox executions" tabIndex={0} className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border">
+          <Table aria-label="Recent sandbox executions">
+            <TableHeader>
               <TableRow>
-                <TableHeader scope="col">Time</TableHeader>
-                <TableHeader scope="col">Command (argv)</TableHeader>
-                <TableHeader scope="col" style={{ textAlign: "right" }}>Exit</TableHeader>
-                <TableHeader scope="col" style={{ textAlign: "right" }}>Duration</TableHeader>
+                <TableHead scope="col">Time</TableHead>
+                <TableHead scope="col">Command (argv)</TableHead>
+                <TableHead scope="col" className="text-right">Exit</TableHead>
+                <TableHead scope="col" className="text-right">Duration</TableHead>
               </TableRow>
-            </TableHead>
+            </TableHeader>
             <TableBody>
-              {rows.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>{new Date(r.created_at).toLocaleTimeString()}</TableCell>
-                  <TableCell style={{ overflowWrap: "anywhere" }}><code>{r.argv.join(" ")}</code></TableCell>
-                  <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                    <span style={r.exit_code === 0 ? chipOk : chipWarn}>
-                      exit {r.exit_code ?? "\u2014"}
-                    </span>
+              {rows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell>{new Date(row.created_at).toLocaleTimeString()}</TableCell>
+                  <TableCell className="break-anywhere whitespace-normal"><code>{row.argv.join(" ")}</code></TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    <Badge variant={row.exit_code === 0 ? "secondary" : "destructive"}>
+                      exit {row.exit_code ?? "—"}
+                    </Badge>
                   </TableCell>
-                  <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                    {fmtDuration(r.duration_s)}
-                  </TableCell>
+                  <TableCell className="text-right whitespace-nowrap tabular-nums">{fmtDuration(row.duration_s)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-        </TableContainer>
+        </div>
       )}
-    </div>
+    </section>
   );
 }

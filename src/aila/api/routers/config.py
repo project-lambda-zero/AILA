@@ -1,9 +1,10 @@
 """Config router for AILA REST API.
 
 Provides read/write access to module configuration via ConfigRegistry.
-PUT /config/{namespace}/{key} requires a god-tier admin (admin role, no team
-scope): config entries carry no team column, so every write applies to every
-team (#433).
+PUT /config/{namespace}/{key} requires a platform admin
+(``is_platform_admin=True``): config entries carry no team column, so every
+write applies to every team (#433). Selecting an effective team does not
+remove that global privilege.
 
 Note: ConfigRegistry does not expose a list() method; we query ConfigEntryRecord
 directly via session_scope for list endpoints, and use registry.set() only for
@@ -47,6 +48,7 @@ router = APIRouter(
 
 
 _REDACTED_CONFIG_VALUE = "[REDACTED]"
+_SECRET_REFERENCE_LABEL = "Stored secret reference"
 
 
 def _entry_to_response(
@@ -56,15 +58,22 @@ def _entry_to_response(
     redact: bool = False,
 ) -> ConfigEntryResponse:
     res = registry.describe_resolution(record.namespace, record.key, db_value=record.value)
+    secret_ref = record.key.endswith("_secret_ref")
     secret = redact and is_secret_config_key(record.key)
-    value = _REDACTED_CONFIG_VALUE if secret else record.value
+    value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE if secret else record.value
     env_value = res.env_value
-    if secret and env_value is not None:
-        env_value = _REDACTED_CONFIG_VALUE
+    if (secret or secret_ref) and env_value is not None:
+        env_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
     default_value = res.default_value
-    if secret and default_value is not None:
-        default_value = _REDACTED_CONFIG_VALUE
-    effective_value = _REDACTED_CONFIG_VALUE if secret else res.effective_value
+    if (secret or secret_ref) and default_value is not None:
+        default_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
+    effective_value = (
+        _SECRET_REFERENCE_LABEL
+        if secret_ref
+        else _REDACTED_CONFIG_VALUE
+        if secret
+        else res.effective_value
+    )
     return ConfigEntryResponse(
         namespace=record.namespace,
         key=record.key,
@@ -149,13 +158,14 @@ async def _require_platform_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Config entries and the onboarding schema are deployment-wide (no team
-    column), so a team-scoped admin is refused; god-tier administrators only."""
+    column), so permanent team admins are refused. Explicit platform-admin
+    identity survives effective team selection."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform configuration is restricted to god-tier administrators.",
@@ -207,12 +217,12 @@ async def get_config_value(
     return _entry_to_response(record, registry=registry, redact=redact)
 
 
-@limiter.limit("60/minute")
 @router.put(
     "/{namespace}/{key}",
     response_model=ConfigEntryResponse,
     summary="Update a config value (admin only)",
 )
+@limiter.limit("60/minute")
 async def update_config_value(
     namespace: str,
     key: str,

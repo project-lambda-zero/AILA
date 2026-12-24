@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import AutomationWizard from "./AutomationWizard";
+import AutomationWizard, { parseAutomationPrefill } from "./AutomationWizard";
 
 const clients: QueryClient[] = [];
 const ACTION = {
@@ -39,7 +39,7 @@ function stubWizardTransport(accountStatus: string, grantId: string | null) {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     if (url.pathname === "/automation/actions") return Response.json({ data: [ACTION] });
     if (url.pathname === "/systems") {
-      return Response.json({ items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 });
+      return Response.json({ data: { items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 }, error: null, meta: {} });
     }
     if (url.pathname === "/me/integrations/icuhub") {
       return Response.json({
@@ -137,5 +137,76 @@ describe("integration automation schedule grants", () => {
     await screen.findByRole("alert");
     expect(screen.getByRole("alert").textContent).toContain("Link and activate your personal ICUHUB account");
     expect(bodies).toHaveLength(0);
+  });
+});
+
+describe("target-kind automation prefill", () => {
+  it("parses only the allowlisted target context and preserves legacy action ids", () => {
+    expect(parseAutomationPrefill("icuhub.list_items")).toEqual({
+      actionId: "icuhub.list_items", targetKind: null, targetId: "", error: null,
+    });
+    expect(parseAutomationPrefill("pentest.litellm_inventory_sync?target_kind=litellm_integration&target_id=integration%201&virtual_key=secret")).toEqual({
+      actionId: "pentest.litellm_inventory_sync", targetKind: "litellm_integration", targetId: "integration 1", error: null,
+    });
+    expect(parseAutomationPrefill("pentest.litellm_inventory_sync?target_kind=unknown&target_id=x").error).toContain("unsupported target kind");
+  });
+
+  it("preselects the exact saved integration and creates a paused no-argument refresh", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/automation/actions") return Response.json({ data: [{
+        action_id: "pentest.litellm_inventory_sync", description: "Refresh agent inventory",
+        module_id: "pentest", target_kind: "litellm_integration", param_schema: null,
+        requires_icuhub_grant: true,
+      }] });
+      if (url.pathname === "/systems") return Response.json({ data: { items: [], total: 0, page: 1, page_size: 200, pages: 0 } });
+      if (url.pathname === "/pentest/integrations/litellm") return Response.json({ data: {
+        integration_id: "integration-1", configured: true, enabled: true, gateway_url: "https://gateway.example",
+        credential_stored: true, credential_generation: 2, last_checked_at: null, last_check_status: null,
+        last_discovery_at: null, last_error: null,
+        counts: { visible: 1, imported: 1, targets: 1, schedules: 0, active_work: 0 },
+      } });
+      if (url.pathname === "/me/integrations/icuhub") return Response.json({ data: {
+        configured: true, status: "active", grant_id: "grant-security", grant_generation: 1,
+        account_label: null, scopes: [], linked_at: null, last_verified_at: null,
+        revoked_at: null, status_reason: null, connections: [],
+      } });
+      if (url.pathname === "/automation/schedules" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        bodies.push(body);
+        return Response.json({ data: {
+          id: "schedule-security", action_id: body.action_id, target_name: body.target_name,
+          cron_expression: body.cron_expression, cron_timezone: "UTC", enabled: body.enabled,
+          action_kwargs: {}, revision: 1,
+        } });
+      }
+      return Response.json({ detail: "not found" }, { status: 404 });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(<QueryClientProvider client={client}><AutomationWizard
+      investigationId="pentest.litellm_inventory_sync?target_kind=litellm_integration&target_id=integration-1&virtual_key=do-not-submit"
+      windowId="new-automation"
+      title="new automation"
+      onBack={() => undefined}
+      onMinimize={() => undefined}
+    /></QueryClientProvider>);
+
+    const target = await screen.findByRole("combobox", { name: "LiteLLM integration" });
+    expect(target.textContent).toContain("integration-1");
+    for (const step of [3, 4, 5]) {
+      fireEvent.click(screen.getByRole("button", { name: "next" }));
+      await screen.findByText(new RegExp(`step ${step} of 5`));
+    }
+    expect(screen.getByText("no -- created paused; enable explicitly from Admin Automation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "create schedule" }));
+    await screen.findByText("schedule created");
+    expect(bodies).toEqual([expect.objectContaining({
+      action_id: "pentest.litellm_inventory_sync", target_name: "integration-1",
+      enabled: false, cron_timezone: "UTC", icuhub_grant_id: "grant-security",
+    })]);
+    expect(bodies[0]).not.toHaveProperty("action_kwargs");
+    expect(JSON.stringify(bodies[0])).not.toContain("do-not-submit");
   });
 });

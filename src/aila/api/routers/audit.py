@@ -7,27 +7,27 @@ target substring via search, and a created_at range via
 created_at_since/created_at_until.
 
 Phase 120: GET /audit/seals and GET /audit/seals/export for querying
-cryptographic seal records. Both require admin auth (require_role("admin")).
+cryptographic seal records. Both require explicit platform-admin identity.
 """
 from __future__ import annotations
 
 import json
 import math
 from datetime import datetime
-from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_role, require_user_or_api_key
+from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.schemas.audit import (
     AuditEventResponse,
     AuditListResponse,
     AuditSealListResponse,
     AuditSealResponse,
 )
+from aila.api.schemas.envelope import DataEnvelope
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import AuditEventRecord, AuditSealRecord
+from aila.storage.db_models import AuditEventRecord, AuditSealRecord, UserRecord
 
 __all__ = ["router"]
 
@@ -57,7 +57,22 @@ def _flatten(values: list[str] | None) -> list[str] | None:
     return out or None
 
 
-def _audit_event_to_response(record: AuditEventRecord) -> AuditEventResponse:
+async def _actor_names(records: list[AuditEventRecord]) -> dict[str, str]:
+    actor_ids = {record.user_id for record in records if record.user_id}
+    if not actor_ids:
+        return {}
+    async with async_session_scope() as session:
+        users = await session.exec(
+            select(UserRecord.id, UserRecord.username).where(UserRecord.id.in_(actor_ids))
+        )
+        return {user_id: username for user_id, username in users.all()}
+
+
+def _audit_event_to_response(
+    record: AuditEventRecord,
+    *,
+    user_name: str | None = None,
+) -> AuditEventResponse:
     try:
         details = json.loads(record.details_json) if record.details_json else {}
     except (json.JSONDecodeError, TypeError):
@@ -70,12 +85,13 @@ def _audit_event_to_response(record: AuditEventRecord) -> AuditEventResponse:
         status=record.status,
         target=record.target,
         user_id=record.user_id,
+        user_name=user_name,
         details=details,
         created_at=record.created_at,
     )
 
 
-@router.get("/events", response_model=AuditListResponse, summary="List audit events")
+@router.get("/events", response_model=DataEnvelope[AuditListResponse], summary="List audit events")
 async def list_audit_events(
     run_id: str | None = Query(default=None, description="Filter to one run"),
     stage: list[str] | None = Query(default=None, description="Stage filter (repeated or comma-OR)"),
@@ -88,7 +104,7 @@ async def list_audit_events(
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> AuditListResponse:
+) -> DataEnvelope[AuditListResponse]:
     """Query audit events with structured filtering.
 
     Supports AND-across-fields, OR-within-a-field filtering (repeated
@@ -134,20 +150,25 @@ async def list_audit_events(
     offset = (page - 1) * page_size
     page_rows = rows[offset : offset + page_size]
     pages = math.ceil(total / page_size) if total > 0 else 0
-    return AuditListResponse(
+    actor_names = await _actor_names(page_rows)
+    response = AuditListResponse(
         total=total,
         page=page,
         page_size=page_size,
         pages=pages,
-        items=[_audit_event_to_response(r) for r in page_rows],
+        items=[
+            _audit_event_to_response(r, user_name=actor_names.get(r.user_id))
+            for r in page_rows
+        ],
     )
+    return DataEnvelope(data=response)
 
 
-@router.get("/events/{run_id}", response_model=AuditListResponse, summary="Get audit trail for one run")
+@router.get("/events/{run_id}", response_model=DataEnvelope[AuditListResponse], summary="Get audit trail for one run")
 async def get_run_audit_events(
     run_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> AuditListResponse:
+) -> DataEnvelope[AuditListResponse]:
     """Return all audit events for a specific workflow run.
 
     Returns all events without additional pagination -- use GET /audit/events
@@ -170,19 +191,36 @@ async def get_run_audit_events(
             return list((await session.exec(stmt)).all())
 
     rows = await _query()
-    items = [_audit_event_to_response(r) for r in rows]
-    return AuditListResponse(
+    actor_names = await _actor_names(rows)
+    items = [
+        _audit_event_to_response(r, user_name=actor_names.get(r.user_id))
+        for r in rows
+    ]
+    response = AuditListResponse(
         total=len(items),
         page=1,
         page_size=max(len(items), 1),
         pages=1 if items else 0,
         items=items,
     )
+    return DataEnvelope(data=response)
 
 
 # ---------------------------------------------------------------------------
 # Seal endpoints (Phase 120: Audit Sealing)
 # ---------------------------------------------------------------------------
+
+
+async def _require_platform_admin(
+    ctx: AuthContext = Depends(require_user_or_api_key),
+) -> AuthContext:
+    """Seals have no team owner and can contain cross-team prompt content."""
+    if not ctx.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Audit seal access is restricted to platform administrators.",
+        )
+    return ctx
 
 
 def _seal_record_to_response(
@@ -224,11 +262,11 @@ async def list_seals(
     include_content: bool = Query(default=False, description="Include prompt/response content"),
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
-    _admin: Any = Depends(require_role("admin")),
+    _admin: AuthContext = Depends(_require_platform_admin),
 ) -> AuditSealListResponse:
     """Return paginated audit seals for a specific run.
 
-    Requires admin role. Content fields are excluded unless
+    Requires platform-admin identity. Content fields are excluded unless
     ?include_content=true is passed (D-16, SEAL-03).
     """
 
@@ -266,12 +304,12 @@ async def export_seals(
     include_content: bool = Query(default=False, description="Include prompt/response content"),
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(default=50, ge=1, le=250, description="Items per page (max 250)"),
-    _admin: Any = Depends(require_role("admin")),
+    _admin: AuthContext = Depends(_require_platform_admin),
 ) -> AuditSealListResponse:
     """Export paginated audit seals within a date range.
 
     Uses since/until (not from/to) to avoid Python reserved word collision
-    (Pitfall 8). Requires admin role (D-15, D-17, SEAL-07).
+    (Pitfall 8). Requires platform-admin identity (D-15, D-17, SEAL-07).
     """
 
     async def _query() -> list[AuditSealRecord]:

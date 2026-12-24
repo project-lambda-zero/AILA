@@ -1,7 +1,7 @@
 """Health and status endpoints for the AILA REST API.
 
-GET /health  -- DB + module checks, no auth required (D-15: never 503)
-GET /status  -- version + uptime, no auth required
+GET /health  -- enveloped DB + module checks, no auth required (D-15: never 503)
+GET /status  -- enveloped version + uptime, no auth required
 
 These endpoints are intentionally on an unprotected router. Load balancers
 and monitoring tools must be able to check health without an API key.
@@ -141,10 +141,10 @@ async def _check_workers(platform: AILAPlatform) -> HealthCheckResult:
     return HealthCheckResult(status="degraded", message=result.message)
 
 
-@router.get("/health", response_model=HealthCheckResponse)
+@router.get("/health", response_model=DataEnvelope[HealthCheckResponse])
 async def get_health(
     platform: AILAPlatform = Depends(get_platform),
-) -> HealthCheckResponse:
+) -> DataEnvelope[HealthCheckResponse]:
     """Return platform health status including DB, Redis, worker, and module checks.
 
     D-14: Checks database, Redis, and ARQ worker count as critical dependencies.
@@ -192,7 +192,7 @@ async def get_health(
         else:
             top_status = "degraded"
 
-    return HealthCheckResponse(status=top_status, checks=checks)
+    return DataEnvelope(data=HealthCheckResponse(status=top_status, checks=checks))
 
 
 async def _collect_module_health_checks(platform: AILAPlatform) -> dict[str, HealthCheckResult]:
@@ -425,8 +425,8 @@ def _aggregate_overall_status(
     return "healthy"
 
 
-@router.get("/status", response_model=StatusResponse)
-async def get_status(request: Request) -> StatusResponse:
+@router.get("/status", response_model=DataEnvelope[StatusResponse])
+async def get_status(request: Request) -> DataEnvelope[StatusResponse]:
     """Return API version and uptime.
 
     No authentication required. Used for ops monitoring and deployment checks.
@@ -441,7 +441,9 @@ async def get_status(request: Request) -> StatusResponse:
         StatusResponse with version string and uptime_seconds integer.
     """
     start_time: float = getattr(request.app.state, "start_time", time.monotonic())
-    return StatusResponse(
-        version=_AILA_VERSION,
-        uptime_seconds=int(time.monotonic() - start_time),
+    return DataEnvelope(
+        data=StatusResponse(
+            version=_AILA_VERSION,
+            uptime_seconds=int(time.monotonic() - start_time),
+        )
     )

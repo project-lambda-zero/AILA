@@ -175,6 +175,7 @@ class TestAuthSchemaDatetimeSerialization:
         )
         dumped = item.model_dump(mode="json")
         assert dumped["revoked_at"] is None
+        assert item.created_by_name is None
 
 
 # ---------------------------------------------------------------------------

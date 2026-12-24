@@ -2,9 +2,15 @@ import type { JSX, ReactNode } from "react";
 import { useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
+import { Check, Copy } from "lucide-react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
 
 export interface PromptDetailPayload {
   key: string;
@@ -27,35 +33,22 @@ export function usePromptBody(key: string | null) {
   });
 }
 
-const wrapStyle = css(
-  "display:flex;flex-direction:column;gap:12px;padding:16px;height:100%;min-height:0;box-sizing:border-box;font-family:var(--font-mono);color:var(--text-primary);"
-);
-
-const chipStrip = css(
-  "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:13px;"
-);
-
-const chip = css(
-  "display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:var(--surface-subtle);border:1px solid var(--border-soft);border-radius:2px;"
-);
-
-const labelText = css("color:var(--text-faint);text-transform:uppercase;font-size:12px;letter-spacing:0.06em;");
-const valueText = css("color:var(--text-primary);font-weight:500;");
-
-const btnStyle = css(
-  "padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
-);
-
-const bodyBox = css(
-  "flex:1;min-height:0;overflow:auto;margin:0;padding:12px 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
-);
+const bodyBoxClass = "m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 px-3.5 py-3 font-mono text-[13px] leading-relaxed text-foreground";
 
 function Chip({ label, value }: { label: string; value: ReactNode }): JSX.Element {
   return (
-    <span style={chip}>
-      <span style={labelText}>{label}</span>
-      <span style={valueText}>{value}</span>
-    </span>
+    <Badge variant="outline" className="h-auto gap-1.5 rounded-md bg-card px-2 py-1 font-mono font-normal">
+      <span className="text-xs uppercase tracking-wider text-muted-foreground">{label}</span>
+      <span className="font-medium text-card-foreground">{value}</span>
+    </Badge>
+  );
+}
+
+function PromptEmpty({ children }: { children: string }): JSX.Element {
+  return (
+    <Empty className="min-h-40 flex-1 border border-dashed border-border">
+      <EmptyHeader><EmptyTitle className="font-mono text-sm font-normal">{children}</EmptyTitle></EmptyHeader>
+    </Empty>
   );
 }
 
@@ -68,9 +61,17 @@ export function CopyButton({ text }: { text: string }): JSX.Element {
     });
   };
   return (
-    <button type="button" onClick={handleCopy} style={btnStyle}>
-      {copied ? "✓ copied" : "copy prompt"}
-    </button>
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      onClick={handleCopy}
+      className="font-mono text-xs uppercase"
+      aria-label={copied ? "✓ copied" : "copy prompt"}
+    >
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      {copied ? "copied" : "copy prompt"}
+    </Button>
   );
 }
 
@@ -93,38 +94,42 @@ export function AgentPromptViewer({
   const promptText = data?.body || description || "";
 
   return (
-    <div style={wrapStyle}>
-      <div style={chipStrip}>
+    <div className="flex h-full min-h-0 flex-col gap-3 p-4 font-mono text-foreground">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-[13px]">
         <Chip label="agent" value={agentName} />
         <Chip label="model role" value={modelRole} />
         <Chip label="strategy" value={strategyFamily} />
         <Chip label="key" value={promptKey || "custom"} />
         {data?.version ? <Chip label="version" value={data.version} /> : null}
-        {data?.aliases && data.aliases.length > 0 ? (
-          <Chip label="alias" value={data.aliases.join(", ")} />
-        ) : null}
-        <span style={css("flex:1;")} />
+        {data?.aliases && data.aliases.length > 0 ? <Chip label="alias" value={data.aliases.join(", ")} /> : null}
+        <span className="flex-1" />
         {promptText ? <CopyButton text={promptText} /> : null}
       </div>
 
       {isLoading ? (
-        <div style={css("padding:24px;text-align:center;color:var(--text-muted);font-size:13px;")}>
-          loading prompt body from store...
+        <div role="status" className="flex flex-col gap-2 rounded-md border border-border p-4 text-[13px] text-muted-foreground">
+          <Skeleton className="h-4 w-1/3" />
+          <Skeleton className="h-24 w-full" />
+          <span>loading prompt body from store...</span>
         </div>
       ) : isError ? (
-        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <div style={css("padding:8px 12px;background:color-mix(in srgb,#d64545 10%,transparent);border:1px solid #d6454566;border-radius:2px;color:#d64545;font-size:13px;")}>
-            {error instanceof Error ? error.message : "prompt body not found in version store"}
-          </div>
+        <div className="flex flex-col gap-2">
+          <Alert variant="destructive">
+            <AlertDescription className="font-mono text-[13px] text-destructive">
+              {error instanceof Error ? error.message : "prompt body not found in version store"}
+            </AlertDescription>
+          </Alert>
           {description ? (
-            <div style={css("display:flex;flex-direction:column;gap:4px;")}>
-              <span style={labelText}>fallback agent instruction description:</span>
-              <pre style={bodyBox}>{description}</pre>
+            <div className="flex min-h-0 flex-1 flex-col gap-1">
+              <span className="text-xs uppercase tracking-wider text-muted-foreground">fallback agent instruction description:</span>
+              <pre className={bodyBoxClass}>{description}</pre>
             </div>
           ) : null}
         </div>
+      ) : promptText ? (
+        <pre className={bodyBoxClass}>{promptText}</pre>
       ) : (
-        <pre style={bodyBox}>{promptText || "no prompt body registered"}</pre>
+        <PromptEmpty>no prompt body registered</PromptEmpty>
       )}
     </div>
   );
@@ -148,18 +153,18 @@ export function PromptFullViewer({
   const fullText = data?.body || body;
 
   return (
-    <div style={wrapStyle}>
-      <div style={chipStrip}>
+    <div className="flex h-full min-h-0 flex-col gap-3 p-4 font-mono text-foreground">
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-[13px]">
         <Chip label="key" value={key} />
         {version ? <Chip label="version" value={version} /> : null}
         {prodVersion ? <Chip label="production" value={prodVersion} /> : null}
         <Chip label="author" value={author} />
         <Chip label="chars" value={fullText.length} />
-        <span style={css("flex:1;")} />
+        <span className="flex-1" />
         {fullText ? <CopyButton text={fullText} /> : null}
       </div>
 
-      <pre style={bodyBox}>{fullText || "no prompt text"}</pre>
+      {fullText ? <pre className={bodyBoxClass}>{fullText}</pre> : <PromptEmpty>no prompt text</PromptEmpty>}
     </div>
   );
 }
@@ -167,11 +172,9 @@ export function PromptFullViewer({
 /** Detail renderer for prompt text in DataPage detail grids. */
 export function PromptBodyDetail({ body }: { body: string }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;width:100%;min-width:0;")}>
-      <div style={css("display:flex;justify-content:flex-end;")}>
-        <CopyButton text={body} />
-      </div>
-      <pre style={css("margin:0;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:13px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <div className="flex justify-end"><CopyButton text={body} /></div>
+      <pre className="m-0 max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 px-3 py-2 font-mono text-[13px] leading-relaxed text-foreground">
         {body}
       </pre>
     </div>

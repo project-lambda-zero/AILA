@@ -1,11 +1,13 @@
 /** Step 5 (review) and the post-create confirmation panel for the
  * scheduled-report wizard. */
 
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup } from "@/components/ui/field";
 import type { ScheduledReportKind, ScheduledReportRow } from "../../../api/scheduledReports";
-import { css } from "../../css";
-import { helpText } from "../../wizards";
 import { formatFireTime, humanizeCron } from "../cronPreview";
 import { kvObjectFromRows } from "./fields";
 import type { KVRow } from "./fields";
@@ -38,98 +40,54 @@ export function ReportReview({
       ? Object.entries(typedOptions).map(([k, v]) => [k, String(v)] as [string, string])
       : Object.entries(kvObjectFromRows(kvRows)).map(([k, v]) => [k, String(v)] as [string, string]);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <p style={helpText}>
-        {"review the report below; step 5 submits `POST /scheduled-reports`. the server re-validates the cron and stores the recipient + config payloads as serialized JSON."}
-      </p>
-      <div
-        style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:13px;",
-        )}
-      >
-        <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>
-        <span style={css("color:var(--text-primary);")}>{name}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>report kind</span>
-        <span style={css("color:var(--text-primary);")}>
-          {selectedKind ? (
-            <>
-              {selectedKind.name}{" "}
-              <span style={css("color:var(--text-faint);font-family:var(--font-mono);font-size:12px;")}>{selectedKind.report_type}</span>
-            </>
-          ) : (
-            "\u2014"
-          )}
-        </span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>options</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:13px;")}>
-          {optionLines.length > 0
-            ? optionLines.map(([k, v]) => <span key={k}>{`${k} = ${v}`}</span>)
-            : <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{"(none)"}</span>}
-        </span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>recipients</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-wrap:wrap;gap:4px;")}>
-          {recipients.map((r) => (
-            <span
-              key={r}
-              style={css(
-                "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:12px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
-              )}
-            >
-              {r}
-            </span>
-          ))}
-        </span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanCron}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>next runs</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
-          {cronRuns.length > 0
-            ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
-            : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
-        </span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>active</span>
-        <label style={css("display:flex;align-items:center;gap:7px;min-height:var(--control-h);font-size:13px;color:var(--text-muted);cursor:pointer;")}>
-          <input
-            type="checkbox"
-            checked={isActive}
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => onToggleActive(e.target.checked)}
-          />
-          {isActive ? "yes -- the scheduler will pick this up on its next tick" : "no -- created but paused"}
-        </label>
-      </div>
-    </div>
+    <FieldGroup>
+      <FieldDescription>
+        review the report below; step 5 submits `POST /scheduled-reports`. the server re-validates the cron and stores the recipient + config payloads as serialized JSON.
+      </FieldDescription>
+      <dl className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-[13px]">
+        <dt className="text-xs text-muted-foreground">name</dt><dd>{name}</dd>
+        <dt className="text-xs text-muted-foreground">report kind</dt>
+        <dd>{selectedKind ? <>{selectedKind.name} <span className="font-mono text-xs text-muted-foreground">{selectedKind.report_type}</span></> : "—"}</dd>
+        <dt className="text-xs text-muted-foreground">options</dt>
+        <dd className="flex flex-col gap-0.5 font-mono">
+          {optionLines.length > 0 ? optionLines.map(([key, value]) => <span key={key}>{`${key} = ${value}`}</span>) : <span className="text-muted-foreground">(none)</span>}
+        </dd>
+        <dt className="text-xs text-muted-foreground">recipients</dt>
+        <dd className="flex flex-wrap gap-1">{recipients.map((recipient) => <Badge key={recipient} variant="secondary">{recipient}</Badge>)}</dd>
+        <dt className="text-xs text-muted-foreground">cron</dt><dd className="font-mono">{cronExpr || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">plain english</dt><dd>{humanCron}</dd>
+        <dt className="text-xs text-muted-foreground">next runs</dt>
+        <dd className="flex flex-col gap-0.5">
+          {cronRuns.length > 0 ? cronRuns.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>) : <span className="text-destructive">no fire time in the next 370 days</span>}
+        </dd>
+        <dt className="text-xs text-muted-foreground">active</dt>
+        <dd>
+          <Field orientation="horizontal" className="items-center">
+            <Checkbox aria-label="Report active" checked={isActive} onCheckedChange={onToggleActive} />
+            <span className="text-muted-foreground">{isActive ? "yes -- the scheduler will pick this up on its next tick" : "no -- created but paused"}</span>
+          </Field>
+        </dd>
+      </dl>
+    </FieldGroup>
   );
 }
 
 /** Post-submit confirmation panel: the created report's server-side fields. */
 export function CreatedPanel({ created, recipients }: { created: ScheduledReportRow; recipients: string[] }): JSX.Element {
   return (
-    <div
-      style={css(
-        "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-      )}
-    >
-      <div style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
-        {"report created"}
-      </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:13px;")}>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>id</span>
-        <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>name</span>
-        <span style={css("color:var(--text-primary);")}>{created.name}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>report type</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.report_type}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.cron_expression}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanizeCron(created.cron_expression)}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>recipients</span>
-        <span style={css("color:var(--text-primary);")}>{recipients.length} address{recipients.length === 1 ? "" : "es"}</span>
-        <span style={css("color:var(--text-faint);font-size:12px;")}>active</span>
-        <span style={css("color:var(--text-primary);")}>{created.is_active ? "yes" : "no"}</span>
-      </div>
-    </div>
+    <Alert className="border-primary bg-primary/10" role="status">
+      <AlertTitle className="uppercase tracking-[0.14em] text-primary">report created</AlertTitle>
+      <AlertDescription>
+        <dl className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-1.5 text-[13px] text-foreground">
+          <dt className="text-xs text-muted-foreground">id</dt><dd className="break-all">{String(created.id)}</dd>
+          <dt className="text-xs text-muted-foreground">name</dt><dd>{created.name}</dd>
+          <dt className="text-xs text-muted-foreground">report type</dt><dd className="font-mono">{created.report_type}</dd>
+          <dt className="text-xs text-muted-foreground">cron</dt><dd className="font-mono">{created.cron_expression}</dd>
+          <dt className="text-xs text-muted-foreground">plain english</dt><dd>{humanizeCron(created.cron_expression)}</dd>
+          <dt className="text-xs text-muted-foreground">recipients</dt><dd>{recipients.length} address{recipients.length === 1 ? "" : "es"}</dd>
+          <dt className="text-xs text-muted-foreground">active</dt><dd>{created.is_active ? "yes" : "no"}</dd>
+        </dl>
+      </AlertDescription>
+    </Alert>
   );
 }

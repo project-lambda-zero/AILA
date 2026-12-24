@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FilterBar } from "./FilterBar";
@@ -29,7 +30,7 @@ function filterBarProps(overrides: Partial<FilterBarProps> = {}): FilterBarProps
 
 afterEach(cleanup);
 
-describe("FilterBar Carbon controls", () => {
+describe("FilterBar controls", () => {
   it("keeps each group label above an indivisible From/separator/To grid", () => {
     const setRangeFilter = vi.fn();
     render(<FilterBar {...filterBarProps({ setRangeFilter })} />);
@@ -55,7 +56,7 @@ describe("FilterBar Carbon controls", () => {
     expect(setRangeFilter).toHaveBeenCalledWith("score", "lo", "3");
   });
 
-  it("preserves text, select, segmented, and multi-select behavior", () => {
+  it("preserves text, select, segmented, and multi-select behavior", async () => {
     const setFilter = vi.fn();
     const toggleFilter = vi.fn();
     render(
@@ -84,9 +85,11 @@ describe("FilterBar Carbon controls", () => {
       />,
     );
 
+    const user = userEvent.setup();
     fireEvent.change(screen.getByRole("textbox", { name: "Search" }), { target: { value: "needle" } });
     expect(setFilter).toHaveBeenCalledWith("query", "needle");
-    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "active" } });
+    await user.click(screen.getByRole("combobox", { name: "Status" }));
+    await user.click(await screen.findByRole("option", { name: "Active" }));
     expect(setFilter).toHaveBeenCalledWith("status", "active");
     fireEvent.click(screen.getByRole("button", { name: "High" }));
     expect(setFilter).toHaveBeenCalledWith("priority", "high");

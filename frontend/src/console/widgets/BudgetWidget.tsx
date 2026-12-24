@@ -9,22 +9,12 @@
 
 import type { JSX } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Card } from "@/components/ui/card";
+import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useCostConfig, useCostHistory } from "../../api/cost";
-import { css } from "../css";
 import type { WidgetProps } from "./types";
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
-);
-
-const LABEL = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);",
-);
-
-const MUTED = css("font-size:13px;color:var(--text-muted);");
 
 function fmtUsd(v: number): string {
   return `$${v.toFixed(2)}`;
@@ -42,18 +32,25 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
 
   if (history.isLoading || config.isLoading) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>this month spend</div>
-        <div style={MUTED}>loading...</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-5 w-2/3" />
+          <Skeleton className="h-1 w-full" />
+          <Skeleton className="h-3.5 w-1/3" />
+        </div>
+      </Card>
     );
   }
   if (history.isError) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>this month spend</div>
-        <div style={{ ...MUTED, color: "var(--status-warn)" }}>failed to load cost history</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">failed to load cost history</AlertDescription>
+        </Alert>
+      </Card>
     );
   }
 
@@ -77,46 +74,31 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
   }
 
   const over = capValid && spend > cap;
-  const spendColor = capValid
-    ? (over ? "var(--status-warn)" : "var(--status-ok)")
-    : "var(--text-primary)";
   const ratio = capValid && cap > 0 ? Math.min(1, spend / cap) : 0;
-  const barFill = over ? "var(--status-warn)" : "var(--accent)";
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>this month spend</div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 6, fontVariantNumeric: "tabular-nums" }}>
-        <span style={{ fontSize: 18, color: spendColor }}>{fmtUsd(spend)}</span>
+    <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+      <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+      <div className="flex items-baseline gap-1.5 tabular-nums">
+        <span className={`text-lg ${capValid ? (over ? "text-chart-4" : "text-chart-3") : "text-foreground"}`}>
+          {fmtUsd(spend)}
+        </span>
         {capValid ? (
-          <span style={{ fontSize: 13, color: "var(--text-muted)" }}>{` / ${fmtUsd(cap)}`}</span>
+          <span className="text-[13px] text-muted-foreground">{` / ${fmtUsd(cap)}`}</span>
         ) : (
-          <span style={{ ...MUTED, marginLeft: 4 }}>no cap set</span>
+          <span className="ml-1 text-[13px] text-muted-foreground">no cap set</span>
         )}
       </div>
       {capValid ? (
-        <div
-          style={{
-            height: 3,
-            background: "var(--border-faint)",
-            borderRadius: 1,
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              width: `${(ratio * 100).toFixed(1)}%`,
-              height: "100%",
-              background: barFill,
-            }}
-          />
-        </div>
+        <Progress value={ratio * 100} className="w-full" aria-label="Monthly budget used">
+          <ProgressTrack className="h-[3px] rounded-none">
+            <ProgressIndicator className={over ? "bg-chart-4" : "bg-primary"} />
+          </ProgressTrack>
+        </Progress>
       ) : null}
-      {current ? (
-        <div style={MUTED}>{current.year_month}</div>
-      ) : (
-        <div style={MUTED}>no spend recorded</div>
-      )}
-    </div>
+      <div className="text-[13px] text-muted-foreground">
+        {current ? current.year_month : "no spend recorded"}
+      </div>
+    </Card>
   );
 }

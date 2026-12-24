@@ -19,12 +19,14 @@ if TYPE_CHECKING:
     from ...storage.registry import ConfigRegistry, SchemaRegistry
     from ...storage.report_store import ReportArtifactStore
     from ..agents.persona_router import PersonaRouter
+    from ..automation.registry import AutomationAction
     from ..contracts.reasoning import (
         ReasoningDomainProfile,
         ReasoningStrategyDeclaration,
     )
     from ..events import EventEmitter
     from ..llm import AilaLLMClient
+    from ..mcp.icuhub_gateway import IcuHubMcpGateway
     from ..services.knowledge import KnowledgeService
     from ..services.report import ReportService
     from ..services.storage import StorageService
@@ -249,6 +251,11 @@ class ModuleExecutionContext:
     task_queue is the platform TaskQueue instance bound to the calling module.
     Modules call context.task_queue.submit() to enqueue background work.
     None in environments where the task queue is not configured (MOD-06/D-23).
+
+    icuhub_gateway is present only when this exact request or task has an
+    active personal ICUHUB principal. The gateway still revalidates that
+    principal on every discovery/call. Tests, system work, API keys, and
+    unlinked users retain the safe None default.
     """
 
     memory_store: PermanentMemoryStore
@@ -256,6 +263,7 @@ class ModuleExecutionContext:
     progress_callback: Callable[[ProgressUpdate], None] | None = None
     emitter: EventEmitter | None = field(default=None)
     task_queue: TaskQueue | None = field(default=None)
+    icuhub_gateway: IcuHubMcpGateway | None = field(default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -448,6 +456,10 @@ class ModuleProtocol(Protocol):
         Default implementation returns [].
         """
         return []
+
+    def automation_actions(self) -> tuple[AutomationAction, ...]:
+        """Declare schedulable actions and their module-owned validators."""
+        return ()
 
     async def system_summary(self, system_id: int, session: Any) -> dict[str, Any]:
         """Return module-contributed dashboard data for a system (optional).

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "../../../../api/forensics";
@@ -197,6 +198,7 @@ describe("EvidenceTab", () => {
 
   it("sends the chosen disk image id with an in-image path", async () => {
     diskImages = [image("img-a", "/images/a.E01"), image("img-b", "/images/b.E01")];
+    const user = userEvent.setup();
     renderEvidence(project("disk_evidence"));
 
     const pathInput = await screen.findByPlaceholderText(/drivers/);
@@ -206,10 +208,11 @@ describe("EvidenceTab", () => {
     fireEvent.change(pathInput, { target: { value: "C:\\Windows\\System32\\drivers\\etc\\hosts" } });
     expect(extract.hasAttribute("disabled")).toBe(false);
 
-    const picker = screen.getByRole("combobox", { name: "Evidence image for extraction" }) as HTMLSelectElement;
-    expect(picker.value).toBe("img-a");
-    fireEvent.change(picker, { target: { value: "img-b" } });
-    expect(picker.value).toBe("img-b");
+    const picker = screen.getByRole("combobox", { name: "Evidence image for extraction" });
+    expect(picker.textContent).toContain("a.E01");
+    await user.click(picker);
+    await user.click(await screen.findByRole("option", { name: "b.E01" }));
+    await waitFor(() => expect(picker.textContent).toContain("b.E01"));
     fireEvent.click(extract);
 
     await waitFor(() => expect(calls.some((c) => c.url.includes("/retrieve-file"))).toBe(true));

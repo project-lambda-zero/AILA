@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import { Check, Info, Minus, Play, TriangleAlert, X, type LucideIcon } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 /**
  * Shared status / severity badge rendering for DataPage columns and bespoke
@@ -19,13 +23,22 @@ const TONE_COLOR: Record<Tone, string> = {
   info: "var(--status-info)",
 };
 
-const TONE_ICON: Record<Tone, string> = {
-  ok: "\u2713",
-  live: "\u25b6",
-  warn: "!",
-  err: "\u00d7",
-  muted: "\u2013",
-  info: "i",
+const TONE_ICON: Record<Tone, LucideIcon> = {
+  ok: Check,
+  live: Play,
+  warn: TriangleAlert,
+  err: X,
+  muted: Minus,
+  info: Info,
+};
+
+const TONE_BADGE_CLASS: Record<Tone, string> = {
+  ok: "border-[var(--status-ok)] text-[var(--status-ok)]",
+  live: "border-[var(--status-info)] text-[var(--status-info)]",
+  warn: "border-[var(--status-warn)] text-[var(--status-warn)]",
+  err: "border-destructive text-destructive",
+  muted: "border-border text-muted-foreground",
+  info: "border-[var(--status-info)] text-[var(--status-info)]",
 };
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -74,11 +87,12 @@ function toneFor(map: Record<string, Tone>, raw: unknown): Tone {
 
 export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Tone; label?: string }): ReactNode {
   const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
+  const Icon = TONE_ICON[resolvedTone];
   return (
-    <span className={`status-badge tone-${resolvedTone}`} style={{ fontSize: 13 }}>
-      <span className="status-icon" aria-hidden="true">{TONE_ICON[resolvedTone]}</span>
+    <Badge variant="outline" className={cn("font-mono text-[13px] font-normal", TONE_BADGE_CLASS[resolvedTone])}>
+      <Icon aria-hidden="true" />
       {label ?? String(value ?? "")}
-    </span>
+    </Badge>
   );
 }
 
@@ -130,22 +144,55 @@ export function statusRailColor(value: unknown): string | null {
 
 /** Semantic cell renderers for PageColumn. Register a column `kind` to get the
  * shared treatment (status/severity/timestamp/cost) instead of raw text. */
-export type ColumnKind = "status" | "severity" | "time" | "cost";
+export type ColumnKind = "status" | "severity" | "time" | "cost" | "boolean" | "identifier";
 
-function formatTimestamp(value: number | string): string {
+const TIMESTAMP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+export function formatTimestamp(value: number | string): string {
+  let source: number | string = value;
   if (typeof value === "string") {
-    const source = value.trim();
-    // An offset is part of the evidence value. Keep the original precision and
-    // offset verbatim rather than truncating either through a UTC conversion.
-    if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(source)) return source;
+    const trimmed = value.trim();
+    // A timezone-less ISO datetime is treated as UTC, never as the browser's
+    // local timezone. Explicit offsets are normalized to UTC for comparison.
+    source = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
   }
-  const date = new Date(typeof value === "number" ? value * 1000 : value);
+  const date = new Date(typeof source === "number" ? source * 1000 : source);
   if (Number.isNaN(date.getTime())) return String(value);
-  return date.toISOString().replace("T", " ").replace(/Z$/, "+00:00");
+  const pad = (part: number): string => String(part).padStart(2, "0");
+  return `${pad(date.getUTCDate())} ${TIMESTAMP_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}, `
+    + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
+}
+
+export function humanizeAction(value: unknown): string {
+  return String(value ?? "").trim().replace(/_/g, " ");
+}
+
+export function displayAuditActor(row: Record<string, unknown>): string {
+  const username = String(row["user_name"] ?? "").trim();
+  if (username) return username;
+  const actorId = String(row["user_id"] ?? "").trim();
+  return actorId === "system" || actorId === "__system__" ? "System" : "Unknown actor";
+}
+
+export function formatCost(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "Unpriced";
+  if (!Number.isFinite(value)) return "Unknown";
+  if (value === 0) return "$0";
+  const absolute = Math.abs(value);
+  if (absolute < 0.000001) return `${value < 0 ? "-" : ""}$${absolute.toExponential(2)}`;
+  const maximumFractionDigits = absolute >= 1
+    ? 2
+    : Math.min(8, Math.max(4, Math.ceil(-Math.log10(absolute)) + 3));
+  const magnitude = (absolute + Number.EPSILON * absolute).toFixed(maximumFractionDigits);
+  return `${value < 0 ? "-" : ""}$${absolute >= 1 ? magnitude : magnitude.replace(/\.?0+$/, "")}`;
 }
 
 export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
-  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) return "\u2014";
+  const missing = value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+  if (kind === "cost" && missing) return "Unpriced";
+  if (missing) return "\u2014";
   switch (kind) {
     case "status":
       return <StatusBadge value={value} />;
@@ -155,8 +202,14 @@ export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
       return typeof value === "number" || typeof value === "string" ? formatTimestamp(value) : String(value);
     case "cost": {
       const n = typeof value === "number" ? value : Number(value);
-      if (Number.isNaN(n)) return String(value);
-      return `$${n.toFixed(4)}`;
+      return formatCost(n);
+    }
+    case "boolean":
+      return value === true || value === 1 || String(value).toLowerCase() === "true" ? "Yes" : "No";
+    case "identifier": {
+      const text = String(value);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text;
+      return <span className="font-mono" title={text}>{text.slice(0, 8)}…</span>;
     }
     default:
       return String(value);

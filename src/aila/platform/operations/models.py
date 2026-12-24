@@ -148,10 +148,12 @@ class OperationResult(OperationModel):
 
 
 class OperationSearchResult(OperationModel):
-    """A bounded page plus counts over every matching descriptor."""
+    """A bounded page plus origin counts and module facets for the next filter choice."""
 
     items: list[OperationDescriptor]
     total: int = Field(ge=0)
+    # Module counts honor query and origin but ignore module_id so the caller
+    # does not need a second discovery request to populate the module filter.
     module_counts: dict[str, int] = Field(default_factory=dict)
     origin_counts: dict[str, int] = Field(default_factory=dict)
 
@@ -170,3 +172,4 @@ class OperationContext:
     message_id: str | None = None
     idempotency_key: str | None = None
     icuhub_grant_id: str | None = field(default=None, repr=False)
+    is_platform_admin: bool = False

@@ -103,7 +103,7 @@ describe("OperationSchemaForm", () => {
     expect(screen.queryByText("path.target_id requires at least 3 character(s).")).toBeNull();
 
     fireEvent.click(screen.getByText("add item"));
-    expect(screen.getByLabelText("enabled")).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "enabled" })).toBeTruthy();
     const fileInput = screen.getByLabelText("evidence") as HTMLInputElement;
     const file = new File(["abc"], "evidence.bin", { type: "application/octet-stream" });
     fireEvent.change(fileInput, { target: { files: [file] } });
@@ -218,7 +218,7 @@ describe("OperationSchemaForm", () => {
     expect(latest.cookie).toBe("raw-session-cookie");
     expect(rendered.container.textContent).not.toContain("raw-session-cookie");
 
-    fireEvent.click(screen.getByLabelText("null"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "null" }));
     const optional = screen.getByLabelText("optional cookie") as HTMLInputElement;
     expect(optional.type).toBe("password");
     expect(optional.autocomplete).toBe("off");

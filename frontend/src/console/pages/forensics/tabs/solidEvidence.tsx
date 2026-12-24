@@ -7,7 +7,7 @@ import { parseRows, parseSolidEvidence, useForensicsQuery } from "../../../../ap
 import type { SolidEvidence } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
-import { CtlBtn, DataTable, KV, VerdictBadge } from "../panels";
+import { ConfirmBtn, DataTable, KV, VerdictBadge } from "../panels";
 import type { TableColumn } from "../panels";
 import { TableWithDetail, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
@@ -53,11 +53,12 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
             onSelect={toggleRow}
             idOf={solidEvidenceId}
             rowActions={(r) => (
-              <CtlBtn
-                label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
+              <ConfirmBtn
+                label={del.isPending && del.variables === r.id ? "deleting…" : "delete"}
                 tone="danger"
                 disabled={del.isPending}
-                onClick={() => window.confirm(`Remove solid evidence "${r.question.trim() || r.id}" (ID ${r.id})? This cannot be undone.`) && del.mutate(r.id)}
+                description={`Remove solid evidence "${r.question.trim() || r.id}" (ID ${r.id})? This cannot be undone.`}
+                onConfirm={() => del.mutate(r.id)}
               />
             )}
           />

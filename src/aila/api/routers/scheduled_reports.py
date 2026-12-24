@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlmodel import select
 
@@ -29,6 +29,7 @@ from aila.api.schemas.endpoints import (
     ScheduledReportUpdate,
 )
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
+from aila.platform.automation import is_valid_cron_expression
 from aila.platform.contracts import utc_now
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ScheduledReportRecord
@@ -64,20 +65,15 @@ def _assert_team_visible(record: ScheduledReportRecord, auth: AuthContext) -> No
 
 
 def _validate_cron(expression: str) -> None:
-    """Validate cron expression via croniter (T-138-20).
+    """Validate cron syntax and field bounds before storage (T-138-20).
 
     Never pass cron expressions to shell -- only store after validation.
     """
-    try:
-        from croniter import croniter
-
-        if not croniter.is_valid(expression):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Invalid cron expression: '{expression}'. Example: '0 9 * * MON'",
-            )
-    except ImportError:
-        _log.warning("croniter not installed; skipping cron validation")
+    if not is_valid_cron_expression(expression):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid cron expression: '{expression}'. Example: '0 9 * * MON'",
+        )
 
 
 def _record_to_response(r: ScheduledReportRecord) -> ScheduledReportResponse:
@@ -104,8 +100,8 @@ def _record_to_response(r: ScheduledReportRecord) -> ScheduledReportResponse:
 @limiter.limit("60/minute")
 async def list_scheduled_reports(
     request: Request,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     auth: AuthContext = Depends(_require_admin),
 ) -> DataEnvelope[list[ScheduledReportResponse]]:
     """List all scheduled reports. Admin only."""

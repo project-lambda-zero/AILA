@@ -18,12 +18,17 @@ from __future__ import annotations
 import jwt as pyjwt
 import pytest
 import pytest_asyncio
+from fastapi import HTTPException
+from sqlmodel import select
 
 from aila.api.auth import (
     AuthContext,
     TeamContext,
+    decode_and_blacklist_check,
     generate_api_key,
     hash_api_key,
+    hash_user_password,
+    is_god_tier,
     issue_jwt_token,
     issue_user_jwt,
 )
@@ -31,6 +36,7 @@ from aila.api.auth_cache import get_auth_cache, reset_auth_cache
 from aila.api.constants import JWT_ALGORITHM, JWT_TYP_ACCESS, JWT_TYP_USER_ACCESS
 from aila.config import get_settings
 from aila.platform.contracts._common import utc_now
+from aila.platform.services.storage import StorageService
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ApiKeyRecord, ManagedSystemRecord, UserRecord
 
@@ -76,8 +82,6 @@ def _reset_cache():
 @pytest_asyncio.fixture
 async def team_a_user(test_db) -> UserRecord:
     """Create an operator user assigned to team-a."""
-    from aila.api.auth import hash_user_password
-
     user = UserRecord(
         username="user-team-a",
         hashed_password=hash_user_password("SecurePass1!"),
@@ -95,8 +99,6 @@ async def team_a_user(test_db) -> UserRecord:
 @pytest_asyncio.fixture
 async def team_b_user(test_db) -> UserRecord:
     """Create an operator user assigned to team-b."""
-    from aila.api.auth import hash_user_password
-
     user = UserRecord(
         username="user-team-b",
         hashed_password=hash_user_password("SecurePass2!"),
@@ -114,8 +116,6 @@ async def team_b_user(test_db) -> UserRecord:
 @pytest_asyncio.fixture
 async def admin_user(test_db) -> UserRecord:
     """Create an admin user with team_id=None (god tier)."""
-    from aila.api.auth import hash_user_password
-
     user = UserRecord(
         username="admin-god",
         hashed_password=hash_user_password("AdminPass1!"),
@@ -177,20 +177,45 @@ async def test_jwt_admin_team_id_null(admin_user):
     assert payload["role"] == "admin"
 
 
-@pytest.mark.asyncio
-async def test_team_context_from_auth():
-    """Verify TeamContext.from_auth produces correct is_admin flag."""
-    # Non-admin user
+@pytest.mark.parametrize(
+    ("role", "team_id", "expected"),
+    [
+        ("admin", None, True),
+        ("admin", "team-x", False),
+        ("operator", None, False),
+        ("operator", "team-x", False),
+        ("reader", None, False),
+        ("reader", "team-x", False),
+    ],
+)
+def test_god_tier_requires_admin_role_and_no_team(role: str, team_id: str | None, expected: bool) -> None:
+    assert is_god_tier(role, team_id) is expected
+
+
+@pytest.mark.parametrize("role", ["operator", "reader"])
+def test_team_context_from_auth_refuses_teamless_non_admin(role: str) -> None:
+    auth = AuthContext(user_id="u1", role=role, auth_type="user", team_id=None)
+    with pytest.raises(HTTPException) as exc_info:
+        TeamContext.from_auth(auth)
+    assert exc_info.value.status_code == 403
+
+
+def test_team_context_from_auth():
+    """Verify role and team claims jointly determine the isolation context."""
     auth_normal = AuthContext(user_id="u1", role="operator", auth_type="user", team_id="team-x")
     ctx = TeamContext.from_auth(auth_normal)
     assert ctx.team_id == "team-x"
     assert ctx.is_admin is False
 
-    # Admin user
     auth_admin = AuthContext(user_id="u2", role="admin", auth_type="user", team_id=None)
     ctx_admin = TeamContext.from_auth(auth_admin)
     assert ctx_admin.team_id is None
     assert ctx_admin.is_admin is True
+
+    auth_team_admin = AuthContext(user_id="u3", role="admin", auth_type="user", team_id="team-x")
+    ctx_team_admin = TeamContext.from_auth(auth_team_admin)
+    assert ctx_team_admin.team_id == "team-x"
+    assert ctx_team_admin.is_admin is False
 
 
 @pytest.mark.asyncio
@@ -218,8 +243,6 @@ async def test_team_scoped_query_returns_own_data(test_db):
         session.add(_make_system("own-sys", "10.0.1.1", team_id="team-a"))
         await session.commit()
 
-    from sqlmodel import select
-
     async with async_session_scope(team_context=ctx_a) as session:
         stmt = select(ManagedSystemRecord)
         results = list((await session.exec(stmt)).all())
@@ -238,8 +261,6 @@ async def test_team_scoped_query_blocks_other_team(test_db):
         session.add(_make_system("other-sys", "10.0.1.1", team_id="team-a"))
         await session.commit()
 
-    from sqlmodel import select
-
     async with async_session_scope(team_context=ctx_b) as session:
         stmt = select(ManagedSystemRecord)
         results = list((await session.exec(stmt)).all())
@@ -256,8 +277,6 @@ async def test_admin_sees_all_teams(test_db):
         session.add(_make_system("admin-a", "10.0.1.1", team_id="team-a"))
         session.add(_make_system("admin-b", "10.0.2.1", team_id="team-b"))
         await session.commit()
-
-    from sqlmodel import select
 
     async with async_session_scope(team_context=admin_ctx) as session:
         stmt = select(ManagedSystemRecord)
@@ -276,8 +295,6 @@ async def test_admin_sees_all_teams(test_db):
 @pytest.mark.asyncio
 async def test_auto_stamp_team_id_on_create(test_db):
     """Create record via StorageService as team user, verify team_id set."""
-    from aila.platform.services.storage import StorageService
-
     ctx = TeamContext(team_id="team-stamp", is_admin=False)
     svc = StorageService()
 
@@ -297,8 +314,6 @@ async def test_auto_stamp_team_id_on_create(test_db):
         await session.commit()
 
     # Verify team_id was stamped by reading with admin context
-    from sqlmodel import select
-
     admin_ctx = TeamContext(team_id=None, is_admin=True)
     async with async_session_scope(team_context=admin_ctx) as session:
         stmt = select(ManagedSystemRecord).where(ManagedSystemRecord.name == "stamp-test")
@@ -311,8 +326,6 @@ async def test_auto_stamp_team_id_on_create(test_db):
 @pytest.mark.asyncio
 async def test_revocation_cache_reduces_db_queries(test_db, team_a_user):
     """Authenticate twice with same token, verify second uses cache."""
-    from aila.api.auth import decode_and_blacklist_check
-
     # Issue a user JWT
     token, _ = issue_user_jwt(team_a_user.id, team_a_user.role, team_id="team-a")
 

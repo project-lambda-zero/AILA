@@ -21,6 +21,9 @@ export interface PageColumn {
   label: string;
   kind?: ColumnKind;
   numeric?: boolean;
+  /** Hide this secondary column at 1280px and below. Omitted columns never
+   * disappear; keep identity, status, and primary values at default priority. */
+  priority?: "low";
   /** Derive the sort key from the loaded row when the displayed cell is
    * computed. Returning null/undefined keeps the row in the missing-last set. */
   sortValue?: (row: DataRow) => unknown;
@@ -198,6 +201,10 @@ export interface PageListConfig {
   idField?: string;
   /** Empty-state copy. */
   empty?: string;
+  /** Render the aggregate record count. Defaults to true. Set false only for
+   * capped, unpaginated responses that do not report a real total; the table
+   * still renders every returned row without claiming it is the whole set. */
+  showRecordCount?: boolean;
   /** One-line description shown under the title. */
   blurb?: string;
   scopeFrom?: PageScope;

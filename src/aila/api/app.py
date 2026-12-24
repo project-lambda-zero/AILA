@@ -263,32 +263,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # runtime surfaces, not platform API startup. Keep startup truthful and module-agnostic.
     _log.info("Startup check: provider credentials checked")
 
-    # AUTO-03/AUTO-06: Initialize automation registry and runner.
-    # Registry holds action descriptors; runner evaluates cron schedules via tick().
-    # Platform maintenance actions (health check etc.) run with team_id=None.
-    try:
-        from aila.api.constants import MODULE_ID_PLATFORM
-        from aila.platform.automation.maintenance import register_maintenance_actions
-        from aila.platform.automation.registry import AutomationRegistry
-        from aila.platform.automation.runner import AutomationRunner
-        from aila.platform.tasks.queue import TaskQueue
+    # AUTO-03/AUTO-06: one discovery path for API and workers. Invalid or
+    # duplicate module descriptors fail startup rather than silently dropping
+    # security schedules from the API registry.
+    from aila.api.constants import MODULE_ID_PLATFORM
+    from aila.platform.automation.registration import build_automation_registry
+    from aila.platform.automation.runner import AutomationRunner
+    from aila.platform.tasks.queue import TaskQueue
 
-        automation_registry = AutomationRegistry()
-        register_maintenance_actions(automation_registry)
-        app.state.automation_registry = automation_registry
-
-        # Platform-level TaskQueue for automation submissions (no module boundary)
-        platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
-        automation_runner = AutomationRunner(
-            registry=automation_registry,
-            task_queue=platform_task_queue,
-        )
-        app.state.automation_runner = automation_runner
-        _log.info("Automation registry and runner initialized")
-    except Exception:
-        _log.warning("Automation subsystem init failed -- scheduling unavailable", exc_info=True)
-        app.state.automation_registry = None
-        app.state.automation_runner = None
+    automation_registry = build_automation_registry()
+    app.state.automation_registry = automation_registry
+    platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
+    automation_runner = AutomationRunner(
+        registry=automation_registry,
+        task_queue=platform_task_queue,
+    )
+    app.state.automation_runner = automation_runner
+    _log.info("Automation registry and runner initialized")
 
     # RFC-08 Tier D activation: seed the platform-scoped calibration
     # sweep schedules if the operator has not already inserted them.
@@ -577,9 +568,62 @@ def create_app() -> FastAPI:
         description="AI Lab Assistant -- modular security platform REST API",
         version=_importlib_metadata.version("aila"),
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    from functools import partial
+
+    from fastapi.openapi.docs import (
+        get_redoc_html,
+        get_swagger_ui_html,
+        get_swagger_ui_oauth2_redirect_html,
+    )
+
+    from aila.api.auth import require_user_or_api_key
+
+    documentation_dependencies = [Depends(require_user_or_api_key)]
+    swagger_ui = partial(
+        get_swagger_ui_html,
         openapi_url="/openapi.json",
+        title=f"{application.title} - Swagger UI",
+    )
+    swagger_ui.__name__ = "swagger_ui"
+    redoc = partial(
+        get_redoc_html,
+        openapi_url="/openapi.json",
+        title=f"{application.title} - ReDoc",
+    )
+    redoc.__name__ = "redoc"
+
+    application.add_api_route(
+        "/openapi.json",
+        application.openapi,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs",
+        swagger_ui,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs/oauth2-redirect",
+        get_swagger_ui_oauth2_redirect_html,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/redoc",
+        redoc,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
     )
 
     # CORS: load from env var -- never hardcode wildcard (RESEARCH Pitfall 11)

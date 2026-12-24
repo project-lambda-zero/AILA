@@ -125,7 +125,7 @@ revoked server-side independent of JWT expiry.
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /auth/refresh/user?refresh_token=...` | Verify the refresh token row is not revoked and the user is still active, then issue a new access token. Refresh token is NOT rotated. |
-| `POST /auth/logout?refresh_token=...` | Mark the `RefreshTokenRecord` row revoked. |
+| `POST /auth/logout` | Deny-list the current access token's `jti` in Redis for its remaining lifetime, mark the `RefreshTokenRecord` row revoked, and clear both auth cookies. |
 | `GET /auth/sessions` | List the caller's own non-revoked, non-expired refresh sessions (id, ip, user agent, timestamps -- never the token hash). |
 | `DELETE /auth/sessions/{session_id}` | Revoke one of the caller's own sessions by row id. |
 
@@ -254,11 +254,19 @@ On every authenticated request, the decoder runs:
 
 1. Decode the JWT and verify the HS256 signature.
 2. Reject if `typ` does not match the expected type for the caller dependency.
-3. For API-key tokens (`typ=access`): look up `ApiKeyRecord` by `key_id` and
+3. Check Redis for `aila:auth:revoked-jwt:{jti}` and reject a present key with
+   401. If Redis cannot provide a revocation answer, reject the request with
+   503 instead of allowing an unverified token.
+4. For API-key tokens (`typ=access`): look up `ApiKeyRecord` by `key_id` and
    reject if the row is missing or `revoked_at` is set.
-4. For user tokens (`typ=user_access`): look up `UserRecord` by `user_id` and
+5. For user tokens (`typ=user_access`): look up `UserRecord` by `user_id` and
    reject if missing or `is_active=false`.
-5. Build `AuthContext(user_id, role, auth_type, team_id)` for the handler.
+6. Build `AuthContext(user_id, role, auth_type, team_id)` for the handler.
+
+Logout writes the deny-list key with a TTL equal to the access token's
+remaining lifetime, so revocation is immediate without accumulating expired
+entries. Both user and API-key access tokens pass through this check before
+any protected handler or mutation runs.
 
 API-key revocation is therefore **zero-cache-window**: setting `revoked_at`
 immediately invalidates every outstanding JWT signed against that key,
@@ -451,9 +459,11 @@ Implementation notes:
 
 Personal ICUHUB integrations are available only to real authenticated AILA user accounts. API keys, system tasks, and callers without an active user record cannot create an account link or resolve a personal execution principal. ICUHUB owns the real integration user, personal connection, vendor credential, grant, operation policy, and approval decision.
 
-### Direct-secret and storage boundary
+### Credential selection and storage boundary
 
-The Settings connector UI sends connection secrets and secret rotations directly from the browser to ICUHUB with `credentials: "omit"`, `cache: "no-store"`, redirects disabled, and an exact-origin check. ICUHUB binds each credential to its real owner, immutable personal connection, and manifest-declared secret field. Those values do not transit the AILA API and are not retained in React state, TanStack Query, cookies, or browser storage. AILA's local `icuhub_connection_metadata` rows contain nonsecret projections and configured secret field names only.
+The Settings connector UI loads a metadata-only credential catalog scoped to the current owner and, for delegated calls, the active consumer grant. For each manifest-declared secret field, operators either choose a human-readable existing credential from an active source connection or create a named secret inline. Existing selection sends only the server-issued credential ID, never a caller-supplied `SecretRef`. ICUHUB atomically re-encrypts the selected value under the target connection and field binding instead of sharing the source reference.
+
+New connection secrets and secret rotations continue directly from the browser to ICUHUB with `credentials: "omit"`, `cache: "no-store"`, redirects disabled, and an exact-origin check. ICUHUB binds each new credential to its real owner, immutable personal connection, and manifest-declared secret field. Raw secret values do not transit the AILA API and are not retained in React state, TanStack Query, cookies, or browser storage. Selector state contains only nonsecret credential IDs; `SecretRef` objects are not retained there either. Jira Cloud secret fields become required according to the manifest's `x-required-when` rule for the selected authentication method. AILA's local `icuhub_connection_metadata` rows contain nonsecret projections and configured secret field names only.
 
 AILA stores one personal account link per user in `icuhub_account_links`. The stored secret-free identity is the opaque `grant_id`, ICUHUB subject, team, scopes, status, generation, and link timestamps. Both local ICUHUB tables enable and force PostgreSQL row-level security with an owner `user_id` policy. Access activates transaction-local `app.user_id`, and application ownership checks also require the current team to match. Resynchronization rejects foreign connections and connections outside the grant's selected set.
 
@@ -461,7 +471,7 @@ AILA has one deployment-level confidential consumer credential for authenticatin
 
 ### Consumer authorization and token limits
 
-Account linking uses a confidential-client authorization-code flow with state, nonce, PKCE S256, the exact configured redirect URI, and a protected ten-minute transaction cookie. ICUHUB owns the server-side offline grant and refresh material. AILA rejects account-link responses containing a refresh token or ID token and discards the initial access token. The local record retains only the grant and nonsecret identity metadata.
+Account linking uses a confidential-client authorization-code flow with state, nonce, PKCE S256, the exact configured redirect URI, and a protected ten-minute transaction cookie. ICUHUB owns the first factor through independently enabled local signup/login/recovery or optional enterprise OIDC. Local verification activates the personal ICUHUB tenant; it does not create or merge an AILA identity. ICUHUB passwords, local session tokens, verification/recovery tokens, and vendor credentials never transit AILA. The initial bootstrap grant is management-only with zero selected connections. A second explicit full consent is required after connection creation before execution scopes are granted. ICUHUB owns the server-side offline grant and refresh material. AILA rejects account-link responses containing a refresh token or ID token and discards the initial access token. The local record retains only the grant and nonsecret identity metadata.
 
 Every direct browser request obtains a fresh single-use token for audience `icuhub-api`. Every MCP list or call obtains a fresh single-use token for audience `icuhub-mcp`. Both audiences have a maximum lifetime of 300 seconds. Token responses must match the expected grant and subject and cannot expand the requested scope. AILA treats access tokens as opaque bearer values and does not cache them; ICUHUB publishes JWKS for token signature verification. Revocation, disablement, or supersession invalidates principal-specific MCP catalogs and sessions.
 

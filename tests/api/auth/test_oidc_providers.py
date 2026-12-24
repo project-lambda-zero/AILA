@@ -49,6 +49,21 @@ async def test_create_provider_requires_admin(
     assert resp.status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_provider_management_rejects_permanent_team_admin(
+    async_client: AsyncClient, team_scoped_admin_token: str
+) -> None:
+    headers = {"Authorization": f"Bearer {team_scoped_admin_token}"}
+    for method, path in (
+        ("GET", "/auth/oidc/providers"),
+        ("POST", "/auth/oidc/providers"),
+        ("PUT", "/auth/oidc/providers/provider-id"),
+        ("DELETE", "/auth/oidc/providers/provider-id"),
+    ):
+        resp = await async_client.request(method, path, headers=headers, json={})
+        assert resp.status_code == 403, (method, resp.text)
+
+
 # ---------------------------------------------------------------------------
 # CRUD happy path
 # ---------------------------------------------------------------------------

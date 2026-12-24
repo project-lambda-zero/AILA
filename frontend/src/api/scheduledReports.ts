@@ -15,7 +15,8 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ApiError, apiFetch, apiFetchEnvelope } from "./client";
+import { ApiError, apiFetch } from "./client";
+import { fetchTaskStatus } from "./tasks";
 
 /** One declared config option for a report kind's config_json (mirrors
  * ScheduledReportKindOption). `type` is "string" | "boolean" | "select". */
@@ -74,13 +75,6 @@ export interface ScheduledReportTriggerResponse {
   status: string;
 }
 
-/** Minimal /tasks/{id} projection the poller reads (GET /tasks/{task_id}
- * returns the TaskResponse row flat, not nested under `data`). */
-export interface TaskStatusView {
-  status: string;
-  error: string | null;
-}
-
 /** The four terminal TaskRecord states; polling stops on one of these. */
 export const TASK_TERMINAL: Record<string, true> = {
   done: true,
@@ -120,7 +114,7 @@ export function useCreateScheduledReport() {
 export function useScheduledReportTask(taskId: string | null) {
   return useQuery({
     queryKey: ["task", taskId],
-    queryFn: () => apiFetchEnvelope<TaskStatusView>(`/tasks/${taskId ?? ""}`),
+    queryFn: () => fetchTaskStatus(taskId ?? ""),
     enabled: taskId !== null,
     retry: (count, err) => err instanceof ApiError && err.status === 404 && count < 5,
     refetchInterval: (query) => {

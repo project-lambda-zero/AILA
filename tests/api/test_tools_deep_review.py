@@ -62,7 +62,7 @@ async def test_list_tools_auth_via_router_dependency(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert any(t["tool_key"] == "test.probe" for t in data)
 
 
@@ -85,7 +85,7 @@ async def test_get_tool_detail_auth_via_router_dependency(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    assert resp.json()["tool_key"] == "test.detail_auth"
+    assert resp.json()["data"]["tool_key"] == "test.detail_auth"
 
 
 @pytest.mark.asyncio
@@ -138,7 +138,7 @@ async def test_invoke_tool_operator_allowed(
         headers={"Authorization": f"Bearer {operator_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] == {"echo": {"x": 42}}
     assert data["error"] is None
 
@@ -180,7 +180,7 @@ async def test_invoke_tool_empty_kwargs(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["result"] == {"echo": {}}
 
 
@@ -211,7 +211,7 @@ async def test_list_tools_multiple_with_correct_module_ids(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert len(data) >= 3
 
     by_key = {t["tool_key"]: t for t in data}
@@ -253,7 +253,7 @@ async def test_get_tool_detail_non_dict_inputs(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["inputs"] == {}
     assert data["output_type"] == "json"
 

@@ -1,12 +1,14 @@
 import type { JSX } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyContent, EmptyDescription } from "@/components/ui/empty";
 import type { Branch, Hypothesis, Message } from "../../../api/types";
 import { css } from "../../css";
 import type { PaneProps } from "./layout";
 import { Panel } from "./Panel";
 import { turnProse, turnType } from "./parsers";
 import type { Persona } from "./persona";
-import { emptyNote, hypTone, kLabel, kVal, kv } from "./theme";
+import { hypTone, kLabel, kVal, kv } from "./theme";
 
 // HYPOTHESES pane: the investigation's hypotheses, click to inspect.
 export function HypothesisListPanel({
@@ -25,7 +27,7 @@ export function HypothesisListPanel({
   return (
     <Panel {...pane} title="hypotheses" tag="H" signature="held privately" right={<span style={css("font-size:12px;color:var(--text-faint);")}>{liveHyps} live</span>}>
       {hypList.length === 0 ? (
-        <div style={emptyNote}>no hypotheses filed yet.</div>
+        <Empty className="gap-0 border-0 p-4"><EmptyDescription>no hypotheses filed yet.</EmptyDescription></Empty>
       ) : (
         hypList.map((h) => (
           <button
@@ -34,10 +36,10 @@ export function HypothesisListPanel({
             aria-pressed={selected?.id === h.id}
             onClick={() => onSelect(h)}
             className="xray-record-button"
-            style={css("display:flex;align-items:center;gap:9px;")}
+            style={css("display:flex;align-items:center;gap:var(--space-2);")}
           >
             <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
-            <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
+            <Badge variant="outline" className="h-5 flex-none rounded-sm font-mono text-[10px] font-normal uppercase" style={{ color: hypTone(h.state), borderColor: `color-mix(in srgb, ${hypTone(h.state)} 40%, transparent)` }}>{h.state}</Badge>
           </button>
         ))
       )}
@@ -72,13 +74,15 @@ export function HypothesisDetailPanel({
           })()}
         </div>
       ) : (
-        <div style={css("padding:13px;")}>
-          <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select a hypothesis on the left.</div>
-          <div style={kv}>
-            <span style={kLabel}>states</span><span style={kVal}>live, rejected, resolved</span>
-            <span style={kLabel}>held by</span><span style={kVal}>each branch privately</span>
-          </div>
-        </div>
+        <Empty className="items-start justify-start gap-3 border-0 p-3 text-left">
+          <EmptyDescription>Select a hypothesis on the left.</EmptyDescription>
+          <EmptyContent className="max-w-none items-start">
+            <div style={kv}>
+              <span style={kLabel}>states</span><span style={kVal}>live, rejected, resolved</span>
+              <span style={kLabel}>held by</span><span style={kVal}>each branch privately</span>
+            </div>
+          </EmptyContent>
+        </Empty>
       )}
     </Panel>
   );
@@ -88,7 +92,7 @@ export function HypothesisDetailPanel({
 // hypothesis and jumps to the records layout.
 export function HypothesisDrawerList({ hypList, onOpen }: { hypList: readonly Hypothesis[]; onOpen: (h: Hypothesis) => void }): JSX.Element {
   return hypList.length === 0 ? (
-    <div style={emptyNote}>no hypotheses filed.</div>
+    <Empty className="gap-0 border-0 p-4"><EmptyDescription>no hypotheses filed.</EmptyDescription></Empty>
   ) : (
     <>
       {hypList.map((h) => (
@@ -97,11 +101,11 @@ export function HypothesisDrawerList({ hypList, onOpen }: { hypList: readonly Hy
           type="button"
           onClick={() => onOpen(h)}
           className="xray-record-button"
-          style={css("display:flex;align-items:center;gap:8px;")}
+          style={css("display:flex;align-items:center;gap:var(--space-2);")}
         >
           <span style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{h.id}</span>
           <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{h.claim}</span>
-          <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${hypTone(h.state)};`)}>{h.state}</span>
+          <Badge variant="outline" className="h-5 flex-none rounded-sm font-mono text-[10px] font-normal uppercase" style={{ color: hypTone(h.state), borderColor: `color-mix(in srgb, ${hypTone(h.state)} 40%, transparent)` }}>{h.state}</Badge>
         </button>
       ))}
     </>
@@ -111,13 +115,13 @@ export function HypothesisDrawerList({ hypList, onOpen }: { hypList: readonly Hy
 // Overview "activity" drawer: the 50 newest messages, one line each.
 export function ActivityFeed({ recentMsgs, resolvePersona }: { recentMsgs: readonly Message[]; resolvePersona: (m: Message) => Persona }): JSX.Element {
   return recentMsgs.length === 0 ? (
-    <div style={emptyNote}>no activity yet.</div>
+    <Empty className="gap-0 border-0 p-4"><EmptyDescription>no activity yet.</EmptyDescription></Empty>
   ) : (
     <>
       {recentMsgs.slice(0, 50).map((m) => {
         const pr = resolvePersona(m);
         return (
-          <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:7px;padding:5px 11px;")}>
+          <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-3);")}>
             <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${pr.tone};`)} />
             <span style={css(`flex:0 0 auto;font-size:12px;font-weight:700;color:${pr.tone};`)}>{pr.name}</span>
             <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{turnProse(m)}</span>

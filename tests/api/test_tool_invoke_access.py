@@ -1,13 +1,14 @@
 """Direct tool invocation honours the operator_invocable declaration (#517).
 
 A tool that does not declare operator access is refused for operators and
-team-scoped admins before it runs; a platform administrator (admin role,
-team_id None) may invoke any registered tool.
+team-scoped admins before it runs; explicit platform-admin identity may invoke
+any registered tool, including when an effective team is selected.
 """
 from __future__ import annotations
 
 import time
 import uuid
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -54,11 +55,14 @@ async def invoke_app(test_db):
 
 
 def _principal(role: str, *, scoped: bool) -> AuthContext:
+    team_id = f"team-{uuid.uuid4().hex}" if scoped else None
     return AuthContext(
         user_id=f"{role}-{uuid.uuid4().hex}",
         role=role,
         auth_type="user",
-        team_id=f"team-{uuid.uuid4().hex}" if scoped else None,
+        team_id=team_id,
+        home_team_id=team_id,
+        is_platform_admin=role == "admin" and not scoped,
     )
 
 
@@ -95,7 +99,7 @@ async def test_declared_tool_runs_for_operators_and_admins(invoke_app, role: str
     response = await _invoke(app, _principal(role, scoped=scoped), "test.declared")
 
     assert response.status_code == 200
-    assert response.json()["result"] == {"ran": "declared"}
+    assert response.json()["data"]["result"] == {"ran": "declared"}
     assert tools["test.declared"].calls == [{"probe": 1}]
 
 
@@ -106,5 +110,17 @@ async def test_platform_admin_runs_undeclared_tool(invoke_app) -> None:
     response = await _invoke(app, _principal("admin", scoped=False), "test.undeclared")
 
     assert response.status_code == 200
-    assert response.json()["result"] == {"ran": "undeclared"}
+    assert response.json()["data"]["result"] == {"ran": "undeclared"}
+    assert tools["test.undeclared"].calls == [{"probe": 1}]
+
+
+@pytest.mark.asyncio
+async def test_selected_platform_admin_runs_undeclared_tool(invoke_app) -> None:
+    app, tools = invoke_app
+    principal = replace(_principal("admin", scoped=False), team_id="team-a")
+
+    response = await _invoke(app, principal, "test.undeclared")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["result"] == {"ran": "undeclared"}
     assert tools["test.undeclared"].calls == [{"probe": 1}]

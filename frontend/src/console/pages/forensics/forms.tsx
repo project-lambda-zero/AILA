@@ -7,6 +7,8 @@
  */
 import type { JSX } from "react";
 import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -284,14 +286,16 @@ export function SuppressFindingForm({
         <ChipInput values={reasons} onChange={setReasons} placeholder={"reason\u2026"} />
         <div className="forensics-chip-presets">
           {REASON_PRESETS.map((r) => (
-            <button
+            <Button
               key={r}
               type="button"
-              className="forensics-chip-preset"
+              variant="outline"
+              size="xs"
+              aria-label={`+ ${r}`}
               onClick={() => reasons.includes(r) || setReasons([...reasons, r])}
             >
-              + {r}
-            </button>
+              <Plus aria-hidden="true" /> {r}
+            </Button>
           ))}
         </div>
       </Field>

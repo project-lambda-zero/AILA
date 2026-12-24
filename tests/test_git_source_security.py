@@ -249,7 +249,7 @@ async def test_malware_clone_pending_contract_and_resolved_ref(monkeypatch: pyte
         "repo_url": "https://git.example.test/acme/widgets.git",
         "ref": "main",
     }
-    handles, language, _ = await service._ingest_source_repo(descriptor)
+    handles, language, _ = await service._ingest_source_repo("target-1", descriptor)
     assert handles["repo_url"] == descriptor["repo_url"]
     assert handles["resolved_ref"] == "b" * 40
     assert handles["ref"] == "main"
@@ -273,7 +273,7 @@ async def test_malware_clone_error_is_redacted(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(malware_analysis, "_resolve_poll_timeout", timeout)
     with pytest.raises(malware_analysis.TargetAnalysisError) as caught:
-        await service._ingest_source_repo({
+        await service._ingest_source_repo("target-1", {
             "repo_url": "https://example.test/acme/widgets.git",
             "ref": "main",
         })

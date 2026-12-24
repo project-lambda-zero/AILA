@@ -28,6 +28,7 @@ from .links import IcuHubLinkService, IcuHubLinkSnapshot, IcuHubLinkStart
 from .models import (
     IcuHubAudience,
     IcuHubAuthorization,
+    IcuHubAuthorizationMode,
     IcuHubConnectionMetadata,
     IcuHubDeploymentIdentity,
     IcuHubGrantMetadata,
@@ -47,6 +48,7 @@ __all__ = [
     "ICUHUB_EXECUTION_PRINCIPAL",
     "IcuHubAudience",
     "IcuHubAuthorization",
+    "IcuHubAuthorizationMode",
     "IcuHubClient",
     "IcuHubConfigurationError",
     "IcuHubConnectionMetadata",

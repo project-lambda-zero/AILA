@@ -1,5 +1,19 @@
 import { useCallback, useMemo, useState, type JSX } from "react";
 
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import {
   useBranches,
   useDispatch,
@@ -14,8 +28,8 @@ import {
   useToggleFavorite,
 } from "../../api/hooks";
 import type { Branch, DispatchState, Hypothesis, LedgerRow, McpCall, Message } from "../../api/types";
+import { apiErrDetail } from "../../api/parse";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { shortCaseId } from "../ids";
 import { ConsoleWindow } from "../window";
 import { StatusStrip } from "./xray/chrome";
@@ -24,7 +38,6 @@ import { parseView } from "./xray/layout";
 import { CommandPalette, KeymapHelp, shellCommands, type PalCmd } from "./xray/Overlays";
 import { groupTurns, newestFirst } from "./xray/parsers";
 import { VR_PERSONA_RULES, personaOf, type Persona } from "./xray/persona";
-import { emptyNote } from "./xray/theme";
 import { useXRayShell } from "./xray/useXRayShell";
 import { VR_LAYOUT_PANES } from "./xray/vr/constants";
 import { deriveToolCalls, findCrashMessage, findPocMessage } from "./xray/vr/derive";
@@ -60,18 +73,19 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const invId = investigationId ?? null;
 
   const inv = useInvestigation(invId);
-  // A rejected detail must not keep fanning out requests for an investigation that may not exist.
-  const liveId = inv.isError ? null : invId;
+  // Resolve the bound entity before starting any dependent reads or mutations.
+  // A successful response for a different id is not proof that this deep link exists.
+  const liveId = inv.isSuccess && invId !== null && inv.data?.id === invId ? invId : null;
   const branches = useBranches(liveId);
   const hyps = useHypotheses(liveId);
   const msgs = useMessages(liveId);
-  const post = usePostMessage(invId);
+  const post = usePostMessage(liveId);
   const dispatch = useDispatch(liveId);
   const ledgerRows = useLedger(liveId);
   const mcpCallLog = useMcpCalls(liveId);
-  const control = useInvestigationControl(invId);
-  const favorite = useToggleFavorite(invId);
-  const narrative = useGenerateNarrative(invId);
+  const control = useInvestigationControl(liveId);
+  const favorite = useToggleFavorite(liveId);
+  const narrative = useGenerateNarrative(liveId);
 
   const [openDrawer, setOpenDrawer] = useState<string | null>(null);
   const [openTurn, setOpenTurn] = useState<string | null>(null);
@@ -79,6 +93,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const [showAudit, setShowAudit] = useState(false);
   const [hypSel, setHypSel] = useState<Hypothesis | null>(null);
   const [detail, setDetail] = useState<DetailItem | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"reset" | "re-enqueue" | null>(null);
 
   // Loading, rejected, unbound, statusless, and unrecognized details are never live runs.
   const detailStatus = inv.isError
@@ -87,9 +102,11 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       ? "unknown"
       : inv.isPending
         ? "loading"
-        : (inv.data?.status ?? "").toLowerCase() || "unknown";
+        : inv.isSuccess && liveId === null
+          ? "error"
+          : (inv.data?.status ?? "").toLowerCase() || "unknown";
   const detailActive = KNOWN_INVESTIGATION_STATUSES.includes(detailStatus);
-  const knownLoaded = inv.isSuccess && inv.data !== undefined && detailActive;
+  const knownLoaded = liveId !== null && inv.isSuccess && inv.data !== undefined && detailActive;
   const invRunning = knownLoaded && detailStatus === "running";
   const isPaused = knownLoaded && detailStatus === "paused";
   const guardedControl: VrControl = {
@@ -176,51 +193,73 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
     URL.revokeObjectURL(url);
   };
   const doReset = (): void => {
-    if (!knownLoaded) return;
-    if (window.confirm("Hard-reset this investigation? This permanently deletes all messages, outcomes, and non-root branches. No undo.")) {
-      guardedControl.mutate("reset");
-    }
+    if (knownLoaded) setConfirmAction("reset");
   };
   const doReenqueue = (): void => {
-    if (!knownLoaded) return;
-    if (window.confirm("Re-enqueue this investigation? Clears all prior cursors, cancels queued/running tasks, and dispatches a fresh run from CREATED. No checkpoint is resumed. No undo.")) {
-      guardedControl.mutate("re-enqueue");
-    }
+    if (knownLoaded) setConfirmAction("re-enqueue");
   };
 
   /* -------------------------------- layouts ------------------------------ */
 
   const { pv } = shell;
-  const loading = inv.isLoading || msgs.isLoading;
+  const feedFailures = [
+    { label: "messages", query: msgs },
+    { label: "branches", query: branches },
+    { label: "hypotheses", query: hyps },
+    { label: "dispatch", query: dispatch },
+    { label: "ledger", query: ledgerRows },
+    { label: "MCP calls", query: mcpCallLog },
+  ].filter((feed) => feed.query.isError);
+  const loading = inv.isLoading || msgs.isLoading || branches.isLoading || hyps.isLoading || dispatch.isLoading || ledgerRows.isLoading || mcpCallLog.isLoading;
   let body: JSX.Element;
 
   if (!invId) {
-    body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>no investigation bound — open one from the console.</span></div>;
-  } else if (inv.isError) {
-    const message = inv.error instanceof Error && inv.error.message ? inv.error.message : "Request failed.";
     body = (
-      <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}>
-        <div
-          role="alert"
-          style={css("display:flex;flex-direction:column;align-items:center;gap:12px;max-width:560px;margin:20px;padding:20px;border:1px solid color-mix(in srgb,var(--status-err) 45%,var(--border-soft));border-radius:var(--radius-sm);background:color-mix(in srgb,var(--status-err) 8%,var(--surface-card));color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;text-align:center;")}
-        >
-          <strong style={css("color:var(--status-err);")}>Could not load investigation.</strong>
-          <span style={css("overflow-wrap:anywhere;")}>{message}</span>
-          <button type="button" className="xray-action xray-action--err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>
-            Retry
-          </button>
-        </div>
+      <Empty className="border-0">
+        <EmptyHeader><EmptyTitle>No investigation bound</EmptyTitle><EmptyDescription>Open one from the console.</EmptyDescription></EmptyHeader>
+      </Empty>
+    );
+  } else if (inv.isError) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Could not load investigation.</AlertTitle>
+          <AlertDescription className="break-words">{apiErrDetail(inv.error)}</AlertDescription>
+          <AlertAction><Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>Retry</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  } else if (inv.isSuccess && liveId === null) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Investigation not found.</AlertTitle>
+          <AlertDescription className="break-words">The response did not match the requested investigation "{invId}". No investigation actions are available.</AlertDescription>
+          <AlertAction><Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>Retry</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  } else if (feedFailures.length > 0) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Could not load investigation data.</AlertTitle>
+          <AlertDescription className="break-words">{feedFailures.map((feed) => `${feed.label}: ${apiErrDetail(feed.query.error)}`).join("; ")}</AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { for (const feed of feedFailures) void feed.query.refetch(); }} disabled={feedFailures.some((feed) => feed.query.isFetching)}>Retry investigation data</Button>
+          </AlertAction>
+        </Alert>
       </div>
     );
   } else if (loading) {
-    body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>loading investigation&#8230;</span></div>;
+    body = <div role="status" className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><Spinner /> loading investigation…</div>;
   } else if (view === "overview") {
     body = (
       <OverviewView
         turns={{
           pane: pv("transcript"),
           inv: inv.data,
-          invId,
+          actionsEnabled: knownLoaded,
           caseId,
           target,
           control: guardedControl,
@@ -322,8 +361,8 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
 
   const statusStrip = (
     <StatusStrip status={detailStatus} inactive={!detailActive} view={view} onNavigate={onNavigate} shell={shell}>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
     </StatusStrip>
   );
 
@@ -345,7 +384,26 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
         <SteeringBar invId={knownLoaded ? invId : null} post={post} />
       </main>
       {shell.palette ? <CommandPalette commands={palCommands} shell={shell} /> : null}
-      {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} /> : null}
+      {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} suspended={shell.palette} /> : null}
+      <AlertDialog open={confirmAction !== null} onOpenChange={(open) => { if (!open) setConfirmAction(null); }}>
+        <AlertDialogContent data-xray-confirm>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmAction === "re-enqueue" ? "Re-enqueue this investigation?" : "Hard-reset this investigation?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction === "re-enqueue"
+                ? "Clears all prior cursors, cancels queued/running tasks, and dispatches a fresh run from CREATED. No checkpoint is resumed. No undo."
+                : "This permanently deletes all messages, outcomes, and non-root branches. No undo."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => {
+              if (confirmAction) guardedControl.mutate(confirmAction);
+              setConfirmAction(null);
+            }}>{confirmAction === "re-enqueue" ? "Re-enqueue" : "Hard-reset"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </ConsoleWindow>
   );
 }

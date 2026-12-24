@@ -4,13 +4,10 @@
 import { useMemo } from "react";
 import type { JSX } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import type { AutomationActionInfo } from "../../../api/automation";
-import { css } from "../../css";
-import { helpText } from "../../wizards";
-
-const sectionLabel = css(
-  "font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
-);
 
 export function ActionCatalog({
   actions,
@@ -34,52 +31,38 @@ export function ActionCatalog({
   }, [actions]);
 
   if (loading) {
-    return <span style={css("font-size:13px;color:var(--text-faint);")}>{"loading action catalog\u2026"}</span>;
+    return <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-hidden="true" />loading action catalog…</span>;
   }
   if (actions.length === 0) {
-    return (
-      <span style={css("font-size:13px;color:var(--status-warn);")}>
-        {"no actions registered -- nothing to schedule"}
-      </span>
-    );
+    return <Empty><EmptyHeader><EmptyTitle>no actions registered -- nothing to schedule</EmptyTitle></EmptyHeader></Empty>;
   }
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-      <p style={helpText}>
-        {
-          "an action is a platform-registered operation a module exposes for scheduling. the catalog below reflects the live AutomationRegistry; pick one to bind it to a target and a cron."
-        }
+    <div className="flex flex-col gap-4">
+      <p className="text-[13px] text-muted-foreground">
+        an action is a platform-registered operation a module exposes for scheduling. the catalog below reflects the live AutomationRegistry; pick one to bind it to a target and a cron.
       </p>
       {grouped.map(([module, rows]) => (
-        <div key={module} style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <span style={sectionLabel}>{`module \u00b7 ${module}`}</span>
-          <div style={css("display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;")}>
-            {rows.map((a) => {
-              const active = a.action_id === selectedId;
-              const border = active ? "var(--accent)" : "var(--border-soft)";
-              const bg = active
-                ? "color-mix(in srgb,var(--accent) 10%,transparent)"
-                : "var(--surface-sunk)";
+        <section key={module} className="flex flex-col gap-2">
+          <h3 className="text-xs uppercase tracking-[0.16em] text-muted-foreground">module · {module}</h3>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2">
+            {rows.map((action) => {
+              const active = action.action_id === selectedId;
               return (
-                <button
-                  key={a.action_id}
+                <Button
+                  key={action.action_id}
                   type="button"
-                  onClick={() => onPick(a.action_id)}
-                  style={css(
-                    `text-align:left;padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);`,
-                  )}
+                  variant="outline"
+                  aria-pressed={active}
+                  onClick={() => onPick(action.action_id)}
+                  className={`flex h-auto flex-col items-start gap-2 whitespace-normal p-3 text-left font-mono ${active ? "border-primary bg-primary/10" : ""}`}
                 >
-                  <span style={css("font-size:13px;color:var(--text-primary);letter-spacing:0.04em;")}>
-                    {a.action_id}
-                  </span>
-                  <span style={css("font-size:13px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
-                    {a.description}
-                  </span>
-                </button>
+                  <span className="text-[13px] tracking-[0.04em] text-foreground">{action.action_id}</span>
+                  <span className="text-[13px] leading-normal text-muted-foreground">{action.description}</span>
+                </Button>
               );
             })}
           </div>
-        </div>
+        </section>
       ))}
     </div>
   );

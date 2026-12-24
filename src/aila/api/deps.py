@@ -56,26 +56,9 @@ __all__ = [
     "get_team_context_or_admin",
     "get_tool_registry",
     "owned_or_404",
-    "require_team_context",
     "team_scoped_session",
     "team_scoped_uow",
 ]
-
-
-def require_team_context(
-    auth: AuthContext = Depends(require_user_or_api_key),
-) -> TeamContext:
-    """Return the caller's TeamContext, refusing a non-admin token with no team_id.
-
-    A non-admin principal whose ``team_id`` is None is a broken token; reject
-    403 rather than silently promoting it to the admin (unfiltered) view.
-    """
-    if auth.team_id is None and auth.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Authenticated principal has no team_id",
-        )
-    return TeamContext.from_auth(auth)
 
 
 def get_team_context_or_admin(
@@ -86,7 +69,7 @@ def get_team_context_or_admin(
 
 
 async def team_scoped_session(
-    ctx: TeamContext = Depends(require_team_context),
+    ctx: TeamContext = Depends(TeamContext.from_auth),
 ) -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency: yield a session whose info carries TeamContext.
 
@@ -98,7 +81,7 @@ async def team_scoped_session(
 
 
 async def team_scoped_uow(
-    ctx: TeamContext = Depends(require_team_context),
+    ctx: TeamContext = Depends(TeamContext.from_auth),
 ) -> AsyncGenerator[UnitOfWork, None]:
     """FastAPI dependency: yield an entered UnitOfWork with TeamContext bound."""
     async with UnitOfWork(team_context=ctx) as uow:

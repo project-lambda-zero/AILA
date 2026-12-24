@@ -556,9 +556,10 @@ async def probe_arq_worker(
     """Inspect ARQ worker liveness via the per-replica health-check keys (D-23).
 
     Each track is live while any replica's ``arq:queue:<track>:health-check*``
-    key has a positive TTL; a missing or expired key is offline. ``queue_depth``,
-    ``in_progress_count``, and ``dead_letter_count`` are still reported in
-    ``details`` so the 176d grid keeps its operational summary.
+    key has a positive TTL; a missing or expired key is offline. ``queue_depth``
+    and ``in_progress_count`` are reported in ``details`` for the operational
+    summary. Dead-letter entries have their own admin surface and are not
+    aggregated into worker health.
     """
     url = redis_url if redis_url is not None else os.getenv("AILA_PLATFORM_REDIS_URL")
     if not url:
@@ -572,7 +573,6 @@ async def probe_arq_worker(
     import redis.asyncio as aioredis
 
     from aila.platform.tasks.constants import (
-        ARQ_DEAD_LETTER_KEY_TEMPLATE,
         ARQ_IN_PROGRESS_PREFIX,
         ARQ_QUEUE_KEY_TEMPLATE,
     )
@@ -604,13 +604,12 @@ async def probe_arq_worker(
             track_ttls_ms[track] = await _freshest_heartbeat_ttl_ms(client, track)
 
         queue_depth = 0
-        async for key in client.scan_iter(
-            match=ARQ_QUEUE_KEY_TEMPLATE.format(track="*"), count=100,
-        ):
-            try:
-                queue_depth += int(await client.zcard(key) or 0)
-            except Exception:
-                continue
+        for track in tracks:
+            # Queue keys share a prefix with heartbeat STRING keys. ZCARD only
+            # the exact configured-track zsets; a real queue-read error must
+            # reach the outer probe failure handler instead of being hidden.
+            queue_key = ARQ_QUEUE_KEY_TEMPLATE.format(track=track)
+            queue_depth += int(await client.zcard(queue_key) or 0)
 
         in_progress_count = 0
         async for _ in client.scan_iter(
@@ -618,19 +617,9 @@ async def probe_arq_worker(
         ):
             in_progress_count += 1
 
-        dead_letter_count = 0
-        async for key in client.scan_iter(
-            match=ARQ_DEAD_LETTER_KEY_TEMPLATE.format(track="*"), count=100,
-        ):
-            try:
-                dead_letter_count += int(await client.zcard(key) or 0)
-            except Exception:
-                continue
-
         details: dict[str, Any] = {
             "queue_depth": queue_depth,
             "in_progress_count": in_progress_count,
-            "dead_letter_count": dead_letter_count,
         }
 
         live_tracks = [track for track in tracks if track_ttls_ms[track] > 0]
@@ -651,10 +640,7 @@ async def probe_arq_worker(
         # The oldest live heartbeat bounds how stale the fleet's signal is.
         oldest_age_s = max(60.0 - (track_ttls_ms[track] / 1000.0) for track in live_tracks)
         details["last_heartbeat_age_s"] = round(max(0.0, oldest_age_s), 2)
-        summary = (
-            f"queue={queue_depth}, in_progress={in_progress_count}, "
-            f"dead_letter={dead_letter_count}"
-        )
+        summary = f"queue={queue_depth}, in_progress={in_progress_count}"
         if missing_tracks:
             return SubsystemHealth(
                 name="arq_worker",

@@ -6,30 +6,8 @@
 import type { JSX } from "react";
 import { useEffect, useState } from "react";
 
-import { css } from "../css";
+import { Card } from "@/components/ui/card";
 import type { WidgetProps } from "./types";
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;" +
-  "justify-content:center;",
-);
-
-const LABEL = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);",
-);
-
-const BIG = css(
-  "font-size:22px;font-variant-numeric:tabular-nums;color:var(--text-primary);" +
-  "letter-spacing:0.05em;",
-);
-
-const MID = css(
-  "font-size:13px;font-variant-numeric:tabular-nums;color:var(--text-muted);" +
-  "letter-spacing:0.05em;",
-);
 
 export default function ClockWidget(_props: WidgetProps): JSX.Element {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -48,16 +26,16 @@ export default function ClockWidget(_props: WidgetProps): JSX.Element {
   const utcTime = `${p(now.getUTCHours())}:${p(now.getUTCMinutes())}:${p(now.getUTCSeconds())}`;
 
   return (
-    <div style={ROOT}>
+    <Card className="min-h-0 flex-1 justify-center gap-1.5 overflow-hidden rounded-none p-2.5 font-mono ring-0">
       <div>
-        <div style={LABEL}>local</div>
-        <div style={BIG}>{localTime}</div>
-        <div style={MID}>{localDate}</div>
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">local</div>
+        <div className="text-[22px] tracking-[0.05em] text-foreground tabular-nums">{localTime}</div>
+        <div className="text-[13px] tracking-[0.05em] text-muted-foreground tabular-nums">{localDate}</div>
       </div>
       <div>
-        <div style={LABEL}>utc</div>
-        <div style={MID}>{utcTime}</div>
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">utc</div>
+        <div className="text-[13px] tracking-[0.05em] text-muted-foreground tabular-nums">{utcTime}</div>
       </div>
-    </div>
+    </Card>
   );
 }

@@ -11,7 +11,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -37,6 +37,7 @@ from .errors import (
 from .models import (
     IcuHubAudience,
     IcuHubAuthorization,
+    IcuHubAuthorizationMode,
     IcuHubConnectionMetadata,
     IcuHubDeploymentIdentity,
     IcuHubGrantMetadata,
@@ -48,7 +49,10 @@ from .models import (
 
 __all__ = ["IcuHubClient"]
 
-_LINK_SCOPES = "offline_access connections.read connections.manage operations.execute actions.execute"
+_AUTHORIZATION_SCOPES = {
+    "bootstrap": "offline_access connections:read connections:manage",
+    "full": "offline_access connections:read connections:manage operations:execute actions:execute",
+}
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _SCOPE = re.compile(r"^[a-z][a-z0-9_.:-]{0,63}$")
 
@@ -69,19 +73,27 @@ class _Reply:
 class _TokenPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    access_token: str = Field(repr=False)
+    access_token: str = Field(min_length=1, repr=False)
     token_type: str
     expires_in: int = Field(ge=1, le=300)
-    expires_at: datetime | None = None
+    audience: IcuHubAudience
+    grant_id: str = Field(min_length=1, max_length=128)
+    sub: str = Field(min_length=1, max_length=256)
+    tenant_id: str = Field(min_length=1, max_length=128)
+    connection_ids: list[str] = Field(max_length=50)
     scope: str
-    grant_id: str
-    sub: str
 
-
-class _CodePayload(_TokenPayload):
-    tenant_id: str
-    connection_ids: list[str] = Field(default_factory=list)
-    account_label: str | None = None
+    @property
+    def selected_connections(self) -> tuple[str, ...]:
+        connections = tuple(self.connection_ids)
+        if len(set(connections)) != len(connections) or any(
+            not value.strip() or value.strip() != value or len(value) > 128
+            for value in connections
+        ):
+            raise ValueError("Invalid ICUHUB token connections")
+        if not self.tenant_id.strip() or self.tenant_id.strip() != self.tenant_id:
+            raise ValueError("Invalid ICUHUB token tenant")
+        return connections
 
 
 class IcuHubClient:
@@ -141,7 +153,9 @@ class IcuHubClient:
             "Cache-Control": "no-store",
         }
         if client_secret is not None:
-            raw = f"{settings.client_id}:{client_secret}".encode()
+            encoded_client_id = quote_plus(settings.client_id, safe="")
+            encoded_secret = quote_plus(client_secret, safe="")
+            raw = f"{encoded_client_id}:{encoded_secret}".encode("ascii")
             headers["Authorization"] = "Basic " + base64.b64encode(raw).decode("ascii")
         else:
             headers["Authorization"] = "Bearer " + (bearer or "")
@@ -230,30 +244,36 @@ class IcuHubClient:
     async def start_authorization(
         self,
         *,
+        authorization_mode: IcuHubAuthorizationMode,
         state: str,
         nonce: str,
         code_challenge: str,
     ) -> IcuHubAuthorization:
         settings = await load_deployment_settings(self._registry)
-        query = urlencode(
-            {
-                "response_type": "code",
-                "client_id": settings.client_id,
-                "redirect_uri": settings.callback_url,
-                "scope": _LINK_SCOPES,
-                "state": state,
-                "nonce": nonce,
-                "code_challenge": code_challenge,
-                "code_challenge_method": "S256",
-            }
-        )
+        parameters = {
+            "response_type": "code",
+            "client_id": settings.client_id,
+            "redirect_uri": settings.callback_url,
+            "scope": _AUTHORIZATION_SCOPES[authorization_mode],
+            "state": state,
+            "nonce": nonce,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+        }
+        if authorization_mode == "bootstrap":
+            parameters["authorization_mode"] = "bootstrap"
+        query = urlencode(parameters)
         return IcuHubAuthorization(
             authorization_url=settings.base_url + "/oauth/authorize?" + query,
             expires_at=datetime.now(UTC) + timedelta(minutes=10),
         )
 
     async def exchange_authorization_code(
-        self, *, code: str, code_verifier: str
+        self,
+        *,
+        authorization_mode: IcuHubAuthorizationMode,
+        code: str,
+        code_verifier: str,
     ) -> IcuHubLinkCompletion:
         settings = await load_deployment_settings(self._registry)
         secret = await resolve_deployment_client_secret(
@@ -269,15 +289,26 @@ class IcuHubClient:
                 "code": code,
                 "redirect_uri": settings.callback_url,
                 "code_verifier": code_verifier,
+                "audience": "icuhub-api",
             },
         )
         payload = self._json(reply)
         if not isinstance(payload, dict) or "refresh_token" in payload or "id_token" in payload:
             raise IcuHubUnavailableError("ICUHUB returned an invalid account-link response")
         try:
-            parsed = _CodePayload.model_validate(payload)
+            parsed = _TokenPayload.model_validate(payload)
+            connections = parsed.selected_connections
+            returned_scope = self._normalize_scope(parsed.scope)
         except ValueError as exc:
             raise IcuHubUnavailableError("ICUHUB returned an invalid account-link response") from exc
+        expected_scope = _AUTHORIZATION_SCOPES[authorization_mode]
+        if (
+            parsed.audience != "icuhub-api"
+            or set(returned_scope.split()) != set(expected_scope.split())
+            or (authorization_mode == "bootstrap" and bool(connections))
+            or (authorization_mode == "full" and not connections)
+        ):
+            raise IcuHubUnavailableError("ICUHUB returned an incompatible account-link grant")
         if parsed.token_type.lower() != "bearer":
             raise IcuHubUnavailableError("ICUHUB returned an unsupported token type")
         # The initial access token is deliberately discarded. Only the opaque
@@ -286,9 +317,8 @@ class IcuHubClient:
             grant_id=parsed.grant_id,
             icuhub_subject=parsed.sub,
             tenant_id=parsed.tenant_id,
-            scopes=parsed.scope.split(),
-            connection_ids=parsed.connection_ids,
-            account_label=parsed.account_label,
+            scopes=returned_scope.split(),
+            connection_ids=list(connections),
         )
 
     async def _issue_token(
@@ -307,7 +337,7 @@ class IcuHubClient:
             "POST",
             "/v1/consumer/token",
             client_secret=secret,
-            json_body={
+            form={
                 "grant_id": principal.grant_id,
                 "audience": audience,
                 "scope": normalized_scope,
@@ -315,24 +345,22 @@ class IcuHubClient:
         )
         try:
             parsed = _TokenPayload.model_validate(self._json(reply))
+            connections = parsed.selected_connections
+            returned_scope = self._normalize_scope(parsed.scope)
         except ValueError as exc:
             raise IcuHubUnavailableError("ICUHUB returned an invalid token response") from exc
         if parsed.grant_id != principal.grant_id or parsed.sub != principal.icuhub_subject:
             raise IcuHubGrantInactiveError("Token response does not match the execution principal")
+        if parsed.audience != audience:
+            raise IcuHubUnavailableError("ICUHUB returned a token for the wrong audience")
         if parsed.token_type.lower() != "bearer":
             raise IcuHubUnavailableError("ICUHUB returned an unsupported token type")
-        try:
-            returned_scope = self._normalize_scope(parsed.scope)
-        except ValueError as exc:
-            raise IcuHubUnavailableError("ICUHUB returned invalid token scopes") from exc
-        if not set(returned_scope.split()).issubset(set(normalized_scope.split())):
+        requested_scopes = set(normalized_scope.split())
+        if not set(returned_scope.split()).issubset(requested_scopes):
             raise IcuHubUnavailableError("ICUHUB expanded the requested token scopes")
-        expires_at = parsed.expires_at or datetime.now(UTC) + timedelta(
-            seconds=parsed.expires_in
-        )
-        remaining = (expires_at - datetime.now(UTC)).total_seconds()
-        if remaining < 1 or remaining > 300:
-            raise IcuHubUnavailableError("ICUHUB returned an invalid token expiry")
+        if requested_scopes.intersection({"operations:execute", "actions:execute"}) and not connections:
+            raise IcuHubUnavailableError("ICUHUB returned an execution token without connections")
+        expires_at = datetime.now(UTC) + timedelta(seconds=parsed.expires_in)
         return IcuHubIssuedToken(
             access_token=parsed.access_token,
             expires_at=expires_at,
@@ -444,7 +472,7 @@ class IcuHubClient:
     ) -> list[IcuHubConnectionMetadata]:
         settings = await load_deployment_settings(self._registry)
         token = await self._issue_token(
-            settings, principal, "icuhub-api", "connections.read"
+            settings, principal, "icuhub-api", "connections:read"
         )
         reply = await self._request(
             settings,
@@ -467,7 +495,7 @@ class IcuHubClient:
     ) -> IcuHubSourceArchive:
         settings = await load_deployment_settings(self._registry)
         token = await self._issue_token(
-            settings, principal, "icuhub-api", "operations.execute"
+            settings, principal, "icuhub-api", "operations:execute"
         )
         body = {
             key: value

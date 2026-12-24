@@ -162,7 +162,7 @@ describe("Login", () => {
     expect(screen.getByRole("button", { name: "signing in..." }).hasAttribute("disabled")).toBe(true);
   });
 
-  it("disables Carbon provider buttons while sign-in is busy", async () => {
+  it("disables provider buttons while sign-in is busy", async () => {
     useAuth.setState({ busy: true });
     stubOidcRoutes([{ id: "p-okta", name: "Okta", provider_type: "oidc" }]);
     renderLogin();

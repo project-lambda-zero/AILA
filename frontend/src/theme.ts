@@ -2,8 +2,8 @@
  * Canonical AILA palettes and synchronous runtime theme switching.
  *
  * The display name is persisted for compatibility with the original console.
- * data-theme selects the AILA palette; the Carbon class supplies only a
- * light/dark fallback for tokens that the product palette does not override.
+ * data-theme selects the AILA palette; the dark class and data-mode expose the
+ * active mode to shadcn and native controls.
  */
 
 export type Theme = readonly [
@@ -33,7 +33,6 @@ export const THEME_NAMES: readonly string[] = THEMES.map((theme) => theme[0]);
 const DEFAULT_THEME = THEMES[0];
 const STORAGE_KEY = "aila-theme";
 const MODE_STORAGE_KEY = "aila-mode";
-const CARBON_THEME_CLASSES = ["cds--white", "cds--g10", "cds--g90", "cds--g100"];
 
 export function slugifyTheme(name: string): string {
   return name
@@ -48,8 +47,6 @@ export function applyTheme(name: string): void {
   const [themeName, , mode] = theme;
   const root = document.documentElement;
 
-  root.classList.remove(...CARBON_THEME_CLASSES);
-  root.classList.add(mode === "light" ? "cds--white" : "cds--g100");
   root.classList.toggle("dark", mode === "dark");
   root.dataset.theme = slugifyTheme(themeName);
   root.dataset.mode = mode;

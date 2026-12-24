@@ -1,15 +1,11 @@
 /** Generic worker-task completion, JSON-result, and binary-artifact helpers. */
 
 import { ApiError, apiFetch, authorizedFetch } from "./client";
+import { fetchTaskStatus } from "./tasks";
 
 export interface TaskActionResponse {
   task_id: string;
   status: string;
-}
-
-interface TaskStatusView {
-  status: string;
-  error: string | null;
 }
 
 const POLL_INTERVAL_MS = 2000;
@@ -23,7 +19,7 @@ function taskPath(taskId: string): string {
  * reaches a terminal failure state. */
 export async function waitForWorkerTask(taskId: string): Promise<void> {
   for (;;) {
-    const task = await apiFetch<TaskStatusView>(taskPath(taskId));
+    const task = await fetchTaskStatus(taskId);
     if (task.status === "done") return;
     if (FAILED_STATES[task.status] === true) {
       const detail = task.error?.trim();

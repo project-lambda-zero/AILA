@@ -7,30 +7,25 @@
  * at the env key that owns the live value.
  */
 import { useMemo, useState } from "react";
-import type { ChangeEvent, CSSProperties, JSX } from "react";
+import type { JSX } from "react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import { useCostConfig, useUpdateCostConfig } from "../../../api/cost";
 import type { CostConfigRow } from "../../../api/cost";
-import {
-  apiErrMessage,
-  btnPrimary,
-  btnPrimaryDisabled,
-  chipFaint,
-  chipOk,
-  chipWarn,
-  dot,
-  emptyNote,
-  inputDisabled,
-  inputStyle,
-  okText,
-  pad,
-  panelBox,
-  panelTitle,
-  prose,
-  scroll,
-  stack,
-  warnText,
-} from "./kit";
+import { apiErrMessage } from "./kit";
 
 /* ------------------------------ family spec ------------------------------ */
 
@@ -74,68 +69,6 @@ const FAMILIES: FamilySpec[] = [
   },
 ];
 
-/* -------------------------------- styles --------------------------------- */
-
-const familyHeader: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
-  paddingBottom: 6,
-  borderBottom: "1px solid var(--border-faint)",
-};
-const familyTitle: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 12,
-  letterSpacing: "0.14em",
-  textTransform: "uppercase",
-  color: "var(--text-primary)",
-};
-const familyBlurb: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 13,
-  color: "var(--text-muted)",
-  lineHeight: 1.5,
-};
-const rowGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(240px,1.4fr) minmax(160px,1fr) auto auto",
-  gap: 10,
-  alignItems: "center",
-  padding: "8px 0",
-  borderBottom: "1px solid var(--border-faint)",
-};
-const rowKey: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 12,
-  color: "var(--text-primary)",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-const rowChips: CSSProperties = {
-  display: "flex",
-  gap: 6,
-  alignItems: "center",
-  flexWrap: "wrap",
-};
-const rowStatus: CSSProperties = {
-  gridColumn: "1 / -1",
-  paddingTop: 4,
-};
-const rowEnvNote: CSSProperties = {
-  gridColumn: "1 / -1",
-  paddingTop: 4,
-  fontFamily: "var(--font-mono)",
-  fontSize: 13,
-  color: "var(--text-faint)",
-  lineHeight: 1.5,
-};
-const familyBlock: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
-};
-
 /* --------------------------------- row ----------------------------------- */
 
 function ConfigRowEditor(props: {
@@ -151,78 +84,54 @@ function ConfigRowEditor(props: {
   const overridden = row.overridden_by_env;
   const dirty = draft !== row.effective_value;
   const canSave = dirty && !overridden && !saving;
-  const sourceChip: CSSProperties =
-    row.effective_source === "db" ? chipOk : chipFaint;
 
   let control: JSX.Element;
   if (overridden) {
-    control = (
-      <input
-        type="text"
-        value={row.effective_value}
-        readOnly
-        disabled
-        style={inputDisabled}
-      />
-    );
+    control = <Input aria-label={`Value for ${row.key}`} value={row.effective_value} readOnly disabled />;
   } else if (row.value_type === "bool") {
     control = (
-      <select
-        value={draft}
-        onChange={(e: ChangeEvent<HTMLSelectElement>) => onDraft(e.target.value)}
-        style={inputStyle}
-      >
-        <option value="true">true</option>
-        <option value="false">false</option>
-      </select>
+      <Select value={draft} onValueChange={(value) => onDraft(value ?? "")}>
+        <SelectTrigger className="w-full" aria-label={`Value for ${row.key}`}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="true">true</SelectItem>
+          <SelectItem value="false">false</SelectItem>
+        </SelectContent>
+      </Select>
     );
   } else if (row.value_type === "int" || row.value_type === "float") {
     control = (
-      <input
+      <Input
+        aria-label={`Value for ${row.key}`}
         type="number"
         value={draft}
         step={row.value_type === "float" ? "any" : 1}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => onDraft(e.target.value)}
-        style={inputStyle}
+        onChange={(event) => onDraft(event.target.value)}
       />
     );
   } else {
     control = (
-      <input
-        type="text"
-        value={draft}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => onDraft(e.target.value)}
-        style={inputStyle}
-      />
+      <Input aria-label={`Value for ${row.key}`} value={draft} onChange={(event) => onDraft(event.target.value)} />
     );
   }
 
   return (
-    <div style={rowGrid}>
-      <div style={rowKey} title={row.key}>{row.key}</div>
+    <div className="grid grid-cols-[minmax(240px,1.4fr)_minmax(160px,1fr)_auto_auto] items-center gap-3 border-b border-border py-2">
+      <div className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-xs" title={row.key}>{row.key}</div>
       {control}
-      <div style={rowChips}>
-        <span style={sourceChip}>{row.effective_source}</span>
-        {overridden ? <span style={chipWarn}>env override</span> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={row.effective_source === "db" ? "secondary" : "outline"}>{row.effective_source}</Badge>
+        {overridden ? <Badge variant="destructive">env override</Badge> : null}
       </div>
-      <button
-        type="button"
-        onClick={onSave}
-        disabled={!canSave}
-        style={canSave ? btnPrimary : btnPrimaryDisabled}
-      >
-        {saving ? "saving\u2026" : "save"}
-      </button>
+      <Button size="sm" onClick={onSave} disabled={!canSave}>{saving ? "saving…" : "save"}</Button>
       {overridden ? (
-        <div style={rowEnvNote}>
-          Live value comes from env var <code>{row.env_key}</code>. Edits here
-          will not take effect until it is unset.
-        </div>
+        <p className="col-span-full pt-1 text-[13px] text-muted-foreground">
+          Live value comes from env var <code>{row.env_key}</code>. Edits here will not take effect until it is unset.
+        </p>
       ) : null}
       {errorMsg ? (
-        <div style={{ ...warnText, ...rowStatus }}>{errorMsg}</div>
+        <Alert variant="destructive" className="col-span-full"><AlertDescription>{errorMsg}</AlertDescription></Alert>
       ) : saved && !dirty ? (
-        <div style={{ ...okText, ...rowStatus }}>saved</div>
+        <p className="col-span-full pt-1 text-[13px] text-primary" role="status">saved</p>
       ) : null}
     </div>
   );
@@ -294,33 +203,35 @@ export default function CostConfigs(): JSX.Element {
 
   let body: JSX.Element;
   if (query.isLoading) {
-    body = <div style={emptyNote}>loading config\u2026</div>;
+    body = (
+      <div className="flex items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+        <Spinner aria-hidden="true" /> <span>loading config…</span>
+      </div>
+    );
   } else if (query.error) {
-    body = <div style={emptyNote}>{apiErrMessage(query.error)}</div>;
+    body = <Alert variant="destructive"><AlertDescription>{apiErrMessage(query.error)}</AlertDescription></Alert>;
   } else {
     body = (
-      <div style={{ ...pad, ...stack, gap: 22 }}>
-        {FAMILIES.map((fam) => {
-          const items = grouped[fam.id];
+      <div className="flex flex-col gap-6 p-4">
+        {FAMILIES.map((family) => {
+          const items = grouped[family.id];
           return (
-            <section key={fam.id} style={familyBlock}>
-              <header style={familyHeader}>
-                <div style={familyTitle}>{fam.title}</div>
-                <div style={familyBlurb}>{fam.blurb}</div>
+            <section key={family.id} className="flex flex-col gap-1">
+              <header className="flex flex-col gap-1 border-b border-border pb-2">
+                <h3 className="text-xs uppercase tracking-[0.14em] text-foreground">{family.title}</h3>
+                <p className="text-[13px] leading-normal text-muted-foreground">{family.blurb}</p>
               </header>
               {items.length === 0 ? (
-                <div style={{ ...prose, padding: "10px 0" }}>
-                  No keys currently configured in this family. {fam.blurb}
-                </div>
+                <Empty>
+                  <EmptyHeader><EmptyTitle>No keys currently configured in this family. {family.blurb}</EmptyTitle></EmptyHeader>
+                </Empty>
               ) : (
                 items.map((row) => (
                   <ConfigRowEditor
                     key={row.key}
                     row={row}
                     draft={draftFor(row)}
-                    onDraft={(v) =>
-                      setDrafts((prev) => ({ ...prev, [row.key]: v }))
-                    }
+                    onDraft={(value) => setDrafts((current) => ({ ...current, [row.key]: value }))}
                     onSave={() => handleSave(row)}
                     saving={inFlightKey === row.key}
                     saved={Boolean(savedKeys[row.key])}
@@ -336,12 +247,12 @@ export default function CostConfigs(): JSX.Element {
   }
 
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
         <span>cost configuration</span>
-      </div>
-      <div style={scroll}>{body}</div>
-    </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+    </section>
   );
 }

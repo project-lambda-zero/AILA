@@ -2,10 +2,20 @@
  * JSON-Schema-ish subset), the typed arguments form, and the key/value
  * fallback editor. */
 
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import { Plus } from "lucide-react";
+import type { JSX, ReactNode } from "react";
 
-import { css } from "../../css";
-import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "../../wizards";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 /** Minimal shape we read from `param_schema.properties[name]`. Anything the
  * server does not send is treated as absent (the wizard is forward-compatible
@@ -46,81 +56,74 @@ export function TypedArgsForm({
   onChange: (name: string, value: unknown) => void;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <p style={helpText}>
-        {"this action declares a typed argument set. required fields are marked; every value is sent verbatim to the runner."}
-      </p>
+    <FieldGroup>
+      <FieldDescription>
+        this action declares a typed argument set. required fields are marked; every value is sent verbatim to the runner.
+      </FieldDescription>
       {schema.props.map(([name, spec]) => {
         const isRequired = schema.required.includes(name);
-        const cur = values[name];
-        const displayed = cur === undefined ? spec.default : cur;
-        const labelSuffix = isRequired ? " (required)" : "";
-        const desc = spec.description ?? "";
-        const enumOpts = Array.isArray(spec.enum) ? spec.enum.map(String) : null;
+        const current = values[name];
+        const displayed = current === undefined ? spec.default : current;
+        const label = `${name}${isRequired ? " (required)" : ""}`;
+        const id = `automation-arg-${name}`;
+        const enumOptions = Array.isArray(spec.enum) ? spec.enum.map(String) : null;
         let control: ReactNode;
-        if (enumOpts) {
+        if (enumOptions) {
           control = (
-            <select
+            <Select
               value={displayed === undefined || displayed === null ? "" : String(displayed)}
-              onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange(name, e.target.value)}
-              style={selectStyle}
+              onValueChange={(value) => onChange(name, value)}
             >
-              <option value="">{"\u2014 select \u2014"}</option>
-              {enumOpts.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger id={id} className="w-full" aria-label={name}><SelectValue placeholder="— select —" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="">— select —</SelectItem>
+                {enumOptions.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+              </SelectContent>
+            </Select>
           );
         } else if (spec.type === "boolean") {
           control = (
-            <label style={css("display:flex;align-items:center;gap:7px;font-size:12px;color:var(--text-muted);cursor:pointer;")}>
-              <input
-                type="checkbox"
-                checked={Boolean(displayed)}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange(name, e.target.checked)}
-              />
-              {"enabled"}
-            </label>
+            <div className="flex min-h-8 items-center gap-2 text-muted-foreground">
+              <Checkbox id={id} checked={Boolean(displayed)} onCheckedChange={(checked) => onChange(name, checked)} />
+              <span>enabled</span>
+            </div>
           );
         } else if (spec.type === "integer" || spec.type === "number") {
           control = (
-            <input
+            <Input
+              id={id}
               type="number"
               step={spec.type === "integer" ? 1 : "any"}
               value={displayed === undefined || displayed === null ? "" : String(displayed)}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                const raw = e.target.value;
+              onChange={(event) => {
+                const raw = event.target.value;
                 if (raw === "") {
                   onChange(name, undefined);
                   return;
                 }
-                const n = spec.type === "integer" ? parseInt(raw, 10) : Number(raw);
-                onChange(name, Number.isFinite(n) ? n : raw);
+                const parsed = spec.type === "integer" ? parseInt(raw, 10) : Number(raw);
+                onChange(name, Number.isFinite(parsed) ? parsed : raw);
               }}
-              style={inputStyle}
             />
           );
         } else {
           control = (
-            <input
-              type="text"
+            <Input
+              id={id}
               value={displayed === undefined || displayed === null ? "" : String(displayed)}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange(name, e.target.value)}
-              style={inputStyle}
+              onChange={(event) => onChange(name, event.target.value)}
             />
           );
         }
         return (
-          <label key={name} style={fieldCol}>
-            <span style={labelStyle}>{`${name}${labelSuffix}`}</span>
+          <Field key={name}>
+            <FieldLabel htmlFor={id}>{label}</FieldLabel>
             {control}
-            {desc ? <span style={helpText}>{desc}</span> : null}
-          </label>
+            {spec.description ? <FieldDescription>{spec.description}</FieldDescription> : null}
+          </Field>
         );
       })}
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -137,55 +140,41 @@ export function KeyvalEditor({
   onChange: (rows: KVRow[]) => void;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <p style={helpText}>
-        {"this action does not declare typed arguments. any keys/values entered below are passed verbatim to the action at run time."}
-      </p>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        {rows.map((row, i) => (
-          <div key={i} style={css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;")}>
-            <input
+    <FieldGroup>
+      <FieldDescription>
+        this action does not declare typed arguments. any keys/values entered below are passed verbatim to the action at run time.
+      </FieldDescription>
+      <div className="flex flex-col gap-2">
+        {rows.map((row, index) => (
+          <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+            <Input
+              aria-label={`Argument ${index + 1} key`}
               placeholder="key"
               value={row.key}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => {
+              onChange={(event) => {
                 const next = rows.slice();
-                next[i] = { ...next[i], key: e.target.value };
+                next[index] = { ...next[index], key: event.target.value };
                 onChange(next);
               }}
-              style={inputStyle}
             />
-            <input
+            <Input
+              aria-label={`Argument ${index + 1} value`}
               placeholder="value"
               value={row.value}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => {
+              onChange={(event) => {
                 const next = rows.slice();
-                next[i] = { ...next[i], value: e.target.value };
+                next[index] = { ...next[index], value: event.target.value };
                 onChange(next);
               }}
-              style={inputStyle}
             />
-            <button
-              type="button"
-              onClick={(): void => onChange(rows.filter((_, j) => j !== i))}
-              style={css(
-                "padding:0 10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:var(--control-h);display:inline-flex;align-items:center;border-radius:2px;",
-              )}
-            >
-              remove
-            </button>
+            <Button type="button" variant="outline" onClick={() => onChange(rows.filter((_, rowIndex) => rowIndex !== index))}>remove</Button>
           </div>
         ))}
       </div>
-      <button
-        type="button"
-        onClick={(): void => onChange([...rows, { key: "", value: "" }])}
-        style={css(
-          "align-self:flex-start;min-height:var(--control-h);padding:0 10px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
-        )}
-      >
-        {"+ add pair"}
-      </button>
-    </div>
+      <Button type="button" variant="outline" className="self-start" onClick={() => onChange([...rows, { key: "", value: "" }])}>
+        <Plus aria-hidden="true" /> add pair
+      </Button>
+    </FieldGroup>
   );
 }
 

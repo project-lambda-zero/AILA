@@ -1,0 +1,111 @@
+.automation-wizard {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.automation-schedule-detail,
+.automation-run-history,
+.automation-run-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.automation-detail-facts {
+  min-width: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.automation-detail-facts > div {
+  min-width: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.automation-detail-facts dt {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.automation-detail-facts dd,
+.automation-review-grid dd,
+.automation-schedule-preview dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.automation-detail-actions,
+.automation-run-heading {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.automation-run-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.automation-run-item {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+
+.automation-run-history > p {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 600px) {
+  .automation-review-grid,
+  .automation-schedule-preview {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .automation-review-grid > dt,
+  .automation-schedule-preview > dt {
+    margin-top: var(--space-2);
+  }
+
+  .automation-detail-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+@media (pointer: coarse) {
+  .automation-schedule-action,
+  .automation-wizard button,
+  .automation-wizard input,
+  .automation-wizard select,
+  .automation-wizard [role="combobox"],
+  .automation-wizard [role="checkbox"],
+  .automation-schedule-detail button,
+  .automation-schedule-detail input,
+  .automation-schedule-detail select,
+  .automation-schedule-picker button,
+  .automation-schedule-picker input,
+  .automation-schedule-picker select,
+  .automation-review-grid button,
+  .automation-review-grid input {
+    min-height: 44px;
+  }
+
+  .automation-wizard [role="checkbox"] {
+    min-width: 44px;
+  }
+}

@@ -463,8 +463,9 @@ def _is_provider_call(node: ast.AST) -> bool:
 def test_provider_is_reachable_only_through_the_pipeline() -> None:
     tree = ast.parse(Path(client_module.__file__).read_text(encoding="utf-8"))
 
-    # Only _single_call (and the tool loop it enters) talk to the provider.
-    assert _functions_containing(tree, _is_provider_call) == {"_single_call", "_tool_loop"}
+    # The single helper talks to the SDK; the pipeline-owned initial call and
+    # tool loop choose either its normal or real-streaming path.
+    assert _functions_containing(tree, _is_provider_call) == {"_create_completion"}
     assert _functions_containing(
         tree, lambda n: _is_self_attr(n, "_tool_loop"),
     ) == {"_single_call"}

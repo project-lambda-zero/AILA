@@ -75,6 +75,8 @@ class InputSource(StrEnum):
 
     UPLOAD = "upload"
     GIT_REPO = "git_repo"
+    ICUHUB = "icuhub"
+    SOURCE_ARCHIVE = "source_archive"
     HTTP_URL = "http_url"
 
 
@@ -113,6 +115,18 @@ class TargetIngestionSpec(BaseModel):
         default=None,
         description="Git repository URL. Required when input_source=git_repo.",
     )
+    icuhub_connection_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Grant-selected source-control connection for input_source=icuhub.",
+    )
+    icuhub_repository: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1024,
+        description="Provider repository path; omitted for generic_git connections.",
+    )
     vulnerable_ref: str | None = Field(
         default=None,
         description="Git ref for the vulnerable version.",
@@ -138,6 +152,20 @@ class TargetIngestionSpec(BaseModel):
     binary_id: str | None = Field(
         default=None,
         description="Existing MCP binary_id. When set, skips upload/transfer.",
+    )
+
+    materialization_id: str | None = Field(
+        default=None,
+        description="Server-generated target id binding staged archive storage.",
+    )
+    source_path: str | None = Field(
+        default=None,
+        description="Server-generated extracted source root for source_archive input.",
+    )
+    source_archive_size_bytes: int | None = Field(
+        default=None,
+        ge=1,
+        description="Server-computed source archive byte count.",
     )
 
 

@@ -8,14 +8,14 @@ interface RecordedCall {
 }
 
 function jsonResponse(data: unknown, envelope = false): Response {
-  return new Response(JSON.stringify(envelope ? { data } : data), {
+  return new Response(JSON.stringify(envelope ? { data, error: null, meta: {} } : data), {
     status: 200,
     headers: { "content-type": "application/json" },
   });
 }
 
 function taskStatus(status: string, error: string | null = null): Response {
-  return jsonResponse({ task_id: "task-1", status, error });
+  return jsonResponse({ data: { task_id: "task-1", status, error }, error: null, meta: {} });
 }
 
 function requestPath(input: string | URL | Request): string {

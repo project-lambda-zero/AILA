@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { completeOidcSignIn, restoreSession, useAuth } from "./auth";
-import { ApiError, apiFetch } from "./client";
+import {
+  ApiError,
+  apiFetch,
+  clearTeamScope,
+  getTeamScopeSnapshot,
+  setTeamScope,
+  syncTeamScopeIdentity,
+} from "./client";
 
 interface Sent {
   path: string;
@@ -20,7 +27,7 @@ const json = (status: number, body: unknown): Response =>
 
 // The API at the network boundary: a protected route that accepts only the
 // current access token, and the session routes keyed on the refresh cookie.
-function api(opts: { refreshOk: boolean; refreshGate?: Promise<void> }) {
+function api(opts: { refreshOk: boolean; refreshGate?: Promise<void>; rejectProtected?: boolean }) {
   const sent: Sent[] = [];
   const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
@@ -40,6 +47,8 @@ function api(opts: { refreshOk: boolean; refreshGate?: Promise<void> }) {
 
     if (path === "/auth/logout") return json(200, { data: { revoked: true } });
 
+    if (opts.rejectProtected) return json(401, { detail: "revoked" });
+
     return headers.get("Authorization") === `Bearer ${NEW}` ? json(200, { data: { ok: true } }) : json(401, { detail: "expired" });
   });
 
@@ -47,6 +56,12 @@ function api(opts: { refreshOk: boolean; refreshGate?: Promise<void> }) {
 
   return { sent, refreshes: () => sent.filter((s) => s.path === "/auth/refresh/user") };
 }
+
+afterEach(() => {
+  clearTeamScope();
+  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
+  syncTeamScopeIdentity(null);
+});
 
 describe("access token renewal", () => {
   beforeEach(() => {
@@ -97,6 +112,15 @@ describe("access token renewal", () => {
     expect(refreshes()).toHaveLength(1);
     expect(useAuth.getState()).toMatchObject({ token: null, user: null, status: "anon" });
   });
+
+  it("locks the console and notifies peer tabs when the refreshed token is still rejected", async () => {
+    api({ refreshOk: true, rejectProtected: true });
+
+    await expect(apiFetch("/systems")).rejects.toMatchObject({ status: 401 });
+
+    expect(useAuth.getState()).toMatchObject({ token: null, user: null, status: "anon", busy: false });
+    expect(localStorage.getItem("aila.auth.signout")).not.toBeNull();
+  });
 });
 
 describe("session persistence", () => {
@@ -120,6 +144,45 @@ describe("session persistence", () => {
     const stored = Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i) ?? "") ?? "");
 
     expect(stored).not.toContain(NEW);
+  });
+
+  it("clears stale scope on explicit login and logout", async () => {
+    syncTeamScopeIdentity({ id: "u1", role: "operator", team_id: "team-old" });
+    setTeamScope("team-old");
+    api({ refreshOk: true });
+
+    await useAuth.getState().login("ana", "pw");
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: "u1", hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
+
+    setTeamScope("team-new");
+    useAuth.getState().logout();
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: null, hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
+  });
+
+  it("sends the current access token to logout and locks the local console", async () => {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed" });
+    const { sent } = api({ refreshOk: true });
+
+    useAuth.getState().logout();
+
+    await vi.waitFor(() => expect(sent.some((s) => s.path === "/auth/logout")).toBe(true));
+    expect(sent.find((s) => s.path === "/auth/logout")).toMatchObject({
+      authorization: `Bearer ${OLD}`,
+      credentials: "include",
+    });
+    expect(useAuth.getState()).toMatchObject({ token: null, user: null, status: "anon", busy: false });
+    expect(localStorage.getItem("aila.auth.signout")).not.toBeNull();
+  });
+
+  it("locks an authed tab when a peer tab publishes the sign-out event", () => {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed", busy: true });
+
+    window.dispatchEvent(new StorageEvent("storage", { key: "aila.auth.signout", newValue: "2026-12-16T00:00:00Z" }));
+
+    expect(useAuth.getState()).toMatchObject({ token: null, user: null, status: "anon", busy: false });
+    expect(localStorage.length).toBe(0);
   });
 
   it("restores the session on load through the refresh cookie", async () => {

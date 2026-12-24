@@ -215,6 +215,36 @@ These fields configure AILA's single confidential ICUHUB consumer client. They d
 
 The five identity fields `base_url`, `client_id`, `client_secret_ref`, `callback_url`, and `link_return_url` must all be present before the deployment is configured. URLs must be absolute HTTP(S) URLs without embedded credentials, queries, or fragments. HTTPS is mandatory outside loopback development.
 
+The alternate Compose overlay additionally consumes ICUHUB-owned service settings; these do not become AILA ConfigRegistry keys:
+
+| Env Var | Required | Purpose |
+|---------|----------|---------|
+| `ICUHUB_APP_DB_PASSWORD` / `ICUHUB_MIGRATION_DB_PASSWORD` | Yes | Distinct URL-safe passwords for the runtime and migration PostgreSQL roles |
+| `ICUHUB_KEK_HOST_FILE` | Yes | Host path to a persistent 32-byte file KEK, mounted read-only |
+| `ICUHUB_CONSUMER_OAUTH_SIGNING_KEY_HOST_FILE` | Yes | Host path to the consumer OAuth RSA or P-256 private key |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_SECRET_HOST_FILE` | Yes | Host path to the deployment consumer client secret; this is not an AILA plaintext-secret override |
+| `ICUHUB_PUBLIC_BASE_URL` / `ICUHUB_CONSUMER_OAUTH_ISSUER` | Yes | Shared browser-and-container-reachable ICUHUB origin; HTTPS outside explicit loopback testbeds |
+| `ICUHUB_AILA_ORIGIN` | Yes | Exact AILA console origin allowed by ICUHUB CORS |
+| `ICUHUB_OIDC_ISSUER` / `ICUHUB_OIDC_AUDIENCE` / `ICUHUB_OIDC_JWKS_URL` | No | Optional OIDC bearer-validation settings; ICUHUB does not use OIDC discovery |
+| `ICUHUB_OIDC_BROWSER_*` | No | Optional independent enterprise browser client settings; the client secret requires a read-only file mount |
+| `ICUHUB_LOCAL_AUTH_ENABLED` | No | Enables hosted local-account login; default `false` |
+| `ICUHUB_SIGNUP_ENABLED` / `ICUHUB_RECOVERY_ENABLED` | No | Independently enables local signup or recovery; both default `false` and require SMTP |
+| `ICUHUB_SMTP_HOST` / `ICUHUB_SMTP_PORT` / `ICUHUB_SMTP_FROM` / `ICUHUB_SMTP_SECURITY` | With signup/recovery | Deployment SMTP delivery settings for verification and recovery email |
+| `ICUHUB_SMTP_USERNAME_REF` / `ICUHUB_SMTP_PASSWORD_REF` | No | Paired ICUHUB secret references for authenticated SMTP; raw credentials are not Compose values |
+| `ICUHUB_CONSUMER_OAUTH_START_THROTTLE_*` | No | Shared pre-authentication authorization-start limits and block durations |
+| `ICUHUB_CONSUMER_OAUTH_CLEANUP_INTERVAL_SECONDS` | No | Expired and terminal authorization-request cleanup interval; default `60` |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_ID` | Yes | Consumer client id later supplied to AILA's admin provisioning route |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS` | Yes | JSON array containing the exact AILA callback URL |
+| `ICUHUB_CONSUMER_OAUTH_CLIENT_SCOPES` | Yes | JSON array using `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute` |
+| `SSL_CERT_FILE` / `SSL_CERT_DIR` | No | Trusted CA bundle file or hashed directory for Python AILA/ICUHUB HTTPS clients; mount the path read-only in each applicable container and keep verification enabled |
+| `ICUHUB_IMAGE` / `ICUHUB_BUILD_CONTEXT` | No | Reviewed image/source overrides; defaults pin ICUHUB commit `d4cf72c87e6894435a135b06c7bed22c2940d0f8` |
+
+For account and consent JSON, cross-site HTTPS uses `SameSite=None; Secure`. Same-host loopback HTTP across different ports uses `SameSite=Lax` without `Secure` and without the Secure-only `__Host-` cookie-name prefix; exact-origin credentialed CORS and Origin/CSRF checks remain required. Hosted HTML remains Lax. Cross-site HTTP is rejected with a requirement to use HTTPS or a same-origin/same-site reverse proxy. Use one loopback hostname consistently, such as `localhost` on both origins.
+
+Private-CA HTTPS requires an authenticated root in the OS/browser trust store and explicit Python client trust through `SSL_CERT_FILE` or `SSL_CERT_DIR`. AILA Compose can import roots from `AILA_ENTERPRISE_CA_HOST_DIR`; ICUHUB containers need a read-only bundle mount and environment override. Do not disable certificate or hostname verification. See [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment) for the complete trust and loopback examples.
+
+The full template is in `.env.example`; ordered startup and migration behavior is in [`DEPLOYMENT.md`](DEPLOYMENT.md#alternate-aila--icuhub-deployment).
+
 Prefer `PUT /admin/integrations/icuhub/client` as a god-tier admin to provision the client. That route encrypts the submitted deployment client secret through `SecretStore`, writes the resulting reference, and persists the nonsecret fields. Never put the plaintext deployment secret in `AILA_ICUHUB_*`; there is no plaintext-secret variable or fallback. If `AILA_ICUHUB_CLIENT_SECRET_REF` is supplied directly, it must name an existing readable `SecretRecord` containing only this deployment credential.
 
 Users still need their own ICUHUB account link and grant. This deployment configuration never supplies a global integration identity or vendor fallback. See [`DEPLOYMENT.md`](DEPLOYMENT.md#personal-icuhub-integration-client) and [`SECURITY_MODEL.md`](SECURITY_MODEL.md#personal-icuhub-credentials-and-grants).

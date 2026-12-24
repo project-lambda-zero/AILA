@@ -5,11 +5,100 @@
  * cross-team stats. Every shape mirrors the backend response model named in
  * its doc comment.
  */
+import { useEffect, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { useAuth } from "./auth";
-import { apiFetch, apiFetchEnvelope } from "./client";
+import {
+  apiFetch,
+  apiFetchEnvelope,
+  getTeamScopeSnapshot,
+  setTeamScope,
+  subscribeTeamScope,
+  syncTeamScopeIdentity,
+} from "./client";
+
+export interface TeamScopeOption {
+  id: string;
+  name: string;
+}
+
+/** Canonical team choices derived from the current database user, not JWT scope. */
+export interface TeamScopesResponse {
+  home_team_id: string | null;
+  is_platform_admin: boolean;
+  teams: TeamScopeOption[];
+  can_switch_team: boolean;
+}
+
+/** Resolve and validate the single global execution scope used by every page. */
+export function useTeamScope() {
+  const user = useAuth((state) => state.user);
+  const userId = user?.id;
+  const role = user?.role;
+  const homeTeamId = user?.team_id ?? null;
+  const selection = useSyncExternalStore(subscribeTeamScope, getTeamScopeSnapshot);
+  useEffect(() => {
+    syncTeamScopeIdentity(userId ? { id: userId, role, team_id: homeTeamId } : null);
+  }, [userId, role, homeTeamId]);
+
+  const query = useQuery({
+    queryKey: ["me", "team-scopes", userId, role, homeTeamId],
+    queryFn: () => apiFetch<TeamScopesResponse>("/me/team-scopes"),
+    enabled: Boolean(userId),
+  });
+
+  const data = query.data;
+  const defaultTeamId = (() => {
+    if (!data) return null;
+    if (data.home_team_id && data.teams.some((team) => team.id === data.home_team_id)) {
+      return data.home_team_id;
+    }
+    if (!data.is_platform_admin && data.teams.length === 1) return data.teams[0].id;
+    return null;
+  })();
+  const selectionIsValid = Boolean(
+    data && userId && selection.userId === userId && selection.hasSelection
+    && (selection.teamId === null || data.teams.some((team) => team.id === selection.teamId))
+    && (
+      selection.teamId === null || data.is_platform_admin || data.can_switch_team
+      || selection.teamId === defaultTeamId
+    ),
+  );
+
+  useEffect(() => {
+    if (!data || !userId || selection.userId !== userId || selectionIsValid) return;
+    setTeamScope(defaultTeamId);
+  }, [data, userId, selection, selectionIsValid, defaultTeamId]);
+
+  const ready = Boolean(data && selectionIsValid);
+  const teamId = ready ? selection.teamId : null;
+  const isPlatformAdmin = data?.is_platform_admin ?? false;
+
+  return {
+    query,
+    data,
+    teams: data?.teams ?? [],
+    homeTeamId: data?.home_team_id ?? null,
+    isPlatformAdmin,
+    canSwitchTeam: data?.can_switch_team ?? false,
+    teamId,
+    ready,
+    hasUsableScope: ready && (isPlatformAdmin || teamId !== null),
+    generation: selection.generation,
+    selectTeamScope: (nextTeamId: string | null): void => {
+      if (!data || !ready) return;
+      if (nextTeamId === null) {
+        if (data.is_platform_admin) setTeamScope(null);
+        return;
+      }
+      if (!data.teams.some((team) => team.id === nextTeamId)) return;
+      if (!data.is_platform_admin && !data.can_switch_team && nextTeamId !== defaultTeamId) return;
+      setTeamScope(nextTeamId);
+    },
+  };
+}
 
 /** God-tier admin: role admin with no team binding (TEAM-06). The lifecycle,
  * eval, prompt, reconcile, workflow and teams routers refuse anyone else. */

@@ -70,6 +70,15 @@ async def owned_task(test_db, admin_key_record):
     return await _seed_task("artifact-api-task-1", admin_key_record.id)
 
 
+async def _task_summary(async_client, admin_token: str, task_id: str) -> dict:
+    response = await async_client.get(
+        "/tasks",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert response.status_code == 200
+    return next(row for row in response.json()["data"] if row["task_id"] == task_id)
+
+
 @pytest.mark.asyncio
 async def test_result_returns_stored_json_envelope(async_client, admin_token, owned_task):
     await _seed_json_result(owned_task, '{"findings":3}')
@@ -80,7 +89,11 @@ async def test_result_returns_stored_json_envelope(async_client, admin_token, ow
     )
 
     assert resp.status_code == 200
+    assert set(resp.json()) == {"data", "error", "meta"}
     assert resp.json()["data"] == {"findings": 3}
+    summary = await _task_summary(async_client, admin_token, owned_task)
+    assert summary["has_result"] is True
+    assert summary["has_artifact"] is False
 
 
 @pytest.mark.asyncio
@@ -91,6 +104,9 @@ async def test_result_404_when_no_result_stored(async_client, admin_token, owned
     )
 
     assert resp.status_code == 404
+    summary = await _task_summary(async_client, admin_token, owned_task)
+    assert summary["has_result"] is False
+    assert summary["has_artifact"] is False
 
 
 @pytest.mark.asyncio
@@ -136,6 +152,9 @@ async def test_artifact_streams_pdf_bytes(async_client, admin_token, owned_task,
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/pdf"
     assert resp.content == _PDF_BYTES
+    summary = await _task_summary(async_client, admin_token, owned_task)
+    assert summary["has_result"] is False
+    assert summary["has_artifact"] is True
 
 
 @pytest.mark.asyncio
@@ -158,6 +177,8 @@ async def test_artifact_404_when_file_missing(async_client, admin_token, owned_t
     )
 
     assert resp.status_code == 404
+    summary = await _task_summary(async_client, admin_token, owned_task)
+    assert summary["has_artifact"] is False
 
 
 @pytest.mark.asyncio

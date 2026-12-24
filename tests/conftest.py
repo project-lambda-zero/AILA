@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import event
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -55,6 +57,40 @@ def _reset_redis_pool_global() -> None:
 
     _redis_pool._pool = None
     _redis_pool._url = None
+
+
+class _JwtRevocationRedis:
+    """Per-test in-memory denylist; independent of task/SSE Redis fixtures."""
+
+    def __init__(self) -> None:
+        self.expiries: dict[str, int] = {}
+
+    async def exists(self, key: str) -> int:
+        return int(key in self.expiries)
+
+    async def set(self, key: str, value: str, *, ex: int) -> None:
+        assert value == "1"
+        self.expiries[key] = ex
+
+
+@pytest.fixture(autouse=True)
+def _jwt_revocation_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every legacy authenticated test a fresh, empty JWT denylist.
+
+    Auth imports the shared pool getter under its own module binding. Patching
+    that binding keeps revocation deterministic without replacing the Redis
+    streams used by SSE tests. Focused revocation tests override this binding
+    with stateful or failing fakes to prove revocation and fail-closed behavior.
+    """
+    from aila.api import auth as _auth
+
+    redis = _JwtRevocationRedis()
+
+    @asynccontextmanager
+    async def get_redis() -> AsyncGenerator[_JwtRevocationRedis]:
+        yield redis
+
+    monkeypatch.setattr(_auth, "get_redis", get_redis)
 
 
 @compiles(JSONB, "sqlite")
@@ -153,8 +189,10 @@ async def test_db(_root_session_async_engine) -> AsyncGenerator[None, None]:
         for table in reversed(SQLModel.metadata.sorted_tables):
             try:
                 await conn.execute(table.delete())
-            except Exception:  # noqa: BLE001 -- table may be absent in this schema state
-                pass
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+                if sqlstate != "42P01":
+                    raise
 
     if old_db_url is None:
         os.environ.pop("AILA_DATABASE_URL", None)

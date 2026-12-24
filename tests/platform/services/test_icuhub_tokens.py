@@ -19,6 +19,7 @@ from aila.platform.services.icuhub import (
     IcuHubDeploymentSettings,
     IcuHubExecutionPrincipal,
     IcuHubTokenBroker,
+    IcuHubUnavailableError,
 )
 from aila.platform.services.icuhub import tokens as tokens_module
 from aila.platform.services.icuhub.models import IcuHubIssuedToken
@@ -41,12 +42,18 @@ def _principal() -> IcuHubExecutionPrincipal:
     )
 
 
-def _wire(monkeypatch: pytest.MonkeyPatch, transport: httpx.AsyncBaseTransport) -> IcuHubClient:
+def _wire(
+    monkeypatch: pytest.MonkeyPatch,
+    transport: httpx.AsyncBaseTransport,
+    *,
+    settings: IcuHubDeploymentSettings | None = None,
+    client_secret: str = "aila-client-credential",
+) -> IcuHubClient:
     async def settings_loader(*_args, **_kwargs):
-        return _settings()
+        return settings or _settings()
 
     async def secret_loader(*_args, **_kwargs):
-        return "aila-client-credential"
+        return client_secret
 
     monkeypatch.setattr("aila.platform.services.icuhub.client.load_deployment_settings", settings_loader)
     monkeypatch.setattr(
@@ -55,14 +62,41 @@ def _wire(monkeypatch: pytest.MonkeyPatch, transport: httpx.AsyncBaseTransport) 
     return IcuHubClient(transport=transport)
 
 
+def _token_response(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "access_token": "initial-short-lived-token",
+        "token_type": "Bearer",
+        "expires_in": 300,
+        "audience": "icuhub-api",
+        "grant_id": "grant-new",
+        "sub": "icuhub-user",
+        "tenant_id": "tenant-1",
+        "connection_ids": [],
+        "scope": "offline_access connections:read connections:manage",
+    }
+    payload.update(overrides)
+    return payload
+
+
 @pytest.mark.asyncio
-async def test_authorization_uses_exact_callback_state_nonce_and_s256(monkeypatch) -> None:
+async def test_authorization_binds_mode_scopes_callback_state_nonce_and_s256(monkeypatch) -> None:
     client = _wire(monkeypatch, httpx.MockTransport(lambda _request: httpx.Response(500)))
     challenge = base64.urlsafe_b64encode(b"challenge").rstrip(b"=").decode()
 
-    started = await client.start_authorization(state="state", nonce="nonce", code_challenge=challenge)
+    bootstrap = await client.start_authorization(
+        authorization_mode="bootstrap",
+        state="state",
+        nonce="nonce",
+        code_challenge=challenge,
+    )
+    full = await client.start_authorization(
+        authorization_mode="full",
+        state="state",
+        nonce="nonce",
+        code_challenge=challenge,
+    )
 
-    url = urlsplit(started.authorization_url)
+    url = urlsplit(bootstrap.authorization_url)
     query = parse_qs(url.query)
     assert url.path == "/oauth/authorize"
     assert query["redirect_uri"] == [_settings().callback_url]
@@ -70,39 +104,112 @@ async def test_authorization_uses_exact_callback_state_nonce_and_s256(monkeypatc
     assert query["nonce"] == ["nonce"]
     assert query["code_challenge"] == [challenge]
     assert query["code_challenge_method"] == ["S256"]
-    assert "offline_access" in query["scope"][0].split()
+    assert query["authorization_mode"] == ["bootstrap"]
+    assert query["scope"] == ["offline_access connections:read connections:manage"]
+    full_query = parse_qs(urlsplit(full.authorization_url).query)
+    assert "authorization_mode" not in full_query
+    assert full_query["scope"] == [
+        "offline_access connections:read connections:manage operations:execute actions:execute"
+    ]
 
 
 @pytest.mark.asyncio
-async def test_code_exchange_discards_initial_access_token(monkeypatch) -> None:
-    seen: dict[str, str] = {}
+async def test_code_exchange_uses_wire_contract_and_discards_initial_access_token(monkeypatch) -> None:
+    seen: dict[str, list[str]] = {}
+    authorization_headers: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/oauth/token"
-        seen.update(dict(item.split("=", 1) for item in request.content.decode().split("&")))
-        return httpx.Response(
-            200,
-            json={
-                "access_token": "initial-short-lived-token",
-                "token_type": "Bearer",
-                "expires_in": 300,
-                "scope": "offline_access connections.read",
-                "grant_id": "grant-new",
-                "sub": "icuhub-user",
-                "tenant_id": "tenant-1",
-                "connection_ids": ["connection-1"],
-            },
-        )
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+        seen.update(parse_qs(request.content.decode(), keep_blank_values=True))
+        authorization_headers.append(request.headers["authorization"])
+        return httpx.Response(200, json=_token_response())
 
-    client = _wire(monkeypatch, httpx.MockTransport(handler))
-    result = await client.exchange_authorization_code(code="one-time-code", code_verifier="verifier")
+    settings = _settings().model_copy(update={"client_id": "aila client:+"})
+    client = _wire(
+        monkeypatch,
+        httpx.MockTransport(handler),
+        settings=settings,
+        client_secret="s e:c&=+%",
+    )
+    result = await client.exchange_authorization_code(
+        authorization_mode="bootstrap", code="one-time-code", code_verifier="verifier"
+    )
 
     assert result.grant_id == "grant-new"
-    assert result.connection_ids == ["connection-1"]
+    assert result.tenant_id == "tenant-1"
+    assert result.connection_ids == []
     assert not hasattr(result, "access_token")
     assert "refresh_token" not in result.model_dump()
-    assert seen["code_verifier"] == "verifier"
-    assert seen["grant_type"] == "authorization_code"
+    assert seen == {
+        "grant_type": ["authorization_code"],
+        "code": ["one-time-code"],
+        "redirect_uri": [_settings().callback_url],
+        "code_verifier": ["verifier"],
+        "audience": ["icuhub-api"],
+    }
+    expected_basic = base64.b64encode(
+        b"aila+client%3A%2B:s+e%3Ac%26%3D%2B%25"
+    ).decode("ascii")
+    assert authorization_headers == ["Basic " + expected_basic]
+
+
+@pytest.mark.asyncio
+async def test_full_code_exchange_requires_execution_scopes_and_selected_connections(monkeypatch) -> None:
+    full_scope = "offline_access connections:read connections:manage operations:execute actions:execute"
+    client = _wire(
+        monkeypatch,
+        httpx.MockTransport(lambda _request: httpx.Response(
+            200,
+            json=_token_response(scope=full_scope, connection_ids=["connection-1"]),
+        )),
+    )
+
+    result = await client.exchange_authorization_code(
+        authorization_mode="full", code="one-time-code", code_verifier="verifier"
+    )
+
+    assert result.scopes == full_scope.split()
+    assert result.connection_ids == ["connection-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("authorization_mode", "response"),
+    [
+        ("bootstrap", _token_response(connection_ids=["connection-1"])),
+        ("bootstrap", _token_response(
+            scope="offline_access connections:read connections:manage operations:execute"
+        )),
+        ("bootstrap", _token_response(audience="icuhub-mcp")),
+        ("bootstrap", _token_response(tenant_id="")),
+        ("full", _token_response(
+            scope="offline_access connections:read connections:manage operations:execute actions:execute"
+        )),
+        ("full", _token_response(
+            scope="offline_access connections:read connections:manage",
+            connection_ids=["connection-1"],
+        )),
+        ("full", _token_response(
+            scope="offline_access connections:read connections:manage operations:execute actions:execute",
+            connection_ids=["connection-1", "connection-1"],
+        )),
+    ],
+)
+async def test_code_exchange_rejects_conflicting_or_invalid_grant_metadata(
+    monkeypatch, authorization_mode, response
+) -> None:
+    client = _wire(
+        monkeypatch,
+        httpx.MockTransport(lambda _request: httpx.Response(200, json=response)),
+    )
+
+    with pytest.raises(IcuHubUnavailableError):
+        await client.exchange_authorization_code(
+            authorization_mode=authorization_mode,
+            code="one-time-code",
+            code_verifier="verifier",
+        )
 
 
 @pytest.mark.asyncio
@@ -113,30 +220,78 @@ async def test_broker_mints_fresh_purpose_bound_token_per_request(monkeypatch) -
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal counter
         counter += 1
-        body = json.loads(request.content)
+        assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+        body = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         calls.append(body)
         return httpx.Response(
             200,
-            json={
-                "access_token": f"token-{counter}",
-                "token_type": "Bearer",
-                "expires_in": 300,
-                "scope": body["scope"],
-                "grant_id": "grant-1",
-                "sub": "icuhub-user",
-            },
+            json=_token_response(
+                access_token=f"token-{counter}",
+                audience="icuhub-mcp",
+                grant_id="grant-1",
+                scope=body["scope"],
+                connection_ids=["connection-1"],
+            ),
         )
 
     broker = IcuHubTokenBroker(_wire(monkeypatch, httpx.MockTransport(handler)))
-    first = await broker.issue(_principal(), "icuhub-mcp", "operations.execute actions.execute")
-    second = await broker.issue(_principal(), "icuhub-mcp", "operations.execute actions.execute")
+    first = await broker.issue(_principal(), "icuhub-mcp", "operations:execute actions:execute")
+    second = await broker.issue(_principal(), "icuhub-mcp", "operations:execute actions:execute")
 
     assert first.access_token == "token-1"
     assert second.access_token == "token-2"
     assert calls == [
-        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations.execute actions.execute"},
-        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations.execute actions.execute"},
+        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations:execute actions:execute"},
+        {"grant_id": "grant-1", "audience": "icuhub-mcp", "scope": "operations:execute actions:execute"},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_field", ["audience", "tenant_id", "connection_ids"])
+async def test_renewal_requires_actual_token_response_fields(monkeypatch, missing_field) -> None:
+    response = _token_response(
+        audience="icuhub-mcp",
+        grant_id="grant-1",
+        scope="operations:execute",
+        connection_ids=["connection-1"],
+    )
+    response.pop(missing_field)
+    client = _wire(
+        monkeypatch,
+        httpx.MockTransport(lambda _request: httpx.Response(200, json=response)),
+    )
+
+    with pytest.raises(IcuHubUnavailableError):
+        await client.issue_token(_principal(), "icuhub-mcp", "operations:execute")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"audience": "icuhub-api"},
+        {"tenant_id": ""},
+        {"connection_ids": []},
+        {"connection_ids": ["connection-1", "connection-1"]},
+    ],
+)
+async def test_renewal_rejects_invalid_audience_tenant_or_execution_selection(
+    monkeypatch, overrides
+) -> None:
+    response = _token_response(
+        audience="icuhub-mcp",
+        grant_id="grant-1",
+        scope="operations:execute",
+        connection_ids=["connection-1"],
+    )
+    response.update(overrides)
+    client = _wire(
+        monkeypatch,
+        httpx.MockTransport(lambda _request: httpx.Response(200, json=response)),
+    )
+
+    with pytest.raises(IcuHubUnavailableError):
+        await client.issue_token(_principal(), "icuhub-mcp", "operations:execute")
 
 
 @pytest.mark.asyncio
@@ -151,14 +306,13 @@ async def test_source_archive_is_binary_bounded_and_digest_checked(monkeypatch) 
     def handler(request: httpx.Request) -> httpx.Response:
         paths.append(request.url.path)
         if request.url.path == "/v1/consumer/token":
-            return httpx.Response(200, json={
-                "access_token": "source-token",
-                "token_type": "Bearer",
-                "expires_in": 60,
-                "scope": "operations.execute",
-                "grant_id": "grant-1",
-                "sub": "icuhub-user",
-            })
+            return httpx.Response(200, json=_token_response(
+                access_token="source-token",
+                expires_in=60,
+                grant_id="grant-1",
+                scope="operations:execute",
+                connection_ids=["connection-1"],
+            ))
         assert request.headers["authorization"] == "Bearer source-token"
         assert json.loads(request.content) == {"repository": "org/repo", "ref": "main"}
         return httpx.Response(
@@ -204,8 +358,8 @@ async def test_broker_has_no_cache_entry_to_reuse() -> None:
     client = _FakeClient()
     broker = IcuHubTokenBroker(client)  # type: ignore[arg-type]
 
-    first = await broker.issue(_principal(), "icuhub-api", "connections.read")
-    second = await broker.issue(_principal(), "icuhub-api", "connections.read")
+    first = await broker.issue(_principal(), "icuhub-api", "connections:read")
+    second = await broker.issue(_principal(), "icuhub-api", "connections:read")
 
     assert first.access_token != second.access_token
     assert client.counter == 2

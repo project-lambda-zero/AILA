@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 from aila.api.auth import AuthContext
 from aila.api.routers.automation import create_schedule
@@ -72,6 +73,8 @@ async def _schedule(
             action_kwargs_json="{}",
             enabled=True,
             created_by="creator",
+            owner_user_id="creator" if integration else None,
+            execution_user_id="creator" if integration else None,
             icuhub_grant_id=grant_id,
         )
         schedule.team_id = "team-a"
@@ -219,10 +222,39 @@ async def test_unrelated_schedule_submission_is_unchanged(
     (call,) = queue.calls
     assert call["user_id"] == "creator"
     assert call["team_id"] == "team-a"
-    assert "owner_user_id" not in call
-    assert "execution_user_id" not in call
-    assert "icuhub_grant_id" not in call
+    assert call["owner_user_id"] is None
+    assert call["execution_user_id"] is None
+    assert call["icuhub_grant_id"] is None
     resolver.assert_not_awaited()
+
+
+async def test_create_schedule_rejects_out_of_range_cron_step(
+    test_db: None,
+) -> None:
+    del test_db
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(automation_registry=_registry(integration=False)),
+        ),
+    )
+    handler = getattr(create_schedule, "__wrapped__", create_schedule)
+
+    with pytest.raises(HTTPException) as caught:
+        await handler(
+            request,
+            AutomationScheduleCreate(
+                action_id="tests.unrelated",
+                target_name="unused-before-validation",
+                cron_expression="*/61 * * * *",
+            ),
+            AuthContext(
+                user_id="creator",
+                role="operator",
+                auth_type="user",
+                team_id="team-a",
+            ),
+        )
+    assert caught.value.status_code == 422
 
 
 async def test_create_integration_schedule_without_grant_stores_disabled(

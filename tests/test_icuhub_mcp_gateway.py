@@ -321,6 +321,73 @@ async def test_read_result_is_ready_and_secret_free(
 
 
 @pytest.mark.asyncio
+async def test_catalog_scope_exposes_connection_operations_and_preserves_execute_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the production catalog path with scope-gated MCP transport behavior."""
+    principal = _principal("catalog-scope")
+    issued_scopes: list[str] = []
+    spec = _spec("archer.search_content")
+
+    class _Broker:
+        async def deployment_identity(self) -> IcuHubDeploymentIdentity:
+            return IcuHubDeploymentIdentity(
+                base_url="https://icuhub.example.test",
+                client_id="aila",
+            )
+
+        async def issue(
+            self,
+            _principal: IcuHubExecutionPrincipal,
+            *,
+            audience: str,
+            scope: str,
+        ) -> IcuHubIssuedToken:
+            assert audience == "icuhub-mcp"
+            issued_scopes.append(scope)
+            return IcuHubIssuedToken(
+                access_token=f"token-{len(issued_scopes)}",
+                expires_at=datetime.now(UTC) + timedelta(minutes=4),
+                expires_in=240,
+                scope=scope,
+                grant_id=principal.grant_id,
+                subject=principal.icuhub_subject,
+            )
+
+    class _Client:
+        def __init__(self, **kwargs: Any) -> None:
+            self._authorize = kwargs["authorization_provider"]
+
+        async def list_tool_specs(self, *, context: Any) -> list[dict[str, Any]]:
+            await self._authorize(context)
+            # Mirror the MCP server's scope check so the assertion exercises
+            # tools/list gating rather than merely inspecting the constant.
+            if "connections:read" not in context.scope.split():
+                return []
+            return [spec]
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(gateway_module, "IcuHubTokenBroker", lambda: _Broker())
+    monkeypatch.setattr(gateway_module, "McpClient", _Client)
+    monkeypatch.setattr(gateway_module, "_ensure_invalidation_listener", AsyncMock())
+    monkeypatch.setattr(gateway_module, "verify_or_record_tool_specs", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway_module, "resolve_icuhub_principal", AsyncMock(return_value=principal))
+
+    async with bind_icuhub_principal(principal):
+        specs = await IcuHubMcpGateway().list_tool_specs()
+
+    assert [item["name"] for item in specs] == ["archer.search_content"]
+    assert len(issued_scopes) == 1
+    assert set(issued_scopes[0].split()) == {
+        "connections:read",
+        "operations:execute",
+        "actions:execute",
+    }
+
+
+@pytest.mark.asyncio
 async def test_fresh_token_is_issued_for_each_http_authorization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -363,12 +430,12 @@ async def test_fresh_token_is_issued_for_each_http_authorization(
     monkeypatch.setattr(gateway_module, "McpClient", _Client)
     _, key_a = await IcuHubMcpGateway()._client(principal)
     headers_a = await captured["authorization_provider"](
-        type("Context", (), {"scope": "operations.execute actions.execute"})()
+        type("Context", (), {"scope": "operations:execute actions:execute"})()
     )
     _, key_b = await IcuHubMcpGateway()._client(principal)
     assert key_a == key_b
     headers_b = await captured["authorization_provider"](
-        type("Context", (), {"scope": "operations.execute actions.execute"})()
+        type("Context", (), {"scope": "operations:execute actions:execute"})()
     )
 
     assert headers_a == {"Authorization": "Bearer token-0"}
@@ -517,19 +584,30 @@ async def test_explicit_structured_terminal_errors_keep_their_state(state: str) 
 
 
 @pytest.mark.asyncio
-async def test_invalidation_removes_only_matching_principal_resources(
+async def test_invalidation_removes_matching_grant_across_execution_teams_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     loop = asyncio.get_running_loop()
     principal = _principal("old")
+    other_team = IcuHubExecutionPrincipal(
+        user_id=principal.user_id,
+        team_id="team-b",
+        grant_id=principal.grant_id,
+        icuhub_subject=principal.icuhub_subject,
+    )
     other = _principal("other")
     key = _namespace_key(principal, base_url="https://icuhub.example.test", client_id="aila")
+    other_team_key = _namespace_key(
+        other_team, base_url="https://icuhub.example.test", client_id="aila"
+    )
     other_key = _namespace_key(other, base_url="https://icuhub.example.test", client_id="aila")
+    assert key != other_team_key
     _CATALOGS[loop] = OrderedDict({
         key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
+        other_team_key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
         other_key: gateway_module._CatalogEntry(expires_at=1.0, specs=()),
     })
-    _SESSION_KEYS[loop] = OrderedDict({key: None, other_key: None})
+    _SESSION_KEYS[loop] = OrderedDict({key: None, other_team_key: None, other_key: None})
     closed: list[tuple[str, tuple[str, ...]]] = []
 
     async def close(*, namespace: str, key: tuple[str, ...]) -> None:
@@ -540,11 +618,16 @@ async def test_invalidation_removes_only_matching_principal_resources(
         await invalidate_principal(principal)
         assert key not in _CATALOGS[loop]
         assert key not in _SESSION_KEYS[loop]
+        assert other_team_key not in _CATALOGS[loop]
+        assert other_team_key not in _SESSION_KEYS[loop]
         assert other_key in _CATALOGS[loop]
         assert other_key in _SESSION_KEYS[loop]
-        assert len(closed) == 1
-        assert closed[0][0] == gateway_module._session_namespace(key)
-        assert closed[0][1] == ("mcp-http", "https://icuhub.example.test")
+        assert len(closed) == 2
+        assert {item[0] for item in closed} == {
+            gateway_module._session_namespace(key),
+            gateway_module._session_namespace(other_team_key),
+        }
+        assert {item[1] for item in closed} == {("mcp-http", "https://icuhub.example.test")}
     finally:
         _CATALOGS.pop(loop, None)
         _CATALOG_LOCKS.pop(loop, None)

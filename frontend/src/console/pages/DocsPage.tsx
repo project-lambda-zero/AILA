@@ -17,51 +17,37 @@
  */
 
 import { useEffect, useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
 import { ApiError } from "../../api/client";
 import { useDocTopic, useDocTopics } from "../../api/docs";
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "cn";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 
 /* ------------------------------- styles ---------------------------------- */
 
-const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
-);
-const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const dot: CSSProperties = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const emptyNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-const errNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--status-err,#ff6b6b);letter-spacing:0.04em;text-align:center;",
-);
-const monoBlock: CSSProperties = css(
-  "margin:0;padding:0 16px;font-family:var(--font-mono);font-size:13px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
-);
-const docBody: CSSProperties = css("padding:12px 0;");
-const HEADING_SIZES = [0, 17, 15, 13.5, 12.5, 12, 13] as const;
-function docHeadingStyle(level: number): CSSProperties {
-  const top = level <= 2 ? 16 : 12;
-  return css(
-    `margin:${top}px 0 5px;padding:0 16px;font-family:var(--font-display);` +
-      `font-weight:600;font-size:${HEADING_SIZES[level]}px;` +
-      `letter-spacing:0.02em;color:var(--text-primary);`,
-  );
-}
-const topicBtnBase: CSSProperties = css(
-  "display:block;width:100%;text-align:left;padding:7px 12px;border:none;border-bottom:1px solid var(--border-faint);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
-);
-const topicBtnActive: CSSProperties = css(
-  "display:block;width:100%;text-align:left;padding:7px 12px;border:none;border-bottom:1px solid var(--border-faint);background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.04em;cursor:pointer;",
-);
+const panelBox = "min-h-0 gap-0 overflow-hidden rounded-md bg-card/85 py-0";
+const panelTitle = "flex flex-row items-center gap-2.5 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
+const dot = "size-2 shrink-0 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]";
+const scroll = "min-h-0 flex-1 overflow-auto";
+const emptyNote = "min-h-32 flex-1 border-0 p-5 font-mono text-sm tracking-[0.04em]";
+const monoBlock = "m-0 whitespace-pre-wrap break-words px-4 py-0 font-mono text-sm leading-relaxed text-foreground";
+const docBody = "py-3";
+const HEADING_CLASSES = [
+  "",
+  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[17px] font-semibold tracking-[0.02em] text-foreground",
+  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[15px] font-semibold tracking-[0.02em] text-foreground",
+  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[13.5px] font-semibold tracking-[0.02em] text-foreground",
+  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[12.5px] font-semibold tracking-[0.02em] text-foreground",
+  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-xs font-semibold tracking-[0.02em] text-foreground",
+  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-sm font-semibold tracking-[0.02em] text-foreground",
+] as const;
 
 /* ------------------------------- helpers --------------------------------- */
 
@@ -84,7 +70,7 @@ function renderDocBody(text: string): JSX.Element[] {
   const flush = (): void => {
     if (buf.length === 0) return;
     out.push(
-      <pre key={`t${key++}`} style={monoBlock}>
+      <pre key={`t${key++}`} className={monoBlock}>
         {buf.join("\n")}
       </pre>,
     );
@@ -95,7 +81,7 @@ function renderDocBody(text: string): JSX.Element[] {
     if (m) {
       flush();
       out.push(
-        <div key={`h${key++}`} style={docHeadingStyle(m[1].length)}>
+        <div key={`h${key++}`} className={HEADING_CLASSES[m[1].length]}>
           {m[2]}
         </div>,
       );
@@ -136,65 +122,61 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
   const body = useDocTopic(selected);
 
   const rail = (
-    <div style={{ ...panelBox, flex: "0 0 220px" }}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>topics</span>
-      </div>
-      <div style={scroll}>
+    <Card className={cn(panelBox, "w-56 shrink-0")}>
+      <CardHeader className={panelTitle}>
+        <span className={dot} aria-hidden="true" />
+        <CardTitle className="text-foreground">topics</CardTitle>
+      </CardHeader>
+      <CardContent className={cn(scroll, "px-0")}>
         {topics.isLoading ? (
-          <div style={emptyNote}>loading topics</div>
+          <div className="flex items-center justify-center gap-2 p-5 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading topics</span></div>
         ) : topics.isError ? (
-          <div style={errNote}>{errMessage(topics.error)}</div>
+          <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(topics.error)}</AlertTitle></Alert>
         ) : !topics.data || topics.data.length === 0 ? (
-          <div style={emptyNote}>no docs available</div>
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no docs available</EmptyTitle></EmptyHeader></Empty>
         ) : (
           topics.data.map((t) => {
             const active = t.slug === selected;
             return (
-              <button
+              <Button
                 key={t.slug}
                 type="button"
-                style={active ? topicBtnActive : topicBtnBase}
+                variant={active ? "secondary" : "ghost"}
+                aria-pressed={active}
+                className="h-auto w-full justify-start rounded-none border-b border-border px-3 py-[7px] text-left font-mono text-sm tracking-[0.04em]"
                 onClick={() => setSelected(t.slug)}
               >
                 {t.title}
-              </button>
+              </Button>
             );
           })
         )}
-      </div>
-    </div>
+      </CardContent>
+    </Card>
   );
 
   const bodyPane = (
-    <div style={{ ...panelBox, flex: 1, minWidth: 0 }}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>
-          {body.data?.title ?? (selected ?? "document")}
-        </span>
-        <span style={css("flex:1;")} />
-        {selected ? (
-          <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-            {selected}
-          </span>
-        ) : null}
-      </div>
-      <div style={scroll}>
+    <Card className={cn(panelBox, "min-w-0 flex-1")}>
+      <CardHeader className={panelTitle}>
+        <span className={dot} aria-hidden="true" />
+        <CardTitle className="text-foreground">{body.data?.title ?? (selected ?? "document")}</CardTitle>
+        <span className="flex-1" />
+        {selected ? <span className="normal-case tracking-[0.04em] text-muted-foreground">{selected}</span> : null}
+      </CardHeader>
+      <CardContent className={cn(scroll, "px-0")}>
         {!selected ? (
-          <div style={emptyNote}>select a topic</div>
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>select a topic</EmptyTitle></EmptyHeader></Empty>
         ) : body.isLoading ? (
-          <div style={emptyNote}>loading document</div>
+          <div className="flex items-center justify-center gap-2 p-5 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading document</span></div>
         ) : body.isError ? (
-          <div style={errNote}>{errMessage(body.error)}</div>
+          <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(body.error)}</AlertTitle></Alert>
         ) : body.data ? (
-          <div style={docBody}>{renderDocBody(body.data.body)}</div>
+          <div className={docBody}>{renderDocBody(body.data.body)}</div>
         ) : (
-          <div style={emptyNote}>no content</div>
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no content</EmptyTitle></EmptyHeader></Empty>
         )}
-      </div>
-    </div>
+      </CardContent>
+    </Card>
   );
 
   return (
@@ -209,53 +191,12 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 13,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span
-          style={{
-            fontFamily: "var(--font-display)",
-            color: "var(--text-primary)",
-            fontWeight: 400,
-            letterSpacing: "0.16em",
-          }}
-        >
-          docs
-        </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          platform reference &mdash; read-only
-        </span>
+      <header className="flex shrink-0 items-center gap-2.5 border-b border-border bg-card px-3.5 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
+        <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">docs</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">platform reference &mdash; read-only</span>
       </header>
-      <main
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          gap: 10,
-          padding: 12,
-        }}
-      >
+      <main className="flex min-h-0 flex-1 gap-2.5 bg-background p-3 text-foreground">
         {rail}
         {bodyPane}
       </main>

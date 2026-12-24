@@ -8,9 +8,14 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch } from "../../api/client";
 import type { VulnFinding, VulnFindingsPage } from "../../api/vulnerability";
-import { css } from "../css";
 import { shortCaseId } from "../ids";
 import type { WidgetProps } from "./types";
 
@@ -69,9 +74,9 @@ function severityFromConfidence(conf: string | null | undefined): SeverityBand {
 }
 
 function toneFor(sev: SeverityBand): string {
-  if (sev === "critical" || sev === "high") return "var(--status-warn)";
-  if (sev === "medium") return "var(--status-info)";
-  return "var(--text-muted)";
+  if (sev === "critical" || sev === "high") return "border-chart-4/40 text-chart-4";
+  if (sev === "medium") return "border-chart-2/40 text-chart-2";
+  return "text-muted-foreground";
 }
 
 function fmtWhen(iso: string | null): string {
@@ -82,39 +87,6 @@ function fmtWhen(iso: string | null): string {
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
 }
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:4px;",
-);
-
-const LABEL = css(
-  "flex:0 0 auto;font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
-);
-
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
-
-const ROW_BTN = css(
-  "display:flex;flex:0 0 auto;flex-direction:column;align-items:stretch;gap:4px;padding:6px;" +
-  "background:transparent;border:0;border-radius:2px;cursor:pointer;" +
-  "min-height:var(--control-h);font-family:var(--font-mono);font-size:13px;" +
-  "color:var(--text-primary);text-align:left;width:100%;",
-);
-
-const TITLE_LINE = css("display:flex;align-items:flex-start;gap:8px;min-width:0;");
-
-const TITLE = css(
-  "flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.3;",
-);
-
-const META = css(
-  "display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0;" +
-  "font-size:12px;color:var(--text-faint);",
-);
-
-const CONTEXT = css("flex:1 1 140px;min-width:0;white-space:normal;overflow-wrap:anywhere;");
 
 export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   const vulnQ = useQuery({
@@ -201,65 +173,64 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
 
   if (aggregateLoading) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>recent findings</div>
-        <div style={EMPTY}>loading...</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+        </div>
+      </Card>
     );
   }
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>recent findings</div>
+    <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
       {top.length === 0 ? (
-        <div style={EMPTY}>
-          {failures.length === 3 ? "findings unavailable" : failures.length > 0 ? "no findings loaded" : "no findings"}
-        </div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">
+              {failures.length === 3 ? "findings unavailable" : failures.length > 0 ? "no findings loaded" : "no findings"}
+            </EmptyTitle>
+          </EmptyHeader>
+        </Empty>
       ) : (
         top.map((row, idx) => (
-          <button
+          <Button
             key={`${row.module}:${row.id}:${idx}`}
             type="button"
-            style={ROW_BTN}
+            variant="ghost"
+            className="h-auto w-full shrink-0 flex-col items-stretch justify-start gap-1 whitespace-normal rounded-md p-1.5 text-left font-mono text-[13px] font-normal"
             onClick={() =>
-              props.onOpenPage(row.module, "findings", `${row.module} \u00b7 findings`)
+              props.onOpenPage(row.module, "findings", `${row.module} · findings`)
             }
           >
-            <span style={TITLE_LINE}>
-              <span style={TITLE}>{row.title}</span>
-              <span style={{ color: "var(--text-faint)", fontVariantNumeric: "tabular-nums", flex: "0 0 auto", fontSize: 12 }}>
-                {fmtWhen(row.ts)}
-              </span>
+            <span className="flex min-w-0 items-start gap-2">
+              <span className="min-w-0 flex-1 whitespace-normal leading-snug [overflow-wrap:anywhere]">{row.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{fmtWhen(row.ts)}</span>
             </span>
-            <span style={META}>
-              <span
-                style={{
-                  minWidth: 44,
-                  padding: "1px 4px",
-                  borderRadius: 2,
-                  fontSize: 12,
-                  letterSpacing: "0.08em",
-                  textTransform: "uppercase",
-                  color: toneFor(row.severity),
-                  border: `1px solid ${toneFor(row.severity)}`,
-                  textAlign: "center",
-                }}
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <Badge
+                variant="outline"
+                className={`min-w-11 justify-center font-mono text-[11px] font-normal uppercase ${toneFor(row.severity)}`}
               >
                 {row.severity}
-              </span>
-              <span style={{ letterSpacing: "0.08em", textTransform: "uppercase" }}>
-                {row.module}
-              </span>
-              {row.context ? <span style={CONTEXT}>{row.context}</span> : null}
+              </Badge>
+              <span className="uppercase">{row.module}</span>
+              {row.context ? (
+                <span className="min-w-0 flex-[1_1_140px] whitespace-normal [overflow-wrap:anywhere]">{row.context}</span>
+              ) : null}
             </span>
-          </button>
+          </Button>
         ))
       )}
       {failures.length > 0 ? (
-        <div style={{ ...EMPTY, color: "var(--text-faint)", marginTop: 4 }}>
-          {`load failed: ${failures.join(", ")}`}
-        </div>
+        <Alert variant="destructive" className="mt-1 border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">{`load failed: ${failures.join(", ")}`}</AlertDescription>
+        </Alert>
       ) : null}
-    </div>
+    </Card>
   );
 }

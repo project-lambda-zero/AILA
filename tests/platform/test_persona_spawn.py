@@ -210,12 +210,13 @@ async def _seed_completed_winner() -> tuple[str, str, str]:
         return inv.id, primary.id, noor.id
 
 
-async def _never(_branch: object) -> bool:
-    return False
+async def _never(branches: list[VRInvestigationBranchRecord]) -> set[str]:
+    del branches
+    return set()
 
 
-async def _always(_branch: object) -> bool:
-    return True
+async def _always(branches: list[VRInvestigationBranchRecord]) -> set[str]:
+    return {branch.id for branch in branches}
 
 
 @pytest.mark.usefixtures("test_db")
@@ -233,7 +234,7 @@ async def test_completed_winner_not_reactivated_when_no_review_work() -> None:
         task_fn=_dummy_task, track="vr", group_id="vr_auto_deliberation",
         task_queue=_FakeQueue(),
         strip_case_state=lambda raw: raw,
-        should_reactivate=_never,
+        reactivation_filter=_never,
     )
     assert result.reactivated == []
     async with UnitOfWork() as uow:
@@ -264,7 +265,7 @@ async def test_completed_winner_reactivated_when_review_pending() -> None:
         task_fn=_dummy_task, track="vr", group_id="vr_auto_deliberation",
         task_queue=_FakeQueue(),
         strip_case_state=lambda raw: raw,
-        should_reactivate=_always,
+        reactivation_filter=_always,
     )
     assert result.reactivated == [noor_id]
     async with UnitOfWork() as uow:
@@ -274,3 +275,42 @@ async def test_completed_winner_reactivated_when_review_pending() -> None:
         )).first()
     assert noor.status == "active"
     assert noor.turn_count == 0
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_completed_winners_share_one_reactivation_filter_call() -> None:
+    inv_id, primary_id, noor_id = await _seed_completed_winner()
+    async with UnitOfWork() as uow:
+        maddie = VRInvestigationBranchRecord(
+            investigation_id=inv_id,
+            status="completed",
+            turn_count=7,
+            fork_reason="auto_deliberation:maddie",
+            persona_voice=PersonaVoice.MADDIE.value,
+        )
+        uow.session.add(maddie)
+        await uow.session.commit()
+        maddie_id = maddie.id
+
+    calls: list[set[str]] = []
+
+    async def _filter(branches: list[VRInvestigationBranchRecord]) -> set[str]:
+        calls.append({branch.id for branch in branches})
+        return set()
+
+    result = await spawn_persona_siblings(
+        inv_id, primary_id, "admin",
+        siblings=(PersonaVoice.NOOR, PersonaVoice.MADDIE),
+        branch_model=VRInvestigationBranchRecord,
+        inv_table="vr_investigations",
+        message_table="vr_investigation_messages",
+        task_fn=_dummy_task,
+        track="vr",
+        group_id="vr_auto_deliberation",
+        task_queue=_FakeQueue(),
+        strip_case_state=lambda raw: raw,
+        reactivation_filter=_filter,
+    )
+
+    assert result.reactivated == []
+    assert calls == [{noor_id, maddie_id}]

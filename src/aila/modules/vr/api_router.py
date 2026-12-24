@@ -15,6 +15,7 @@ import json as _json
 import logging
 from collections.abc import AsyncGenerator
 from typing import Any, Literal, cast
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
@@ -167,7 +168,7 @@ async def _root_icuhub_grant(
     grant_id: str | None = None,
     required: bool = False,
 ) -> str | None:
-    from aila.platform.services.icuhub import IcuHubPrincipalError
+    from aila.platform.services.icuhub import IcuHubGrantNotFoundError, IcuHubPrincipalError
     from aila.platform.tasks.queue import resolve_root_icuhub_grant
 
     try:
@@ -178,8 +179,45 @@ async def _root_icuhub_grant(
             grant_id=grant_id,
             required=required,
         )
+    except IcuHubGrantNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except IcuHubPrincipalError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+async def _validate_icuhub_source(
+    auth: AuthContext,
+    descriptor: dict[str, Any],
+    grant_id: str | None,
+) -> dict[str, Any]:
+    from aila.platform.services.icuhub import (
+        IcuHubPrincipalError,
+        IcuHubRequestError,
+        IcuHubUnavailableError,
+        resolve_icuhub_principal,
+    )
+    from aila.platform.services.source_materialization import (
+        SourceSelectionError,
+        validate_selected_icuhub_source,
+    )
+
+    if grant_id is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="an active personal ICUHUB grant is required")
+    try:
+        principal = await resolve_icuhub_principal(
+            auth.user_id,
+            team_id=auth.team_id,
+            grant_id=grant_id,
+        )
+        return await validate_selected_icuhub_source(descriptor, principal)
+    except SourceSelectionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except IcuHubUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except IcuHubRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 def _infer_target_kind(spec: Any) -> TargetKind:
@@ -190,7 +228,7 @@ def _infer_target_kind(spec: Any) -> TargetKind:
     Archive-class formats (APK/IPA/JAR/.NET) get their own TargetKind so
     enrichment routes them through the appropriate toolchain.
     """
-    if spec.input_source.value == "git_repo":
+    if spec.input_source.value in {"git_repo", "icuhub", "source_archive"}:
         return TargetKind.SOURCE_REPO
     fmt = spec.target_format.value if spec.target_format else None
     if fmt == "apk":
@@ -204,7 +242,7 @@ def _infer_target_kind(spec: Any) -> TargetKind:
     return TargetKind.NATIVE_BINARY
 
 
-def _descriptor_from_spec(spec: Any) -> str:
+def _descriptor_from_spec(spec: Any, *, server_transition: bool = False) -> str:
     """Serialize a TargetIngestionSpec into a vr_targets.descriptor_json string.
 
     The descriptor captures kind-specific identification so the workflow
@@ -213,6 +251,9 @@ def _descriptor_from_spec(spec: Any) -> str:
     """
     import json as _json
 
+    from aila.platform.services.git_source import normalize_git_ref
+    from aila.platform.services.source_materialization import normalize_icuhub_ref
+
     descriptor: dict[str, Any] = {
         "input_source": spec.input_source.value,
         "target_format": spec.target_format.value if spec.target_format else None,
@@ -220,15 +261,41 @@ def _descriptor_from_spec(spec: Any) -> str:
         "source_available": spec.source_available,
     }
     for field in (
-        "upload_filename", "upload_sha256", "repo_url", "vulnerable_ref",
-        "patched_ref", "build_command", "build_artifact", "download_url",
-        "binary_id",
+        "upload_filename", "upload_sha256", "repo_url", "icuhub_connection_id",
+        "icuhub_repository", "vulnerable_ref", "patched_ref", "build_command",
+        "build_artifact", "download_url", "binary_id",
     ):
         value = getattr(spec, field, None)
         if value is not None:
             descriptor[field] = value
+    if spec.input_source.value == "git_repo":
+        for field in ("vulnerable_ref", "patched_ref"):
+            if descriptor.get(field) is not None:
+                descriptor[field] = normalize_git_ref(descriptor[field])
+    elif spec.input_source.value == "icuhub":
+        for field in ("vulnerable_ref", "patched_ref"):
+            if descriptor.get(field) is not None:
+                descriptor[field] = normalize_icuhub_ref(descriptor[field])
+        descriptor["ref"] = descriptor.get("patched_ref") or descriptor.get("vulnerable_ref")
+    elif spec.input_source.value == "source_archive":
+        if not server_transition:
+            raise ValueError("source_archive projects require the multipart archive upload endpoint")
+        descriptor.update({
+            "source_archive_name": spec.upload_filename,
+            "source_archive_sha256": spec.upload_sha256,
+            "source_archive_size_bytes": spec.source_archive_size_bytes,
+            "source_path": spec.source_path,
+        })
     if _infer_target_kind(spec) == TargetKind.SOURCE_REPO:
-        descriptor = normalize_source_descriptor(descriptor, server_transition=True)
+        descriptor = normalize_source_descriptor(
+            descriptor,
+            source_type={
+                "git_repo": "git",
+                "source_archive": "archive",
+            }.get(spec.input_source.value, spec.input_source.value),
+            generation=1,
+            server_transition=server_transition,
+        )
     return _json.dumps(descriptor)
 
 
@@ -987,7 +1054,7 @@ def create_vr_router() -> APIRouter:
     ) -> DataEnvelope[VRProjectSummary]:
         from aila.api.deps import get_task_queue
 
-        from .db_models import VRProjectRecord, VRTargetRecord
+        from .db_models import VRInvestigationRecord, VRProjectRecord, VRTargetRecord
         from .services.investigation_hub import (
             NDAY_DEFAULT_BUDGET_USD,
             build_nday_question,
@@ -1013,10 +1080,17 @@ def create_vr_router() -> APIRouter:
                     detail=f"System {sys_id} not found.",
                 )
 
+        archives_staged = getattr(request, "scope", {}).get("_vr_archives_staged") is True
         try:
-            primary_descriptor = _descriptor_from_spec(body.target)
+            primary_descriptor = _descriptor_from_spec(
+                body.target,
+                server_transition=archives_staged and body.target.input_source.value == "source_archive",
+            )
             patched_descriptor = (
-                _descriptor_from_spec(body.patched_target)
+                _descriptor_from_spec(
+                    body.patched_target,
+                    server_transition=archives_staged and body.patched_target.input_source.value == "source_archive",
+                )
                 if body.patched_target
                 else None
             )
@@ -1026,12 +1100,32 @@ def create_vr_router() -> APIRouter:
                 detail=str(exc),
             ) from exc
 
+        uses_icuhub = any(
+            spec.input_source.value == "icuhub"
+            for spec in (body.target, body.patched_target)
+            if spec is not None
+        )
+        root_icuhub_grant = await _root_icuhub_grant(auth, required=uses_icuhub)
+        if body.target.input_source.value == "icuhub":
+            primary_descriptor = _json.dumps(await _validate_icuhub_source(
+                auth, _json.loads(primary_descriptor), root_icuhub_grant,
+            ))
+        if body.patched_target and body.patched_target.input_source.value == "icuhub":
+            patched_descriptor = _json.dumps(await _validate_icuhub_source(
+                auth, _json.loads(patched_descriptor or "{}"), root_icuhub_grant,
+            ))
+
         async with UnitOfWork() as uow:
             await _require_system(uow.session, body.analysis_system_id, auth)
             if body.poc_system_id is not None:
                 await _require_system(uow.session, body.poc_system_id, auth)
 
             primary_target = VRTargetRecord(
+                id=(
+                    body.target.materialization_id
+                    if archives_staged and body.target.input_source.value == "source_archive"
+                    else str(uuid4())
+                ),
                 workspace_id=body.workspace_id,
                 team_id=auth.team_id,
                 display_name=body.name,
@@ -1049,6 +1143,11 @@ def create_vr_router() -> APIRouter:
             patched_target: VRTargetRecord | None = None
             if body.patched_target:
                 patched_target = VRTargetRecord(
+                    id=(
+                        body.patched_target.materialization_id
+                        if archives_staged and body.patched_target.input_source.value == "source_archive"
+                        else str(uuid4())
+                    ),
                     workspace_id=body.workspace_id,
                     team_id=auth.team_id,
                     display_name=f"{body.name} (patched)",
@@ -1091,21 +1190,166 @@ def create_vr_router() -> APIRouter:
             await uow.session.commit()
             await uow.session.refresh(record)
 
-        task_queue = get_task_queue("vr", request)
-        handle = await task_queue.submit(
-            track="vr",
-            fn=run_vr_investigate,
-            kwargs={"investigation_id": nday_investigation_id},
-            user_id=auth.user_id,
-            group_id=auth.role,
-            team_id=auth.team_id,
-            icuhub_grant_id=await _root_icuhub_grant(auth),
-        )
+        try:
+            task_queue = get_task_queue("vr", request)
+            handle = await task_queue.submit(
+                track="vr",
+                fn=run_vr_investigate,
+                kwargs={"investigation_id": nday_investigation_id},
+                user_id=auth.user_id,
+                group_id=auth.role,
+                team_id=auth.team_id,
+                icuhub_grant_id=root_icuhub_grant,
+            )
+        except (OSError, RuntimeError, HTTPException, SQLAlchemyError) as exc:
+            async with UnitOfWork() as uow:
+                failed_inv = await uow.session.get(
+                    VRInvestigationRecord,
+                    nday_investigation_id,
+                )
+                failed_project = await uow.session.get(VRProjectRecord, record.id)
+                if failed_inv is not None:
+                    failed_inv.status = InvestigationStatus.FAILED.value
+                    failed_inv.stopped_at = utc_now()
+                    failed_inv.updated_at = utc_now()
+                    uow.session.add(failed_inv)
+                if failed_project is not None:
+                    failed_project.status = VRProjectStatus.FAILED.value
+                    uow.session.add(failed_project)
+                await uow.session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "message": "Project was created, but investigation dispatch failed.",
+                    "investigation_id": nday_investigation_id,
+                    "retry": f"POST /vr/investigations/{nday_investigation_id}/re-enqueue",
+                },
+            ) from exc
 
         return DataEnvelope(
             data=_summary_from_record(record),
             meta={"task_id": handle.task_id, "status": "queued"},
         )
+
+    @router.post(
+        "/projects/upload",
+        response_model=DataEnvelope[VRProjectSummary],
+        status_code=status.HTTP_201_CREATED,
+        summary="Create a VR project from bounded source archives.",
+    )
+    @limiter.limit("10/minute")
+    async def create_project_with_archives(
+        request: Request,
+        payload: str = Form(...),
+        target_archive: UploadFile | None = File(default=None),
+        patched_archive: UploadFile | None = File(default=None),
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[VRProjectSummary]:
+        import shutil
+        from pathlib import Path
+
+        from aila.api.uploads import read_upload_bounded
+        from aila.platform.services.source_materialization import (
+            MaterializedSource,
+            SourceMaterializationError,
+            stage_source_archive_content,
+        )
+
+        try:
+            body = VRProjectCreate.model_validate_json(payload)
+        except ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        pairs = (
+            (body.target, target_archive),
+            (body.patched_target, patched_archive),
+        )
+        for spec, archive in pairs:
+            if spec is None:
+                if archive is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="archive supplied without its corresponding target",
+                    )
+                continue
+            if (spec.input_source.value == "source_archive") != (archive is not None):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="source_archive inputs require exactly one matching archive file",
+                )
+        if target_archive is None and patched_archive is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="at least one source archive is required",
+            )
+
+        configured_root = (await _cfg.get_str("source_staging_dir")).strip()
+        staging_root = Path(configured_root).expanduser()
+        upload_cap = await _cfg.get_int("upload_max_bytes")
+        max_uncompressed = await _cfg.get_int("source_archive_max_uncompressed_bytes")
+        max_members = await _cfg.get_int("source_archive_max_members")
+        staged: list[tuple[Any, MaterializedSource]] = []
+        try:
+            for spec, archive in pairs:
+                if spec is None or archive is None:
+                    continue
+                if not archive.filename:
+                    raise HTTPException(status_code=400, detail="archive filename is required")
+                contents = await read_upload_bounded(archive, upload_cap)
+                materialization_id = str(uuid4())
+                materialized = await stage_source_archive_content(
+                    contents,
+                    archive.filename,
+                    staging_root=staging_root,
+                    target_id=materialization_id,
+                    generation=1,
+                    max_archive_bytes=upload_cap,
+                    max_uncompressed_bytes=max_uncompressed,
+                    max_members=max_members,
+                )
+                staged.append((spec, materialized))
+            if body.target.input_source.value == "source_archive":
+                materialized = next(item for spec, item in staged if spec is body.target)
+                body.target = body.target.model_copy(update={
+                    "materialization_id": materialized.generation_dir.parent.name,
+                    "upload_filename": Path(target_archive.filename or "source.zip").name,
+                    "upload_sha256": materialized.archive_sha256,
+                    "source_archive_size_bytes": materialized.archive_size_bytes,
+                    "source_path": materialized.source_path,
+                })
+            if body.patched_target and body.patched_target.input_source.value == "source_archive":
+                materialized = next(item for spec, item in staged if spec is body.patched_target)
+                body.patched_target = body.patched_target.model_copy(update={
+                    "materialization_id": materialized.generation_dir.parent.name,
+                    "upload_filename": Path(patched_archive.filename or "patched.zip").name,
+                    "upload_sha256": materialized.archive_sha256,
+                    "source_archive_size_bytes": materialized.archive_size_bytes,
+                    "source_path": materialized.source_path,
+                })
+            request.scope["_vr_archives_staged"] = True
+            try:
+                return await create_project(request=request, body=body, auth=auth)
+            finally:
+                request.scope.pop("_vr_archives_staged", None)
+        except SourceMaterializationError as exc:
+            for _spec, materialized in staged:
+                shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            for _spec, materialized in staged:
+                shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (HTTPException, RuntimeError, SQLAlchemyError):
+            from .db_models import VRTargetRecord
+
+            # A queue failure can occur after the project commit. Retain source
+            # bytes whenever their target row exists; otherwise roll back files.
+            async with UnitOfWork() as uow:
+                for spec, materialized in staged:
+                    target_id = materialized.generation_dir.parent.name
+                    exists = await uow.session.get(VRTargetRecord, target_id)
+                    if exists is None:
+                        shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise
 
     @router.get(
         "/projects/{project_id}",
@@ -2111,6 +2355,8 @@ def create_vr_router() -> APIRouter:
             auth,
             required=descriptor.get("source_type") == "icuhub",
         )
+        if descriptor.get("source_type") == "icuhub":
+            descriptor = await _validate_icuhub_source(auth, descriptor, root_icuhub_grant)
         async with UnitOfWork() as uow:
             workspace = (await uow.session.exec(
                 _team_filter(
@@ -3021,6 +3267,7 @@ def create_vr_router() -> APIRouter:
         active_source_ingestion = False
         source_generation: int | None = None
         final_generation_dir: Path | None = None
+        source_published = False
         try:
             async with UnitOfWork() as uow:
                 row = (await uow.session.exec(
@@ -3128,9 +3375,19 @@ def create_vr_router() -> APIRouter:
 
                 uow.session.add(row)
                 await uow.session.commit()
+                source_published = True
+        except SQLAlchemyError as exc:
+            if not is_source_archive:
+                raise
+            if not source_published and final_generation_dir is not None:
+                shutil.rmtree(final_generation_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Source archive was not published; retry the upload.",
+            ) from exc
         except (OSError, ValueError) as exc:
             if is_source_archive:
-                if final_generation_dir is not None:
+                if not source_published and final_generation_dir is not None:
                     shutil.rmtree(final_generation_dir, ignore_errors=True)
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
@@ -3141,7 +3398,6 @@ def create_vr_router() -> APIRouter:
             if candidate_dir is not None and candidate_dir.exists():
                 shutil.rmtree(candidate_dir, ignore_errors=True)
 
-        task_queue = get_task_queue("vr", request)
         task_id: str | None = None
         follow_up: str | None = None
         if active_source_ingestion:
@@ -3149,15 +3405,43 @@ def create_vr_router() -> APIRouter:
             # stage commit. It resets stale state and submits the latest source.
             follow_up = "after_active_ingestion"
         else:
-            handle = await task_queue.submit(
-                track="vr",
-                fn=run_target_analysis,
-                kwargs={"target_id": target_id},
-                user_id=auth.user_id,
-                group_id=auth.role,
-                team_id=auth.team_id,
-                icuhub_grant_id=await _root_icuhub_grant(auth),
-            )
+            try:
+                task_queue = get_task_queue("vr", request)
+                handle = await task_queue.submit(
+                    track="vr",
+                    fn=run_target_analysis,
+                    kwargs={"target_id": target_id},
+                    user_id=auth.user_id,
+                    group_id=auth.role,
+                    team_id=auth.team_id,
+                    icuhub_grant_id=await _root_icuhub_grant(auth),
+                )
+            except (OSError, RuntimeError, HTTPException, SQLAlchemyError) as exc:
+                async with UnitOfWork() as uow:
+                    failed_row = (await uow.session.exec(
+                        _team_filter(
+                            select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                            VRTargetRecord,
+                            auth,
+                        ),
+                    )).first()
+                    if failed_row is not None:
+                        failed_row.analysis_state = AnalysisState.FAILED.value
+                        failed_row.analysis_state_message = (
+                            "Source generation was published, but ingestion dispatch failed; "
+                            "retry the upload or resume analysis."
+                        )
+                        uow.session.add(failed_row)
+                        await uow.session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "message": "Upload was published, but ingestion dispatch failed.",
+                        "target_id": target_id,
+                        "source_generation": source_generation,
+                        "retry": "Retry this target's upload or resume analysis.",
+                    },
+                ) from exc
             task_id = handle.task_id
         return DataEnvelope(
             data={
@@ -4563,6 +4847,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
         except (HTTPException, OSError, TimeoutError, RuntimeError, ValueError) as exc:
             enqueue_errors[ids[analysis.id]] = str(exc)

@@ -11,7 +11,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from aila.platform.tasks.hooks import _pop_outcome
 from aila.platform.tasks.models import TaskRecord
+from aila.platform.tasks.template import (
+    _direct_dispatch_scope,
+    _DirectDispatchIdentity,
+    platform_task,
+)
+from aila.platform.tasks.worker import _should_drop_lock
 from aila.platform.workflows import DurableStateMachine, StateResult, StateSpec, WorkflowDefinition
 from aila.platform.workflows import engine as engine_mod
 from aila.storage.database import async_session_scope
@@ -89,4 +96,45 @@ async def test_no_refresher_outlives_its_handler(workflow_run_id: str, outcome: 
     await asyncio.sleep(_INTERVAL_S * 6)
 
     assert await _heartbeat(workflow_run_id) == after_run
+
+
+async def test_platform_task_direct_handler_has_generic_liveness(
+    workflow_run_id: str,
+) -> None:
+    """A held chat-style handler stays fresh past the stale-start threshold."""
+    await _seed_task(workflow_run_id)
+    seen: list[datetime] = []
+
+    @platform_task(track="sessions", module_id="sessions")
+    async def held_handler(ctx: object, **kwargs: object) -> dict[str, object]:
+        del ctx, kwargs
+        for _ in range(3):
+            await asyncio.sleep(_INTERVAL_S * 3)
+            seen.append(await _heartbeat(workflow_run_id))
+        return {"status": "completed"}
+
+    identity = _DirectDispatchIdentity(
+        user_id="api-key-user",
+        team_id=None,
+        auth_type="api_key",
+    )
+    with _direct_dispatch_scope(identity):
+        result = await held_handler(  # type: ignore[arg-type]
+            {"job_id": workflow_run_id, "job_try": 1}
+        )
+
+    assert result == {"status": "completed"}
+    assert seen[0] > _OLD
+    assert all(later > earlier for earlier, later in zip(seen, seen[1:], strict=False))
+    async with async_session_scope() as session:
+        record = await session.get(TaskRecord, workflow_run_id)
+    assert record is not None
+    cutoff = datetime.now(UTC) - timedelta(minutes=10)
+    drop, _reason = _should_drop_lock(record, cutoff, cutoff)
+    assert drop is False
+    assert _pop_outcome(workflow_run_id, 1).kind == "success"  # type: ignore[union-attr]
+
+    stopped_at = await _heartbeat(workflow_run_id)
+    await asyncio.sleep(_INTERVAL_S * 4)
+    assert await _heartbeat(workflow_run_id) == stopped_at
 

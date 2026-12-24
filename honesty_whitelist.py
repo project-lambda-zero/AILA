@@ -810,6 +810,9 @@ HONESTY_WHITELIST = [
     ("platform/config.py", "noqa_inline", "documented justification"),
     ("platform/agents/outcome_dispatcher.py", "noqa_inline", "documented justification"),
     ("platform/services/investigation_caps.py", "noqa_inline", "documented justification"),
+    # ChatTurnSuspended is required public control flow, not an error suffix
+    # candidate; N818 is suppressed only on that exception declaration.
+    ("platform/sessions/contracts.py", "noqa_inline", "documented justification"),
     # Audit middleware owns the bounded virtual-tool protocol dispatch. Heavy
     # operations already live in focused helpers; this is not module-domain logic.
     ("platform/mcp/middleware/audit.py", "_forward_impl", "action-dispatch branches"),

@@ -14,7 +14,11 @@ import pytest_asyncio
 import redis.asyncio as aioredis
 
 from aila.platform.services.health_probes import probe_arq_worker
-from aila.platform.tasks.constants import ARQ_IN_PROGRESS_PREFIX, ARQ_QUEUE_KEY_TEMPLATE
+from aila.platform.tasks.constants import (
+    ARQ_DEAD_LETTER_KEY_TEMPLATE,
+    ARQ_IN_PROGRESS_PREFIX,
+    ARQ_QUEUE_KEY_TEMPLATE,
+)
 
 TEST_REDIS_URL = "redis://127.0.0.1:6379/15"
 TRACKS = "vr,vulnerability"
@@ -129,6 +133,10 @@ async def test_probe_details_carry_queue_and_in_progress_counts(
         await client.set(_health_key("vulnerability"), "1", px=60_000)
         await client.zadd(ARQ_QUEUE_KEY_TEMPLATE.format(track="vr"), {"job-a": 1, "job-b": 2})
         await client.set(f"{ARQ_IN_PROGRESS_PREFIX}job-c", "1")
+        await client.zadd(
+            ARQ_DEAD_LETTER_KEY_TEMPLATE.format(track="vr"),
+            {"dead-letter-entry": 1},
+        )
     finally:
         await client.aclose()
 
@@ -138,4 +146,6 @@ async def test_probe_details_carry_queue_and_in_progress_counts(
     assert result.details is not None
     assert result.details["queue_depth"] == 2
     assert result.details["in_progress_count"] == 1
-    assert "dead_letter_count" in result.details
+    assert "dead_letter_count" not in result.details
+    assert result.message is not None
+    assert "dead_letter" not in result.message

@@ -1,12 +1,23 @@
 import {
-  useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
   type JSX,
 } from "react";
+import { ArrowLeft, Search } from "lucide-react";
 
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { ApiError } from "../../api/client";
 import { apiErrDetail } from "../../api/parse";
 import {
@@ -18,7 +29,7 @@ import {
   type SessionOperationAction,
 } from "../../api/operations";
 import type { OperationInvocationResponse } from "../../api/sessions";
-import { QueryState } from "../pages/admin/kit";
+import { moduleLabel } from "../nav";
 import OperationDialogShell from "./OperationDialogShell";
 import {
   serializeOperationBinaries,
@@ -29,21 +40,47 @@ import {
   operationSecretsMatchPlaceholders,
   type OperationSecretMap,
 } from "./operationSecrets";
-import OperationResultView, { OperationErrorView, OperationStatusBadge } from "./OperationResultView";
+import OperationResultView, { OperationErrorView, OperationRiskBadge, OperationStatusBadge } from "./OperationResultView";
 import OperationSchemaForm, {
   initialOperationArguments,
   validateOperationArguments,
 } from "./OperationSchemaForm";
 
 const ORIGINS: OperationOrigin[] = ["module_action", "http", "tool", "mcp"];
+const PAGE_SIZE = 100;
+
+/** Render docstring-derived text as prose while preserving its actual content. */
+export function humanizeOperationDescription(description: string): string {
+  return description
+    .replace(/\r\n?/g, "\n")
+    .replace(/^([ \t]*)\.\.\s+([a-zA-Z][\w-]*)::[ \t]*/gm, (_match, indent: string, directive: string) => (
+      `${indent}${directive.replace(/-/g, " ").replace(/^./, (letter) => letter.toUpperCase())}: `
+    ))
+    .replace(/^[ \t]*[-=~^"'+*#]{3,}[ \t]*$/gm, "")
+    .replace(/:param(?:eter)?\s+([^:\n]+):/gi, "$1:")
+    .replace(/:type\s+([^:\n]+):/gi, "$1 type:")
+    .replace(/:(?:return|returns):/gi, "Returns:")
+    .replace(/:raises?\s+([^:\n]+):/gi, "Raises $1:")
+    .replace(/:rtype\s*:/gi, "Return type:")
+    .replace(/`([^`\n]+?)\s*<([^<>\n]+)>`__?/g, "$1 ($2)")
+    .replace(/:[a-zA-Z][\w:+.+-]*:`([^`\n]+)`/g, "$1")
+    .replace(/``([^`\n]+)``/g, "$1")
+    .replace(/`([^`\n]+)`__?/g, "$1")
+    .replace(/::(?=\n|$)/g, ":")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 
 function OperationInvoker({
   sessionId,
+  ensureSession,
   operationId,
   onBack,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   operationId: string;
   onBack: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
@@ -51,9 +88,26 @@ function OperationInvoker({
   const descriptorQ = useOperation(operationId);
   if (descriptorQ.isLoading || descriptorQ.isError || !descriptorQ.data) {
     return (
-      <div className="operation-catalog__detail">
-        <button type="button" className="operation-link-button" onClick={onBack}>back to operations</button>
-        <QueryState loading={descriptorQ.isLoading} error={descriptorQ.error} empty={false} emptyText="" />
+      <div className="flex flex-col items-start gap-3">
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+          <ArrowLeft aria-hidden="true" />back to operations
+        </Button>
+        {descriptorQ.isLoading ? (
+          <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Spinner aria-hidden="true" />Loading operation descriptor…
+          </div>
+        ) : null}
+        {descriptorQ.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Operation descriptor unavailable</AlertTitle>
+            <AlertDescription>{apiErrDetail(descriptorQ.error)}</AlertDescription>
+            <AlertAction>
+              <Button type="button" variant="outline" size="xs" onClick={() => void descriptorQ.refetch()}>
+                retry operation descriptor
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
       </div>
     );
   }
@@ -61,6 +115,7 @@ function OperationInvoker({
     <OperationArgumentForm
       key={descriptorQ.data.fingerprint}
       sessionId={sessionId}
+      ensureSession={ensureSession}
       descriptor={descriptorQ.data}
       onBack={onBack}
       onOpenAction={onOpenAction}
@@ -70,11 +125,13 @@ function OperationInvoker({
 
 function OperationArgumentForm({
   sessionId,
+  ensureSession,
   descriptor,
   onBack,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   descriptor: OperationDescriptor;
   onBack: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
@@ -84,18 +141,38 @@ function OperationArgumentForm({
   );
   const [showErrors, setShowErrors] = useState(false);
   const [response, setResponse] = useState<OperationInvocationResponse | null>(null);
+  const [preparingSession, setPreparingSession] = useState(false);
+  const [sessionError, setSessionError] = useState<unknown>(null);
   const invoke = useInvokeOperation(sessionId, descriptor.operation_id);
+  const busy = invoke.isPending || preparingSession;
 
-  const submit = (event: FormEvent): void => {
+  const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     const errors = validateOperationArguments(descriptor.input_schema, argumentsValue);
     setShowErrors(true);
-    if (errors.length > 0 || invoke.isPending) return;
+    if (errors.length > 0 || busy) return;
     setResponse(null);
+    setSessionError(null);
     const secrets = collectOperationSecrets(descriptor.input_schema, argumentsValue);
     const serialized = serializeOperationBinaries(argumentsValue);
+    let targetSessionId = sessionId;
+    if (targetSessionId === null) {
+      if (!ensureSession) {
+        setSessionError(new Error("An operation session cannot be created by this surface."));
+        return;
+      }
+      setPreparingSession(true);
+      try {
+        targetSessionId = await ensureSession();
+      } catch (error) {
+        setSessionError(error);
+        return;
+      } finally {
+        setPreparingSession(false);
+      }
+    }
     invoke.mutate(
-      { arguments: serialized.arguments },
+      { arguments: serialized.arguments, sessionId: targetSessionId },
       {
         onSuccess: (next) => {
           if (next.action) {
@@ -109,33 +186,51 @@ function OperationArgumentForm({
   };
 
   return (
-    <div className="operation-catalog__detail">
-      <button type="button" className="operation-link-button" onClick={onBack}>back to operations</button>
-      <section className="operation-summary">
-        <div className="operation-summary__badges">
-          <span className={`operation-risk operation-risk--${descriptor.risk}`}>{descriptor.risk}</span>
-          <span className="operation-chip">{descriptor.origin}</span>
-          <span className="operation-chip">{descriptor.delivery}</span>
-        </div>
-        <p>{descriptor.description || descriptor.summary}</p>
-        <code>{descriptor.operation_id}</code>
-        {descriptor.required_role ? <small>required role: {descriptor.required_role}</small> : null}
-        {descriptor.grant_required ? <small>personal ICUHUB grant and connection binding required</small> : null}
-        {descriptor.examples.length > 0 ? (
-          <details><summary>examples</summary><ul>{descriptor.examples.map((example) => <li key={example}>{example}</li>)}</ul></details>
-        ) : null}
-      </section>
-      <form noValidate onSubmit={submit} className="operation-invoke-form">
+    <div className="flex min-w-0 flex-col gap-4">
+      <Button type="button" variant="ghost" size="sm" className="self-start" onClick={onBack}>
+        <ArrowLeft aria-hidden="true" />back to operations
+      </Button>
+      <Card size="sm">
+        <CardHeader>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <OperationRiskBadge risk={descriptor.risk} />
+            <Badge variant="outline">{descriptor.origin}</Badge>
+            <Badge variant="outline">{descriptor.delivery}</Badge>
+          </div>
+          <CardTitle>{descriptor.summary}</CardTitle>
+          <CardDescription>{humanizeOperationDescription(descriptor.description || descriptor.summary)}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col items-start gap-2">
+          <code className="max-w-full break-all text-xs text-muted-foreground">{descriptor.operation_id}</code>
+          {descriptor.required_role ? <FieldDescription>required role: {descriptor.required_role}</FieldDescription> : null}
+          {descriptor.grant_required ? <FieldDescription>personal ICUHUB grant and connection binding required</FieldDescription> : null}
+          {descriptor.examples.length > 0 ? (
+            <Accordion keepMounted defaultValue={[]}>
+              <AccordionItem value="examples" className="border-0">
+                <AccordionTrigger className="py-1">examples</AccordionTrigger>
+                <AccordionContent>
+                  <ul className="ml-4 list-disc">{descriptor.examples.map((example) => <li key={example}>{example}</li>)}</ul>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          ) : null}
+        </CardContent>
+      </Card>
+      <form noValidate onSubmit={submit} className="flex min-w-0 flex-col gap-4">
         <OperationSchemaForm
           root={descriptor.input_schema}
           value={argumentsValue}
           onChange={(next) => {
             setArgumentsValue(next);
             setResponse(null);
+            setSessionError(null);
           }}
-          disabled={invoke.isPending}
+          disabled={busy}
           showErrors={showErrors}
         />
+        {sessionError !== null ? (
+          <Alert variant="destructive"><AlertDescription>{apiErrDetail(sessionError)}</AlertDescription></Alert>
+        ) : null}
         {invoke.isError ? (
           invoke.error instanceof ApiError && invoke.error.status === 409 ? (
             <OperationErrorView error={{
@@ -143,20 +238,20 @@ function OperationArgumentForm({
               message: "The operation schema, catalog, or authorization changed. Reload the descriptor and prepare a fresh proposal; nothing was executed.",
               retryable: false,
             }} />
-          ) : <div className="operation-error" role="alert">{apiErrDetail(invoke.error)}</div>
+          ) : <Alert variant="destructive"><AlertDescription>{apiErrDetail(invoke.error)}</AlertDescription></Alert>
         ) : null}
-        <div className="operation-dialog__actions">
-          <button type="submit" className="chat-message__action chat-message__action--confirm" disabled={invoke.isPending}>
-            {invoke.isPending ? "preparing…" : descriptor.risk === "read" && descriptor.delivery === "json" ? "run read operation" : "prepare operation"}
-          </button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={busy}>
+            {preparingSession ? "creating session…" : invoke.isPending ? "preparing…" : descriptor.risk === "read" && descriptor.delivery === "json" ? "run read operation" : "prepare operation"}
+          </Button>
         </div>
       </form>
       {response ? (
-        <div className="operation-invoke-response">
-          <h3>operation response</h3>
+        <section aria-label="Operation invocation response" className="flex flex-col gap-2">
+          <h3 className="text-xs font-medium uppercase text-muted-foreground">operation response</h3>
           {response.result.status === "awaiting_confirmation" ? <OperationStatusBadge status={response.result.status} /> : null}
           <OperationResultView result={response.result} />
-        </div>
+        </section>
       ) : null}
     </div>
   );
@@ -164,26 +259,47 @@ function OperationArgumentForm({
 
 export default function OperationCatalog({
   sessionId,
+  ensureSession,
   onClose,
   onOpenAction,
 }: {
-  sessionId: string;
+  sessionId: string | null;
+  ensureSession?: () => Promise<string>;
   onClose: () => void;
   onOpenAction: (action: SessionOperationAction, files: OperationBinaryFileMap, secrets: OperationSecretMap) => void;
 }): JSX.Element {
   const [search, setSearch] = useState("");
-  const deferredSearch = useDeferredValue(search);
+  const [settledSearch, setSettledSearch] = useState("");
+  const [offset, setOffset] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSettledSearch(search);
+      setOffset(0);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
   const [moduleId, setModuleId] = useState("");
   const [origin, setOrigin] = useState<OperationOrigin | "">("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const operationsQ = useOperations({ query: deferredSearch, moduleId, origin, limit: 100 });
-  const moduleCatalogQ = useOperations({ query: deferredSearch, origin, limit: 1 });
+  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, limit: PAGE_SIZE, offset });
   const data = operationsQ.data;
+  const total = data?.total;
+  useEffect(() => {
+    if (total === undefined) return;
+    const lastPageOffset = Math.floor(Math.max(total - 1, 0) / PAGE_SIZE) * PAGE_SIZE;
+    if (offset > lastPageOffset) setOffset(lastPageOffset);
+  }, [offset, total]);
   const moduleCounts = useMemo(
-    () => Object.entries(moduleCatalogQ.data?.module_counts ?? data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    [moduleCatalogQ.data?.module_counts, data?.module_counts],
+    () => Object.entries(data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    [data?.module_counts],
   );
+  const initialDiscovery = search === "" && settledSearch === "" && moduleId === "" && origin === "";
+  const searchStatus = operationsQ.isFetching
+    ? initialDiscovery ? "discovering operations" : "searching operations"
+    : data
+      ? `${data.items.length} shown · ${data.total} matching operations`
+      : operationsQ.isError ? "operation catalog unavailable" : "discovering operations";
 
   return (
     <OperationDialogShell
@@ -195,66 +311,156 @@ export default function OperationCatalog({
       {selectedId ? (
         <OperationInvoker
           sessionId={sessionId}
+          ensureSession={ensureSession}
           operationId={selectedId}
           onBack={() => setSelectedId(null)}
           onOpenAction={onOpenAction}
         />
       ) : (
-        <div className="operation-catalog">
-          <div className="operation-catalog__filters">
-            <label>
-              <span>search operations</span>
-              <input
-                ref={searchRef}
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="name, description, or example"
-              />
-            </label>
-            <label>
-              <span>module</span>
-              <select value={moduleId} onChange={(event) => setModuleId(event.target.value)}>
-                <option value="">all modules</option>
-                {moduleCounts.map(([id, count]) => <option key={id} value={id}>{id} ({count})</option>)}
-              </select>
-            </label>
-            <label>
-              <span>origin</span>
-              <select value={origin} onChange={(event) => setOrigin(event.target.value as OperationOrigin | "")}>
-                <option value="">all origins</option>
-                {ORIGINS.map((item) => <option key={item} value={item}>{item} ({data?.origin_counts[item] ?? 0})</option>)}
-              </select>
-            </label>
+        <div
+          role="region"
+          aria-label="Operation catalog"
+          aria-busy={operationsQ.isFetching}
+          className="flex min-w-0 flex-col gap-4"
+        >
+          <FieldGroup className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+            <Field>
+              <FieldLabel htmlFor="operation-catalog-search">search operations</FieldLabel>
+              <div className="relative">
+                <Search aria-hidden="true" className="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
+                <Input
+                  id="operation-catalog-search"
+                  ref={searchRef}
+                  type="search"
+                  value={search}
+                  className="pl-8"
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="name, description, or example"
+                />
+              </div>
+            </Field>
+            <Field>
+              <FieldLabel id="operation-catalog-module-label">module</FieldLabel>
+              <Select value={moduleId} onValueChange={(value: string | null) => {
+                setModuleId(value ?? "");
+                setOffset(0);
+              }}>
+                <SelectTrigger aria-labelledby="operation-catalog-module-label" className="w-full">
+                  <SelectValue>
+                    {(value: string | null) => {
+                      if (!value) return "all modules";
+                      const count = data?.module_counts[value];
+                      return count === undefined ? moduleLabel(value) : `${moduleLabel(value)} (${count})`;
+                    }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">all modules</SelectItem>
+                  {moduleCounts.map(([id, count]) => (
+                    <SelectItem key={id} value={id}>{moduleLabel(id)} ({count})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel id="operation-catalog-origin-label">origin</FieldLabel>
+              <Select
+                value={origin}
+                onValueChange={(value: OperationOrigin | "" | null) => {
+                  setOrigin(value ?? "");
+                  setOffset(0);
+                }}
+              >
+                <SelectTrigger aria-labelledby="operation-catalog-origin-label" className="w-full">
+                  <SelectValue>
+                    {(value: OperationOrigin | "" | null) => value ? `${value} (${data?.origin_counts[value] ?? 0})` : "all origins"}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">all origins</SelectItem>
+                  {ORIGINS.map((item) => (
+                    <SelectItem key={item} value={item}>{item} ({data?.origin_counts[item] ?? 0})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </FieldGroup>
+          <div role="status" aria-live="polite" aria-atomic="true" className="flex items-center gap-2 text-xs text-muted-foreground">
+            {operationsQ.isFetching ? <Spinner aria-hidden="true" /> : null}
+            {searchStatus}
           </div>
-          <div className="operation-catalog__count" role="status">
-            {data ? `${data.items.length} shown · ${data.total} matching operations` : "discovering operations"}
-          </div>
-          <QueryState
-            loading={operationsQ.isLoading && !data}
-            error={operationsQ.error}
-            empty={Boolean(data && data.items.length === 0)}
-            emptyText="No operations match these filters."
-          />
+          {operationsQ.isError ? (
+            <Alert variant="destructive">
+              <AlertTitle>Operation catalog unavailable</AlertTitle>
+              <AlertDescription>{apiErrDetail(operationsQ.error)}</AlertDescription>
+              <AlertAction>
+                <Button type="button" variant="outline" size="xs" onClick={() => void operationsQ.refetch()}>
+                  retry operation search
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : null}
+          {data && data.total === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>No operations found</EmptyTitle>
+                <EmptyDescription>No operations match these filters.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : null}
           {data && data.items.length > 0 ? (
-            <ul className="operation-catalog__list">
-              {data.items.map((operation) => (
-                <li key={operation.operation_id}>
-                  <button type="button" onClick={() => setSelectedId(operation.operation_id)}>
-                    <span className="operation-catalog__item-head">
-                      <strong>{operation.summary}</strong>
-                      <span className={`operation-risk operation-risk--${operation.risk}`}>{operation.risk}</span>
-                    </span>
-                    <span className="operation-catalog__item-description">{operation.description}</span>
-                    <span className="operation-catalog__item-meta">
-                      <span>{operation.module_id ?? operation.server_id ?? "platform"}</span>
-                      <span>{operation.origin}</span>
-                      <span>{operation.delivery}</span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="grid gap-2 pr-2">
+                {data.items.map((operation) => (
+                  <li key={operation.operation_id}>
+                    <Card size="sm" className="overflow-hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-auto w-full flex-col items-stretch justify-start gap-2 whitespace-normal rounded-none p-3 text-left"
+                        onClick={() => setSelectedId(operation.operation_id)}
+                      >
+                        <span className="flex items-start justify-between gap-2">
+                          <strong>{operation.summary}</strong>
+                          <OperationRiskBadge risk={operation.risk} />
+                        </span>
+                        <span className="text-muted-foreground">{humanizeOperationDescription(operation.description)}</span>
+                        <span className="flex flex-wrap gap-2 text-xs uppercase text-muted-foreground">
+                          <span>{operation.module_id ? moduleLabel(operation.module_id) : operation.server_id ?? "platform"}</span>
+                          <span>{operation.origin}</span>
+                          <span>{operation.delivery}</span>
+                        </span>
+                      </Button>
+                    </Card>
+                  </li>
+                ))}
+              </ul>
+              <nav aria-label="Operation pages" className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+                <span>Showing {offset + 1}–{offset + data.items.length} of {data.total} operations</span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="previous operations page"
+                    disabled={offset === 0 || operationsQ.isFetching}
+                    onClick={() => setOffset((current) => Math.max(0, current - PAGE_SIZE))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="next operations page"
+                    disabled={offset + PAGE_SIZE >= data.total || operationsQ.isFetching}
+                    onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </nav>
+            </>
           ) : null}
         </div>
       )}

@@ -52,7 +52,7 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("SandboxHistoryTab Carbon states and table", () => {
+describe("SandboxHistoryTab request states and accessible table", () => {
   it("does not present pending or failed requests as empty history", () => {
     states.history.current = { data: undefined, isPending: true, isError: false, isFetching: true, error: null, refetch: vi.fn() };
     const view = render(<SandboxHistoryTab />);
@@ -74,19 +74,19 @@ describe("SandboxHistoryTab Carbon states and table", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("renders populated history in a named Carbon table with numeric alignment", () => {
+  it("renders populated history in a named table", () => {
     render(<SandboxHistoryTab />);
     const region = screen.getByRole("region", { name: "Recent sandbox executions" });
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("table", { name: "Recent sandbox executions" })).toBeTruthy();
     expect(screen.getByText("python -V")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "Exit" }).style.textAlign).toBe("right");
-    expect(screen.getByRole("columnheader", { name: "Duration" }).style.textAlign).toBe("right");
-    expect(screen.getByText("exit 0").closest("td")?.style.textAlign).toBe("right");
+    expect(screen.getByRole("columnheader", { name: "Exit" })).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Duration" })).toBeTruthy();
+    expect(screen.getByText("exit 0").closest("td")).toBeTruthy();
   });
 });
 
-describe("SandboxSettingsTab Carbon states and table", () => {
+describe("SandboxSettingsTab request states and accessible table", () => {
   it("only renders a table for populated success and retries request errors", () => {
     states.config.current = { data: undefined, isPending: true, isError: false, error: null, refetch: vi.fn() };
     const view = render(<SandboxSettingsTab />);
@@ -107,11 +107,11 @@ describe("SandboxSettingsTab Carbon states and table", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
-  it("preserves inline editing with Carbon row actions", async () => {
+  it("preserves inline editing with row actions", async () => {
     render(<SandboxSettingsTab />);
     const region = screen.getByRole("region", { name: "Sandbox settings" });
     expect(region.tabIndex).toBe(0);
-    expect(region.querySelector("table")?.classList.contains("cds--data-table")).toBe(true);
+    expect(screen.getByRole("table", { name: "Sandbox settings" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const input = screen.getByRole("textbox", { name: "Value for sandbox_timeout_s" });
     fireEvent.change(input, { target: { value: "45" } });

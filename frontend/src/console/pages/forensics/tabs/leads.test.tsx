@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 
@@ -44,7 +45,8 @@ describe("LeadsTab limit", () => {
 
   it("loads with the default limit and every option without a validation error", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { container } = render(
+    const user = userEvent.setup();
+    render(
       <QueryClientProvider client={client}>
         <LeadsTab projectId="p1" onOpenInvestigation={() => {}} />
       </QueryClientProvider>,
@@ -52,13 +54,12 @@ describe("LeadsTab limit", () => {
 
     expect(await screen.findByText("no leads yet.")).toBeTruthy();
 
-    const select = container.querySelector("select");
-    expect(select).not.toBeNull();
-    const options = Array.from(select!.querySelectorAll("option")).map((o) => o.value);
-    expect(options.length).toBeGreaterThan(0);
-    for (const value of options) {
-      fireEvent.change(select!, { target: { value } });
+    const select = screen.getByRole("combobox", { name: "Lead limit" });
+    for (const value of ["25", "50", "100"]) {
+      await user.click(select);
+      await user.click(await screen.findByRole("option", { name: value }));
       await waitFor(() => expect(requestedLimits(fetchMock)).toContain(Number(value)));
+      expect(select.textContent).toContain(value);
       expect(await screen.findByText("no leads yet.")).toBeTruthy();
     }
 

@@ -35,7 +35,7 @@ import json
 import logging
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlmodel import select
+from sqlmodel import func, select
 
 from aila.api.auth import AuthContext
 from aila.api.constants import ROLE_ADMIN
@@ -70,6 +70,38 @@ class TaskRepository:
     LIST_PAGE_MAX: int = 1000
 
     @staticmethod
+    def _list_filters(
+        auth: AuthContext,
+        track: str | None,
+        status: str | None,
+    ) -> list[object]:
+        filters: list[object] = []
+        if auth.role != ROLE_ADMIN:
+            filters.append(TaskRecord.group_id == auth.role)
+        # #53/#36: team-scoped callers see only their team's tasks; a god-tier
+        # admin (team_id=None, TEAM-06) is not filtered and sees every team.
+        if auth.team_id is not None:
+            filters.append(TaskRecord.team_id == auth.team_id)
+        if track:
+            filters.append(TaskRecord.track == track)
+        if status:
+            filters.append(TaskRecord.status == status)
+        return filters
+
+    @staticmethod
+    async def count_for_user(
+        session,
+        auth: AuthContext,
+        track: str | None = None,
+        status: str | None = None,
+    ) -> int:
+        """Count every task matching the same visibility and filters as the list query."""
+        stmt = select(func.count(TaskRecord.id)).where(
+            *TaskRepository._list_filters(auth, track, status)
+        )
+        return int((await session.exec(stmt)).one())
+
+    @staticmethod
     async def list_for_user(
         session,
         auth: AuthContext,
@@ -92,17 +124,9 @@ class TaskRepository:
             effective_limit = TaskRepository.LIST_PAGE_MAX
         effective_offset = max(0, int(offset))
 
-        stmt = select(TaskRecord)
-        if auth.role != ROLE_ADMIN:
-            stmt = stmt.where(TaskRecord.group_id == auth.role)
-        # #53/#36: team-scoped callers see only their team's tasks; a god-tier
-        # admin (team_id=None, TEAM-06) is not filtered and sees every team.
-        if auth.team_id is not None:
-            stmt = stmt.where(TaskRecord.team_id == auth.team_id)
-        if track:
-            stmt = stmt.where(TaskRecord.track == track)
-        if status:
-            stmt = stmt.where(TaskRecord.status == status)
+        stmt = select(TaskRecord).where(
+            *TaskRepository._list_filters(auth, track, status)
+        )
         # Newest-first so the dashboard surfaces active / recent work at the
         # top -- without this the running scan is buried behind hundreds of
         # older terminal rows.

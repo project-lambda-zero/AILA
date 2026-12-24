@@ -9,7 +9,7 @@ never called from this router. The bridge / tool_executor call graph
 stays byte-identical -- this surface only writes rows the resolver may
 consult on the next request.
 
-All endpoints require god-tier admin (``team_id=None``): MCP instance
+All endpoints require platform admin (``is_platform_admin=True``): MCP instance
 targeting is platform-wide, not team-scoped, matching the audit rules
 in :mod:`aila.api.routers.admin_prompts`. Every request is
 rate-limited. Responses use :class:`DataEnvelope` per D-27.
@@ -63,7 +63,7 @@ _ALLOWED_TRANSPORTS: frozenset[str] = frozenset({TRANSPORT_HTTP, TRANSPORT_STDIO
 async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
-    """Restrict every endpoint to god-tier admins (``team_id=None``).
+    """Restrict every endpoint to platform admins (``is_platform_admin=True``).
 
     MCP instance targeting decides which workstation every module
     dispatches to, so a team-scoped admin is refused. Matches the same
@@ -74,7 +74,7 @@ async def _require_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="MCP instance catalog administration is restricted to god-tier administrators.",

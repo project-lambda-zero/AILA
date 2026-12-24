@@ -1,64 +1,96 @@
-/**
- * React Query hooks + narrowed TS interfaces for the automation surface --
- * the platform's cron-driven action runner exposed under `/automation/*`.
- *
- * Endpoints wrapped here (from src/aila/api/routers/automation.py):
- *   GET  /automation/actions            -> list[AutomationActionInfo]
- *   GET  /automation/schedules          -> list[AutomationScheduleResponse]
- *   POST /automation/schedules          -> AutomationScheduleResponse
- *
- * DELETE / PATCH stay in the generic DataPage delete + edit form paths; only
- * the CREATE flow needs a dedicated mutation so its onSuccess can invalidate
- * the schedules list the moment the wizard's step-5 submit lands.
- */
+/** Typed client and React Query hooks for team-scoped automation schedules. */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
 
-/** One row of GET /automation/actions. `param_schema` is a small
- * JSON-Schema-ish descriptor of the action's kwargs; today the registry
- * returns null for every action but the wizard is contract-ready for the
- * moment an action starts declaring typed args. */
+export type AutomationTargetKind = "managed_system" | "litellm_integration" | "pentest_target";
+
 export interface AutomationActionInfo {
   action_id: string;
   description: string;
   module_id: string;
+  target_kind: AutomationTargetKind;
   param_schema?: Record<string, unknown> | null;
   requires_icuhub_grant: boolean;
 }
 
-/** One row of GET /automation/schedules (mirrors AutomationScheduleResponse). */
+/** Mirrors AutomationScheduleResponse; IDs and timestamps are strings, never numbers. */
 export interface AutomationSchedule {
-  id: number;
+  id: string;
   action_id: string;
   target_name: string;
   cron_expression: string;
+  cron_timezone: string;
   enabled: boolean;
-  action_kwargs: Record<string, unknown> | null;
+  action_kwargs: Record<string, unknown>;
+  disable_reason: string | null;
+  team_id: string | null;
+  created_by: string;
+  owner_user_id: string | null;
+  execution_user_id: string | null;
+  modified_by: string | null;
+  revision: number;
+  icuhub_grant_id: string | null;
   last_run_at: string | null;
   last_run_result: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-  grant_disabled_reason?: string | null;
-  disabled_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  deleted_by: string | null;
+  deleted_at: string | null;
+  deleted_reason: string | null;
 }
 
-/** POST /automation/schedules body. `action_kwargs` is optional; the wizard
- * omits it when empty so the server stores null. `enabled` defaults true on
- * the backend but we send it explicitly so the review step reads honestly. */
 export interface AutomationScheduleCreate {
   action_id: string;
   target_name: string;
   cron_expression: string;
-  action_kwargs?: Record<string, unknown> | null;
+  cron_timezone?: string;
+  action_kwargs?: Record<string, unknown>;
   enabled: boolean;
   icuhub_grant_id?: string;
 }
 
+export interface AutomationScheduleUpdate {
+  cron_expression?: string;
+  cron_timezone?: string;
+  action_kwargs?: Record<string, unknown>;
+  enabled?: boolean;
+  icuhub_grant_id?: string;
+  owner_user_id?: string;
+}
+
+/** Durable occurrence dispatch state; this is not an assessment result DTO. */
+export interface AutomationScheduleRun {
+  id: string;
+  schedule_id: string;
+  team_id: string | null;
+  schedule_revision: number;
+  occurrence_at: string;
+  started_at: string;
+  finished_at: string | null;
+  outcome: string;
+  task_id: string | null;
+  linked_assessment_id: string | null;
+  coalesced_into_run_id: string | null;
+  detail: string | null;
+}
+
+export const automationKeys = {
+  actions: ["automation", "actions"] as const,
+  schedules: ["automation", "schedules"] as const,
+  runs: (scheduleId: string) => ["automation", "schedules", scheduleId, "runs"] as const,
+};
+
+function invalidateSchedules(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: automationKeys.schedules });
+  void queryClient.invalidateQueries({ queryKey: ["datapage", "/automation/schedules"] });
+}
+
 export function useAutomationActions() {
   return useQuery({
-    queryKey: ["automation", "actions"],
+    queryKey: automationKeys.actions,
     queryFn: () => apiFetch<AutomationActionInfo[]>("/automation/actions"),
     staleTime: 60_000,
   });
@@ -66,26 +98,50 @@ export function useAutomationActions() {
 
 export function useAutomationSchedules() {
   return useQuery({
-    queryKey: ["automation", "schedules"],
+    queryKey: automationKeys.schedules,
     queryFn: () => apiFetch<AutomationSchedule[]>("/automation/schedules"),
     staleTime: 15_000,
   });
 }
 
+export function useAutomationScheduleRuns(scheduleId: string, enabled = true) {
+  return useQuery({
+    queryKey: automationKeys.runs(scheduleId),
+    queryFn: () => apiFetch<AutomationScheduleRun[]>(
+      `/automation/schedules/${encodeURIComponent(scheduleId)}/runs`,
+    ),
+    enabled: enabled && scheduleId !== "",
+  });
+}
+
 export function useCreateAutomationSchedule() {
-  const qc = useQueryClient();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: AutomationScheduleCreate) =>
       apiFetch<AutomationSchedule>("/automation/schedules", {
         method: "POST",
         body: JSON.stringify(body),
       }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["automation", "schedules"] });
-      // The console list window fetches via DataPage, which keys its query
-      // under ["datapage", endpoint]; invalidate that so the row appears
-      // immediately after the wizard's step-5 submit.
-      void qc.invalidateQueries({ queryKey: ["datapage", "/automation/schedules"] });
+    onSuccess: () => invalidateSchedules(queryClient),
+  });
+}
+
+export function useUpdateAutomationSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: AutomationScheduleUpdate }) =>
+      apiFetch<AutomationSchedule>(`/automation/schedules/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: (schedule) => {
+      invalidateSchedules(queryClient);
+      void queryClient.invalidateQueries({ queryKey: automationKeys.runs(schedule.id) });
     },
   });
+}
+
+/** Audited team-admin governance export. The server schema excludes all secret material. */
+export async function getAutomationGovernanceExport(): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>("/automation/export");
 }

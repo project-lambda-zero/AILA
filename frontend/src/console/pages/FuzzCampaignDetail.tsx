@@ -5,14 +5,14 @@
  * accept/reject controls), and the crashes recorded against the campaign
  * itself (each with a triage control that appends to its triage chain).
  *
- * Renders inline the same envelope + typography the rest of the console uses
- * (css() helper + CSS vars from frontend/src/styles/globals.css). All
+ * Renders with shared stock primitives and semantic theme tokens. All
  * sections are collapsed by default; the button header carries aria-expanded
  * and toggles on click / Enter / Space (button defaults handle both keys).
  */
 
 import { useState } from "react";
-import type { CSSProperties, JSX, KeyboardEvent } from "react";
+import type { JSX, KeyboardEvent } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { useAuth } from "../../api/auth";
 import {
@@ -28,8 +28,18 @@ import {
   type FuzzProposalRow,
 } from "../../api/fuzz";
 import { asRecord } from "../../api/parse";
-import { css } from "../css";
 import { toast } from "../toast";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import FuzzTelemetryChart from "./FuzzTelemetryChart";
 
 export interface FuzzCampaignDetailProps {
@@ -41,91 +51,28 @@ export interface FuzzCampaignDetailProps {
 
 type SectionKey = "telemetry" | "proposals" | "crashes";
 
-const HEADER_CSS: CSSProperties = css(
-  "display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;text-align:left;",
-);
-
-const CHEVRON_CSS: CSSProperties = css(
-  "flex:0 0 auto;display:inline-block;width:10px;color:var(--text-faint);font-size:12px;",
-);
-
-const SECTION_BODY_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:10px;padding:10px 12px;background:var(--surface-1);",
-);
-
-const ROW_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-0);border-radius:2px;",
-);
-
-const META_LINE_CSS: CSSProperties = css(
-  "display:flex;flex-wrap:wrap;gap:10px;font-family:var(--font-mono);font-size:12px;color:var(--text-muted);",
-);
-
-const KEY_CSS: CSSProperties = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-right:4px;",
-);
-
-const CODE_LABEL_CSS: CSSProperties = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-
-const CODE_BLOCK_CSS: CSSProperties = css(
-  "max-height:220px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;white-space:pre;",
-);
-
-const HEX_BLOCK_CSS: CSSProperties = css(
-  "max-height:120px;overflow:auto;padding:8px 10px;border:1px solid var(--border-faint);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;word-break:break-all;",
-);
-
-const STATUS_LINE_CSS: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);padding:8px 10px;",
-);
-
-const EMPTY_CSS: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);padding:8px 10px;",
-);
+const HEADER_CSS = "flex h-auto w-full items-center justify-start gap-2 rounded-none border-b border-border bg-muted/40 px-2.5 py-2 text-left font-mono text-[13px] uppercase tracking-wider";
+const SECTION_BODY_CSS = "flex flex-col gap-2.5 bg-card px-3 py-2.5 text-card-foreground";
+const ROW_CSS = "flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-2";
+const META_LINE_CSS = "flex flex-wrap gap-2.5 font-mono text-xs text-muted-foreground";
+const KEY_CSS = "mr-1 text-xs uppercase tracking-wider text-muted-foreground";
+const CODE_LABEL_CSS = "text-xs uppercase tracking-wider text-muted-foreground";
+const CODE_BLOCK_CSS = "max-h-56 overflow-auto whitespace-pre rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[13px] text-foreground";
+const HEX_BLOCK_CSS = "max-h-32 overflow-auto break-all rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[13px] text-foreground";
+const STATUS_LINE_CSS = "px-2.5 py-2 font-mono text-[13px] text-muted-foreground";
+const EMPTY_CSS = "gap-0 border-0 px-2.5 py-2 font-mono text-[13px]";
+const PANEL_CSS = "flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-card-foreground";
+const FORM_GRID_CSS = "grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2";
 
 function metaChip(label: string, value: string | number | null | undefined): JSX.Element | null {
   if (value === null || value === undefined || value === "") return null;
   return (
-    <span key={label}>
-      <span style={KEY_CSS}>{label}</span>
+    <Badge key={label} variant="outline">
+      <span className={KEY_CSS}>{label}</span>
       <span>{String(value)}</span>
-    </span>
+    </Badge>
   );
 }
-
-const INPUT_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:4px 8px;border:1px solid var(--border-faint);background:var(--surface-0);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:2px;min-width:0;",
-);
-
-const FIELD_LABEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:3px;font-family:var(--font-mono);font-size:12px;color:var(--text-muted);",
-);
-
-const FORM_NOTE_CSS: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);",
-);
-
-const BTN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--border-soft);background:var(--surface-2);color:var(--text-primary);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
-);
-
-const BTN_PRIMARY_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--accent);background:var(--surface-2);color:var(--accent);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
-);
-
-const BTN_WARN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:0 12px;border:1px solid var(--status-warn);background:var(--surface-2);color:var(--status-warn);font-family:var(--font-mono);font-size:13px;cursor:pointer;border-radius:2px;",
-);
-
-const PANEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--border-soft);background:var(--surface-1);border-radius:2px;",
-);
-
-const FORM_GRID_CSS: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;",
-);
 
 /** Parse an optional JSON-object textarea. Empty -> undefined; anything but a
  * JSON object -> an error string for the inline validation line. */
@@ -210,96 +157,60 @@ function AcceptProposalForm({
   };
 
   return (
-    <div role="group" aria-label="accept proposal" style={PANEL_CSS}>
-      <div style={FORM_NOTE_CSS}>accept &mdash; blank fields use the proposal / target / project defaults</div>
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          campaign name
-          <input style={INPUT_CSS} value={name} maxLength={255} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          engine id
-          <input
-            style={INPUT_CSS}
-            value={engineId}
-            maxLength={32}
-            placeholder={row.suggested_engine_id ?? ""}
-            onChange={(e) => setEngineId(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          strategy id
-          <input
-            style={INPUT_CSS}
-            value={strategyId}
-            maxLength={32}
-            placeholder={row.suggested_strategy_id ?? ""}
-            onChange={(e) => setStrategyId(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          duration hours (1-720)
-          <input
-            style={INPUT_CSS}
-            type="number"
-            min={1}
-            max={720}
-            value={duration}
-            placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""}
-            onChange={(e) => setDuration(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          analysis system id
-          <input
-            style={INPUT_CSS}
-            type="number"
-            min={1}
-            value={systemId}
-            placeholder="project default"
-            onChange={(e) => setSystemId(e.target.value)}
-          />
-        </label>
+    <FieldGroup role="group" aria-label="accept proposal" className={PANEL_CSS}>
+      <div className="font-mono text-[13px] text-muted-foreground">accept — blank fields use the proposal / target / project defaults</div>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`accept-name-${row.id}`}>campaign name</FieldLabel>
+          <Input id={`accept-name-${row.id}`} value={name} maxLength={255} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-engine-${row.id}`}>engine id</FieldLabel>
+          <Input id={`accept-engine-${row.id}`} value={engineId} maxLength={32} placeholder={row.suggested_engine_id ?? ""} onChange={(event) => setEngineId(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-strategy-${row.id}`}>strategy id</FieldLabel>
+          <Input id={`accept-strategy-${row.id}`} value={strategyId} maxLength={32} placeholder={row.suggested_strategy_id ?? ""} onChange={(event) => setStrategyId(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-duration-${row.id}`}>duration hours (1-720)</FieldLabel>
+          <Input id={`accept-duration-${row.id}`} type="number" min={1} max={720} value={duration} placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""} onChange={(event) => setDuration(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-system-${row.id}`}>analysis system id</FieldLabel>
+          <Input id={`accept-system-${row.id}`} type="number" min={1} value={systemId} placeholder="project default" onChange={(event) => setSystemId(event.target.value)} />
+        </Field>
       </div>
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          engine config (JSON object)
-          <textarea style={{ ...INPUT_CSS, minHeight: 56, resize: "vertical" }} value={engineConfig} onChange={(e) => setEngineConfig(e.target.value)} />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          strategy config (JSON object)
-          <textarea style={{ ...INPUT_CSS, minHeight: 56, resize: "vertical" }} value={strategyConfig} onChange={(e) => setStrategyConfig(e.target.value)} />
-        </label>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`accept-engine-config-${row.id}`}>engine config (JSON object)</FieldLabel>
+          <Textarea id={`accept-engine-config-${row.id}`} className="min-h-14 resize-y" value={engineConfig} onChange={(event) => setEngineConfig(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-strategy-config-${row.id}`}>strategy config (JSON object)</FieldLabel>
+          <Textarea id={`accept-strategy-config-${row.id}`} className="min-h-14 resize-y" value={strategyConfig} onChange={(event) => setStrategyConfig(event.target.value)} />
+        </Field>
       </div>
-      <label style={FIELD_LABEL_CSS}>
-        decision reason
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 48, resize: "vertical" }}
-          value={reason}
-          maxLength={2048}
-          onChange={(e) => setReason(e.target.value)}
-        />
-      </label>
-      <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:14px;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
-        <label style={css("display:flex;align-items:center;gap:6px;cursor:pointer;")}>
-          <input type="checkbox" checked={autoLaunch} onChange={(e) => setAutoLaunch(e.target.checked)} />
-          auto-launch after prepare
-        </label>
-        <label style={css("display:flex;align-items:center;gap:6px;cursor:pointer;")}>
-          <input type="checkbox" checked={skipPrepare} onChange={(e) => setSkipPrepare(e.target.checked)} />
-          skip prepare (harness already on the workstation)
-        </label>
+      <Field>
+        <FieldLabel htmlFor={`accept-reason-${row.id}`}>decision reason</FieldLabel>
+        <Textarea id={`accept-reason-${row.id}`} className="min-h-12 resize-y" value={reason} maxLength={2048} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+      <div className="flex flex-wrap items-center gap-3.5 font-mono text-[13px] text-muted-foreground">
+        <div className="flex items-center gap-1.5">
+          <Checkbox id={`auto-launch-${row.id}`} checked={autoLaunch} onCheckedChange={setAutoLaunch} />
+          <Label htmlFor={`auto-launch-${row.id}`}>auto-launch after prepare</Label>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Checkbox id={`skip-prepare-${row.id}`} checked={skipPrepare} onCheckedChange={setSkipPrepare} />
+          <Label htmlFor={`skip-prepare-${row.id}`}>skip prepare (harness already on the workstation)</Label>
+        </div>
       </div>
-      {error ? <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);")}>{error}</div> : null}
-      <div style={css("display:flex;gap:8px;justify-content:flex-end;")}>
-        <button type="button" style={BTN_CSS} onClick={onClose} disabled={accept.isPending}>
-          cancel
-        </button>
-        <button type="button" style={BTN_PRIMARY_CSS} onClick={submit} disabled={accept.isPending}>
-          {accept.isPending ? "preparing…" : "accept"}
-        </button>
+      {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onClose} disabled={accept.isPending}>cancel</Button>
+        <Button type="button" onClick={submit} disabled={accept.isPending}>{accept.isPending ? "preparing…" : "accept"}</Button>
       </div>
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -328,25 +239,16 @@ function RejectProposalForm({
     );
   };
   return (
-    <div role="group" aria-label="reject proposal" style={PANEL_CSS}>
-      <label style={FIELD_LABEL_CSS}>
-        reason (required)
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 48, resize: "vertical" }}
-          value={reason}
-          maxLength={2048}
-          onChange={(e) => setReason(e.target.value)}
-        />
-      </label>
-      <div style={css("display:flex;gap:8px;justify-content:flex-end;")}>
-        <button type="button" style={BTN_CSS} onClick={onClose} disabled={reject.isPending}>
-          cancel
-        </button>
-        <button type="button" style={BTN_WARN_CSS} onClick={submit} disabled={reject.isPending || !trimmed}>
-          {reject.isPending ? "rejecting…" : "reject"}
-        </button>
+    <FieldGroup role="group" aria-label="reject proposal" className={PANEL_CSS}>
+      <Field>
+        <FieldLabel htmlFor={`reject-reason-${row.id}`}>reason (required)</FieldLabel>
+        <Textarea id={`reject-reason-${row.id}`} className="min-h-12 resize-y" value={reason} maxLength={2048} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onClose} disabled={reject.isPending}>cancel</Button>
+        <Button type="button" variant="destructive" onClick={submit} disabled={reject.isPending || !trimmed}>{reject.isPending ? "rejecting…" : "reject"}</Button>
       </div>
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -354,8 +256,8 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
   const [decision, setDecision] = useState<"accept" | "reject" | null>(null);
   const pending = row.status === "pending";
   return (
-    <div style={ROW_CSS}>
-      <div style={META_LINE_CSS}>
+    <div className={ROW_CSS}>
+      <div className={META_LINE_CSS}>
         {metaChip("profile", row.profile)}
         {metaChip("confidence", row.confidence)}
         {metaChip("status", row.status)}
@@ -365,32 +267,24 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
       </div>
       {row.harness_build_command ? (
         <div>
-          <div style={CODE_LABEL_CSS}>build command</div>
-          <div style={CODE_BLOCK_CSS}>{row.harness_build_command}</div>
+          <div className={CODE_LABEL_CSS}>build command</div>
+          <div className={CODE_BLOCK_CSS}>{row.harness_build_command}</div>
         </div>
       ) : null}
       {row.harness_source ? (
         <div>
-          <div style={CODE_LABEL_CSS}>
-            harness source{row.harness_target_path ? ` \u00b7 ${row.harness_target_path}` : ""}
+          <div className={CODE_LABEL_CSS}>
+            harness source{row.harness_target_path ? ` · ${row.harness_target_path}` : ""}
           </div>
-          <div style={CODE_BLOCK_CSS}>{row.harness_source}</div>
+          <div className={CODE_BLOCK_CSS}>{row.harness_source}</div>
         </div>
       ) : null}
-      {row.rationale ? (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>{row.rationale}</div>
-      ) : null}
-      {row.accepted_campaign_id ? (
-        <div style={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div>
-      ) : null}
+      {row.rationale ? <div className="font-mono text-[13px] text-muted-foreground">{row.rationale}</div> : null}
+      {row.accepted_campaign_id ? <div className={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div> : null}
       {pending && decision === null ? (
-        <div style={css("display:flex;gap:8px;")}>
-          <button type="button" style={BTN_PRIMARY_CSS} onClick={() => setDecision("accept")}>
-            accept&#8230;
-          </button>
-          <button type="button" style={BTN_WARN_CSS} onClick={() => setDecision("reject")}>
-            reject&#8230;
-          </button>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" onClick={() => setDecision("accept")}>accept…</Button>
+          <Button type="button" size="sm" variant="destructive" onClick={() => setDecision("reject")}>reject…</Button>
         </div>
       ) : null}
       {pending && decision === "accept" ? (
@@ -438,43 +332,30 @@ function CrashTriageControl({ row }: { row: FuzzCrashRow }): JSX.Element {
     );
   };
   return (
-    <div role="group" aria-label="triage crash" style={PANEL_CSS}>
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          verdict
-          <select
-            style={INPUT_CSS}
-            value={verdict}
-            onChange={(e) => {
-              if (isVerdict(e.target.value)) setVerdict(e.target.value);
-            }}
-          >
-            {CRASH_TRIAGE_VERDICTS.map((v) => (
-              <option key={v} value={v}>
-                {VERDICT_LABEL[v]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          reason
-          <input style={INPUT_CSS} value={reason} onChange={(e) => setReason(e.target.value)} />
-        </label>
+    <FieldGroup role="group" aria-label="triage crash" className={PANEL_CSS}>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`triage-verdict-${row.id}`}>verdict</FieldLabel>
+          <Select value={verdict} onValueChange={(value) => { if (value !== null && isVerdict(value)) setVerdict(value); }}>
+            <SelectTrigger id={`triage-verdict-${row.id}`} className="w-full" aria-label="verdict"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {CRASH_TRIAGE_VERDICTS.map((v) => <SelectItem key={v} value={v}>{VERDICT_LABEL[v]}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`triage-reason-${row.id}`}>reason</FieldLabel>
+          <Input id={`triage-reason-${row.id}`} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </Field>
       </div>
-      <label style={FIELD_LABEL_CSS}>
-        notes
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 40, resize: "vertical" }}
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-        />
-      </label>
-      <div style={css("display:flex;justify-content:flex-end;")}>
-        <button type="button" style={BTN_PRIMARY_CSS} onClick={submit} disabled={triage.isPending || !actor}>
-          {triage.isPending ? "saving…" : "record triage"}
-        </button>
+      <Field>
+        <FieldLabel htmlFor={`triage-notes-${row.id}`}>notes</FieldLabel>
+        <Textarea id={`triage-notes-${row.id}`} className="min-h-10 resize-y" value={notes} onChange={(event) => setNotes(event.target.value)} />
+      </Field>
+      <div className="flex justify-end">
+        <Button type="button" onClick={submit} disabled={triage.isPending || !actor}>{triage.isPending ? "saving…" : "record triage"}</Button>
       </div>
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -485,32 +366,30 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
       ? ` (first ${row.reproducer_head_truncated_size} bytes)`
       : "";
   return (
-    <div style={ROW_CSS}>
-      <div style={META_LINE_CSS}>
+    <div className={ROW_CSS}>
+      <div className={META_LINE_CSS}>
         {metaChip("stack_hash", row.stack_hash)}
         {metaChip("type", row.crash_type)}
         {metaChip("verdict", VERDICT_LABEL[row.triage_verdict])}
         {metaChip("severity", row.severity)}
       </div>
-      {row.triage_reason ? (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>{row.triage_reason}</div>
-      ) : null}
+      {row.triage_reason ? <div className="font-mono text-[13px] text-muted-foreground">{row.triage_reason}</div> : null}
       {row.stack_trace ? (
         <div>
-          <div style={CODE_LABEL_CSS}>stack trace</div>
-          <div style={CODE_BLOCK_CSS}>{row.stack_trace}</div>
+          <div className={CODE_LABEL_CSS}>stack trace</div>
+          <div className={CODE_BLOCK_CSS}>{row.stack_trace}</div>
         </div>
       ) : null}
       {row.reproducer_head_hex ? (
         <div>
-          <div style={CODE_LABEL_CSS}>reproducer head (hex){hexNote}</div>
-          <div style={HEX_BLOCK_CSS}>{row.reproducer_head_hex}</div>
+          <div className={CODE_LABEL_CSS}>reproducer head (hex){hexNote}</div>
+          <div className={HEX_BLOCK_CSS}>{row.reproducer_head_hex}</div>
         </div>
       ) : null}
       {row.triage_chain.length > 0 ? (
         <div>
-          <div style={CODE_LABEL_CSS}>triage chain</div>
-          <ol style={css("margin:0;padding-left:18px;display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
+          <div className={CODE_LABEL_CSS}>triage chain</div>
+          <ol className="m-0 flex flex-col gap-0.5 pl-5 font-mono text-[13px] text-muted-foreground">
             {row.triage_chain.map((ev, i) => (
               <li key={`${ev.at}-${i}`}>
                 {new Date(ev.at).toLocaleString()} · {ev.actor} · {VERDICT_LABEL[ev.verdict]}
@@ -522,9 +401,9 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
         </div>
       ) : null}
       <div>
-        <button type="button" style={BTN_CSS} aria-expanded={triageOpen} onClick={() => setTriageOpen((v) => !v)}>
+        <Button type="button" variant="outline" size="sm" aria-expanded={triageOpen} onClick={() => setTriageOpen((v) => !v)}>
           {triageOpen ? "close triage" : "triage…"}
-        </button>
+        </Button>
       </div>
       {triageOpen ? <CrashTriageControl row={row} /> : null}
     </div>
@@ -551,26 +430,21 @@ function Section({ sectionKey, label, count, expanded, onToggle, children }: Sec
     }
   };
   return (
-    <div style={css("display:flex;flex-direction:column;border:1px solid var(--border-faint);background:var(--surface-1);")}>
-      <button
+    <div className="flex flex-col border border-border bg-card text-card-foreground">
+      <Button
         type="button"
+        variant="ghost"
         aria-expanded={expanded}
         aria-controls={bodyId}
         onClick={onToggle}
         onKeyDown={onKey}
-        style={HEADER_CSS}
+        className={HEADER_CSS}
       >
-        <span style={CHEVRON_CSS}>{expanded ? "\u25be" : "\u25b8"}</span>
-        <span style={css("flex:1;")}>{label}</span>
-        {count !== null ? (
-          <span style={css("font-size:12px;color:var(--text-faint);")}>{count}</span>
-        ) : null}
-      </button>
-      {expanded ? (
-        <div id={bodyId} style={SECTION_BODY_CSS}>
-          {children}
-        </div>
-      ) : null}
+        {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        <span className="flex-1 text-left">{label}</span>
+        {count !== null ? <Badge variant="secondary">{count}</Badge> : null}
+      </Button>
+      {expanded ? <div id={bodyId} className={SECTION_BODY_CSS}>{children}</div> : null}
     </div>
   );
 }
@@ -586,18 +460,14 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
   const crashes = crashesQ.data ?? [];
 
   const proposalsBody = ((): JSX.Element => {
-    if (!targetId) return <div style={EMPTY_CSS}>no target bound to this campaign.</div>;
-    if (proposalsQ.isLoading) return <div style={STATUS_LINE_CSS}>loading proposals&#8230;</div>;
+    if (!targetId) return <Empty className={EMPTY_CSS}><EmptyDescription>no target bound to this campaign.</EmptyDescription></Empty>;
+    if (proposalsQ.isLoading) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading proposals" /><span>loading proposals…</span></div>;
     if (proposalsQ.isError) {
       const msg = proposalsQ.error instanceof Error ? proposalsQ.error.message : "request failed";
-      return (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);padding:8px 10px;")}>
-          could not load proposals &mdash; {msg}
-        </div>
-      );
+      return <Alert variant="destructive"><AlertTitle>could not load proposals</AlertTitle><AlertDescription>{msg}</AlertDescription></Alert>;
     }
     if (proposals.length === 0) {
-      return <div style={EMPTY_CSS}>no fuzz proposals for this target yet.</div>;
+      return <Empty className={EMPTY_CSS}><EmptyDescription>no fuzz proposals for this target yet.</EmptyDescription></Empty>;
     }
     return (
       <>
@@ -609,18 +479,14 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
   })();
 
   const crashesBody = ((): JSX.Element => {
-    if (!campaignId) return <div style={EMPTY_CSS}>no campaign selected.</div>;
-    if (crashesQ.isLoading) return <div style={STATUS_LINE_CSS}>loading crashes&#8230;</div>;
+    if (!campaignId) return <Empty className={EMPTY_CSS}><EmptyDescription>no campaign selected.</EmptyDescription></Empty>;
+    if (crashesQ.isLoading) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading crashes" /><span>loading crashes…</span></div>;
     if (crashesQ.isError) {
       const msg = crashesQ.error instanceof Error ? crashesQ.error.message : "request failed";
-      return (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--status-warn);padding:8px 10px;")}>
-          could not load crashes &mdash; {msg}
-        </div>
-      );
+      return <Alert variant="destructive"><AlertTitle>could not load crashes</AlertTitle><AlertDescription>{msg}</AlertDescription></Alert>;
     }
     if (crashes.length === 0) {
-      return <div style={EMPTY_CSS}>no crashes recorded for this campaign yet.</div>;
+      return <Empty className={EMPTY_CSS}><EmptyDescription>no crashes recorded for this campaign yet.</EmptyDescription></Empty>;
     }
     return (
       <>
@@ -635,7 +501,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
   const crashesCount = crashesQ.isSuccess ? crashes.length : null;
 
   return (
-    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:8px;min-width:0;")}>
+    <div className="col-span-full flex min-w-0 flex-col gap-2">
       <Section
         sectionKey="telemetry"
         label="telemetry"
@@ -646,7 +512,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
         {campaignId ? (
           <FuzzTelemetryChart campaignId={campaignId} live={campaignStatus === "running"} />
         ) : (
-          <div style={EMPTY_CSS}>no campaign selected.</div>
+          <Empty className={EMPTY_CSS}><EmptyDescription>no campaign selected.</EmptyDescription></Empty>
         )}
       </Section>
       <Section

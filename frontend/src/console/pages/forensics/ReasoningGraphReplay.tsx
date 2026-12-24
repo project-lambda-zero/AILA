@@ -11,6 +11,19 @@ import { useMemo, useState } from "react";
 
 import { useReasoningGraphDiff, useReasoningGraphs } from "../../../api/forensicsReasoning";
 import type { ReasoningGraphEdge, ReasoningGraphNode, ReasoningSnapshot } from "../../../api/forensicsReasoning";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+
 import { Select } from "./formControls";
 import { CtlBtn, DictPanel, Panel } from "./panels";
 import type { ForensicsTone } from "./panels";
@@ -24,18 +37,29 @@ export function ReasoningGraphReplay({ projectId, investigationId }: { projectId
   const [diffFrom, setDiffFrom] = useState<number | null>(null);
   const [diffTo, setDiffTo] = useState<number | null>(null);
 
-  if (graphs.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
+  if (graphs.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading…"}</span>
+    </div>
+  );
   if (graphs.isError) {
     return (
-      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-        <span className="forensics-query-error-message">
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">
           could not load reasoning-graphs: {graphs.error instanceof Error ? graphs.error.message : "request failed"}
-        </span>
-        <CtlBtn label="Retry" ariaLabel="Retry reasoning graphs" tone="accent" onClick={() => void graphs.refetch()} />
-      </div>
+        </AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel="Retry reasoning graphs" tone="accent" onClick={() => void graphs.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
-  if (snapshots.length === 0) return <div className="forensics-empty-note">no reasoning graphs recorded.</div>;
+  if (snapshots.length === 0) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>no reasoning graphs recorded.</EmptyTitle></EmptyHeader>
+    </Empty>
+  );
 
   const foundIdx = snapshots.findIndex((s) => s.step_number === selStep);
   const idx = foundIdx === -1 ? snapshots.length - 1 : foundIdx;
@@ -49,15 +73,12 @@ export function ReasoningGraphReplay({ projectId, investigationId }: { projectId
       <Panel title="reasoning graph replay" tag={`step ${cur.step_number} \u00b7 ${idx + 1} of ${snapshots.length}`}>
         <div className="forensics-replay-content">
           <div className="forensics-replay-controls">
-            <button
-              type="button"
-              className="forensics-replay-button"
-              aria-label="Previous graph step"
+            <CtlBtn
+              label={<><ChevronLeft aria-hidden="true" />prev</>}
+              ariaLabel="Previous graph step"
               disabled={idx === 0}
               onClick={() => setSelStep(snapshots[idx - 1].step_number)}
-            >
-              {"\u25c0 prev"}
-            </button>
+            />
             <input
               type="range"
               min={0}
@@ -65,30 +86,29 @@ export function ReasoningGraphReplay({ projectId, investigationId }: { projectId
               value={idx}
               onChange={(e) => setSelStep(snapshots[Number(e.target.value)].step_number)}
               aria-label="reasoning graph step"
-              className="forensics-replay-range"
+              className="forensics-replay-range accent-primary"
             />
-            <button
-              type="button"
-              className="forensics-replay-button"
-              aria-label="Next graph step"
+            <CtlBtn
+              label={<>next<ChevronRight aria-hidden="true" /></>}
+              ariaLabel="Next graph step"
               disabled={idx === snapshots.length - 1}
               onClick={() => setSelStep(snapshots[idx + 1].step_number)}
-            >
-              {"next \u25b6"}
-            </button>
+            />
           </div>
           <div className="forensics-step-chips" aria-label="Reasoning graph steps">
-            {snapshots.map((s, i) => (
-              <button
-                key={s.id}
+            {snapshots.map((snapshot, index) => (
+              <Button
+                key={snapshot.id}
                 type="button"
-                className={`forensics-step-chip${i === idx ? " is-active" : ""}`}
-                aria-pressed={i === idx}
-                title={s.strategy_family}
-                onClick={() => setSelStep(s.step_number)}
+                variant={index === idx ? "default" : "outline"}
+                size="icon-sm"
+                aria-label={`Graph step ${snapshot.step_number}`}
+                aria-pressed={index === idx}
+                title={snapshot.strategy_family}
+                onClick={() => setSelStep(snapshot.step_number)}
               >
-                {s.step_number}
-              </button>
+                {snapshot.step_number}
+              </Button>
             ))}
           </div>
           <div className="forensics-replay-metadata">
@@ -121,7 +141,9 @@ export function ReasoningGraphReplay({ projectId, investigationId }: { projectId
             </div>
           </div>
           {fromStep === toStep ? (
-            <div className="forensics-empty-note">pick two different steps to compare.</div>
+            <Empty className="forensics-empty-note border-0">
+              <EmptyHeader><EmptyTitle>pick two different steps to compare.</EmptyTitle></EmptyHeader>
+            </Empty>
           ) : (
             <StepDiff
               projectId={projectId}
@@ -144,11 +166,19 @@ function GraphLists({ snapshot }: { snapshot: ReasoningSnapshot }): JSX.Element 
     <div className="forensics-replay-grid">
       <div className="forensics-replay-list">
         <span className="forensics-detail-caption">nodes</span>
-        {snapshot.nodes.length === 0 ? <div className="forensics-empty-note">no nodes.</div> : <NodeList nodes={snapshot.nodes} />}
+        {snapshot.nodes.length === 0 ? (
+          <Empty className="forensics-empty-note border-0">
+            <EmptyHeader><EmptyTitle>no nodes.</EmptyTitle></EmptyHeader>
+          </Empty>
+        ) : <NodeList nodes={snapshot.nodes} />}
       </div>
       <div className="forensics-replay-list">
         <span className="forensics-detail-caption">edges</span>
-        {snapshot.edges.length === 0 ? <div className="forensics-empty-note">no edges.</div> : <EdgeList edges={snapshot.edges} labels={labels} />}
+        {snapshot.edges.length === 0 ? (
+          <Empty className="forensics-empty-note border-0">
+            <EmptyHeader><EmptyTitle>no edges.</EmptyTitle></EmptyHeader>
+          </Empty>
+        ) : <EdgeList edges={snapshot.edges} labels={labels} />}
       </div>
     </div>
   );
@@ -157,32 +187,27 @@ function GraphLists({ snapshot }: { snapshot: ReasoningSnapshot }): JSX.Element 
 function NodeList({ nodes, tone = "accent" }: { nodes: ReasoningGraphNode[]; tone?: ForensicsTone | "accent" }): JSX.Element {
   const [openId, setOpenId] = useState<string | null>(null);
   return (
-    <div className={`forensics-replay-list forensics-tone-${tone}`}>
-      {nodes.map((n) => {
-        const open = openId === n.id;
-        const attrCount = Object.keys(n.attributes).length;
+    <Accordion
+      className={`forensics-replay-list forensics-tone-${tone}`}
+      value={openId ? [openId] : []}
+      onValueChange={(values: string[]) => setOpenId(values.at(-1) ?? null)}
+    >
+      {nodes.map((node) => {
+        const attrCount = Object.keys(node.attributes).length;
         return (
-          <div key={n.id} className="forensics-graph-node">
-            <button
-              type="button"
-              className="forensics-graph-node-button"
-              onClick={() => setOpenId(open ? null : n.id)}
-              disabled={attrCount === 0}
-              aria-expanded={attrCount > 0 ? open : undefined}
-            >
-              <span className="forensics-graph-kind">{n.kind}</span>
-              <span className="forensics-graph-label">{n.label || n.id}</span>
-              <span className="forensics-graph-meta">{attrCount ? `${attrCount} attr ${open ? "\u25be" : "\u25b8"}` : n.id.slice(0, 12)}</span>
-            </button>
-            {open ? (
-              <div className="forensics-graph-node-detail">
-                <DictPanel data={n.attributes} initialOpen />
-              </div>
-            ) : null}
-          </div>
+          <AccordionItem key={node.id} value={node.id} className="forensics-graph-node border-0" disabled={attrCount === 0}>
+            <AccordionTrigger className="forensics-graph-node-button" disabled={attrCount === 0}>
+              <span className="forensics-graph-kind">{node.kind}</span>
+              <span className="forensics-graph-label">{node.label || node.id}</span>
+              <span className="forensics-graph-meta">{attrCount ? `${attrCount} attr` : node.id.slice(0, 12)}</span>
+            </AccordionTrigger>
+            <AccordionContent className="forensics-graph-node-detail">
+              <DictPanel data={node.attributes} initialOpen />
+            </AccordionContent>
+          </AccordionItem>
         );
       })}
-    </div>
+    </Accordion>
   );
 }
 
@@ -236,19 +261,30 @@ function StepDiff({
     };
   }, [from, to]);
 
-  if (diff.isLoading) return <div className="forensics-empty-note">{"loading diff\u2026"}</div>;
+  if (diff.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading diff…"}</span>
+    </div>
+  );
   if (diff.isError) {
     return (
-      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-        <span className="forensics-query-error-message">
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">
           could not load diff: {diff.error instanceof Error ? diff.error.message : "request failed"}
-        </span>
-        <CtlBtn label="Retry" ariaLabel="Retry reasoning graph diff" tone="accent" onClick={() => void diff.refetch()} />
-      </div>
+        </AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel="Retry reasoning graph diff" tone="accent" onClick={() => void diff.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
   const d = diff.data;
-  if (!d) return <div className="forensics-empty-note">no diff.</div>;
+  if (!d) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>no diff.</EmptyTitle></EmptyHeader>
+    </Empty>
+  );
 
   return (
     <div className="forensics-replay-grid">
@@ -280,7 +316,11 @@ function DiffBlock({ label, tone, count, children }: { label: string; tone: Fore
       <span className="forensics-diff-caption">
         {label} {"\u00b7"} {count}
       </span>
-      {count === 0 ? <div className="forensics-diff-empty">none.</div> : children}
+      {count === 0 ? (
+        <Empty className="forensics-diff-empty min-h-0 flex-none gap-1 border-0 p-2">
+          <EmptyHeader><EmptyTitle>none.</EmptyTitle></EmptyHeader>
+        </Empty>
+      ) : children}
     </div>
   );
 }

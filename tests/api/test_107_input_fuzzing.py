@@ -12,6 +12,8 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from tests.api.session_chat_contract import InlineChatSubmissions
+
 __all__ = [
     "test_empty_body_auth_token_422",
     "test_empty_body_auth_refresh_422",
@@ -114,7 +116,7 @@ async def test_empty_body_session_message_422(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert create_resp.status_code == 201
-    session_id = create_resp.json()["session_id"]
+    session_id = create_resp.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
@@ -237,7 +239,7 @@ async def test_unicode_session_title(
     )
     assert resp.status_code != 500, f"Got 500 with {label} unicode: {resp.text}"
     assert resp.status_code == 201, f"Expected 201 for unicode title, got {resp.status_code}"
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["title"] == payload, f"Title round-trip failed for {label}"
 
 
@@ -266,13 +268,10 @@ async def test_unicode_system_fields(
 @pytest.mark.parametrize("label,payload", UNICODE_PAYLOADS, ids=[p[0] for p in UNICODE_PAYLOADS])
 async def test_unicode_session_message(
     async_client: AsyncClient, admin_token: str,
-    label: str, payload: str,
+    label: str, payload: str, monkeypatch,
 ) -> None:
-    """POST /sessions/{id}/messages with unicode content -- must not 500.
-
-    The message endpoint requires a platform for LLM response, so we expect
-    either success or a graceful error (503/422) -- never 500.
-    """
+    """Unicode content is durably accepted without request-owned generation."""
+    InlineChatSubmissions().install(monkeypatch)
     # Create session first
     create_resp = await async_client.post(
         "/sessions",
@@ -280,14 +279,15 @@ async def test_unicode_session_message(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert create_resp.status_code == 201
-    session_id = create_resp.json()["session_id"]
+    session_id = create_resp.json()["data"]["session_id"]
 
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
         json={"content": payload},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
-    assert resp.status_code != 500, f"Got 500 with {label} unicode in message: {resp.text}"
+    assert resp.status_code == 202, f"Got {resp.status_code} with {label} unicode: {resp.text}"
+    assert resp.json()["data"]["message"]["content"] == payload
 
 
 # ---------------------------------------------------------------------------

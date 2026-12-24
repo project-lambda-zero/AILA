@@ -1,0 +1,110 @@
+/* Resizable desktop rail geometry; compact navigation uses the stock Sheet. */
+.shell-rail.navigation-drawer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 30;
+  flex: 0 0 var(--navigation-drawer-width);
+  width: var(--navigation-drawer-width);
+  max-width: var(--navigation-drawer-width);
+  transform: translateX(var(--drawer-hidden-offset));
+  visibility: hidden;
+  pointer-events: none;
+  background: var(--background);
+  border-right: 1px solid var(--border);
+  box-shadow: none;
+  transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
+}
+
+.shell-rail.navigation-drawer.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  pointer-events: auto;
+  transition: transform var(--dur-base) var(--ease-out), visibility 0s;
+}
+
+.shell-rail.navigation-drawer--resizing {
+  user-select: none;
+  transition: none;
+}
+
+.navigation-resize-handle {
+  position: absolute;
+  inset: 0 -4px 0 auto;
+  z-index: 2;
+  width: 9px;
+  padding: 0;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+}
+
+.navigation-resize-handle::after {
+  position: absolute;
+  inset: 0 4px;
+  content: "";
+  background: var(--border);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.navigation-resize-handle:hover::after,
+.navigation-resize-handle:focus-visible::after,
+.navigation-drawer--resizing .navigation-resize-handle::after {
+  background: var(--primary);
+}
+
+.navigation-resize-handle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.shell-rail.navigation-sheet {
+  position: fixed;
+  top: 53px;
+  right: auto;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  gap: 0;
+  width: min(300px, 86vw);
+  max-width: calc(100vw - 32px);
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  background: var(--background);
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+}
+
+@media (max-width: 900px) {
+  .shell-rail.navigation-drawer {
+    z-index: 40;
+    width: min(300px, 86vw);
+    max-width: calc(100vw - 32px);
+  }
+
+  .navigation-resize-handle {
+    display: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .shell-rail.navigation-sheet {
+    top: 53px;
+    bottom: 0;
+    left: 0;
+    border-radius: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-rail.navigation-drawer,
+  .shell-rail.navigation-drawer.is-open,
+  .navigation-resize-handle::after {
+    transition: none;
+  }
+}

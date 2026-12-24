@@ -127,6 +127,7 @@ class TestPersistCostRecordWiring:
         assert kwargs["prompt_tokens"] == 100
         assert kwargs["completion_tokens"] == 50
         assert abs(kwargs["cost_usd"] - 0.0125) < 1e-9
+        assert kwargs["pricing_configured"] is True
 
     @pytest.mark.asyncio
     async def test_team_id_flows_through_chat_to_persist(self) -> None:
@@ -152,6 +153,7 @@ class TestPersistCostRecordWiring:
                         )
 
         assert persist_mock.call_args.kwargs["team_id"] == "team-xyz"
+        assert persist_mock.call_args.kwargs["pricing_configured"] is False
 
 
 # ---------------------------------------------------------------------------

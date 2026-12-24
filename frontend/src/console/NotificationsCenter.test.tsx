@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import NotificationsCenter from "./NotificationsCenter";
@@ -12,11 +13,15 @@ const hooks = vi.hoisted(() => ({
   markAll: vi.fn(),
   deleteNotification: vi.fn(),
   deletePending: false,
+  filters: [] as Array<{ isRead: boolean | null; enabled: boolean }>,
 }));
 
 vi.mock("../api/notifications", () => ({
   useUnreadNotifications: () => ({ data: { unread_count: hooks.unreadCount } }),
-  useNotifications: () => hooks.list,
+  useNotifications: (isRead: boolean | null, enabled: boolean) => {
+    hooks.filters.push({ isRead, enabled });
+    return hooks.list;
+  },
   useMarkNotificationRead: () => ({ mutate: hooks.markRead }),
   useMarkAllNotificationsRead: () => ({ mutate: hooks.markAll, isPending: false }),
   useDeleteNotification: () => ({ mutate: hooks.deleteNotification, isPending: hooks.deletePending }),
@@ -54,133 +59,156 @@ afterEach(() => {
   vi.clearAllMocks();
   hooks.unreadCount = 1;
   hooks.deletePending = false;
+  hooks.filters = [];
   hooks.list = { data: [], isLoading: false, isError: false };
 });
 
 describe("NotificationsCenter dialog keyboard safety", () => {
-  it("declares modal semantics, contains Tab in both directions, and restores the trigger on Escape", () => {
+  it("declares modal semantics, contains Tab in both directions, and restores the trigger on Escape", async () => {
+    const user = userEvent.setup();
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     renderCenter();
     const trigger = screen.getByRole("button", { name: "notifications, 1 unread" });
     const outside = screen.getByRole("button", { name: "outside action" });
     fireEvent.click(trigger);
 
-    const dialog = screen.getByRole("dialog", { name: "notifications center" });
+    const dialog = await screen.findByRole("dialog", { name: "notifications center" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     const close = screen.getByRole("button", { name: "close notifications" });
-    expect(document.activeElement).toBe(close);
+    await vi.waitFor(() => expect(document.activeElement).toBe(close));
 
     const first = screen.getByRole("button", { name: "mark all read" });
     const last = screen.getByRole("button", { name: "Delete notification: Budget exhausted" });
     last.focus();
-    fireEvent.keyDown(last, { key: "Tab" });
-    expect(document.activeElement).toBe(first);
+    await user.tab();
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
 
-    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(last);
+    await user.tab({ shift: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(last));
 
-    outside.focus();
-    fireEvent.keyDown(outside, { key: "Tab" });
-    expect(document.activeElement).toBe(first);
+    expect(outside.closest("[inert]")).not.toBeNull();
 
     fireEvent.keyDown(dialog, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it("makes background branches inert only while open and preserves prior inert states on backdrop close", () => {
-    const { container } = renderCenter();
+  it("makes background branches inert only while open and preserves prior inert states on backdrop close", async () => {
+    renderCenter();
     const outside = screen.getByRole("button", { name: "outside action" }) as HTMLButtonElement;
     const previouslyInert = screen.getByRole("button", { name: "previously inert" }) as HTMLButtonElement;
     previouslyInert.inert = true;
     const trigger = screen.getByRole("button", { name: "notifications, 1 unread" });
 
-    expect(outside.inert).toBe(false);
+    expect(outside.closest("[inert]")).toBeNull();
     fireEvent.click(trigger);
-    expect(outside.inert).toBe(true);
+    await screen.findByRole("dialog", { name: "notifications center" });
+    expect(outside.closest("[inert]")).not.toBeNull();
     expect(previouslyInert.inert).toBe(true);
 
-    const backdrop = container.querySelector('div[aria-hidden="true"]');
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]');
     expect(backdrop).not.toBeNull();
-    fireEvent.click(backdrop as HTMLDivElement);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(outside.inert).toBe(false);
+    fireEvent.click(backdrop as HTMLElement);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(outside.closest("[inert]")).toBeNull();
     expect(previouslyInert.inert).toBe(true);
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });
 
-describe("NotificationsCenter status and sizing", () => {
-  it("uses the error status tone and rubric text and target sizes", () => {
+describe("NotificationsCenter filtering and status", () => {
+  it("switches between unread and all query filters with selected tab state", async () => {
+    renderCenter();
+    fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
+    await screen.findByRole("dialog", { name: "notifications center" });
+
+    const unreadTab = screen.getByRole("tab", { name: "unread (1)" });
+    const allTab = screen.getByRole("tab", { name: "all" });
+    expect(unreadTab.getAttribute("aria-selected")).toBe("true");
+    expect(hooks.filters.some((filter) => filter.isRead === false && filter.enabled)).toBe(true);
+
+    fireEvent.click(allTab);
+    expect(allTab.getAttribute("aria-selected")).toBe("true");
+    expect(hooks.filters[hooks.filters.length - 1]).toEqual({ isRead: null, enabled: true });
+
+    fireEvent.click(unreadTab);
+    expect(unreadTab.getAttribute("aria-selected")).toBe("true");
+    expect(hooks.filters[hooks.filters.length - 1]).toEqual({ isRead: false, enabled: true });
+  });
+
+  it("renders classification, translated metadata, and working read actions", async () => {
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     renderCenter();
     const trigger = screen.getByRole("button", { name: "notifications, 1 unread" });
     fireEvent.click(trigger);
+    await screen.findByRole("dialog", { name: "notifications center" });
 
-    expect((screen.getByText("critical") as HTMLElement).style.color).toBe("var(--status-err)");
-    expect((screen.getByText(criticalNotification.title) as HTMLElement).style.fontSize).toBe("13px");
-    const body = screen.getByText(criticalNotification.body) as HTMLElement;
-    expect(body.style.fontSize).toBe("13px");
-    expect(body.style.lineHeight).toBe("1.4");
-    expect((screen.getByText("vr") as HTMLElement).style.fontSize).toBe("12px");
-    expect(trigger.style.minHeight).toBe("var(--control-h)");
+    expect(screen.getByText("critical")).toBeTruthy();
+    expect(screen.getByText(criticalNotification.title)).toBeTruthy();
+    expect(screen.getByText(criticalNotification.body)).toBeTruthy();
+    expect(screen.getByText("vulnerability research")).toBeTruthy();
+    expect(screen.queryByText("vr")).toBeNull();
+    expect(screen.getByText("investigation-1")).toBeTruthy();
 
-    const dialog = screen.getByRole("dialog", { name: "notifications center" });
-    for (const button of Array.from(dialog.querySelectorAll("button"))) {
-      expect(button.style.minHeight).toBe("var(--control-h)");
-      expect(Number.parseFloat(button.style.fontSize)).toBeGreaterThanOrEqual(13);
-    }
-    const deleteButton = screen.getByRole("button", { name: "Delete notification: Budget exhausted" }) as HTMLButtonElement;
-    expect(deleteButton.style.minWidth).toBe("var(--control-h)");
-    expect(deleteButton.classList.contains("button-danger")).toBe(true);
-    expect((screen.getByRole("button", { name: "close notifications" }) as HTMLButtonElement).style.minWidth).toBe("var(--control-h)");
+    fireEvent.click(screen.getByRole("button", { name: "mark read" }));
+    expect(hooks.markRead).toHaveBeenCalledWith("notification-1");
+    fireEvent.click(screen.getByRole("button", { name: "mark all read" }));
+    expect(hooks.markAll).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Delete notification: Budget exhausted" })).toBeTruthy();
   });
 
-  it("uses the error status tone for load failures", () => {
+  it("announces loading without replacing the dialog", async () => {
+    hooks.list = { data: [], isLoading: true, isError: false };
+    renderCenter();
+    fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
+
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe("loading notifications...");
+    expect(screen.getByRole("dialog", { name: "notifications center" })).toBeTruthy();
+  });
+
+  it("uses an assertive alert for load failures", async () => {
     hooks.list = { data: [], isLoading: false, isError: true };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
 
-    const message = screen.getByText("could not load notifications.") as HTMLElement;
-    expect(message.style.color).toBe("var(--status-err)");
-    expect(message.style.fontSize).toBe("13px");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("could not load notifications.");
   });
 
-  it("uses informational status semantics for default notifications", () => {
+  it("uses the default informational classification when no specific kind applies", async () => {
     const info = { ...criticalNotification, id: "notification-info", title: "Platform update", category: "info" };
     hooks.list = { data: [info], isLoading: false, isError: false };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
 
-    expect((screen.getByText("info") as HTMLElement).style.color).toBe("var(--status-info)");
+    expect(await screen.findByText("info")).toBeTruthy();
   });
 
-  it("keeps read rows and their metadata fully opaque with subdued text tokens", () => {
+  it("keeps read-row metadata and deletion available while removing mark-read", async () => {
     const read = { ...criticalNotification, title: "Already reviewed", is_read: true, read_at: "2026-11-29T10:05:00Z" };
     hooks.list = { data: [read], isLoading: false, isError: false };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
 
-    const title = screen.getByText(read.title) as HTMLElement;
-    const row = title.closest(".notification-row") as HTMLElement;
-    expect(row.style.opacity).toBe("");
-    expect(title.style.color).toBe("var(--text-muted)");
-    expect((screen.getByText(read.body) as HTMLElement).style.color).toBe("var(--text-muted)");
-    expect((screen.getByText("vr") as HTMLElement).style.color).toBe("var(--text-faint)");
-    expect((screen.getByRole("button", { name: `Delete notification: ${read.title}` }) as HTMLButtonElement).classList.contains("button-danger")).toBe(true);
+    const row = await screen.findByRole("article", { name: read.title });
+    expect(within(row).getByText(read.body)).toBeTruthy();
+    expect(within(row).getByText("vulnerability research")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "mark read" })).toBeNull();
+    expect(within(row).getByRole("button", { name: `Delete notification: ${read.title}` })).toBeTruthy();
   });
 });
 
 describe("NotificationsCenter destructive confirmation", () => {
-  it("names the record, keeps deletion on hold, and restores focus on decline", () => {
+  it("names the record, keeps deletion on hold, and restores focus on decline", async () => {
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
-    const deleteTrigger = screen.getByRole("button", { name: "Delete notification: Budget exhausted" });
+    const deleteTrigger = await screen.findByRole("button", { name: "Delete notification: Budget exhausted" });
     deleteTrigger.focus();
     fireEvent.click(deleteTrigger);
 
-    const confirmation = screen.getByRole("alertdialog", { name: "Delete notification?" });
+    const confirmation = await screen.findByRole("alertdialog", { name: "Delete notification?" });
     expect(confirmation.getAttribute("aria-modal")).toBe("true");
     expect(confirmation.textContent).toContain("Budget exhausted");
     expect(confirmation.textContent).toContain("notification-1");
@@ -188,22 +216,22 @@ describe("NotificationsCenter destructive confirmation", () => {
     expect(confirmation.textContent).toContain("This cannot be undone.");
     expect(hooks.deleteNotification).not.toHaveBeenCalled();
     const keep = within(confirmation).getByRole("button", { name: "Keep notification" });
-    expect(document.activeElement).toBe(keep);
-    expect(within(confirmation).getByRole("button", { name: "Delete notification" }).classList.contains("button-danger")).toBe(true);
+    await vi.waitFor(() => expect(document.activeElement).toBe(keep));
+    expect(within(confirmation).getByRole("button", { name: "Delete notification" })).toBeTruthy();
 
     fireEvent.click(keep);
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.getByRole("dialog", { name: "notifications center" })).toBeTruthy();
     expect(hooks.deleteNotification).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(deleteTrigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(deleteTrigger));
   });
 
-  it("executes only the confirmed notification and closes after success", () => {
+  it("executes only the confirmed notification and closes after success", async () => {
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete notification: Budget exhausted" }));
-    const confirmation = screen.getByRole("alertdialog", { name: "Delete notification?" });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete notification: Budget exhausted" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "Delete notification?" });
 
     fireEvent.click(within(confirmation).getByRole("button", { name: "Delete notification" }));
     expect(hooks.deleteNotification).toHaveBeenCalledWith("notification-1", {
@@ -212,16 +240,16 @@ describe("NotificationsCenter destructive confirmation", () => {
     });
     const options = hooks.deleteNotification.mock.calls[0]![1] as { onSuccess: () => void };
     act(() => options.onSuccess());
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.getByRole("dialog", { name: "notifications center" })).toBeTruthy();
   });
 
-  it("keeps the record and reports a failed deletion truthfully", () => {
+  it("keeps the record and reports a failed deletion truthfully", async () => {
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete notification: Budget exhausted" }));
-    const confirmation = screen.getByRole("alertdialog", { name: "Delete notification?" });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete notification: Budget exhausted" }));
+    const confirmation = await screen.findByRole("alertdialog", { name: "Delete notification?" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Delete notification" }));
     const options = hooks.deleteNotification.mock.calls[0]![1] as { onError: () => void };
 
@@ -230,12 +258,28 @@ describe("NotificationsCenter destructive confirmation", () => {
     expect(screen.getByRole("alert").textContent).toBe("Could not delete \"Budget exhausted\". The notification was not removed.");
   });
 
-  it("announces pending deletion and blocks Escape, backdrop, and repeat actions", () => {
+  it("dismisses an unconfirmed deletion from its backdrop without deleting", async () => {
+    hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
+    renderCenter();
+    fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete notification: Budget exhausted" }));
+    await screen.findByRole("alertdialog", { name: "Delete notification?" });
+
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]');
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop as HTMLElement);
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(screen.getByRole("dialog", { name: "notifications center" })).toBeTruthy();
+    expect(hooks.deleteNotification).not.toHaveBeenCalled();
+  });
+
+  it("announces pending deletion and blocks Escape, backdrop, and repeat actions", async () => {
     hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
     const view = renderCenter();
     fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete notification: Budget exhausted" }));
-    let confirmation = screen.getByRole("alertdialog", { name: "Delete notification?" });
+    const center = await screen.findByRole("dialog", { name: "notifications center" });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete notification: Budget exhausted" }));
+    let confirmation = await screen.findByRole("alertdialog", { name: "Delete notification?" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "Delete notification" }));
     hooks.deletePending = true;
     view.rerender(<CenterFixture />);
@@ -246,8 +290,11 @@ describe("NotificationsCenter destructive confirmation", () => {
     expect((within(confirmation).getByRole("button", { name: "Keep notification" }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(confirmation).getByRole("button", { name: "Deleting…" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(confirmation, { key: "Escape" });
-    fireEvent.click(confirmation.parentElement as HTMLElement);
+    const backdrop = document.querySelector<HTMLElement>('[data-slot="dialog-overlay"]');
+    fireEvent.click(backdrop as HTMLElement);
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Deleting…" }));
     expect(screen.getByRole("alertdialog", { name: "Delete notification?" })).toBeTruthy();
+    expect(center.isConnected).toBe(true);
     expect(hooks.deleteNotification).toHaveBeenCalledTimes(1);
   });
 });

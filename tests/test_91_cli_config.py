@@ -25,8 +25,9 @@ Contract updates
 """
 from __future__ import annotations
 
+import json
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from typer.testing import CliRunner
 
@@ -227,6 +228,60 @@ class TestCreateApiKeyCommand:
         assert mock_audit.call_args.kwargs.get("stage") == "auth"
         # Two commits: one for record+refresh, one after audit event.
         assert mock_session.commit.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# cli.py: provider-secret metadata output
+# ---------------------------------------------------------------------------
+
+
+def provider_metadata(secret_key: str, updated_at: str) -> dict[str, object]:
+    return {
+        "id": f"id-{secret_key}",
+        "scope": "provider",
+        "secret_key": secret_key,
+        "backend": "local",
+        "algorithm": "aes-gcm",
+        "key_version": 1,
+        "hint": "abcd",
+        "updated_at": updated_at,
+    }
+
+
+class TestProviderSecretCommands:
+    @patch("aila.cli.SecretStore")
+    def test_set_provider_secret_prints_stored_timestamp(self, mock_store_type, tmp_path):
+        timestamp = "2026-12-15T09:30:00+00:00"
+        store = mock_store_type.return_value
+        store.upsert_provider_secret = AsyncMock(return_value=provider_metadata("openai", timestamp))
+        value_file = tmp_path / "secret.txt"
+        value_file.write_text("plaintext-value\n", encoding="utf-8")
+
+        result = runner.invoke(
+            app,
+            ["set-provider-secret", "openai", "--no-prompt", "--value-file", str(value_file)],
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.output)["updated_at"] == timestamp
+        assert "plaintext-value" not in result.output
+        store.upsert_provider_secret.assert_awaited_once_with("openai", "plaintext-value")
+
+    @patch("aila.cli.SecretStore")
+    def test_list_provider_secrets_prints_every_stored_timestamp(self, mock_store_type):
+        timestamps = ["2026-12-15T09:30:00+00:00", "2026-12-15T10:00:00+00:00"]
+        store = mock_store_type.return_value
+        store.list_provider_secrets = AsyncMock(return_value=[
+            provider_metadata("openai", timestamps[0]),
+            provider_metadata("mistral", timestamps[1]),
+        ])
+
+        result = runner.invoke(app, ["list-provider-secrets"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.output)
+        assert payload["count"] == 2
+        assert [item["updated_at"] for item in payload["secrets"]] == timestamps
 
 
 # ---------------------------------------------------------------------------

@@ -5,7 +5,7 @@ Provides user account management and username/password authentication.
 Endpoints:
   POST /auth/login          -- Authenticate with username/password, get JWT tokens (PUBLIC)
   POST /auth/refresh/user   -- Exchange user refresh token for new access token (PUBLIC)
-  POST /auth/logout         -- Revoke a user refresh token (PUBLIC with valid token)
+  POST /auth/logout         -- Revoke the current access and user refresh tokens (PUBLIC with valid token)
   GET  /users               -- List users, paginated (ADMIN only)
   POST /users               -- Create user account (ADMIN only)
   GET  /users/{user_id}     -- Get a single user (ADMIN only)
@@ -34,15 +34,19 @@ from uuid import uuid4
 import httpx
 import structlog
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import update
 from sqlmodel import func, select
 
 from aila.api.auth import (
     ROLE_LEVELS,
     AuthContext,
+    TeamContext,
     hash_user_password,
     issue_user_jwt,
     issue_user_refresh_token,
     require_user_or_api_key,
+    revoke_access_token,
     verify_user_password,
 )
 from aila.api.constants import (
@@ -63,6 +67,7 @@ from aila.api.schemas.users import (
     LogoutRequest,
     LogoutResponse,
     RefreshTokenRequest,
+    RevokeAllSessionsResponse,
     RevokeSessionResponse,
     TokenResponse,
     UserCreateRequest,
@@ -75,7 +80,7 @@ from aila.platform.contracts import utc_now
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import RefreshTokenRecord, UserRecord
+from aila.storage.db_models import RefreshTokenRecord, TeamRecord, UserRecord
 
 __all__ = ["router"]
 
@@ -83,6 +88,7 @@ _log = logging.getLogger(__name__)
 _slog = structlog.get_logger(__name__)
 
 router = APIRouter(tags=["users"])
+_optional_bearer = HTTPBearer(auto_error=False)
 
 
 async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) -> AuthContext:
@@ -95,6 +101,13 @@ async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) ->
             detail=f"This endpoint requires 'admin' role or higher; current role: '{ctx.role}'",
         )
     return ctx
+
+
+def _admin_team_context(caller: AuthContext) -> TeamContext:
+    """Global administration follows platform identity, not selected data scope."""
+    if caller.is_platform_admin:
+        return TeamContext(team_id=None, is_admin=True)
+    return TeamContext.from_auth(caller)
 
 
 # Admin-only sub-router for user management
@@ -110,7 +123,7 @@ _admin_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-def _user_to_response(user: UserRecord) -> UserResponse:
+def _user_to_response(user: UserRecord, *, team_name: str | None = None) -> UserResponse:
     """Convert a UserRecord to UserResponse, never exposing hashed_password."""
     return UserResponse(
         id=user.id,
@@ -119,6 +132,7 @@ def _user_to_response(user: UserRecord) -> UserResponse:
         role=user.role,
         group_id=user.group_id,
         team_id=getattr(user, "team_id", None),  # TEAM-02
+        team_name=team_name,
         is_active=user.is_active,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
@@ -361,8 +375,8 @@ async def login(request: Request, response: Response, body: LoginRequest) -> Dat
     )
 
 
-@limiter.limit("5/minute")
 @router.post("/auth/refresh/user", response_model=DataEnvelope[TokenResponse], summary="Refresh user access token")
+@limiter.limit("5/minute")
 async def refresh_user_token(
     request: Request,
     response: Response,
@@ -449,40 +463,44 @@ async def refresh_user_token(
     )
 
 
+@router.post("/auth/logout", response_model=DataEnvelope[LogoutResponse], summary="Logout -- revoke access and refresh tokens")
 @limiter.limit("10/minute")
-@router.post("/auth/logout", response_model=DataEnvelope[LogoutResponse], summary="Logout -- revoke refresh token")
 async def logout(
     request: Request,
     response: Response,
     body: LogoutRequest | None = None,
     refresh_cookie: str | None = Cookie(default=None, alias=AILA_REFRESH_COOKIE),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_optional_bearer),
 ) -> DataEnvelope[LogoutResponse]:
-    """Revoke the caller's refresh token and clear the auth cookies.
+    """Revoke the caller's access and refresh tokens and clear auth cookies.
 
-    #119: the token comes from the ``aila_refresh`` HttpOnly cookie the
-    browser attaches automatically; a legacy body-supplied value still
-    works as a fallback. Both auth cookies (refresh + CSRF) are cleared
-    on the response so the SPA can drop its in-memory state and land
-    on the login screen without a stale cookie hanging around.
-
-    #36 (retained): the query-parameter shape stays rejected -- no
-    query field is declared for the token.
+    The access token's ``jti`` is deny-listed in Redis for its remaining
+    lifetime. The refresh token comes from the ``aila_refresh`` HttpOnly cookie
+    (or the legacy JSON body) and its persisted hash row is marked revoked.
+    Successful revocation clears both auth cookies; revocation-store failures
+    return 503 so the server never reports a logout it could not persist.
     """
     refresh_token = refresh_cookie or (body.refresh_token if body else None)
     revoked = False
-    if refresh_token:
-        token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
-        async with async_session_scope() as session:
-            stmt = select(RefreshTokenRecord).where(RefreshTokenRecord.token_hash == token_hash)
-            result = await session.exec(stmt)
-            record: RefreshTokenRecord | None = result.first()
-            if record and record.revoked_at is None:
-                record.revoked_at = datetime.now(UTC)
-                session.add(record)
-                await session.commit()
-                revoked = True
+    try:
+        if refresh_token:
+            token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
+            async with async_session_scope() as session:
+                stmt = select(RefreshTokenRecord).where(RefreshTokenRecord.token_hash == token_hash)
+                result = await session.exec(stmt)
+                record: RefreshTokenRecord | None = result.first()
+                if record and record.revoked_at is None:
+                    record.revoked_at = datetime.now(UTC)
+                    session.add(record)
+                    await session.commit()
+                    revoked = True
 
-    _clear_auth_cookies(response, secure=_cookies_secure(request))
+        if credentials is not None:
+            access_revoked = await revoke_access_token(credentials.credentials)
+            revoked = revoked or access_revoked
+    finally:
+        _clear_auth_cookies(response, secure=_cookies_secure(request))
+
     return DataEnvelope(data=LogoutResponse(revoked=revoked))
 
 
@@ -496,6 +514,7 @@ async def list_user_sessions(
     Per T-140-18: token_hash is never returned -- only metadata (IP, user-agent, timestamps).
     """
     async with async_session_scope() as session:
+        owner = await session.get(UserRecord, auth.user_id)
         stmt = (
             select(RefreshTokenRecord)
             .where(
@@ -511,6 +530,8 @@ async def list_user_sessions(
     sessions_data = [
         UserSessionResponse(
             id=str(record.id),
+            user_id=record.user_id,
+            username=owner.username if owner else None,
             ip_address=record.ip_address,
             user_agent=record.user_agent,
             created_at=record.created_at.isoformat() if record.created_at else None,
@@ -521,8 +542,28 @@ async def list_user_sessions(
     return DataEnvelope(data=sessions_data)
 
 
+@router.delete("/auth/sessions", response_model=DataEnvelope[RevokeAllSessionsResponse], summary="Revoke every session for current user")
 @limiter.limit("10/minute")
+async def revoke_all_user_sessions(
+    request: Request,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[RevokeAllSessionsResponse]:
+    """Revoke every active refresh token owned by the caller, including this session."""
+    async with async_session_scope() as db_session:
+        result = await db_session.execute(
+            update(RefreshTokenRecord)
+            .where(
+                RefreshTokenRecord.user_id == auth.user_id,
+                RefreshTokenRecord.revoked_at.is_(None),
+            )
+            .values(revoked_at=datetime.now(UTC))
+        )
+        await db_session.commit()
+    return DataEnvelope(data=RevokeAllSessionsResponse(revoked_count=result.rowcount or 0))
+
+
 @router.delete("/auth/sessions/{session_id}", response_model=DataEnvelope[RevokeSessionResponse], summary="Revoke a specific session")
+@limiter.limit("10/minute")
 async def revoke_session(
     request: Request,
     session_id: str,
@@ -559,32 +600,37 @@ async def list_users(
 
     Per D-26: offset/limit pagination with total count in DataEnvelope.meta.
     Per T-138-04: hashed_password is never included in responses.
-    Team-scoped (#36): a team-scoped admin sees only its team's users; a
-    god-tier admin (team_id=None, TEAM-06) sees all. The count/list statements
-    below use ``select(func.count())`` and a plain select that bypass the
-    do_orm_execute listener, so the team predicate is added explicitly.
+    Team-scoped (#36): permanent team admins see only their effective team's
+    users; platform admins retain global visibility with or without a selected
+    team. The count/list statements below use ``select(func.count())`` and a
+    plain select, so the permanent-team predicate is added explicitly.
     """
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         count_stmt = select(func.count()).select_from(UserRecord)
-        if caller.team_id is not None:
+        if not caller.is_platform_admin:
             count_stmt = count_stmt.where(UserRecord.team_id == caller.team_id)
         total_result = await session.exec(count_stmt)
         total = total_result.one()
 
         stmt = select(UserRecord).order_by(UserRecord.created_at).offset(offset).limit(limit)
-        if caller.team_id is not None:
+        if not caller.is_platform_admin:
             stmt = stmt.where(UserRecord.team_id == caller.team_id)
         result = await session.exec(stmt)
         users = list(result.all())
+        team_ids = {user.team_id for user in users if user.team_id is not None}
+        team_names: dict[str, str] = {}
+        if team_ids:
+            team_rows = (await session.exec(select(TeamRecord).where(TeamRecord.id.in_(team_ids)))).all()
+            team_names = {team.id: team.name for team in team_rows}
 
     return DataEnvelope(
-        data=[_user_to_response(u) for u in users],
+        data=[_user_to_response(u, team_name=team_names.get(u.team_id) if u.team_id else None) for u in users],
         meta={"total": total, "offset": offset, "limit": limit},
     )
 
 
-@limiter.limit("60/minute")
 @_admin_router.post("", response_model=DataEnvelope[UserResponse], status_code=status.HTTP_201_CREATED, summary="Create user")
+@limiter.limit("60/minute")
 async def create_user(
     request: Request,
     body: UserCreateRequest,
@@ -613,7 +659,7 @@ async def create_user(
 
     hashed_pw = hash_user_password(body.password)
     now = utc_now()
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         # Check username uniqueness
         existing_stmt = select(UserRecord).where(UserRecord.username == body.username)
         existing = (await session.exec(existing_stmt)).first()
@@ -623,10 +669,9 @@ async def create_user(
                 detail=f"Username '{body.username}' is already taken",
             )
 
-        # #36: a team-scoped admin can only create users inside their own
-        # team; the request body's team_id is ignored in that case. A god-tier
-        # admin (caller.team_id is None) may set any team_id, including None.
-        new_team_id = caller.team_id if caller.team_id is not None else body.team_id
+        # Permanent team admins can only create users inside their effective
+        # team. Platform admins retain global creation while a team is selected.
+        new_team_id = body.team_id if caller.is_platform_admin else caller.team_id
 
         user = UserRecord(
             username=body.username,
@@ -666,21 +711,21 @@ async def get_user(
 ) -> DataEnvelope[UserResponse]:
     """Return a single user by ID. Admin only.
 
-    Team-scoped (#36): a team-scoped admin reading a user in another team
-    receives 404 (never 403, so no cross-tenant existence oracle); a god-tier
-    admin (team_id=None, TEAM-06) sees any user.
+    Team-scoped (#36): a permanent team admin reading a user in another team
+    receives 404 (never 403, so no cross-tenant existence oracle). Platform
+    admins retain global reads with or without a selected team.
     """
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         user: UserRecord | None = await session.get(UserRecord, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
-    if caller.team_id is not None and getattr(user, "team_id", None) != caller.team_id:
+    if not caller.is_platform_admin and getattr(user, "team_id", None) != caller.team_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
     return DataEnvelope(data=_user_to_response(user))
 
 
-@limiter.limit("60/minute")
 @_admin_router.patch("/{user_id}", response_model=DataEnvelope[UserResponse], summary="Update user")
+@limiter.limit("60/minute")
 async def update_user(
     request: Request,
     user_id: str,
@@ -698,15 +743,15 @@ async def update_user(
             detail=f"Invalid role '{body.role}'. Must be one of: {sorted(VALID_ROLES)}",
         )
 
-    async with async_session_scope() as session:
+    async with async_session_scope(team_context=_admin_team_context(caller)) as session:
         user: UserRecord | None = await session.get(UserRecord, user_id)
         if user is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
-        # #36: a team-scoped admin mutating another team's user gets 404
-        # (never 403, so no cross-tenant existence oracle). A god-tier admin
-        # (caller.team_id is None) can edit any team's user.
-        if caller.team_id is not None and getattr(user, "team_id", None) != caller.team_id:
+        # Permanent team admins mutating another team's user get 404 (never
+        # 403, so no cross-tenant existence oracle). Platform admins retain
+        # global user administration while an effective team is selected.
+        if not caller.is_platform_admin and getattr(user, "team_id", None) != caller.team_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
         changes: dict = {}
@@ -721,6 +766,11 @@ async def update_user(
             changes["group_id"] = body.group_id
             user.group_id = body.group_id
         if body.team_id is not None:
+            if not caller.is_platform_admin and body.team_id != caller.team_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot reassign a user to another team.",
+                )
             changes["team_id"] = body.team_id
             user.team_id = body.team_id  # type: ignore[assignment]  # TEAM-02
         if body.is_active is not None:

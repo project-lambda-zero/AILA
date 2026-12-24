@@ -56,43 +56,40 @@ class AutomationScheduleRecord(TeamScopedMixin, SQLModel, table=True):
     enabled: bool = Field(default=True, index=True)
     disable_reason: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_by: str = Field(index=True)
+    owner_user_id: str | None = Field(default=None, nullable=True, index=True)
+    execution_user_id: str | None = Field(default=None, nullable=True, index=True)
+    modified_by: str | None = Field(default=None, nullable=True)
+    revision: int = Field(default=1, nullable=False)
+    deleted_by: str | None = Field(default=None, nullable=True)
+    deleted_at: datetime | None = Field(
+        default=None, nullable=True, sa_type=DateTime(timezone=True)
+    )
+    deleted_reason: str | None = Field(
+        default=None, sa_column=Column(Text, nullable=True)
+    )
     # Opaque, creator-owned ICUHUB grant selected explicitly for this schedule.
     # No token, subject credential, connection secret, or vendor config is stored.
     icuhub_grant_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     last_run_at: datetime | None = Field(default=None, nullable=True, sa_type=DateTime(timezone=True))
+    cron_cursor_at: datetime | None = Field(
+        default=None, nullable=True, sa_type=DateTime(timezone=True)
+    )
     last_run_result: str | None = Field(default=None, nullable=True)
 
 
 class AutomationRunRecord(SQLModel, table=True):
-    """History of one intended automation occurrence (#46).
+    """Durable, team-scoped state for one exact schedule occurrence.
 
-    Every distinct ``(schedule_id, occurrence_at)`` tuple maps to a
-    single row. ``occurrence_at`` is the cron-computed instant the
-    schedule was meant to fire (last ``get_prev`` result at or before
-    the runner's ``now``); two runner processes ticking the same
-    schedule at the same tick derive the same bucket and race on this
-    row.
-
-    The ``UNIQUE(schedule_id, occurrence_at)`` constraint is both the
-    run-history contract AND the second-order distributed-lock backstop
-    for the Redis-based lock in ``platform/automation/lock.py``: when
-    Redis is unavailable and the runner degrades to the DB fallback,
-    the INSERT itself is the atomic claim -- the losing process sees
-    ``IntegrityError`` and skips.
-
-    outcome values written by the runner:
-      - ``"running"``   -- inserted at run start, before submit.
-      - ``"submitted:<task_id>"`` -- overwrites ``running`` after the
-        queue submit returns; ``task_id`` also populated.
-      - ``"error:<ExcType>"`` -- overwrites ``running`` after the
-        isolation guard caught the submit path failing.
-
-    Not team-scoped: the operator dashboard reading this table joins
-    to ``automation_schedule_records`` for the team filter; keeping
-    the run-history flat avoids an RLS policy that would need to
-    duplicate the schedule table's policy.
+    ``UNIQUE(schedule_id, occurrence_at)`` is the cross-process claim backstop.
+    ``task_id`` is the deterministic TaskRecord/ARQ identity known before queue
+    submission. ``schedule_revision`` fences worker admission and all schedule
+    latest-field mutations; a terminal transition only edits this occurrence.
+    ``lease_expires_at`` schedules bounded orphan reconciliation, never blind
+    replay. ``linked_assessment_id`` is dispatch lineage, not an assessment
+    terminal result. ``coalesced`` rows audit occurrences suppressed by the
+    latest-occurrence-only downtime policy.
     """
 
     __tablename__ = "automation_run_records"
@@ -106,9 +103,17 @@ class AutomationRunRecord(SQLModel, table=True):
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     schedule_id: str = Field(index=True)
+    team_id: str | None = Field(default=None, nullable=True, index=True)
+    schedule_revision: int = Field(default=1, nullable=False)
     occurrence_at: datetime = Field(sa_type=DateTime(timezone=True))
     started_at: datetime = Field(sa_type=DateTime(timezone=True))
     finished_at: datetime | None = Field(default=None, nullable=True, sa_type=DateTime(timezone=True))
+    lease_expires_at: datetime | None = Field(
+        default=None, nullable=True, sa_type=DateTime(timezone=True), index=True
+    )
     outcome: str
-    task_id: str | None = Field(default=None, nullable=True)
+    detail: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    task_id: str | None = Field(default=None, nullable=True, index=True)
+    linked_assessment_id: str | None = Field(default=None, nullable=True, index=True)
+    coalesced_into_run_id: str | None = Field(default=None, nullable=True, index=True)
     runner_id: str | None = Field(default=None, nullable=True)

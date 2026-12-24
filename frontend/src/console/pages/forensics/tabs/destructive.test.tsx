@@ -114,18 +114,22 @@ describe("forensics destructive confirmations", () => {
         headers: { "content-type": "application/json" },
       });
     }));
-    const confirmation = vi.spyOn(window, "confirm").mockReturnValue(false);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(<QueryClientProvider client={client}>{renderTab()}</QueryClientProvider>);
 
     const actionButton = await screen.findByRole("button", { name: action });
     fireEvent.click(actionButton);
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining(recordName));
-    expect(confirmation).toHaveBeenCalledWith(expect.stringContaining(recordId));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain(recordName);
+    expect(dialog.textContent).toContain(recordId);
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
 
-    confirmation.mockReturnValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+
     fireEvent.click(actionButton);
+    fireEvent.click(await screen.findByRole("button", { name: `Confirm ${action}` }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.url.includes(endpoint) && call.url.includes(recordId))).toBe(true));
     client.clear();
   });

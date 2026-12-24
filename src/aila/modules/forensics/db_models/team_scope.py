@@ -124,27 +124,26 @@ PROJECT_SCOPED_CHILDREN: dict[type[Any], str] = {
 }
 
 
-def require_project_ownership(project: Any, auth_team_id: str | None) -> None:
-    """Guard: raise HTTP 403 if ``project`` is not owned by ``auth_team_id``.
+def require_project_ownership(
+    project: Any,
+    auth_team_id: str | None,
+    *,
+    is_platform_admin: bool,
+) -> None:
+    """Guard: raise HTTP 403 unless explicit admin or team ownership allows access.
 
-    ``auth_team_id`` follows the platform convention (see
-    :class:`aila.api.auth.AuthContext`):
-
-    * ``None`` -- admin / god-tier caller; every project passes.
-    * non-``None`` -- caller MUST match ``project.team_id`` exactly.
-
-    A project row whose ``team_id`` is ``None`` (created before team
-    isolation existed, or admin-owned) is treated as unowned and
-    accessible ONLY by an admin caller: a team-scoped caller trying to
-    read it is rejected. This matches the behaviour of
-    ``_team_filter`` in ``api_router.py`` (``WHERE team_id == <caller>``
-    excludes NULL-team rows for team callers), keeping the two paths
-    consistent.
+    ``auth_team_id`` is the caller's effective data scope. It never confers
+    platform-admin privileges: selecting no team is not proof of god-tier
+    identity. Only an unscoped ``is_platform_admin`` caller bypasses ownership
+    checks. A selected platform admin remains constrained to the effective
+    team. Otherwise the caller must have a concrete team matching
+    ``project.team_id`` exactly; team-less callers and NULL-team rows fail
+    closed.
     """
-    if auth_team_id is None:
+    if is_platform_admin and auth_team_id is None:
         return
     record_team = getattr(project, TEAM_ID_COLUMN, None)
-    if record_team != auth_team_id:
+    if auth_team_id is None or record_team != auth_team_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Project is not owned by your team.",
@@ -155,8 +154,10 @@ async def load_project_for_team(
     session: AsyncSession,
     project_id: str,
     auth_team_id: str | None,
+    *,
+    is_platform_admin: bool,
 ) -> Any:
-    """Load and return the project row after enforcing team ownership.
+    """Load and return the project row after enforcing explicit admin/team ownership.
 
     Raises:
         HTTPException 404 -- project row does not exist.
@@ -175,5 +176,9 @@ async def load_project_for_team(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Project {project_id} not found.",
         )
-    require_project_ownership(project, auth_team_id)
+    require_project_ownership(
+        project,
+        auth_team_id,
+        is_platform_admin=is_platform_admin,
+    )
     return project

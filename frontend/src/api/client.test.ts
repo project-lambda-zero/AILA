@@ -1,6 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, ApiSessionChangedError, apiFetch, configureApi, currentApiSession } from "./client";
+import {
+  ApiError,
+  ApiSessionChangedError,
+  apiFetch,
+  authorizedFetch,
+  clearTeamScope,
+  configureApi,
+  currentApiSession,
+  getTeamScopeSnapshot,
+  setTeamScope,
+  subscribeTeamScope,
+  syncTeamScopeIdentity,
+} from "./client";
 
 function stubFetch(response: Response) {
   const fetchMock = vi.fn(async () => response);
@@ -10,6 +22,8 @@ function stubFetch(response: Response) {
 
 describe("apiFetch response handling", () => {
   afterEach(() => {
+    clearTeamScope();
+    syncTeamScopeIdentity(null);
     vi.unstubAllGlobals();
   });
 
@@ -73,5 +87,69 @@ describe("apiFetch response handling", () => {
     await expect(pending).rejects.toBeInstanceOf(ApiSessionChangedError);
     expect(renew).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("sends one selected team on every authorized API path and none in platform scope", async () => {
+    syncTeamScopeIdentity({ id: "admin", role: "admin", team_id: null });
+    setTeamScope("team-blue");
+    const fetchMock = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ data: { ok: true } }), {
+      headers: { "content-type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await apiFetch("/vulnerability/scans");
+    await apiFetch("/sessions");
+    await apiFetch("/pentest/live/campaigns");
+
+    for (const call of fetchMock.mock.calls) {
+      expect(new Headers(call[1]?.headers).get("X-AILA-Team-ID")).toBe("team-blue");
+    }
+
+    setTeamScope(null);
+    await authorizedFetch("/admin/teams", { headers: { "X-AILA-Team-ID": "caller-override" } });
+    const platformCall = fetchMock.mock.calls.at(-1);
+    expect(new Headers(platformCall?.[1]?.headers).has("X-AILA-Team-ID")).toBe(false);
+    expect(getTeamScopeSnapshot()).toMatchObject({ teamId: null, hasSelection: true });
+    expect(JSON.parse(sessionStorage.getItem("aila.team-scope") ?? "{}")).toMatchObject({ team_id: null });
+  });
+
+  it("emits a generation and rejects an old-scope response after a switch", async () => {
+    syncTeamScopeIdentity({ id: "alice", role: "operator", team_id: "team-a" });
+    setTeamScope("team-a");
+    let resolveResponse!: (value: Response) => void;
+    const response = new Promise<Response>((resolve) => {
+      resolveResponse = resolve;
+    });
+    const fetchMock = vi.fn(() => response);
+    vi.stubGlobal("fetch", fetchMock);
+    const generations: number[] = [];
+    const unsubscribe = subscribeTeamScope(() => generations.push(getTeamScopeSnapshot().generation));
+    const session = currentApiSession();
+
+    const pending = apiFetch("/vr/investigations", { authSession: session });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    setTeamScope("team-b");
+    resolveResponse(new Response(JSON.stringify({ data: { secret: "team-a" } }), {
+      headers: { "content-type": "application/json" },
+    }));
+
+    await expect(pending).rejects.toBeInstanceOf(ApiSessionChangedError);
+    expect(generations).toEqual([session.teamScopeGeneration + 1]);
+    expect(getTeamScopeSnapshot()).toMatchObject({ teamId: "team-b", hasSelection: true });
+    unsubscribe();
+  });
+
+  it("clears stored selection on account and role transitions", () => {
+    syncTeamScopeIdentity({ id: "alice", role: "operator", team_id: "team-a" });
+    setTeamScope("team-a");
+
+    syncTeamScopeIdentity({ id: "bob", role: "operator", team_id: "team-b" });
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: "bob", teamId: null, hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
+
+    setTeamScope("team-b");
+    syncTeamScopeIdentity({ id: "bob", role: "reader", team_id: "team-b" });
+    expect(getTeamScopeSnapshot()).toMatchObject({ userId: "bob", teamId: null, hasSelection: false });
+    expect(sessionStorage.getItem("aila.team-scope")).toBeNull();
   });
 });

@@ -40,7 +40,11 @@ from .errors import (
     IcuHubInvalidationError,
     IcuHubRequestError,
 )
-from .models import IcuHubConnectionMetadata, IcuHubLinkCompletion
+from .models import (
+    IcuHubAuthorizationMode,
+    IcuHubConnectionMetadata,
+    IcuHubLinkCompletion,
+)
 from .tokens import icuhub_invalidations
 
 __all__ = [
@@ -72,6 +76,17 @@ class IcuHubLinkSnapshot:
     configured: bool
     link: IcuHubAccountLinkRecord | None
     connections: list[IcuHubConnectionMetadataRecord]
+
+
+async def _execute_personal_query(session: AsyncSession, statement: Any) -> Any:
+    """Execute an owner/id-pinned grant query without resource-team filtering."""
+    missing = object()
+    previous = session.info.pop("team_context", missing)
+    try:
+        return await session.execute(statement)
+    finally:
+        if previous is not missing:
+            session.info["team_context"] = previous
 
 
 async def _delete_connection_metadata(
@@ -137,21 +152,15 @@ async def mark_exact_grant_inactive(
             select(IcuHubAccountLinkRecord)
             .where(
                 IcuHubAccountLinkRecord.user_id == principal.user_id,
-                IcuHubAccountLinkRecord.team_id == principal.team_id
-                if principal.team_id is not None
-                else IcuHubAccountLinkRecord.team_id.is_(None),  # type: ignore[union-attr,attr-defined]
                 IcuHubAccountLinkRecord.grant_id == principal.grant_id,
             )
             .with_for_update()
         )
-        result = await session.execute(stmt)
+        result = await _execute_personal_query(session, stmt)
         link = result.scalars().first()
-        committed_principal = principal
         if link is not None:
-            committed_principal = await _commit_grant_inactive(
-                session, link, reason=reason
-            )
-    await icuhub_invalidations.invalidate(committed_principal)
+            await _commit_grant_inactive(session, link, reason=reason)
+    await icuhub_invalidations.invalidate(principal)
 
 
 class IcuHubLinkService:
@@ -189,19 +198,20 @@ class IcuHubLinkService:
         self, session: AsyncSession, user: UserRecord, *, for_update: bool = False
     ) -> IcuHubAccountLinkRecord | None:
         await activate_icuhub_owner(session, user.id)
-        team_id = getattr(user, "team_id", None)
         stmt = select(IcuHubAccountLinkRecord).where(
             IcuHubAccountLinkRecord.user_id == user.id,
-            IcuHubAccountLinkRecord.team_id == team_id
-            if team_id is not None
-            else IcuHubAccountLinkRecord.team_id.is_(None),  # type: ignore[union-attr,attr-defined]
         )
         if for_update:
             stmt = stmt.with_for_update()
-        result = await session.execute(stmt)
+        result = await _execute_personal_query(session, stmt)
         return result.scalars().first()
 
-    async def start_link(self, user: UserRecord) -> IcuHubLinkStart:
+    async def start_link(
+        self,
+        user: UserRecord,
+        *,
+        authorization_mode: IcuHubAuthorizationMode = "full",
+    ) -> IcuHubLinkStart:
         settings = await self.settings()
         transaction_id = secrets.token_urlsafe(24)
         state = secrets.token_urlsafe(32)
@@ -211,7 +221,10 @@ class IcuHubLinkService:
             hashlib.sha256(verifier.encode()).digest()
         ).rstrip(b"=").decode("ascii")
         authorization = await self.client.start_authorization(
-            state=state, nonce=nonce, code_challenge=challenge
+            authorization_mode=authorization_mode,
+            state=state,
+            nonce=nonce,
+            code_challenge=challenge,
         )
         now = datetime.now(UTC)
         inner = json.dumps(
@@ -219,6 +232,7 @@ class IcuHubLinkService:
                 "state": state,
                 "nonce": nonce,
                 "code_verifier": verifier,
+                "authorization_mode": authorization_mode,
                 "issued_at": now.timestamp(),
                 "expires_at": (now + _TRANSACTION_TTL).timestamp(),
             },
@@ -293,6 +307,8 @@ class IcuHubLinkService:
             for name in ("state", "nonce", "code_verifier")
         ):
             raise IcuHubRequestError("invalid_link_transaction", status_code=400)
+        if inner.get("authorization_mode") not in {"bootstrap", "full"}:
+            raise IcuHubRequestError("invalid_link_transaction", status_code=400)
         return inner
 
     def validate_link_state(
@@ -315,14 +331,22 @@ class IcuHubLinkService:
         if not code or len(code) > 2048:
             raise IcuHubRequestError("invalid_authorization_code", status_code=400)
         completion = await self.client.exchange_authorization_code(
-            code=code, code_verifier=transaction["code_verifier"]
+            authorization_mode=transaction["authorization_mode"],
+            code=code,
+            code_verifier=transaction["code_verifier"],
         )
         try:
-            return await self._store_completion(user, completion)
-        except (SQLAlchemyError, OSError):
+            return await self._store_completion(
+                user,
+                completion,
+                authorization_mode=transaction["authorization_mode"],
+            )
+        except (SQLAlchemyError, OSError, IcuHubRequestError) as exc:
+            if isinstance(exc, IcuHubRequestError) and exc.code != "grant_identity_changed":
+                raise
             # A newly created upstream grant must not be orphaned when the local
-            # commit fails. Revocation is best-effort; the original DB error stays
-            # authoritative and no success is reported.
+            # commit or exact-subject check fails. Grant reuse is excluded above:
+            # revoking that id would revoke the existing grant instead.
             try:
                 await self.client.revoke_grant(completion.grant_id)
             except (RuntimeError, OSError):
@@ -330,13 +354,23 @@ class IcuHubLinkService:
             raise
 
     async def _store_completion(
-        self, user: UserRecord, completion: IcuHubLinkCompletion
+        self,
+        user: UserRecord,
+        completion: IcuHubLinkCompletion,
+        *,
+        authorization_mode: IcuHubAuthorizationMode,
     ) -> IcuHubAccountLinkRecord:
         async with async_session_scope() as session:
             existing = await self._link(session, user, for_update=True)
             old_principal = self._principal(existing) if existing is not None else None
             if existing is not None and existing.grant_id == completion.grant_id:
                 raise IcuHubRequestError("grant_reuse", status_code=409)
+            if (
+                authorization_mode == "full"
+                and existing is not None
+                and existing.icuhub_subject != completion.icuhub_subject
+            ):
+                raise IcuHubRequestError("grant_identity_changed", status_code=409)
             now = datetime.now(UTC)
             if existing is None:
                 existing = IcuHubAccountLinkRecord(

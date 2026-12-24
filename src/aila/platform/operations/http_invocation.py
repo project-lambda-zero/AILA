@@ -8,6 +8,8 @@ from typing import Any
 from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
 
+from aila.api.auth import AuthContext
+
 from .errors import EXPECTED_INVOCATION_ERRORS
 from .models import (
     HttpOperationBinding,
@@ -106,6 +108,20 @@ async def invoke_http_operation(
         "client": ("127.0.0.1", 0),
         "server": ("aila.internal", 80),
     }
+    if not any(name.casefold() in _AUTH_HEADER_NAMES for name in context.auth_headers):
+        # Durable workers never persist credentials. Their already-revalidated
+        # principal crosses only this server-built ASGI scope; network clients
+        # cannot supply ASGI state or turn headers into an AuthContext.
+        scope["state"] = {
+            "auth_context": AuthContext(
+                user_id=context.user_id,
+                role=context.role,
+                auth_type=context.auth_type,
+                team_id=context.team_id,
+                home_team_id=None if context.is_platform_admin else context.team_id,
+                is_platform_admin=context.is_platform_admin,
+            )
+        }
     received = False
 
     async def receive() -> dict[str, Any]:
@@ -365,6 +381,8 @@ def _request_headers(
         lowered = name.casefold()
         if lowered in _AUTH_HEADER_NAMES:
             headers.append((lowered.encode("ascii"), str(value).encode("latin-1")))
+    if context.team_id is not None:
+        headers.append((b"x-aila-team-id", context.team_id.encode("utf-8")))
     if body_length:
         headers.append((b"content-type", b"application/json"))
         headers.append((b"content-length", str(body_length).encode("ascii")))

@@ -1,17 +1,18 @@
 /**
  * Shared kit for the bespoke `admin:cost` page (req 47): cross-segment types,
- * inline styles (CSS-var driven, mirroring the console design system), format
- * helpers, and the reusable chart primitives (SVG spend chart, DOM breakdown
+ * format helpers, and reusable chart primitives (SVG spend chart, DOM breakdown
  * bars, stat cards). The three segment components (overview / detail / configs)
  * and the page shell all import their contracts from here so nothing drifts.
  *
- * SVG note: CSS custom properties do NOT resolve inside SVG `fill`/`stroke`,
- * so the spend chart uses the literal `CHART` hex palette. Every other surface
- * is DOM and reads the design tokens directly.
+ * SVG presentation attributes read the same design tokens as the DOM surfaces,
+ * so the chart palette follows the active theme.
  */
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
-import { css } from "../../css";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { formatCost } from "../badges";
 
 /* -------------------------------- types ---------------------------------- */
 
@@ -66,14 +67,19 @@ export interface CostDetailProps {
 
 /* ------------------------------- helpers --------------------------------- */
 
-export function fmtUsd(n: number): string {
-  const a = Math.abs(n);
-  const dp = a > 0 && a < 1 ? 4 : 2;
-  return "$" + n.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+export function fmtUsd(n: number | null | undefined): string {
+  return formatCost(n);
 }
 
 export function fmtInt(n: number): string {
   return n.toLocaleString();
+}
+
+export function formatPricingExclusions(unpricedCount: number, unknownPricingCount: number): string {
+  return [
+    unpricedCount > 0 ? `${fmtInt(unpricedCount)} unpriced` : "",
+    unknownPricingCount > 0 ? `${fmtInt(unknownPricingCount)} unknown pricing` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 export function fmtPct(n: number): string {
@@ -100,93 +106,13 @@ export function apiErrMessage(err: unknown): string {
 
 /* -------------------------------- colors --------------------------------- */
 
-const H_WARN = "#ffb85f";
-
-/** Literal hex for SVG (CSS vars do not resolve in fill/stroke). `accent`
- *  matches the `--accent` token value. */
 export const CHART = {
-  accent: "#ff5f87",
-  grid: "#2a2a2a",
-  axis: "#7a7a7a",
+  accent: "var(--primary)",
+  grid: "var(--border)",
+  axis: "var(--muted-foreground)",
 } as const;
 
-/* -------------------------------- styles --------------------------------- */
-
-export const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));",
-);
-export const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-export const dot: CSSProperties = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-export const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-export const pad: CSSProperties = css("padding:12px 14px;");
-export const stack: CSSProperties = css("display:flex;flex-direction:column;gap:12px;");
-export const prose: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.6;color:var(--text-muted);",
-);
-export const emptyNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-export const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;",
-);
-export const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;padding:6px 9px;min-width:0;outline:none;width:100%;cursor:not-allowed;",
-);
-export const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-export const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
-);
-export const btnGhost: CSSProperties = css(
-  "padding:5px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-export const chipOk: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
-);
-export const chipFaint: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
-);
-export const chipWarn: CSSProperties = css(
-  `display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:12px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
-);
-export const label: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);",
-);
-export const warnText: CSSProperties = css(
-  `font-family:var(--font-mono);font-size:13px;color:${H_WARN};line-height:1.5;`,
-);
-export const okText: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--status-ok);",
-);
-
-/** Segment strip button (shell). */
-export function segButton(active: boolean): CSSProperties {
-  return css(
-    active
-      ? "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"
-      : "padding:5px 14px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-  );
-}
-
 /* ------------------------------- stat card ------------------------------- */
-
-const statCard: CSSProperties = css(
-  "flex:1;min-width:120px;display:flex;flex-direction:column;gap:5px;padding:11px 13px;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
-);
-const statLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const statValue: CSSProperties = css(
-  "font-family:var(--font-display,var(--font-mono));font-size:22px;line-height:1.1;letter-spacing:0.01em;",
-);
-const statSub: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;color:var(--text-muted);letter-spacing:0.03em;",
-);
 
 export function StatCard(props: {
   label: string;
@@ -194,20 +120,20 @@ export function StatCard(props: {
   sub?: string;
   tone?: "accent" | "ok" | "warn" | "muted";
 }): JSX.Element {
-  const color =
-    props.tone === "ok"
-      ? "var(--status-ok)"
-      : props.tone === "warn"
-        ? H_WARN
-        : props.tone === "accent"
-          ? "var(--accent)"
-          : "var(--text-primary)";
+  const valueClass =
+    props.tone === "warn"
+      ? "text-destructive"
+      : props.tone === "muted"
+        ? "text-muted-foreground"
+        : "text-primary";
   return (
-    <div style={statCard}>
-      <div style={statLabel}>{props.label}</div>
-      <div style={{ ...statValue, color }}>{props.value}</div>
-      {props.sub ? <div style={statSub}>{props.sub}</div> : null}
-    </div>
+    <Card size="sm" className="min-w-30 flex-1 gap-1">
+      <CardContent className="flex flex-col gap-1">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">{props.label}</div>
+        <div className={`text-[22px] leading-none ${valueClass}`}>{props.value}</div>
+        {props.sub ? <div className="text-xs text-muted-foreground">{props.sub}</div> : null}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -223,7 +149,11 @@ export function SpendChart(props: {
   const H = props.height ?? 160;
   const W = 560;
   if (points.length === 0) {
-    return <div style={{ ...emptyNote, minHeight: H }}>no spend recorded in this window</div>;
+    return (
+      <Empty style={{ minHeight: H }}>
+        <EmptyHeader><EmptyTitle>no spend recorded in this window</EmptyTitle></EmptyHeader>
+      </Empty>
+    );
   }
   const padL = 6;
   const padR = 6;
@@ -236,7 +166,7 @@ export function SpendChart(props: {
   return (
     <svg
       viewBox={`0 0 ${W} ${H}`}
-      style={{ width: "100%", height: "auto", display: "block" }}
+      className="block h-auto w-full"
       preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label="spend over time"
@@ -277,34 +207,6 @@ export interface BreakdownItem {
   count?: number;
 }
 
-const barRowBase =
-  "display:grid;grid-template-columns:minmax(90px,150px) 1fr minmax(90px,auto);gap:9px;align-items:center;width:100%;text-align:left;padding:5px 6px;border:1px solid transparent;border-radius:2px;background:transparent;";
-const barLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-);
-const barTrack: CSSProperties = css(
-  "height:9px;border-radius:2px;background:var(--surface-sunk);overflow:hidden;",
-);
-const barFill: CSSProperties = css(
-  "display:block;height:100%;background:color-mix(in srgb,var(--accent) 70%,transparent);",
-);
-const barVal: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);text-align:right;white-space:nowrap;",
-);
-const footNoteStyle: CSSProperties = css(
-  "padding-top:8px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
-);
-
-function barRow(active: boolean, clickable: boolean): CSSProperties {
-  const base = css(barRowBase);
-  return {
-    ...base,
-    cursor: clickable ? "pointer" : "default",
-    borderColor: active ? "var(--accent)" : "transparent",
-    background: active ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "transparent",
-  };
-}
-
 /** DOM horizontal-bar breakdown panel. Each row is a drill-in button when
  *  `onPick` is set; `activeKey` marks the selected dimension. */
 export function BreakdownBars(props: {
@@ -316,45 +218,45 @@ export function BreakdownBars(props: {
   foot?: string;
 }): JSX.Element {
   const items = props.items;
-  const max = Math.max(1e-9, ...items.map((i) => i.value));
+  const max = Math.max(1e-9, ...items.map((item) => item.value));
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>{props.title}</span>
-      </div>
+    <section className="flex min-h-0 w-full flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">{props.title}</span>
+      </header>
       {items.length === 0 ? (
-        <div style={emptyNote}>{props.empty ?? "no data in this window"}</div>
+        <Empty><EmptyHeader><EmptyTitle>{props.empty ?? "no data in this window"}</EmptyTitle></EmptyHeader></Empty>
       ) : (
-        <div style={pad}>
-          {items.map((it) => {
-            const pct = (it.value / max) * 100;
-            const active = props.activeKey === it.key;
+        <div className="p-3">
+          {items.map((item) => {
+            const pct = (item.value / max) * 100;
+            const active = props.activeKey === item.key;
             return (
-              <button
-                key={it.key}
+              <Button
+                key={item.key}
                 type="button"
+                variant="ghost"
                 disabled={!props.onPick}
-                onClick={() => props.onPick?.(it.key)}
+                onClick={() => props.onPick?.(item.key)}
                 aria-pressed={active}
-                style={barRow(active, !!props.onPick)}
+                className={`grid h-auto w-full grid-cols-[minmax(90px,150px)_1fr_minmax(90px,auto)] items-center gap-2 whitespace-normal rounded-md border px-2 py-1 text-left ${active ? "border-primary bg-primary/10" : "border-transparent"}`}
               >
-                <span style={barLabel} title={it.label}>
-                  {it.label}
+                <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[13px]" title={item.label}>
+                  {item.label}
                 </span>
-                <span style={barTrack}>
-                  <span style={{ ...barFill, width: `${pct}%` }} />
+                <span className="h-2 overflow-hidden rounded-sm bg-muted">
+                  <span className="block h-full bg-primary/70" style={{ width: `${pct}%` }} />
                 </span>
-                <span style={barVal}>
-                  {fmtUsd(it.value)}
-                  {it.count != null ? ` \u00b7 ${fmtInt(it.count)}` : ""}
+                <span className="text-right whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                  {fmtUsd(item.value)}{item.count != null ? ` · ${fmtInt(item.count)}` : ""}
                 </span>
-              </button>
+              </Button>
             );
           })}
-          {props.foot ? <div style={footNoteStyle}>{props.foot}</div> : null}
+          {props.foot ? <p className="pt-2 text-[13px] tracking-[0.03em] text-muted-foreground">{props.foot}</p> : null}
         </div>
       )}
-    </div>
+    </section>
   );
 }

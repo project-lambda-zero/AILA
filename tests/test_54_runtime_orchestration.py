@@ -42,10 +42,19 @@ from aila.platform.exceptions import (
     UpstreamError,
     ValidationError,
 )
+from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
 from aila.platform.operations.models import OperationContext
 from aila.platform.rate_limiter import TokenBucketRateLimiter
 from aila.platform.runtime import orchestrator as orch_mod
 from aila.platform.runtime.orchestrator import AILAPlatform
+from aila.platform.services.icuhub import (
+    ICUHUB_EXECUTION_PRINCIPAL,
+    IcuHubExecutionPrincipal,
+    IcuHubGrantInactiveError,
+    IcuHubGrantNotFoundError,
+    IcuHubGrantRequiredError,
+    bind_icuhub_principal,
+)
 from aila.storage.db_models import WorkflowRunRecord
 
 # --------------------------------------------------------------------------- #
@@ -468,6 +477,9 @@ async def test_handle_opens_a_separate_session_for_each_phase(
         # been closed by the time we get here.
         assert lifecycle[-1] == "open:session-1"
         assert "close:session-0" in lifecycle
+        execution_context = _kwargs["execution_context"]
+        assert isinstance(execution_context.icuhub_gateway, IcuHubMcpGateway)
+        assert ICUHUB_EXECUTION_PRINCIPAL.get() == principal
         return PlatformResponse(
             run_id=_kwargs["run_id"],
             action_id="m.act",
@@ -505,7 +517,15 @@ async def test_handle_opens_a_separate_session_for_each_phase(
     router.route = fake_route
     platform.router = router
 
-    resp = await platform.handle("hello")
+    principal = IcuHubExecutionPrincipal(
+        user_id="user-a",
+        team_id="team-a",
+        grant_id="grant-a",
+        icuhub_subject="subject-a",
+    )
+    async with bind_icuhub_principal(principal):
+        resp = await platform.handle("hello", team_id="team-a")
+    assert ICUHUB_EXECUTION_PRINCIPAL.get() is None
     assert resp.action_id == "m.act"
 
     # Three separate sessions were opened AND closed, in order.
@@ -584,8 +604,19 @@ async def test_execute_action_dispatches_registered_runtime_and_finalizes(
 
     dispatch_calls: list[dict[str, object]] = []
     finalized: list[tuple[str, WorkflowRunRecord, RunState]] = []
+    principal = IcuHubExecutionPrincipal(
+        user_id="user-a",
+        team_id="team-a",
+        grant_id="grant-a",
+        icuhub_subject="subject-a",
+    )
+    resolver = AsyncMock(return_value=principal)
+    monkeypatch.setattr(orch_mod, "resolve_icuhub_principal", resolver)
 
     async def fake_dispatch(**kwargs):
+        execution_context = kwargs["execution_context"]
+        assert isinstance(execution_context.icuhub_gateway, IcuHubMcpGateway)
+        assert ICUHUB_EXECUTION_PRINCIPAL.get() == principal
         dispatch_calls.append(kwargs)
         return PlatformResponse(
             run_id=kwargs["run_id"],
@@ -612,9 +643,14 @@ async def test_execute_action_dispatches_registered_runtime_and_finalizes(
             team_id="team-a",
             role="operator",
             auth_type="user",
+            icuhub_grant_id="grant-a",
         ),
     )
 
+    resolver.assert_awaited_once_with(
+        "user-a", team_id="team-a", grant_id="grant-a"
+    )
+    assert ICUHUB_EXECUTION_PRINCIPAL.get() is None
     assert response.module_payload == {"task_id": "task-1"}
     assert len(sessions) == 2
     assert dispatch_calls[0]["action_id"] == "m.act"
@@ -649,6 +685,9 @@ async def test_execute_action_failure_session_cannot_mask_module_error(
     monkeypatch.setattr(orch_mod, "async_session_scope", fake_scope)
     monkeypatch.setattr(orch_mod, "build_emitter", lambda **_kwargs: MagicMock())
     monkeypatch.setattr(orch_mod, "_dispatch_module_request", fake_dispatch)
+    monkeypatch.setattr(
+        orch_mod, "_resolve_direct_module_principal", AsyncMock(return_value=None)
+    )
 
     with pytest.raises(RuntimeError, match="module exploded"):
         await platform.execute_action(
@@ -661,3 +700,75 @@ async def test_execute_action_failure_session_cannot_mask_module_error(
             ),
         )
     assert scope_calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("auth_type", "user_id", "grant_id", "resolve_error"),
+    [
+        ("user", "user-a", None, IcuHubGrantRequiredError("unlinked")),
+        ("user", "user-a", "foreign-grant", IcuHubGrantNotFoundError("foreign")),
+        ("user", "user-a", "revoked-grant", IcuHubGrantInactiveError("revoked")),
+        ("api_key", "key-a", None, None),
+        ("system", "system", None, None),
+    ],
+    ids=["unlinked", "foreign", "revoked", "api-key", "system"],
+)
+async def test_execute_action_without_personal_grant_has_no_icuhub_capability(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_type: str,
+    user_id: str,
+    grant_id: str | None,
+    resolve_error: Exception | None,
+) -> None:
+    platform = _make_platform_stub()
+    profile = SimpleNamespace(action_id="m.act", module_id="m")
+    platform.runtime.module_registry.capability_profiles = lambda: [profile]
+
+    @asynccontextmanager
+    async def fake_scope(_settings):
+        yield _FakeRunSession("dispatch", [])
+
+    resolver = AsyncMock(side_effect=resolve_error)
+    monkeypatch.setattr(orch_mod, "resolve_icuhub_principal", resolver)
+    monkeypatch.setattr(orch_mod, "async_session_scope", fake_scope)
+    monkeypatch.setattr(orch_mod, "build_emitter", lambda **_kwargs: MagicMock())
+    monkeypatch.setattr(orch_mod, "_finalize_run", AsyncMock())
+
+    async def fake_dispatch(**kwargs):
+        assert kwargs["execution_context"].icuhub_gateway is None
+        assert ICUHUB_EXECUTION_PRINCIPAL.get() is None
+        return PlatformResponse(
+            run_id=kwargs["run_id"], action_id="m.act", message="completed"
+        )
+
+    monkeypatch.setattr(orch_mod, "_dispatch_module_request", fake_dispatch)
+    outer_principal = IcuHubExecutionPrincipal(
+        user_id="outer-user",
+        team_id="outer-team",
+        grant_id="outer-grant",
+        icuhub_subject="outer-subject",
+    )
+    async with bind_icuhub_principal(outer_principal):
+        response = await platform.execute_action(
+            "m.act",
+            operation_context=OperationContext(
+                user_id=user_id,
+                team_id="team-a" if auth_type != "system" else None,
+                role="operator",
+                auth_type=auth_type,
+                icuhub_grant_id=grant_id,
+            ),
+        )
+        assert ICUHUB_EXECUTION_PRINCIPAL.get() == outer_principal
+
+    assert response.action_id == "m.act"
+    assert ICUHUB_EXECUTION_PRINCIPAL.get() is None
+    if auth_type == "user":
+        resolver.assert_awaited_once_with(
+            user_id,
+            team_id="team-a",
+            grant_id=grant_id,
+        )
+    else:
+        resolver.assert_not_awaited()

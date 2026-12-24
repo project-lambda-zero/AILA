@@ -9,8 +9,15 @@ import type { ApiError } from "../../api/client";
 import { apiFetch } from "../../api/client";
 import { fetchWorkerResult } from "../../api/workerJobs";
 import type { TaskActionResponse } from "../../api/workerJobs";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { IntakeWizardProps } from "../contract";
-import { css } from "../css";
 import { WizardShell } from "../wizards";
 import type { WizardFieldIssue, WizardStepDef } from "../wizards";
 import type { ForensicsCfg } from "./config";
@@ -185,159 +192,144 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
       showPrimary={step !== 1}
     >
       {step === 0 && (
-        <div style={css("display:flex;flex-direction:column;gap:14px;")}>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Name</span>
-            <input
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="forensics-project-name">Project Name</FieldLabel>
+            <Input
+              id="forensics-project-name"
               value={projectName}
-              onChange={(e): void => setDescField("project_name", e.target.value)}
+              onChange={(event): void => setDescField("project_name", event.target.value)}
               placeholder="Project name"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
+              className="font-mono text-[13px]"
             />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Description</span>
-            <textarea
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="forensics-description">Description</FieldLabel>
+            <Textarea
+              id="forensics-description"
               value={description}
-              onChange={(e): void => setDescField("description", e.target.value)}
-              placeholder={"Brief description of the investigation\u2026"}
+              onChange={(event): void => setDescField("description", event.target.value)}
+              placeholder="Brief description of the investigation…"
               rows={3}
-              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.45;border-radius:3px;")}
+              className="resize-none text-[13px]"
             />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer Machine</span>
-            <select
-              value={machineId}
-              onChange={(e): void => setDescField("analyzer_machine", e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
-            >
-              <option value="">{"Select a system\u2026"}</option>
-              {fxSystems.map((s) => (
-                <option key={s.id} value={String(s.id)}>{s.name}{" \u00b7 "}{s.distro || s.host}</option>
-              ))}
-            </select>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="forensics-analyzer-machine">Analyzer Machine</FieldLabel>
+            <Select value={machineId || null} onValueChange={(value) => setDescField("analyzer_machine", value ?? "")}>
+              <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-[13px]">
+                <SelectValue placeholder="Select a system…" />
+              </SelectTrigger>
+              <SelectContent>
+                {fxSystems.map((system) => (
+                  <SelectItem key={system.id} value={String(system.id)}>
+                    {system.name}{" · "}{system.distro || system.host}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {fxSystems.length === 0 ? (
-              <span style={css("font-size:13px;color:var(--text-faint);")}>no systems registered {"\u2014"} add one on the systems page first</span>
+              <FieldDescription>no systems registered — add one on the systems page first</FieldDescription>
             ) : null}
-          </label>
-          <div>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Kind</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
-              {cfg.projectKinds.map((p) => {
-                const on = currentKind === p.k;
+          </Field>
+          <FieldSet>
+            <FieldLegend variant="label">Project Kind</FieldLegend>
+            <RadioGroup aria-label="Project Kind" value={currentKind} onValueChange={(value) => setKind(value)} className="grid gap-2 sm:grid-cols-2">
+              {cfg.projectKinds.map((projectKind) => {
+                const selected = currentKind === projectKind.k;
                 return (
-                  <button
-                    key={p.k}
-                    type="button"
-                    onClick={(): void => setKind(p.k)}
-                    style={css(
-                      `flex:1;display:flex;flex-direction:column;gap:4px;padding:11px 12px;text-align:left;cursor:pointer;border-radius:3px;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };background:${
-                        on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "var(--surface-card)"
-                      };`,
-                    )}
-                  >
-                    <span style={css(`font-family:var(--font-sans,system-ui);font-size:13px;color:${on ? "var(--accent)" : "var(--text-primary)"};`)}>{p.l}</span>
-                    <span style={css("font-size:13px;color:var(--text-faint);")}>{p.sub}</span>
-                  </button>
+                  <Card key={projectKind.k} size="sm" className={`gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
+                    <RadioGroupItem
+                      value={projectKind.k}
+                      aria-label={projectKind.l}
+                      className="aspect-auto size-auto min-h-20 w-full flex-col items-start justify-center gap-1 rounded-lg border-0 bg-transparent p-3 text-left data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
+                    >
+                      <span className={selected ? "text-[13px] text-primary" : "text-[13px] text-foreground"}>{projectKind.l}</span>
+                      <span className="whitespace-normal text-[13px] text-muted-foreground">{projectKind.sub}</span>
+                    </RadioGroupItem>
+                  </Card>
                 );
               })}
-            </div>
-            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
-              {activePk?.l ?? ""}: {activePk?.explain ?? ""}
-            </div>
-          </div>
-          <div>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer OS</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
-              {cfg.osKinds.map((o) => {
-                const on = analyzerOs === o.k;
+            </RadioGroup>
+            <FieldDescription>{activePk?.l ?? ""}: {activePk?.explain ?? ""}</FieldDescription>
+          </FieldSet>
+          <FieldSet>
+            <FieldLegend variant="label">Analyzer OS</FieldLegend>
+            <RadioGroup aria-label="Analyzer OS" value={analyzerOs} onValueChange={(value) => setDescField("analyzer_os", value)} className="grid grid-cols-2 gap-2">
+              {cfg.osKinds.map((osKind) => {
+                const selected = analyzerOs === osKind.k;
                 return (
-                  <button
-                    key={o.k}
-                    type="button"
-                    onClick={(): void => setDescField("analyzer_os", o.k)}
-                    style={css(
-                      `flex:1;display:flex;align-items:center;justify-content:center;padding:16px;cursor:pointer;border-radius:3px;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };background:${
-                        on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "var(--surface-card)"
-                      };color:${on ? "var(--accent)" : "var(--text-muted)"};font-family:var(--font-sans,system-ui);font-size:13px;`,
-                    )}
-                  >
-                    {o.l}
-                  </button>
+                  <Card key={osKind.k} size="sm" className={`gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
+                    <RadioGroupItem
+                      value={osKind.k}
+                      aria-label={osKind.l}
+                      className="aspect-auto size-auto min-h-12 w-full rounded-lg border-0 bg-transparent p-3 data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
+                    >
+                      {osKind.l}
+                    </RadioGroupItem>
+                  </Card>
                 );
               })}
-            </div>
-            <div style={css("margin-top:7px;font-size:13px;line-height:1.5;color:var(--text-muted);")}>
-              {activeOs?.explain ?? ""}
-            </div>
-          </div>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Evidence Directory</span>
-            <input
+            </RadioGroup>
+            <FieldDescription>{activeOs?.explain ?? ""}</FieldDescription>
+          </FieldSet>
+          <Field>
+            <FieldLabel htmlFor="forensics-evidence-directory">Evidence Directory</FieldLabel>
+            <Input
+              id="forensics-evidence-directory"
               value={evdir}
-              onChange={(e): void => setDescField("evidence_directory", e.target.value)}
+              onChange={(event): void => setDescField("evidence_directory", event.target.value)}
               placeholder="Absolute path on the analyzer"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;border-radius:3px;")}
+              className="font-mono text-[13px]"
             />
-          </label>
-        </div>
+          </Field>
+        </FieldGroup>
       )}
 
       {step === 1 && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css("font-size:13px;color:var(--text-muted);")}>
-            {fxBusy ? `creating project + checking readiness on system ${machineId} \u2014 ${evdir}` : ""}
+        <div className="flex flex-col gap-2">
+          <div className="text-[13px] text-muted-foreground">
+            {fxBusy ? `creating project + checking readiness on system ${machineId} — ${evdir}` : ""}
           </div>
           {fxError ? (
-            <div style={css("padding:9px 11px;border:1px solid var(--status-err, #d64545);background:color-mix(in srgb,var(--status-err, #d64545) 8%,transparent);border-radius:3px;font-size:13px;color:var(--text-primary);")}>
-              {fxError}
-            </div>
+            <Alert variant="destructive">
+              <AlertDescription>{fxError}</AlertDescription>
+            </Alert>
           ) : null}
         </div>
       )}
 
       {step === 2 && fxResult && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css(`padding:10px 12px;border:1px solid ${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};background:color-mix(in srgb,${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"} 7%,transparent);border-radius:3px;`)}>
-            <div style={css(`font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)}>
-              {fxResult.ready ? "readiness passed \u00b7 case ready" : "readiness failed \u2014 project created, fix the analyzer and re-check"}
+        <div className="flex flex-col gap-2">
+          <Card size="sm" className={fxResult.ready ? "gap-2 p-3 ring-primary" : "gap-2 p-3 ring-destructive"}>
+            <div className={fxResult.ready ? "text-xs uppercase tracking-[0.14em] text-primary" : "text-xs uppercase tracking-[0.14em] text-destructive"}>
+              {fxResult.ready ? "readiness passed · case ready" : "readiness failed — project created, fix the analyzer and re-check"}
             </div>
-            <div style={css("margin-top:7px;display:grid;grid-template-columns:96px 1fr;gap:5px 10px;font-size:13px;")}>
-              <span style={css("color:var(--text-faint);")}>project</span>
-              <span style={css("color:var(--text-primary);")}>{projectName}</span>
-              <span style={css("color:var(--text-faint);")}>kind</span>
-              <span style={css("color:var(--text-primary);")}>{activePk?.l ?? ""}</span>
-              <span style={css("color:var(--text-faint);")}>analyzer</span>
-              <span style={css("color:var(--text-primary);")}>
-                {fxResult.system_name} {"\u00b7"} {activeOs?.l ?? ""}
-              </span>
-              <span style={css("color:var(--text-faint);")}>evidence</span>
-              <span style={css("color:var(--text-primary);word-break:break-all;")}>{evdir}</span>
-            </div>
-            {fxResult.message ? (
-              <div style={css("margin-top:7px;font-size:13px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
-            ) : null}
-          </div>
-          <div style={css("font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>tool checks</div>
-          {fxResult.tools.map((t) => {
-            const ok = t.status === "ok" || t.status === "present" || t.status === "available";
-            const stStyle = css(
-              `font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err, #d64545)" : "var(--text-muted)"};`,
-            );
+            <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
+              <dt className="text-muted-foreground">project</dt>
+              <dd>{projectName}</dd>
+              <dt className="text-muted-foreground">kind</dt>
+              <dd>{activePk?.l ?? ""}</dd>
+              <dt className="text-muted-foreground">analyzer</dt>
+              <dd>{fxResult.system_name} · {activeOs?.l ?? ""}</dd>
+              <dt className="text-muted-foreground">evidence</dt>
+              <dd className="break-all">{evdir}</dd>
+            </dl>
+            {fxResult.message ? <div className="text-[13px] leading-relaxed text-muted-foreground">{fxResult.message}</div> : null}
+          </Card>
+          <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">tool checks</div>
+          {fxResult.tools.map((tool) => {
+            const ok = tool.status === "ok" || tool.status === "present" || tool.status === "available";
+            const missing = tool.status === "missing" || tool.status === "absent";
             return (
-              <div key={t.tool_name} style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}>
-                <span style={css(`width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${ok ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)} />
-                <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
-                  <span style={css("font-size:13px;color:var(--text-primary);")}>{t.tool_name}{t.required ? "" : " (opt)"}</span>
-                  <span style={css("font-size:13px;color:var(--text-faint);")}>{t.version || t.message || ""}</span>
+              <Card key={tool.tool_name} size="sm" className="flex-row items-center gap-2 px-3 py-2">
+                <span className={`size-2 shrink-0 rounded-sm ${ok ? "bg-primary" : missing ? "bg-destructive" : "bg-muted-foreground"}`} aria-hidden="true" />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-[13px] text-foreground">{tool.tool_name}{tool.required ? "" : " (opt)"}</span>
+                  <span className="text-[13px] text-muted-foreground">{tool.version || tool.message || ""}</span>
                 </span>
-                <span style={stStyle}>{t.status}</span>
-              </div>
+                <Badge variant={ok ? "secondary" : missing ? "destructive" : "outline"}>{tool.status}</Badge>
+              </Card>
             );
           })}
         </div>

@@ -15,18 +15,21 @@ Connection management: Uses the shared async Redis pool from
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import re
+import uuid
 from collections.abc import Mapping
 from functools import lru_cache
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import _StreamingResponse
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.types import Message, Receive, Scope, Send
 
 from aila.api.auth import require_user_or_api_key
 from aila.api.metrics import SILENT_FAILURE_TOTAL
@@ -39,6 +42,11 @@ _log = logging.getLogger(__name__)
 _IDEMPOTENCY_TTL = 86_400  # 24 hours
 _IDEMPOTENCY_PREFIX = "IDEM:"
 _IDEMPOTENCY_RECORD_VERSION = 2
+_IN_FLIGHT_SUFFIX = ":inflight"
+_RELEASE_CLAIM_SCRIPT = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) else return 0 end"
+)
 _BROWSER_TOKEN_PATH = "/me/integrations/icuhub/browser-token"
 _TOKEN_FIELDS = frozenset({"access_token", "refresh_token", "id_token"})
 
@@ -87,12 +95,17 @@ async def _authenticated_identity(request: Request) -> str | None:
         return None
     try:
         auth = await require_user_or_api_key(
-            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token.strip())
+            request,
+            HTTPAuthorizationCredentials(scheme="Bearer", credentials=token.strip()),
         )
     except HTTPException:
         # The endpoint remains the authority for the authentication error shape.
         return None
-    return f"{auth.auth_type}:{auth.user_id}:team:{getattr(auth, 'team_id', None) or ''}"
+    return (
+        f"{auth.auth_type}:{auth.user_id}:role:{auth.role}"
+        f":home:{auth.home_team_id or ''}:team:{auth.team_id or ''}"
+        f":platform:{int(auth.is_platform_admin)}"
+    )
 
 
 async def _request_fingerprint(request: Request) -> dict[str, str]:
@@ -143,6 +156,114 @@ def _is_cached_token_response(record: str | bytes) -> bool:
     return _is_token_response(cached["body"])
 
 
+def _cached_response(record: str | bytes | None, fingerprint: dict[str, str]) -> Response | None:
+    """Build an exact replay only from a complete, safe, matching record."""
+    if record is None:
+        return None
+    try:
+        data = json.loads(record)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != _IDEMPOTENCY_RECORD_VERSION:
+        return None
+    if data.get("fingerprint") != fingerprint:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "Idempotency-Key was reused with a different request",
+                "code": "idempotency_conflict",
+            },
+        )
+    body = data.get("body")
+    cache_control = data.get("cache_control")
+    if not (
+        isinstance(body, str)
+        and isinstance(data.get("status_code"), int)
+        and isinstance(data.get("content_type", "application/json"), str)
+        and not _is_failure_response(
+            data["status_code"],
+            data.get("content_type", "application/json"),
+            body.encode("utf-8"),
+        )
+        and (cache_control is None or isinstance(cache_control, str))
+        and not _is_token_response(body)
+        and not _has_no_store({"Cache-Control": cache_control or ""})
+    ):
+        return None
+    headers = {"X-Idempotency-Replayed": "true"}
+    if isinstance(cache_control, str) and cache_control:
+        headers["Cache-Control"] = cache_control
+    return Response(
+        content=body,
+        status_code=data["status_code"],
+        media_type=data.get("content_type", "application/json"),
+        headers=headers,
+    )
+
+
+def _claim_conflict(record: str | bytes | None, fingerprint: dict[str, str]) -> JSONResponse:
+    """Return deterministic duplicate semantics without executing the route."""
+    try:
+        claim = json.loads(record) if record is not None else None
+    except (TypeError, ValueError):
+        claim = None
+    same_request = isinstance(claim, dict) and claim.get("fingerprint") == fingerprint
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": (
+                "A request with this Idempotency-Key is still in progress; retry after it completes"
+                if same_request
+                else "Idempotency-Key was reused with a different request"
+            ),
+            "code": "idempotency_in_progress" if same_request else "idempotency_conflict",
+        },
+    )
+
+
+async def _release_claim(claim_key: str, claim_record: str) -> None:
+    """Release only this owner's claim; never delete a successor's ownership."""
+    try:
+        async with get_redis() as client:
+            await client.eval(_RELEASE_CLAIM_SCRIPT, 1, claim_key, claim_record)
+    except Exception:
+        _log.debug("Idempotency middleware: in-flight claim release failed")
+        SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
+
+
+def _sse_contains_error(body: bytes) -> bool:
+    """Recognize terminal SSE failures even when several events share a chunk."""
+    text = body.decode("utf-8", errors="replace")
+    for frame in re.split(r"\r?\n\r?\n", text):
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for line in frame.splitlines():
+            if line.startswith("event:"):
+                event_name = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.removeprefix("data:").lstrip())
+        if event_name == "error":
+            return True
+        if not data_lines:
+            continue
+        try:
+            payload = json.loads("\n".join(data_lines))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict) and payload.get("type") == "error":
+            return True
+    return False
+
+
+def _is_failure_response(status_code: int, content_type: str, body: bytes) -> bool:
+    if status_code >= 400:
+        return True
+    return (
+        content_type.split(";", 1)[0].strip().lower() == "text/event-stream"
+        and _sse_contains_error(body)
+    )
+
+
 def _redis_glob_literal(value: str) -> str:
     return re.sub(r"([\\*?\[\]])", r"\\\1", value)
 
@@ -170,13 +291,152 @@ def _is_idempotency_exempt(path: str) -> bool:
     return any(pattern.fullmatch(path) for pattern in _idempotency_exempt_patterns())
 
 
-class IdempotencyMiddleware(BaseHTTPMiddleware):
+async def _store_response_body(
+    *,
+    cache_key: str,
+    fingerprint: dict[str, str],
+    body: bytes,
+    status_code: int,
+    content_type: str,
+    cache_control: str | None,
+) -> None:
+    """Persist only completed, non-token response bodies for exact replay."""
+    if not _is_token_response(body):
+        try:
+            body_text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            body_text = None
+        if body_text is not None:
+            try:
+                async with get_redis() as client:
+                    await client.setex(
+                        cache_key,
+                        _IDEMPOTENCY_TTL,
+                        json.dumps({
+                            "version": _IDEMPOTENCY_RECORD_VERSION,
+                            "fingerprint": fingerprint,
+                            "status_code": status_code,
+                            "body": body_text,
+                            "content_type": content_type,
+                            "cache_control": cache_control,
+                        }),
+                    )
+            except Exception:
+                _log.debug("Idempotency middleware: Redis write failed, response still served")
+                SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
+        return
+
+    # Defend other token endpoints even if they forget their no-store policy,
+    # and remove any older entry for this bound request.
+    try:
+        async with get_redis() as client:
+            await client.delete(cache_key)
+    except Exception:
+        _log.debug("Idempotency middleware: token cache removal failed")
+        SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
+
+
+class IdempotencyMiddleware:
     """Replay cached responses for duplicate POST requests bearing an Idempotency-Key header."""
 
     def __init__(self, app) -> None:
-        super().__init__(app)
+        self.app = app
 
-    async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[override]
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive)
+        app_tasks: list[asyncio.Task[None]] = []
+
+        async def call_next(request: Request) -> Response:
+            messages: asyncio.Queue[Message | BaseException | None] = asyncio.Queue()
+
+            if getattr(request, "_body", None) is None:
+                app_receive = receive
+            else:
+                body = await request.body()
+                body_sent = False
+
+                async def app_receive() -> Message:
+                    nonlocal body_sent
+                    if not body_sent:
+                        body_sent = True
+                        return {"type": "http.request", "body": body, "more_body": False}
+                    # The outer response owns disconnect notification. Keeping
+                    # it away from the route lets an idempotent producer finish
+                    # its durable work after the downstream connection closes.
+                    return await asyncio.Future()
+
+            async def run_app() -> None:
+                try:
+                    await self.app(scope, app_receive, messages.put)
+                except BaseException as exc:
+                    messages.put_nowait(exc)
+                    raise
+                finally:
+                    messages.put_nowait(None)
+
+            app_tasks.append(asyncio.create_task(run_app()))
+
+            async def next_message() -> Message:
+                item = await messages.get()
+                if item is None:
+                    raise RuntimeError("No response returned.")
+                if isinstance(item, BaseException):
+                    raise item
+                return item
+
+            message = await next_message()
+            info = None
+            if message["type"] == "http.response.debug" and message.get("info") is not None:
+                info = message["info"]
+                message = await next_message()
+            if message["type"] != "http.response.start":
+                raise RuntimeError(f"Expected http.response.start, got {message['type']}")
+
+            async def body_stream():
+                while True:
+                    item = await messages.get()
+                    if item is None:
+                        raise RuntimeError("ASGI app ended before completing its response")
+                    if isinstance(item, BaseException):
+                        raise item
+                    if item["type"] == "http.response.pathsend":
+                        yield item
+                        return
+                    if item["type"] != "http.response.body":
+                        raise RuntimeError(f"Unexpected ASGI message: {item['type']}")
+                    body = item.get("body", b"")
+                    if body:
+                        yield body
+                    if not item.get("more_body", False):
+                        return
+
+            response = _StreamingResponse(
+                status_code=message["status"],
+                content=body_stream(),
+                info=info,
+            )
+            response.raw_headers = message["headers"]
+            return response
+
+        try:
+            response = await self.dispatch(request, call_next)
+            await response(scope, receive, send)
+        except asyncio.CancelledError:
+            for task in app_tasks:
+                task.cancel()
+            await asyncio.gather(*app_tasks, return_exceptions=True)
+            raise
+        except BaseException:
+            await asyncio.gather(*app_tasks, return_exceptions=True)
+            raise
+        else:
+            await asyncio.gather(*app_tasks)
+
+    async def dispatch(self, request: Request, call_next) -> Response:
         if request.method != "POST":
             return await call_next(request)
 
@@ -233,38 +493,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         if cached is not None:
-            try:
-                data = json.loads(cached)
-            except (TypeError, ValueError):
-                data = None
-            if isinstance(data, dict) and data.get("version") == _IDEMPOTENCY_RECORD_VERSION:
-                if data.get("fingerprint") != fingerprint:
-                    return JSONResponse(
-                        status_code=409,
-                        content={
-                            "detail": "Idempotency-Key was reused with a different request",
-                            "code": "idempotency_conflict",
-                        },
-                    )
-                body = data.get("body")
-                cache_control = data.get("cache_control")
-                if (
-                    isinstance(body, str)
-                    and isinstance(data.get("status_code"), int)
-                    and isinstance(data.get("content_type", "application/json"), str)
-                    and (cache_control is None or isinstance(cache_control, str))
-                    and not _is_token_response(body)
-                    and not _has_no_store({"Cache-Control": cache_control or ""})
-                ):
-                    headers = {"X-Idempotency-Replayed": "true"}
-                    if isinstance(cache_control, str) and cache_control:
-                        headers["Cache-Control"] = cache_control
-                    return Response(
-                        content=body,
-                        status_code=data["status_code"],
-                        media_type=data.get("content_type", "application/json"),
-                        headers=headers,
-                    )
+            replay = _cached_response(cached, fingerprint)
+            if replay is not None:
+                return replay
             # Invalid, legacy, and token-bearing records are removed rather than
             # replayed. The request then establishes a safe bound record.
             try:
@@ -274,47 +505,132 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 _log.debug("Idempotency middleware: unsafe cache entry removal failed")
                 SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
 
-        response = await call_next(request)
+        claim_key = cache_key + _IN_FLIGHT_SUFFIX
+        claim_record = json.dumps({
+            "owner": uuid.uuid4().hex,
+            "fingerprint": fingerprint,
+        }, separators=(",", ":"))
+        try:
+            async with get_redis() as client:
+                while True:
+                    claimed = await client.set(
+                        claim_key,
+                        claim_record,
+                        ex=_IDEMPOTENCY_TTL,
+                        nx=True,
+                    )
+                    if claimed:
+                        break
+                    # The owner may have completed between our first read and
+                    # SET NX. Prefer its durable response over an in-flight 409.
+                    cached = await client.get(cache_key)
+                    replay = _cached_response(cached, fingerprint)
+                    if replay is not None:
+                        return replay
+                    current_claim = await client.get(claim_key)
+                    if current_claim is not None:
+                        return _claim_conflict(current_claim, fingerprint)
+                    # The prior attempt failed and released its claim between
+                    # the two reads. Retry ownership instead of inventing work.
+        except Exception:
+            _log.debug("Idempotency middleware: Redis claim failed, passing through")
+            SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
+            return await call_next(request)
+
+        try:
+            response = await call_next(request)
+        except BaseException:
+            await asyncio.shield(_release_claim(claim_key, claim_record))
+            raise
         if _has_no_store(response.headers):
+            await _release_claim(claim_key, claim_record)
             return response
 
-        body_chunks: list[bytes] = []
-        async for chunk in response.body_iterator:
-            body_chunks.append(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
-        body_bytes = b"".join(body_chunks)
+        content_type = (
+            response.media_type
+            or response.headers.get("Content-Type")
+            or "application/json"
+        )
+        cache_control = response.headers.get("Cache-Control")
+        if content_type.split(";", 1)[0].strip().lower() == "text/event-stream":
+            events: asyncio.Queue[tuple[str, bytes | BaseException | None]] = asyncio.Queue()
 
-        if not _is_token_response(body_bytes):
-            try:
-                body_text = body_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                body_text = None
-            if body_text is not None:
+            async def consume_and_cache() -> None:
+                """Own upstream work independently of the downstream connection."""
+                body_chunks: list[bytes] = []
                 try:
-                    async with get_redis() as client:
-                        await client.setex(
-                            cache_key,
-                            _IDEMPOTENCY_TTL,
-                            json.dumps({
-                                "version": _IDEMPOTENCY_RECORD_VERSION,
-                                "fingerprint": fingerprint,
-                                "status_code": response.status_code,
-                                "body": body_text,
-                                "content_type": response.media_type or "application/json",
-                                "cache_control": response.headers.get("Cache-Control"),
-                            }),
+                    async for chunk in response.body_iterator:
+                        encoded = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+                        body_chunks.append(encoded)
+                        events.put_nowait(("chunk", encoded))
+                    body = b"".join(body_chunks)
+                    if not _is_failure_response(response.status_code, content_type, body):
+                        await _store_response_body(
+                            cache_key=cache_key,
+                            fingerprint=fingerprint,
+                            body=body,
+                            status_code=response.status_code,
+                            content_type=content_type,
+                            cache_control=cache_control,
                         )
-                except Exception:
-                    _log.debug("Idempotency middleware: Redis write failed, response still served")
-                    SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
-        else:
-            # Defend other token endpoints even if they forget their no-store
-            # policy, and remove any older entry for this bound request.
-            try:
-                async with get_redis() as client:
-                    await client.delete(cache_key)
-            except Exception:
-                _log.debug("Idempotency middleware: token cache removal failed")
-                SILENT_FAILURE_TOTAL.labels(component="redis_idempotency").inc()
+                    await _release_claim(claim_key, claim_record)
+                except asyncio.CancelledError:
+                    await asyncio.shield(_release_claim(claim_key, claim_record))
+                    raise
+                except Exception as exc:
+                    await _release_claim(claim_key, claim_record)
+                    events.put_nowait(("error", exc))
+                    return
+                events.put_nowait(("done", None))
+
+            producer = asyncio.create_task(consume_and_cache())
+
+            async def relay():
+                try:
+                    while True:
+                        kind, payload = await events.get()
+                        if kind == "chunk":
+                            # Yield before the producer finishes: idempotency
+                            # must not turn live SSE into a buffered reply.
+                            yield payload
+                        elif kind == "error":
+                            raise payload  # type: ignore[misc]
+                        else:
+                            break
+                finally:
+                    # A disconnect closes only this relay. The independent
+                    # producer keeps draining, persists the route's final row,
+                    # and publishes one exact replay for the stable key.
+                    if producer.done():
+                        await producer
+
+            return StreamingResponse(
+                relay(),
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                background=response.background,
+            )
+
+        body_chunks: list[bytes] = []
+        try:
+            body_iterator = getattr(response, "body_iterator", None)
+            if body_iterator is None:
+                body_bytes = response.body
+            else:
+                async for chunk in body_iterator:
+                    body_chunks.append(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+                body_bytes = b"".join(body_chunks)
+            if not _is_failure_response(response.status_code, content_type, body_bytes):
+                await _store_response_body(
+                    cache_key=cache_key,
+                    fingerprint=fingerprint,
+                    body=body_bytes,
+                    status_code=response.status_code,
+                    content_type=content_type,
+                    cache_control=cache_control,
+                )
+        finally:
+            await asyncio.shield(_release_claim(claim_key, claim_record))
 
         return Response(
             content=body_bytes,

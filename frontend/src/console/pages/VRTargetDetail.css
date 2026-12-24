@@ -1,0 +1,385 @@
+/* Native VR target composition. At 1400x880 the containing workspace begins
+ * at viewport (92, 76); these offsets place the title, phase strip, and domain
+ * rows at the authoritative SVG coordinates. */
+.vr-target-detail {
+  position: absolute;
+  inset: 0;
+  grid-column: 1 / -1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: normal;
+}
+
+.vr-target-overview {
+  position: absolute;
+  inset: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.vr-target-overview__title {
+  position: absolute;
+  top: 25px;
+  left: 50px;
+  max-width: calc(100% - 250px);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: "Segoe UI", sans-serif;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 28px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vr-target-overview__xray {
+  position: absolute;
+  top: 20px;
+  left: 1106px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 140px;
+  height: 38px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: "Segoe UI", sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.vr-target-overview__xray:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.vr-target-phase-strip {
+  position: absolute;
+  top: 82px;
+  right: 40px;
+  left: 50px;
+  box-sizing: border-box;
+  height: 62px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.vr-target-phase {
+  position: absolute;
+  top: 22px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.vr-target-phase--discovery { left: 28px; }
+.vr-target-phase--analysis { left: 258px; }
+.vr-target-phase--variant-hunt { left: 468px; }
+.vr-target-phase--validation { left: 898px; }
+.vr-target-phase--complete { color: var(--status-ok); }
+.vr-target-phase--active { color: var(--status-warn); }
+.vr-target-phase--pending { color: var(--muted-foreground); }
+.vr-target-phase--failed { color: var(--primary); }
+
+.vr-target-domains {
+  position: absolute;
+  top: 182px;
+  right: 40px;
+  left: 50px;
+}
+
+.vr-target-domain {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 70px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: "Segoe UI", sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vr-target-domain::after {
+  position: absolute;
+  top: 56px;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--muted);
+  content: "";
+}
+
+.vr-target-domain__label,
+.vr-target-domain__count,
+.vr-target-domain__arrow {
+  position: absolute;
+  top: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.vr-target-domain__label {
+  top: 11px;
+  left: 28px;
+  overflow: hidden;
+  max-width: 700px;
+  font-size: 16px;
+  text-overflow: ellipsis;
+}
+
+.vr-target-domain__count {
+  left: 1088px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+
+.vr-target-domain__count--summary { left: 1048px; }
+.vr-target-domain__count--latest { left: 1068px; }
+
+.vr-target-domain__arrow {
+  top: 11px;
+  left: 1158px;
+  color: var(--primary);
+  font-size: 16px;
+}
+
+.vr-target-overview__title:focus-visible,
+.vr-target-overview__xray:focus-visible,
+.vr-target-domain:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+
+.vr-target-domain:focus-visible { outline-offset: -2px; }
+
+/* Selected domains and target operations are real on-demand views. They never
+ * add chrome or operational data to the native overview. */
+.vr-target-domain-focus,
+.vr-target-operations {
+  position: absolute;
+  inset: 16px;
+  z-index: 20;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: "Segoe UI", sans-serif;
+}
+
+.vr-target-domain-focus__head,
+.vr-target-operations__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.vr-target-domain-focus__head > :first-child,
+.vr-target-operations__identity {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vr-target-operations:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.vr-target-operations[hidden] { display: none !important; }
+
+.vr-target-operations__head {
+  margin: calc(-1 * var(--space-4)) calc(-1 * var(--space-4)) 0;
+}
+
+.vr-target-operations__identity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.vr-target-operations__identity > strong {
+  overflow-wrap: anywhere;
+  font-size: 18px;
+  font-weight: 400;
+}
+
+.vr-target-detail--deleted {
+  box-sizing: border-box;
+  padding: 24px;
+}
+
+/* A selected target owns the whole page surface. The original list header is
+ * disclosed with operations so Back to list remains available without adding
+ * non-reference chrome to the native overview. */
+.data-page-body.has-detail:has(.vr-target-detail) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.data-page-body.has-detail:has(.vr-target-detail) .data-list-panel {
+  display: none;
+}
+
+.data-detail-panel:has(.vr-target-detail) {
+  overflow: hidden;
+}
+
+.data-detail-panel:has(.vr-target-detail) > .data-panel-title,
+.data-detail-panel:has(.vr-target-detail) > .detail-actions,
+.data-detail-panel:has(.vr-target-detail) > .detail-danger-zone {
+  display: none;
+}
+
+.data-detail-panel:has(.vr-target-operations:not([hidden])) > .data-panel-title {
+  position: relative;
+  display: flex;
+}
+
+.data-detail-panel:has(.vr-target-detail) > .detail-grid {
+  position: relative;
+  display: block;
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 1100px) {
+  .data-detail-panel:has(.vr-target-detail) > .data-panel-title {
+    position: relative;
+    display: flex;
+  }
+
+  .data-detail-panel:has(.vr-target-detail) > .detail-grid {
+    overflow: auto;
+  }
+
+  .vr-target-detail {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    min-height: 640px;
+    overflow: visible;
+  }
+
+  .vr-target-overview {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    box-sizing: border-box;
+    min-height: 640px;
+    padding: 24px;
+    overflow: visible;
+  }
+
+  .vr-target-overview__title,
+  .vr-target-overview__xray,
+  .vr-target-phase-strip,
+  .vr-target-domains {
+    position: relative;
+    inset: auto;
+  }
+
+  .vr-target-overview__title {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  .vr-target-overview__xray {
+    flex: 0 0 38px;
+  }
+
+  .vr-target-phase-strip {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 24px;
+    width: 100%;
+    height: auto;
+    min-height: 62px;
+    padding: 18px 20px;
+  }
+
+  .vr-target-phase {
+    position: static;
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .vr-target-domains { width: 100%; }
+
+  .vr-target-domain__label { max-width: calc(100% - 220px); }
+
+  .vr-target-domain__count,
+  .vr-target-domain__count--summary,
+  .vr-target-domain__count--latest {
+    right: 68px;
+    left: auto;
+  }
+
+  .vr-target-domain__arrow {
+    right: 20px;
+    left: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .vr-target-overview { padding: 18px; }
+
+  .vr-target-phase-strip { grid-template-columns: minmax(0, 1fr); }
+
+  .vr-target-domain__label { max-width: calc(100% - 170px); }
+
+  .vr-target-domain__count,
+  .vr-target-domain__count--summary,
+  .vr-target-domain__count--latest {
+    right: 48px;
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vr-target-domain__arrow { right: 12px; }
+
+  .vr-target-domain-focus,
+  .vr-target-operations { inset: 8px; }
+}

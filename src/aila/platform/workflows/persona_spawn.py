@@ -34,7 +34,7 @@ from sqlmodel import select as _select
 
 from aila.platform.contracts import utc_now
 from aila.platform.exceptions import WorkerUnreachableError
-from aila.platform.tasks.liveness import branch_has_live_task
+from aila.platform.tasks.liveness import live_branch_ids
 from aila.platform.uow import UnitOfWork
 
 if TYPE_CHECKING:
@@ -135,7 +135,7 @@ async def spawn_persona_siblings(
     group_id: str,
     task_queue: Any,
     strip_case_state: Callable[[str], str],
-    should_reactivate: Callable[[Any], Awaitable[bool]] | None = None,
+    reactivation_filter: Callable[[list[Any]], Awaitable[set[str]]] | None = None,
     sizing_hint: RoutingRecommendation | None = None,
 ) -> SiblingSpawnResult:
     """Spawn / reuse one branch per persona for ``investigation_id``.
@@ -143,7 +143,9 @@ async def spawn_persona_siblings(
     ``siblings`` is a tuple of persona members carrying a ``.value``
     string. ``strip_case_state`` composes the module's reject/directive
     strip helpers so a reactivated or freshly forked persona starts from
-    the same clean baseline.
+    the same clean baseline. ``reactivation_filter`` receives all completed
+    winners in one call and returns the subset of branch ids with pending
+    review work; batching that decision avoids two outcome reads per branch.
 
     ``sizing_hint`` is the pre-execution :class:`RoutingRecommendation`
     from :meth:`aila.platform.eval.routing_learner.RoutingLearner.recommend`
@@ -200,6 +202,43 @@ async def spawn_persona_siblings(
             if existing is None or _branch_priority(b) > _branch_priority(existing):
                 best_by_persona[b.persona_voice] = b
 
+        branch_by_id = {b.id: b for b in all_branches}
+        completed_winners = [
+            b for b in best_by_persona.values() if b.status == "completed"
+        ]
+        if reactivation_filter is None:
+            reactivatable_completed = {b.id for b in completed_winners}
+        else:
+            reactivatable_completed = await reactivation_filter(completed_winners)
+
+        zero_turn_losers = [
+            b for b in all_branches
+            if b.persona_voice
+            and b.id != best_by_persona[b.persona_voice].id
+            and b.turn_count == 0
+            and b.status == "abandoned"
+        ]
+        live_loser_ids = await live_branch_ids(
+            uow.session, [b.id for b in zero_turn_losers],
+        )
+        message_candidate_ids = [
+            b.id for b in zero_turn_losers if b.id not in live_loser_ids
+        ]
+        message_counts: dict[str, int] = {}
+        if message_candidate_ids:
+            count_rows = (await uow.session.execute(
+                _sql_text(
+                    f"SELECT branch_id, COUNT(*) AS message_count FROM {message_table} "
+                    "WHERE branch_id = ANY(:branch_ids) GROUP BY branch_id"
+                ).bindparams(branch_ids=message_candidate_ids),
+            )).all()
+            message_counts = {
+                str(row[0]): int(row[1] or 0) for row in count_rows
+            }
+
+        branch_ids_to_supersede: list[str] = []
+        branches_to_delete: list[Any] = []
+
         # Reactivate the winner per persona; abandon duplicates.
         for b in all_branches:
             if not b.persona_voice:
@@ -227,8 +266,7 @@ async def spawn_persona_siblings(
                 if (
                     _reactivate
                     and b.status == "completed"
-                    and should_reactivate is not None
-                    and not await should_reactivate(b)
+                    and b.id not in reactivatable_completed
                 ):
                     # Completed branch with no pending review work left --
                     # leave it completed. Resurrecting it here (turn_count
@@ -259,14 +297,7 @@ async def spawn_persona_siblings(
                     # survive reactivation. Agent-context reads filter on
                     # ``superseded_at IS NULL`` to reconstruct a fresh
                     # slate.
-                    await uow.session.execute(
-                        _sql_text(
-                            f"UPDATE {message_table} "
-                            "SET superseded_at = :ts "
-                            "WHERE branch_id = :bid "
-                            "AND superseded_at IS NULL"
-                        ).bindparams(ts=utc_now(), bid=b.id),
-                    )
+                    branch_ids_to_supersede.append(b.id)
                     result.reactivated.append(b.id)
                     _log.info(
                         "auto_deliberation: reactivated %s branch %s "
@@ -276,7 +307,7 @@ async def spawn_persona_siblings(
             elif (
                 b.turn_count == 0
                 and b.status == "abandoned"
-                and await branch_has_live_task(uow.session, b.id)
+                and b.id in live_loser_ids
             ):
                 # §92 single-liveness-authority -- this zero-turn
                 # abandoned loser has a live worker task running a turn on
@@ -305,22 +336,9 @@ async def spawn_persona_siblings(
                 # the superseded rows still have their FK parent for
                 # display + audit. Zero-message branches are safe to
                 # hard-delete because there's nothing to reference them.
-                _bt = branch_model.__tablename__
-                _mcount = (await uow.session.execute(
-                    _sql_text(
-                        f"SELECT COUNT(*) FROM {message_table} "
-                        "WHERE branch_id = :bid"
-                    ).bindparams(bid=b.id),
-                )).scalar() or 0
+                _mcount = message_counts.get(b.id, 0)
                 if _mcount == 0:
-                    await uow.session.execute(
-                        _sql_text(
-                            f"UPDATE {_bt} "
-                            "SET parent_branch_id = NULL "
-                            "WHERE parent_branch_id = :bid"
-                        ).bindparams(bid=b.id),
-                    )
-                    await uow.session.delete(b)
+                    branches_to_delete.append(b)
                     result.abandoned.append(b.id)
                     _log.info(
                         "auto_deliberation: hard-deleted stale zero-turn "
@@ -332,14 +350,7 @@ async def spawn_persona_siblings(
                     # via soft-supersede and leave the branch as
                     # abandoned (its current status). The row is kept so
                     # the superseded messages retain their FK parent.
-                    await uow.session.execute(
-                        _sql_text(
-                            f"UPDATE {message_table} "
-                            "SET superseded_at = :ts "
-                            "WHERE branch_id = :bid "
-                            "AND superseded_at IS NULL"
-                        ).bindparams(ts=utc_now(), bid=b.id),
-                    )
+                    branch_ids_to_supersede.append(b.id)
                     result.abandoned.append(b.id)
                     _log.info(
                         "auto_deliberation: archived transcript on "
@@ -358,6 +369,27 @@ async def spawn_persona_siblings(
                     "(turns=%d, keeping %s)",
                     b.persona_voice, b.id, b.turn_count, best.id,
                 )
+
+        if branch_ids_to_supersede:
+            await uow.session.execute(
+                _sql_text(
+                    f"UPDATE {message_table} "
+                    "SET superseded_at = :ts "
+                    "WHERE branch_id = ANY(:branch_ids) "
+                    "AND superseded_at IS NULL"
+                ).bindparams(ts=utc_now(), branch_ids=branch_ids_to_supersede),
+            )
+        if branches_to_delete:
+            delete_ids = [b.id for b in branches_to_delete]
+            await uow.session.execute(
+                _sql_text(
+                    f"UPDATE {branch_model.__tablename__} "
+                    "SET parent_branch_id = NULL "
+                    "WHERE parent_branch_id = ANY(:branch_ids)"
+                ).bindparams(branch_ids=delete_ids),
+            )
+            for branch_to_delete in branches_to_delete:
+                await uow.session.delete(branch_to_delete)
 
         # INSERT new branches for personas without one, in this same UoW
         # so the whole panel is all-or-nothing. Inherit the primary's
@@ -400,11 +432,7 @@ async def spawn_persona_siblings(
                 parent.strategy_family = inherited_family
                 uow.session.add(parent)
             for reactivated_id in result.reactivated:
-                reactivated_row = (await uow.session.exec(
-                    _select(branch_model).where(
-                        branch_model.id == reactivated_id,
-                    ),
-                )).first()
+                reactivated_row = branch_by_id.get(reactivated_id)
                 if reactivated_row is not None and (
                     not reactivated_row.strategy_family
                     or not str(reactivated_row.strategy_family).strip()

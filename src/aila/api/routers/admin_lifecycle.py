@@ -8,7 +8,7 @@ Every endpoint writes (or reads) a ``LifecycleTransitionRecord`` row --
 the stage moves that this router exposes are the same ones an operator
 would otherwise trigger by hand through a code release.
 
-All endpoints require god-tier admin (team_id=None): the production
+All endpoints require platform admin (is_platform_admin=True): the production
 alias for a prompt key is platform-wide and gates every team's
 investigations, exactly like the underlying prompt-version store
 (RFC-09) and the eval-harness (RFC-08). Every request is rate-limited
@@ -81,15 +81,15 @@ async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Lifecycle transitions flip the production alias for a prompt key
-    across every team, so a team-scoped admin is refused; only a god-tier
-    admin (team_id=None) may evaluate, promote, or rollback a version
+    across every team, so a permanent team admin is refused; explicit
+    platform-admin identity may evaluate, promote, or rollback a version
     that gates every team's investigations."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agent-lifecycle administration is restricted to god-tier administrators.",

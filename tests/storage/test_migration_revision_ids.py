@@ -8,7 +8,7 @@ __all__: list[str] = []
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MIGRATION_DIR = _REPO_ROOT / "src" / "aila" / "alembic" / "versions"
-_EXPECTED_HEAD = "181_session_operations"
+_EXPECTED_HEAD = "187_litellm_validation_sends"
 
 
 def _assigned_literal(tree: ast.Module, name: str, path: Path) -> object:

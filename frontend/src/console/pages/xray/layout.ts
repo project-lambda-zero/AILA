@@ -65,4 +65,4 @@ export interface PaneProps {
 export type PaneView = (id: string) => PaneProps;
 
 // Shared grid for the four-pane layouts.
-export const grid2 = css("flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;padding:12px;");
+export const grid2 = css("flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:var(--space-3);padding:var(--space-3);");

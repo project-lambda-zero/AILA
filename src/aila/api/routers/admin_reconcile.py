@@ -8,7 +8,7 @@ the periodic reaper already performs -- this endpoint just packages them
 as a single per-task heal for an operator triaging a stuck run without
 waiting for the cron sweep.
 
-All endpoints require god-tier admin (team_id=None): reconciliation
+All endpoints require platform admin (is_platform_admin=True): reconciliation
 touches TaskRecord + workflow_state_cursor + ARQ lock keys across every
 team, so a team-scoped admin is refused rather than allowed to heal
 another team's runs.
@@ -48,15 +48,15 @@ async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Reconciliation touches TaskRecord + cursor + ARQ lock keys across
-    every team, so a team-scoped admin is refused; only a god-tier admin
-    (team_id=None) may heal drift on a task that may belong to another
+    every team, so a permanent team admin is refused; only explicit
+    platform-admin identity may heal drift on a task that may belong to another
     team's investigation."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

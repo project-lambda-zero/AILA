@@ -1,7 +1,13 @@
 import type { Dispatch, JSX, SetStateAction } from "react";
+import { Star } from "lucide-react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription } from "@/components/ui/empty";
 import type { Investigation, Message } from "../../../../api/types";
 import { css } from "../../../css";
+import { ActButton } from "../actions";
 import { CtlButton } from "../chrome";
 import type { PaneProps } from "../layout";
 import { Panel } from "../Panel";
@@ -23,10 +29,10 @@ export interface VrControl {
 export interface TurnsPanelProps {
   pane: PaneProps;
   inv: Investigation | undefined;
-  invId: string | null;
   caseId: string;
   target: string;
   control: VrControl;
+  actionsEnabled: boolean;
   onNarrative: () => void;
   narrativePending: boolean;
   onFavorite: () => void;
@@ -49,10 +55,10 @@ export interface TurnsPanelProps {
 export function TurnsPanel({
   pane,
   inv,
-  invId,
   caseId,
   target,
   control,
+  actionsEnabled,
   onNarrative,
   narrativePending,
   onFavorite,
@@ -81,59 +87,56 @@ export function TurnsPanel({
     if (control.data.resume_action === "reenqueued") return { tone: H.amber, text: "no checkpoint \u2014 re-enqueued fresh" };
     return { tone: H.err, text: "resume failed \u2014 nothing enqueued" };
   })();
-  const canReenqueue = Boolean(invId) && !control.isPending;
+  const canReenqueue = actionsEnabled && !control.isPending;
   return (
     <Panel
       {...pane}
       title="turns"
       tag="T"
       actions={
-        <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:5px;")}>
-          <CtlButton label={isPaused ? "resume" : "pause"} onClick={() => control.mutate(isPaused ? "resume" : "pause")} enabled={(invRunning || isPaused) && !control.isPending} />
-          {resumeFeedback ? <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${resumeFeedback.tone};border:1px solid color-mix(in srgb,${resumeFeedback.tone} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{resumeFeedback.text}</span> : null}
-          <CtlButton label="narrative" onClick={onNarrative} enabled={(d?.outcome_count ?? 0) > 0 && !narrativePending} />
-          <CtlButton label="re-verify" onClick={() => control.mutate("verify")} enabled={(d?.outcome_count ?? 0) > 0 && !control.isPending} />
-          <CtlButton label="export" onClick={onExport} enabled={messageCount > 0} />
-          <CtlButton label="reset" onClick={onReset} enabled={Boolean(invId) && !control.isPending} />
-          <button
-            type="button"
-            onClick={canReenqueue ? onReenqueue : undefined}
+        <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-1);")}>
+          <CtlButton label={isPaused ? "resume" : "pause"} onClick={() => control.mutate(isPaused ? "resume" : "pause")} enabled={actionsEnabled && (invRunning || isPaused) && !control.isPending} />
+          {resumeFeedback ? <Badge variant="outline" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase" style={{ color: resumeFeedback.tone, borderColor: `color-mix(in srgb, ${resumeFeedback.tone} 40%, transparent)` }}>{resumeFeedback.text}</Badge> : null}
+          <CtlButton label="narrative" onClick={onNarrative} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !narrativePending} />
+          <CtlButton label="re-verify" onClick={() => control.mutate("verify")} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !control.isPending} />
+          <CtlButton label="export" onClick={onExport} enabled={actionsEnabled && messageCount > 0} />
+          <CtlButton label="reset" onClick={onReset} enabled={actionsEnabled && !control.isPending} />
+          <ActButton
+            label="re-enqueue"
+            tone="err"
             disabled={!canReenqueue}
             title="Clear all cursors, cancel queued/running tasks, dispatch a fresh run (no checkpoint resume)"
-            className="xray-action xray-action--err"
-          >
-            re-enqueue
-          </button>
+            onClick={onReenqueue}
+          />
           {control.isPending ? (
-            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);padding:1px 6px;border-radius:2px;`)}>
-              working{"\u2026"}
-            </span>
+            <Badge role="status" variant="secondary" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase">working…</Badge>
           ) : null}
           {control.isError ? (
-            <span role="alert" style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--status-err);border:1px solid var(--status-err);padding:1px 6px;border-radius:2px;")}>
-              {control.error instanceof Error ? control.error.message : "action failed"}
-            </span>
+            <Alert variant="destructive" className="w-auto px-2 py-1 font-mono text-xs uppercase">
+              <AlertDescription>{control.error instanceof Error ? control.error.message : "action failed"}</AlertDescription>
+            </Alert>
           ) : null}
           {control.isSuccess ? (
-            <span style={css(`font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>
-              action applied
-            </span>
+            <Badge role="status" variant="outline" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase text-[var(--status-ok)]">action applied</Badge>
           ) : null}
         </div>
       }
       right={
         <>
           <span style={css("font-size:12px;color:var(--text-faint);")}>{turnGroups.length} turns</span>
-          <button type="button" aria-label={d?.is_favorite ? "unfavorite investigation" : "favorite investigation"} aria-pressed={d?.is_favorite ?? false} onClick={onFavorite} title="toggle favorite" className="xray-icon-button" style={css(`color:${d?.is_favorite ? "var(--status-warn)" : "var(--text-faint)"};`)}>{d?.is_favorite ? "\u2605" : "\u2606"}</button>
-          <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.mint};border:1px solid color-mix(in srgb,${H.mint} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>live tail</span>
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={d?.is_favorite ? "unfavorite investigation" : "favorite investigation"} aria-pressed={d?.is_favorite ?? false} disabled={!actionsEnabled} onClick={onFavorite} title="toggle favorite" className={d?.is_favorite ? "size-7 text-[var(--status-warn)]" : "size-7 text-muted-foreground"}>
+            <Star aria-hidden="true" fill={d?.is_favorite ? "currentColor" : "none"} />
+          </Button>
+          <Badge variant="outline" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-[var(--status-ok)]">live tail</Badge>
         </>
       }
     >
       {turnGroups.length === 0 ? (
-        <div style={css("padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>
-          <div style={css("font-size:13px;line-height:1.6;color:var(--text-muted);")}>
+        <Empty className="items-start justify-start gap-4 border-0 p-4 text-left">
+          <EmptyDescription className="text-left text-sm leading-6">
             No turn-by-turn transcript was recorded for this investigation. Its summary and any ratified outcome are below; the records and finding layouts show what was captured.
-          </div>
+          </EmptyDescription>
+          <EmptyContent className="max-w-none items-start gap-4">
           <div style={kv}>
             <span style={kLabel}>case</span><span style={kVal}>{caseId}</span>
             <span style={kLabel}>target</span><span style={kVal}>{target}</span>
@@ -145,15 +148,16 @@ export function TurnsPanel({
             <span style={kLabel}>outcomes</span><span style={kVal}>{d?.outcome_count ?? 0}</span>
           </div>
           {d?.primary_outcome_verdict_head ? (
-            <div style={css("border-top:1px solid var(--border-faint);padding-top:12px;display:flex;flex-direction:column;gap:8px;")}>
-              <div style={css("display:flex;align-items:center;gap:8px;")}>
-                <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{(d.primary_outcome_kind ?? "outcome").replace(/_/g, " ")}</span>
+            <div style={css("border-top:1px solid var(--border-faint);padding-top:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
+              <div style={css("display:flex;align-items:center;gap:var(--space-2);")}>
+                <Badge variant="outline" className="h-5 rounded-sm font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-primary">{(d.primary_outcome_kind ?? "outcome").replace(/_/g, " ")}</Badge>
                 {d.primary_outcome_confidence ? <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{d.primary_outcome_confidence}</span> : null}
               </div>
               <div style={css("font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;color:var(--text-primary);")}>{d.primary_outcome_verdict_head.replace(/^#+\s*/, "")}</div>
             </div>
           ) : null}
-        </div>
+          </EmptyContent>
+        </Empty>
       ) : (
         <TurnList groups={turnGroups} openTurn={openTurn} setOpenTurn={setOpenTurn} resolvePersona={resolvePersona} showClock />
       )}

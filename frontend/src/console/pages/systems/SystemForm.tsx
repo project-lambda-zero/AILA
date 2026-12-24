@@ -16,14 +16,47 @@
  * On PUT, empty secret fields are omitted so the existing secret is
  * preserved; explicit "clear" buttons send null.
  *
- * Deletion is a separate red action inside the edit form -- confirmed inline.
+ * Deletion is a separate destructive action inside the edit form, confirmed
+ * by a nested alert dialog.
  *
  * The form body renders inside the shared WizardShell as one step so the
  * operator gets the guided chrome + invalid-field summary (AC4).
  */
 
 import { useRef, useState, type JSX } from "react";
-import { createPortal } from "react-dom";
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
 import {
   useCreateSystem,
@@ -33,7 +66,6 @@ import {
   type SystemCreateRequest,
   type SystemUpdateRequest,
 } from "../../../api/systems";
-import { useDialogFocus } from "../../useDialogFocus";
 import { WizardShell, FieldHelp, type WizardFieldIssue } from "../../wizards";
 import "./Systems.css";
 
@@ -117,7 +149,6 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const isEdit = props.mode !== "create";
   const editRow = props.mode === "create" ? null : props.mode.edit;
   const [f, setF] = useState<FieldsState>(() => (editRow ? seedFromExisting(editRow) : EMPTY));
-  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
 
   const create = useCreateSystem();
   const update = useUpdateSystem(editRow?.id ?? null);
@@ -130,12 +161,6 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const requestClose = (): void => {
     if (!busy) props.onClose();
   };
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: requestClose,
-    initialFocusRef: closeRef,
-    escapeDisabled: busy,
-  });
 
   const set = <K extends keyof FieldsState>(k: K, v: FieldsState[K]): void => {
     setF((prev) => ({ ...prev, [k]: v }));
@@ -189,27 +214,25 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
     ? (update.isPending ? "saving \u2026" : "save changes")
     : (create.isPending ? "creating \u2026" : "register system");
 
-  return createPortal(
-    <div className="systems-modal-scrim" onClick={requestClose}>
-      <div
-        ref={dialogRef}
-        role="dialog"
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }} disablePointerDismissal={busy}>
+      <DialogContent
+        className="systems-dialog systems-dialog--form max-h-[90vh] overflow-auto sm:max-w-3xl"
+        showCloseButton={false}
+        initialFocus={closeRef}
         aria-modal="true"
-        aria-label={stepTitle}
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        className="systems-dialog systems-dialog--form"
       >
-        <button
+        <DialogHeader className="sr-only">
+          <DialogTitle>{stepTitle}</DialogTitle>
+          <DialogDescription>Connection details and credentials for an SSH-reachable host.</DialogDescription>
+        </DialogHeader>
+        <DialogClose
           ref={closeRef}
-          type="button"
-          onClick={requestClose}
           disabled={busy}
-          aria-label="close"
-          className="button-ghost systems-dialog__close"
+          render={<Button variant="ghost" size="icon-sm" aria-label="close" className="systems-dialog__close" />}
         >
-          {"\u2715"}
-        </button>
+          <span aria-hidden="true">{"\u2715"}</span>
+        </DialogClose>
         <div className="systems-wizard">
           <WizardShell
             steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
@@ -224,23 +247,29 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
             error={errText}
           >
             {isEdit ? (
-              <div className={`systems-danger-zone${confirmDelete ? " is-confirming" : ""}`}>
-                {confirmDelete ? (
-                  <>
-                    <span className="systems-danger-zone__text systems-danger-zone__text--error">delete this system?</span>
-                    <span className="systems-flex-spacer" />
-                    <button type="button" onClick={doDelete} disabled={busy} className="button-danger">
-                      {del.isPending ? "deleting \u2026" : "confirm delete"}
-                    </button>
-                    <button type="button" onClick={() => setConfirmDelete(false)} disabled={busy} className="button-ghost">keep</button>
-                  </>
-                ) : (
-                  <>
-                    <span className="systems-danger-zone__text">remove this system from the registry</span>
-                    <span className="systems-flex-spacer" />
-                    <button type="button" onClick={() => setConfirmDelete(true)} disabled={busy} className="button-danger">delete</button>
-                  </>
-                )}
+              <div className="systems-danger-zone">
+                <span className="systems-danger-zone__text">remove this system from the registry</span>
+                <span className="systems-flex-spacer" />
+                <AlertDialog>
+                  <AlertDialogTrigger render={<Button type="button" variant="destructive" size="sm" disabled={busy} />}>
+                    delete
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>Delete this system?</AlertDialogTitle>
+                      <AlertDialogDescription>
+                        {editRow?.name} will be removed from the registry. This does not delete recorded findings.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {del.isError ? <Alert variant="destructive"><AlertDescription>{errText}</AlertDescription></Alert> : null}
+                    <AlertDialogFooter>
+                      <AlertDialogCancel disabled={busy}>keep</AlertDialogCancel>
+                      <AlertDialogAction variant="destructive" disabled={busy} onClick={doDelete}>
+                        {del.isPending ? "deleting \u2026" : "confirm delete"}
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
               </div>
             ) : null}
 
@@ -263,98 +292,98 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
               )}
             </div>
 
-            <label className="systems-field">
+            <Field>
               <span className="systems-field__label-row">
-                <span className="systems-field__label">distribution</span>
+                <FieldLabel htmlFor="system-distro">distribution</FieldLabel>
                 <FieldHelp text="Selects the OS-specific package-manager commands the scanner runs. Pick 'unknown' if you are not sure." />
               </span>
-              <select value={f.distro} onChange={(e) => set("distro", e.target.value)} className="systems-input">
-                {DISTRO_OPTIONS.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </label>
+              <Select value={f.distro} onValueChange={(value: string | null) => { if (value !== null) set("distro", value); }}>
+                <SelectTrigger id="system-distro" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {DISTRO_OPTIONS.map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
 
-            <label className="systems-field">
+            <Field>
               <span className="systems-field__label-row">
-                <span className="systems-field__label">role</span>
+                <FieldLabel htmlFor="system-role">role</FieldLabel>
                 <FieldHelp text="Free-text host role or kind (e.g. vuln-scan, analysis, poc, fuzz, forensics, sandbox). Drives the role filter on the registry list. Leave blank if unspecified." />
               </span>
-              <input
+              <Input
+                id="system-role"
                 type="text"
                 value={f.role}
                 onChange={(e) => set("role", e.target.value)}
                 maxLength={64}
                 placeholder="unspecified"
-                className="systems-input"
               />
-            </label>
+            </Field>
 
-            <label className="systems-field">
-              <span className="systems-field__label">description</span>
-              <textarea
+            <Field>
+              <FieldLabel htmlFor="system-description">description</FieldLabel>
+              <Textarea
+                id="system-description"
                 value={f.description}
                 onChange={(e) => set("description", e.target.value)}
                 rows={2}
-                className="systems-input systems-textarea"
               />
-            </label>
+            </Field>
 
             <div className="systems-secrets">
               <span className="systems-secrets__title">
                 ssh secrets {isEdit ? "\u00b7 leave blank to keep existing" : ""}
               </span>
-              <div className="systems-field">
-                <label className="systems-field__label-row" htmlFor="system-private-key">
-                  <span className="systems-field__label">private key (PEM)</span>
+              <Field>
+                <span className="systems-field__label-row">
+                  <FieldLabel htmlFor="system-private-key">private key (PEM)</FieldLabel>
                   <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
-                </label>
-                <textarea
+                </span>
+                <Textarea
                   id="system-private-key"
                   value={f.private_key}
                   onChange={(e) => set("private_key", e.target.value)}
                   rows={4}
                   placeholder={isEdit ? "Leave blank to keep the stored key" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
-                  className="systems-input systems-textarea systems-textarea--key"
+                  className="font-mono"
                 />
                 {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
-              </div>
+              </Field>
               <div className="systems-form__grid">
-                <div className="systems-field">
-                  <label className="systems-field__label-row" htmlFor="system-password">
-                    <span className="systems-field__label">password</span>
+                <Field>
+                  <span className="systems-field__label-row">
+                    <FieldLabel htmlFor="system-password">password</FieldLabel>
                     <FieldHelp text="Optional password auth. Only used when no private key is stored; encrypted at rest." />
-                  </label>
-                  <input
+                  </span>
+                  <Input
                     id="system-password"
                     type="password"
                     value={f.password}
                     onChange={(e) => set("password", e.target.value)}
                     autoComplete="new-password"
-                    className="systems-input"
                   />
                   {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
-                </div>
-                <div className="systems-field">
-                  <label className="systems-field__label-row" htmlFor="system-private-key-passphrase">
-                    <span className="systems-field__label">key passphrase</span>
+                </Field>
+                <Field>
+                  <span className="systems-field__label-row">
+                    <FieldLabel htmlFor="system-private-key-passphrase">key passphrase</FieldLabel>
                     <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
-                  </label>
-                  <input
+                  </span>
+                  <Input
                     id="system-private-key-passphrase"
                     type="password"
                     value={f.private_key_passphrase}
                     onChange={(e) => set("private_key_passphrase", e.target.value)}
                     autoComplete="new-password"
-                    className="systems-input"
                   />
                   {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
-                </div>
+                </Field>
               </div>
             </div>
           </WizardShell>
         </div>
-      </div>
-    </div>,
-    document.body,
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -365,18 +394,19 @@ function textField(
   onChange: (v: string) => void,
   required: boolean = false,
 ): JSX.Element {
+  const id = `system-${name}`;
   return (
-    <label className="systems-field">
-      <span className="systems-field__label">{label}</span>
-      <input
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Input
+        id={id}
         type="text"
         name={name}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         required={required}
-        className="systems-input"
       />
-    </label>
+    </Field>
   );
 }
 
@@ -387,34 +417,37 @@ function textFieldWithHelp(
   onChange: (v: string) => void,
   helpText: string,
 ): JSX.Element {
+  const id = `system-${name}`;
   return (
-    <label className="systems-field">
+    <Field>
       <span className="systems-field__label-row">
-        <span className="systems-field__label">{label}</span>
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
         <FieldHelp text={helpText} />
       </span>
-      <input
+      <Input
+        id={id}
         type="text"
+        inputMode={name === "port" ? "numeric" : undefined}
         name={name}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="systems-input"
       />
-    </label>
+      {name === "port" ? <FieldDescription>TCP port sshd listens on. Standard is 22.</FieldDescription> : null}
+    </Field>
   );
 }
 
 function clearToggle(on: boolean, set: (v: boolean) => void, label: string): JSX.Element {
+  const id = `clear-${label.replace(/[^a-z]+/g, "-")}`;
   return (
-    <label className="systems-clear-toggle">
-      <input
-        type="checkbox"
+    <Field orientation="horizontal" className="systems-clear-toggle w-auto items-center">
+      <Checkbox
+        id={id}
         checked={on}
-        onChange={(e) => set(e.target.checked)}
-        className="systems-clear-toggle__input"
+        onCheckedChange={(checked) => set(checked === true)}
       />
-      {label}
-    </label>
+      <FieldLabel htmlFor={id} className="font-normal">{label}</FieldLabel>
+    </Field>
   );
 }
 

@@ -13,6 +13,7 @@ import {
 import type { EvidenceItem, ProjectSummary } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { TextInput } from "../formControls";
 import { CtlBtn, DataTable, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
@@ -80,7 +81,7 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
       right={
         <>
           <CtlBtn
-            label={"\u25c0"}
+            label={<ChevronLeft aria-hidden="true" />}
             title="prev page"
             ariaLabel="Previous page"
             onClick={() => {
@@ -90,7 +91,7 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
             disabled={page === 1}
           />
           <CtlBtn
-            label={"\u25b6"}
+            label={<ChevronRight aria-hidden="true" />}
             title="next page"
             ariaLabel="Next page"
             onClick={() => {

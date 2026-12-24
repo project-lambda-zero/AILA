@@ -3,7 +3,11 @@ import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
 import { asRecord } from "../../api/parse";
-import { css } from "../css";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { KvGrid } from "./admin/kit";
 import { StatusBadge } from "./badges";
 
 /** Shape of GET /platform/mcp/instances/{id}/tools (apiFetch unwraps the
@@ -48,44 +52,40 @@ export function McpInstanceToolsDetail({
       ? "in sync"
       : "unapproved";
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:13px;align-items:center;")}>
-        <span style={css("color:var(--text-faint);")}>instance</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{instanceId}</span>
-        <span style={css("color:var(--text-faint);")}>approval</span>
-        <span style={css("color:var(--text-primary);")}>{approvalState}</span>
-        <span style={css("color:var(--text-faint);")}>schema hash</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{body?.schema_hash ?? "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>approved hash</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{body?.approved_hash ?? "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>drift</span>
-        <span>
-          <StatusBadge value={driftLabel} tone={driftTone} />
-        </span>
-      </div>
+    <div className="col-span-full flex min-w-0 flex-col gap-3">
+      <KvGrid rows={[
+        ["instance", instanceId],
+        ["approval", approvalState],
+        ["schema hash", body?.schema_hash ?? "—"],
+        ["approved hash", body?.approved_hash ?? "—"],
+        ["drift", <StatusBadge value={driftLabel} tone={driftTone} />],
+      ]} />
       {q.isLoading ? (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>loading live tool schema...</div>
+        <div className="flex items-center gap-2 font-mono text-sm text-muted-foreground" aria-busy="true">
+          <Spinner /><span>loading live tool schema...</span>
+        </div>
       ) : null}
       {q.error ? (
-        <div style={css("font-family:var(--font-mono);font-size:13px;color:#ffb85f;")}>failed to load tools: {(q.error as Error).message}</div>
+        <Alert variant="destructive">
+          <AlertTitle>failed to load tools</AlertTitle>
+          <AlertDescription>{(q.error as Error).message}</AlertDescription>
+        </Alert>
       ) : null}
       {body ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css("font-family:var(--font-mono);font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>tools ({tools.length})</div>
-          <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <div className="flex flex-col gap-1.5">
+          <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">tools ({tools.length})</div>
+          <div className="flex flex-col gap-1">
             {tools.length === 0 ? (
-              <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-faint);")}>the bridge returned no tools</div>
+              <Empty className="min-h-20 p-3"><EmptyHeader><EmptyTitle>the bridge returned no tools</EmptyTitle></EmptyHeader></Empty>
             ) : (
               tools.map((t, i) => {
                 const name = String(t["name"] ?? `tool-${i}`);
                 const desc = String(t["description"] ?? "");
                 return (
-                  <div key={name + ":" + i} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;flex-direction:column;gap:2px;")}>
-                    <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-primary);")}>{name}</div>
-                    {desc ? (
-                      <div style={css("font-size:13px;color:var(--text-muted);line-height:1.4;")}>{desc}</div>
-                    ) : null}
-                  </div>
+                  <Card key={name + ":" + i} size="sm" className="gap-1 rounded-md py-2">
+                    <CardHeader className="px-2"><CardTitle className="font-mono text-sm font-normal">{name}</CardTitle></CardHeader>
+                    {desc ? <CardContent className="px-2 text-sm leading-relaxed text-muted-foreground">{desc}</CardContent> : null}
+                  </Card>
                 );
               })
             )}

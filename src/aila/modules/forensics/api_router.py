@@ -867,7 +867,11 @@ def create_forensics_router() -> APIRouter:
         """
         from aila.modules.forensics.db_models import require_project_ownership
 
-        require_project_ownership(project, auth.team_id)
+        require_project_ownership(
+            project,
+            auth.team_id,
+            is_platform_admin=auth.is_platform_admin,
+        )
 
     @router.post(
         "/projects",
@@ -1221,19 +1225,20 @@ def create_forensics_router() -> APIRouter:
                 select(InvestigationRunRecord.id)
                 .where(InvestigationRunRecord.project_id == project_id)
             )).all())
-            for inv_id in inv_ids:
+            if inv_ids:
                 await uow.session.exec(
-                    sa_delete(AgentStepRecord).where(AgentStepRecord.investigation_id == inv_id)
+                    sa_delete(AgentStepRecord).where(
+                        AgentStepRecord.investigation_id.in_(inv_ids),
+                    )
                 )
                 await uow.session.exec(
                     sa_delete(AnswerCandidateRecord).where(
-                        AnswerCandidateRecord.investigation_id == inv_id
+                        AnswerCandidateRecord.investigation_id.in_(inv_ids),
                     )
                 )
-            for inv_id in inv_ids:
                 outcome_ids = list((await uow.session.exec(
                     select(ForensicsInvestigationOutcomeRecord.id).where(
-                        ForensicsInvestigationOutcomeRecord.investigation_id == inv_id,
+                        ForensicsInvestigationOutcomeRecord.investigation_id.in_(inv_ids),
                     ),
                 )).all())
                 if outcome_ids:
@@ -1244,17 +1249,17 @@ def create_forensics_router() -> APIRouter:
                     )
                 await uow.session.exec(
                     sa_delete(ForensicsInvestigationOutcomeRecord).where(
-                        ForensicsInvestigationOutcomeRecord.investigation_id == inv_id,
+                        ForensicsInvestigationOutcomeRecord.investigation_id.in_(inv_ids),
                     ),
                 )
                 await uow.session.exec(
                     sa_delete(ForensicsInvestigationMessageRecord).where(
-                        ForensicsInvestigationMessageRecord.investigation_id == inv_id,
+                        ForensicsInvestigationMessageRecord.investigation_id.in_(inv_ids),
                     ),
                 )
                 await uow.session.exec(
                     sa_delete(ForensicsInvestigationBranchRecord).where(
-                        ForensicsInvestigationBranchRecord.investigation_id == inv_id,
+                        ForensicsInvestigationBranchRecord.investigation_id.in_(inv_ids),
                     ),
                 )
             await uow.session.exec(

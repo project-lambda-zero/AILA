@@ -21,8 +21,8 @@ describe("StructuredData", () => {
     expect(screen.getByText("Yes")).toBeTruthy();
     expect(screen.getByText("evidence-1")).toBeTruthy();
     expect(screen.getByText("response contained the marker")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "Bytes" }).getAttribute("style")).toContain("text-align: right");
-    expect(screen.getByText("128").closest("td")?.getAttribute("style")).toContain("text-align: right");
+    expect(screen.getByRole("columnheader", { name: "Bytes" })).toHaveProperty("scope", "col");
+    expect(screen.getByText("128").closest("td")).toBeTruthy();
   });
 
   it("parses evidence JSON and hides internal identifiers while retaining public IDs", () => {

@@ -35,12 +35,13 @@ How to deploy AILA in production with FastAPI, ARQ worker, and Redis.
 Three process classes:
 1. **FastAPI server** -- serves REST API, submits tasks to Redis. One or more replicas.
 2. **ARQ workers** -- execute background tasks (`platform.handle`, scans, VR investigations). One worker per queue; concurrency scales by spawning N workers per queue (see `WORKER_COUNT_<QUEUE>`).
-3. **Redis / Memurai** -- ARQ broker, idempotency cache, SSE progress streams. Redis 6+ on Linux; Memurai 3+ on Windows.
+3. **Redis / Memurai** -- ARQ broker, idempotency cache, SSE progress streams, and JWT `jti` revocation checks. Redis 6+ on Linux; Memurai 3+ on Windows. Protected requests fail closed with 503 when the revocation check cannot reach Redis.
 
 The compose files in `infra/utilities/` cover the deployment shapes:
 - `docker-compose.yml` -- dev infra only: PostgreSQL (with pgvector) + Redis. Used by `make dev-up` for local development where the operator runs the API, workers, and frontend on the host.
 - `docker-compose.full.yml` -- base full stack: PostgreSQL + Redis + API + one worker container per queue + frontend (Vite dev server). It publishes no host ports; the API and frontend are `expose`d for a reverse proxy or load balancer.
 - `docker-compose.full.dev.yml` -- development override that adds localhost publications (API `8000`, frontend `3000`, PostgreSQL `127.0.0.1:5432`, Redis `127.0.0.1:6379`) to the base file.
+- `docker-compose.console.yml` -- opt-in TLS console/API proxy. Nginx serves the built SPA on `https://<host>:3080` and proxies the API and SSE on `https://<host>:8000`.
 
 Run Compose from `infra/utilities/` and pass the repo-root `.env` with `--env-file`. That file supplies both container environment and Compose `${...}` interpolation:
 
@@ -54,6 +55,8 @@ docker compose --env-file ../../.env \
 ```
 
 `AILA_DATABASE_URL` and `AILA_PLATFORM_REDIS_URL` default to the in-cluster endpoints (`postgres:5432` and `redis:6379`) when unset. Set either in `.env` to point the API and every worker at an external PostgreSQL or Redis instead. `AILA_API_HOST` and `AILA_API_PORT` are fixed container settings.
+
+By default, `audit-mcp` builds from `https://github.com/project-lambda-zero/audit-mcp.git#14bb8dd5d4d11b1b891ff8af707daad2f1c0d127` and uses the image tag `aila/audit-mcp:14bb8dd5d4d11b1b891ff8af707daad2f1c0d127`. `AUDIT_MCP_BUILD_CONTEXT` and `AUDIT_MCP_IMAGE` are explicit overrides; set them only to a separately reviewed source snapshot or image.
 
 Service commands and replica counts are overridable without fixed container names, so each worker service can be scaled with `docker compose up --scale worker-<queue>=N`.
 
@@ -203,10 +206,11 @@ export WORKER_COUNT_VULNERABILITY=1
 export WORKER_COUNT_FORENSICS=1
 export WORKER_COUNT_FORENSICS_READINESS=1
 export WORKER_COUNT_REPORTING=1
+export WORKER_COUNT_SESSIONS=1
 
-# Expected worker heartbeats for health checks. The default covers all nine
+# Expected worker heartbeats for health checks. The default covers all ten
 # full-stack queues; partial deployments must list only the queues they run.
-export AILA_PLATFORM_WORKER_HEALTH_TRACKS=default,vr,vulnerability,forensics,malware,pentest,pentest_runtime,forensics_readiness,reporting
+export AILA_PLATFORM_WORKER_HEALTH_TRACKS=default,vr,vulnerability,forensics,malware,pentest,pentest_runtime,forensics_readiness,reporting,sessions
 
 # Structured JSON logs (ELK / Datadog / CloudWatch)
 export AILA_JSON_LOGS=1
@@ -214,6 +218,44 @@ export AILA_JSON_LOGS=1
 
 The full env reference -- including the platform `ConfigRegistry` namespace and the
 VR / audit-mcp dev knobs -- lives in [`docs/ENV_VARS.md`](ENV_VARS.md).
+
+### Alternate AILA + ICUHUB deployment
+
+The existing AILA-only Compose configuration remains the default. The alternate configuration adds a separately pinned ICUHUB API, worker, migration job, and PostgreSQL database without adding ICUHUB as an AILA startup dependency:
+
+```bash
+# Fresh combined installation. Initializes AILA and migrates both databases.
+./scripts/deploy_icuhub.sh --fresh
+
+# Subsequent combined upgrade. Applies current AILA and ICUHUB migrations.
+./scripts/deploy_icuhub.sh --upgrade
+```
+
+The driver uses `infra/utilities/docker-compose.full.yml` plus `infra/utilities/docker-compose.full.icuhub.yml`. To inspect the merged configuration without starting services:
+
+```bash
+docker compose --env-file .env \
+  -f infra/utilities/docker-compose.full.yml \
+  -f infra/utilities/docker-compose.full.icuhub.yml config
+```
+
+Copy `.env.example` to `.env` and complete the commented **Alternate AILA + ICUHUB Compose deployment** block. Required inputs include two distinct URL-safe database passwords, a persistent 32-byte KEK file, the consumer OAuth signing private key, the consumer client-secret file, and exact AILA/ICUHUB origins. Use HTTPS outside explicit loopback testbeds. Secret files must be readable by container UID `10001`; the ICUHUB file KEK must not be group/other-readable. Keep all generated material outside the repository and mount it read-only.
+
+External OIDC is optional. For self-service local accounts, enable `ICUHUB_LOCAL_AUTH_ENABLED`, `ICUHUB_SIGNUP_ENABLED`, and optionally `ICUHUB_RECOVERY_ENABLED`; all are disabled by default. **Settings > Connectors** immediately renders the live connector catalog from anonymous static summary/manifest metadata; no account or browser token is required to browse it. Personal connections, credentials, and execution remain grant-protected. Signup, signin, verification, recovery, and connection consent render inside AILA only after an explicit account action or emailed capability, using direct credentialed JSON requests to ICUHUB with the request Origin restricted to the exact `ICUHUB_AILA_ORIGIN`; users are not redirected to ICUHUB's API-hosted HTML pages. Cross-site HTTPS browser sessions use `SameSite=None; Secure` cookies. Same-host loopback HTTP across different ports uses `SameSite=Lax` without `Secure`, with non-Secure cookie names that omit the Secure-only `__Host-` prefix; exact-origin credentialed CORS and POST Origin/CSRF validation still apply. Hosted ICUHUB HTML remains Lax. Cross-site HTTP is rejected: use HTTPS or a same-origin/same-site reverse proxy instead of disabling browser cookie protections. Signup and recovery require `ICUHUB_SMTP_HOST`, `ICUHUB_SMTP_PORT`, `ICUHUB_SMTP_FROM`, and the selected SMTP security mode. Configure SMTP username/password through ICUHUB secret references when authentication is required. Enterprise browser login instead uses the independent `ICUHUB_OIDC_BROWSER_*` client settings and its own read-only secret-file mount; the existing OIDC bearer-validation settings remain available for deployments that need them.
+
+`ICUHUB_PUBLIC_BASE_URL` and `ICUHUB_CONSUMER_OAUTH_ISSUER` must use the same externally reachable ICUHUB origin. HTTPS is required outside explicit loopback testbeds. The origin must work from users' browsers, the AILA API, and every AILA worker because AILA uses one `base_url` for server-side and browser-direct calls. `ICUHUB_AILA_ORIGIN` is the exact console origin. Register the exact callback in `ICUHUB_CONSUMER_OAUTH_CLIENT_REDIRECT_URIS`; the template includes the colon-form scopes required by the pinned ICUHUB runtime.
+
+For a directly hosted loopback testbed, use `http://localhost:8080` for both ICUHUB origin settings, `http://localhost:3000` for `ICUHUB_AILA_ORIGIN`, and `http://localhost:3000/me/integrations/icuhub/callback` in the registered callback array. Different ports are same-site only when the scheme and hostname also match; do not mix `localhost` with `127.0.0.1` for the cookie flow. Every browser, API, and worker must resolve the configured endpoint to the intended ICUHUB listener.
+
+For private-CA HTTPS, authenticate the root certificate out of band, configure the TLS reverse proxy with a server certificate whose SAN matches the ICUHUB hostname, and install the root in each user's OS/browser trust store for browser-direct requests. Configure Python AILA and ICUHUB HTTP clients with `SSL_CERT_FILE=/absolute/path/to/ca-bundle.pem` (or a hashed `SSL_CERT_DIR`) in their actual process environments; the bundle must contain every required root. AILA Compose imports `.pem`/`.crt` files from `AILA_ENTERPRISE_CA_HOST_DIR` and its entrypoint exports `SSL_CERT_FILE`; use a Compose override to mount the bundle and set the variable for ICUHUB containers. Certificate and hostname verification stay enabled. Never use `verify=False`, `CERT_NONE`, or a browser certificate-warning bypass as a substitute for trust configuration.
+
+The overlay pins ICUHUB source to commit `d4cf72c87e6894435a135b06c7bed22c2940d0f8`. `ICUHUB_IMAGE` and `ICUHUB_BUILD_CONTEXT` allow a prebuilt internal image or reviewed source override. ICUHUB `main` and tag `v0.0.1` are design-only and cannot be used. This upstream runtime is unreleased, and its current CI is not green; configuration rendering and health checks do not constitute upstream release, live IdP, or vendor acceptance.
+
+Fresh mode is only for new database volumes. Upgrade mode handles already-initialized installations at revision `0008` or later. A populated ICUHUB database from before migration `0006`, and any database at `0006` or `0007` whose owner-map and inspection stages cannot be proven, must instead follow the upstream staged owner-map and credential-rewrap procedure; the driver refuses to automate that unsafe direct-head path. Missing, multiple, or unknown migration revisions also fail closed. AILA and ICUHUB migration chains remain independently owned.
+
+The combined worker runs ICUHUB's direct REST/MCP queue worker without Kafka relay. RFC business-event delivery is not part of this installer. After startup, provision AILA's consumer through the authenticated admin route below, then link an ordinary user under **Settings > Connectors**.
+
+To stop the combined stack without deleting persistent data, run `docker compose --env-file .env -f infra/utilities/docker-compose.full.yml -f infra/utilities/docker-compose.full.icuhub.yml down`. To return to AILA-only while preserving the ICUHUB database, stop `icuhub-api`, `icuhub-worker`, and `icuhub-postgres`, then start the base file normally. Do not use `down -v` as a rollback; it deletes persistent volumes.
 
 ### Personal ICUHUB integration client
 
@@ -237,7 +279,9 @@ Authorization: Bearer <god-tier-user-token>
 
 The API stores the deployment client secret in `SecretStore` and stores only its `SecretRecord` id as `icuhub.client_secret_ref`. The other values live in the `icuhub` ConfigRegistry namespace. Environment overrides follow the standard `AILA_ICUHUB_<FIELD>` mapping documented in [`ENV_VARS.md`](ENV_VARS.md); a plaintext client-secret environment variable is not supported. This credential authenticates the AILA deployment to ICUHUB only. It is not a vendor credential, service-account fallback, or substitute for a user's grant.
 
-After configuration, an ordinary signed-in user opens **Settings > Connectors**, chooses **Link ICUHUB account**, and authorizes the requested offline grant at ICUHUB. The callback requires the same live AILA user session. The user can then create grant-selected personal connections from generic manifests, authorize supported vendors, rotate credentials, and revoke the grant. API-key callers cannot link an account or use personal connector settings.
+After configuration, an ordinary signed-in user opens **Settings > Connectors** and chooses **Create or link ICUHUB account**. ICUHUB hosts local signup, email verification, login, and optional recovery, or the configured enterprise OIDC login. Local signup creates a pending account only; verifying the email creates the personal ICUHUB tenant and user identity. This does not create an AILA account, and ICUHUB passwords, verification/recovery tokens, and vendor secrets never transit AILA.
+
+The initial authorization creates a management-only grant with no selected connections or execution scopes. After the callback, the user creates the first personal connection through the browser-direct connector UI, then completes a second explicit consent to grant execution scopes for that exact connection. Later connections also require full reauthorization. The callback requires the same live AILA user session. Users can authorize supported vendors, rotate credentials, reauthorize connections, and revoke the grant. API-key callers cannot link an account or use personal connector settings.
 
 The browser talks directly to ICUHUB for the connector catalog, full manifests, connection management, and secrets. The AILA API handles account-link state, grant metadata, and fresh browser-token issuance only. Configure the reverse proxy and ICUHUB CORS policy for the exact AILA browser origin; do not proxy vendor secrets through AILA.
 
@@ -344,6 +388,7 @@ python -m aila worker -q vulnerability
 python -m aila worker -q forensics
 python -m aila worker -q forensics_readiness
 python -m aila worker -q reporting
+python -m aila worker -q sessions
 python -m aila worker -q pentest
 python -m aila worker -q pentest_runtime
 ```
@@ -360,6 +405,7 @@ Workers process:
 - Analyzer-machine readiness checks and offline tool preparation on the `forensics_readiness` queue (202 with `task_id`)
 - AI pentest assessments and live campaign admission on `pentest`; assessment runtime and fenced live actions on `pentest_runtime`
 - Cross-cutting platform tasks on the `default` queue (cron automation, report explanations, etc.)
+- Durable conversation turns, operator-question continuations, and cancellation fencing on the `sessions` queue (message submission returns 202)
 
 Worker behavior:
 - Heartbeat every 30s (`AILA_PLATFORM_HEARTBEAT_INTERVAL_S`)
@@ -451,30 +497,41 @@ The raw key is displayed once and never stored. Save it securely.
 
 ## 8. Reverse Proxy
 
-### nginx
+### Console and API over TLS
 
-```nginx
-server {
-    listen 443 ssl;
-    server_name aila.example.com;
+The console overlay uses the versioned Nginx serving configuration rather than
+relying on CSP `<meta>` tags. Build the SPA, provide the PEM certificate chain
+and private key, then start the overlay while disabling the Vite development
+server:
 
-    ssl_certificate     /etc/ssl/aila.crt;
-    ssl_certificate_key /etc/ssl/aila.key;
+```bash
+corepack enable
+pnpm install --frozen-lockfile
+pnpm --filter @aila/shell run build
 
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # SSE support
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-    }
-}
+export AILA_TLS_CERT_FILE=/secure/path/aila.crt
+export AILA_TLS_KEY_FILE=/secure/path/aila.key
+cd infra/utilities
+docker compose --env-file ../../.env \
+  -f docker-compose.full.yml -f docker-compose.console.yml \
+  up -d --scale frontend=0
 ```
+
+The console is `https://<host>:3080`; the API and SSE remain on
+`https://<host>:8000`, matching the browser client's port-specific API origin.
+Set `AILA_CORS_ORIGINS` to the exact console origin, for example
+`https://console.example.com:3080`. The TLS certificate must be valid for that
+hostname.
+
+`nginx/console.conf` emits `Content-Security-Policy` (including
+`frame-ancestors 'none'`), `X-Frame-Options: DENY`, and HSTS on console
+responses, including errors. Its CSP `connect-src 'self' https: wss:` preserves
+the API and secure streaming connections. The API listener forwards all routes
+to `api:8000` with `proxy_buffering off`, caching disabled, and a 3600-second
+read/send timeout so SSE is not buffered or recycled by the proxy.
+
+For a custom load balancer, retain the same two origins and security headers.
+Do not expose the backend's plaintext port 8000 alongside the TLS listener.
 
 Key SSE settings:
 - `proxy_buffering off` -- prevents nginx from buffering SSE events
@@ -601,9 +658,13 @@ path, and successful clone results carry `resolved_ref`.
 The API, VR worker, and audit-mcp mount the same `vr_source_staging` volume at
 `/data/vr-sources`. audit-mcp sets
 `AUDIT_MCP_CLONE_DIR=/data/vr-sources/git-clones`; VR reporting uses that same
-path. Do not copy container-local paths between services without this shared
-mount. When using the standalone audit-mcp Compose project, create the volume
-with `docker volume create vr_source_staging` before startup.
+path. The API, malware worker, and audit-mcp likewise mount
+`malware_source_staging` at `/data/malware-sources`, and the backend sets
+`AILA_MALWARE_SOURCE_STAGING_DIR=/data/malware-sources`. Do not copy
+container-local paths between services without these shared mounts. When using
+the standalone audit-mcp Compose project, create the volumes with
+`docker volume create vr_source_staging` and
+`docker volume create malware_source_staging` before startup.
 
 Production checklist additions:
 
@@ -613,6 +674,8 @@ Production checklist additions:
 - [ ] Git credentials mounted as a server-owned store/askpass, never in URLs
 - [ ] `vr_source_staging` mounted at `/data/vr-sources` on API, VR workers,
       and audit-mcp
+- [ ] `malware_source_staging` mounted at `/data/malware-sources` on API,
+      malware workers, and audit-mcp
 
 ---
 
@@ -630,4 +693,4 @@ Production checklist additions:
 
 ---
 
-*Last updated: 2026-12-08. Current Alembic head: `180_icuhub_execution_identity`.*
+*Last updated: 2026-12-16. Current Alembic head: `182_llm_pricing_status`.*

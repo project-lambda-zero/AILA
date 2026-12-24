@@ -7,26 +7,49 @@
  * Every dict-valued field surfaces through DictPanel (recursive expandable
  * key/value); NEVER as a raw JSON blob.
  */
-import type { CSSProperties, ComponentProps, ComponentType, HTMLAttributes, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
-import { isValidElement, useMemo, useState } from "react";
+import type { CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
+import { isValidElement, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 
 import {
-  InlineNotification,
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
-} from "@carbon/react";
+} from "@/components/ui/table";
 
 import StructuredValue from "../StructuredValue";
 import { StatusBadge as SharedStatusBadge } from "../badges";
 import "./forensics.css";
-
-// Carbon forwards native table attributes even though its declared props omit them.
-const CarbonTable = Table as ComponentType<ComponentProps<typeof Table> & HTMLAttributes<HTMLTableElement>>;
 
 /* --- WindowPanel primitive --------------------------------------------- */
 
@@ -46,21 +69,37 @@ export function Panel({
   focused?: boolean;
 }): JSX.Element {
   return (
-    <section className={`forensics-panel${focused ? " is-focused" : ""}`} style={style}>
-      <header className="forensics-panel-title">
+    <Card
+      size="sm"
+      className={`forensics-panel gap-0 py-0${focused ? " is-focused" : ""}`}
+      style={style}
+    >
+      <CardHeader className="forensics-panel-title">
         <span className="forensics-panel-dot" aria-hidden="true" />
-        <span className="forensics-panel-title-text">{title}</span>
-        {tag ? <span className="forensics-panel-tag">{tag}</span> : null}
+        <CardTitle className="forensics-panel-title-text">{title}</CardTitle>
+        {tag ? <Badge variant="outline" className="forensics-panel-tag h-5 font-mono font-normal">{tag}</Badge> : null}
         <span className="forensics-panel-spacer" />
-        {right}
-      </header>
+        {right ? <div className="flex min-w-0 flex-wrap items-center gap-2">{right}</div> : null}
+      </CardHeader>
       <div className="forensics-panel-hatch" aria-hidden="true" />
-      <div className="forensics-panel-body">{children}</div>
-    </section>
+      <CardContent className="forensics-panel-body p-0">{children}</CardContent>
+    </Card>
   );
 }
 
 /* --- button primitives ------------------------------------------------- */
+
+type ControlTone = "accent" | "danger" | "warn" | "muted";
+
+function controlVariant(tone: ControlTone | undefined): "default" | "destructive" | "outline" {
+  if (tone === "danger") return "destructive";
+  if (tone === "accent") return "default";
+  return "outline";
+}
+
+function controlClassName(tone: ControlTone | undefined): string {
+  return `font-mono text-xs uppercase tracking-wide${tone === "warn" ? " border-[var(--status-warn)] text-[var(--status-warn)]" : ""}`;
+}
 
 export function CtlBtn({
   label,
@@ -71,35 +110,92 @@ export function CtlBtn({
   tone,
   disabled,
 }: {
-  label: string;
+  label: ReactNode;
   title?: string;
   ariaLabel?: string;
   buttonRef?: RefObject<HTMLButtonElement | null>;
   onClick: () => void;
-  tone?: "accent" | "danger" | "warn" | "muted";
+  tone?: ControlTone;
   disabled?: boolean;
 }): JSX.Element {
   return (
-    <button
+    <Button
       ref={buttonRef}
       type="button"
-      className={`forensics-control forensics-control-${tone ?? "muted"}`}
+      variant={controlVariant(tone)}
+      className={controlClassName(tone)}
       title={title}
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={disabled ? undefined : onClick}
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
 /** Small square icon-button for footer/window controls (matches DataPage). */
-export function IconBtn({ label, title, onClick }: { label: string; title: string; onClick: () => void }): JSX.Element {
+export function IconBtn({ label, title, onClick }: { label: ReactNode; title: string; onClick: () => void }): JSX.Element {
   return (
-    <button type="button" className="forensics-icon-button" title={title} aria-label={title} onClick={onClick}>
+    <Button type="button" variant="outline" size="icon" title={title} aria-label={title} onClick={onClick}>
       {label}
-    </button>
+    </Button>
+  );
+}
+
+/** Destructive and irreversible actions share one accessible confirmation
+ * dialog. The description is the exact record-specific operation schema. */
+export function ConfirmBtn({
+  label,
+  title,
+  ariaLabel,
+  tone = "danger",
+  disabled,
+  description,
+  confirmLabel,
+  onConfirm,
+}: {
+  label: string;
+  title?: string;
+  ariaLabel?: string;
+  tone?: ControlTone;
+  disabled?: boolean;
+  description: string;
+  confirmLabel?: string;
+  onConfirm: () => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogTrigger
+        render={<Button variant={controlVariant(tone)} />}
+        className={controlClassName(tone)}
+        title={title}
+        aria-label={ariaLabel}
+        disabled={disabled}
+      >
+        {label}
+      </AlertDialogTrigger>
+      <AlertDialogContent aria-modal="true" initialFocus={cancelRef}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Confirm {label}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel ref={cancelRef}>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            variant={tone === "danger" ? "destructive" : "default"}
+            onClick={() => {
+              onConfirm();
+              setOpen(false);
+            }}
+          >
+            {confirmLabel ?? `Confirm ${label}`}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -171,7 +267,7 @@ function isNestedRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) && !isValidElement(value);
 }
 
-/** A tucked-in Carbon table for nested lists. Mixed lists expose scalar
+/** A compact stock table for nested lists. Mixed lists expose scalar
  * members through an explicit value column instead of blank object fields. */
 export function SubTable({ rows }: { rows: unknown[] }): JSX.Element {
   const { allColumns, columns } = useMemo(() => {
@@ -212,35 +308,31 @@ export function SubTable({ rows }: { rows: unknown[] }): JSX.Element {
   return (
     <>
       {truncation ? (
-        <InlineNotification
-          className="forensics-table-truncation"
-          kind="info"
-          lowContrast
-          hideCloseButton
-          title="Nested records truncated"
-          subtitle={truncation}
-        />
+        <Alert className="forensics-table-truncation mb-2" role="status" aria-live="polite">
+          <AlertTitle>Nested records truncated</AlertTitle>
+          <AlertDescription>{truncation}</AlertDescription>
+        </Alert>
       ) : null}
-      <TableContainer
-        className="data-table-scroll forensics-subtable"
+      <div
+        className="data-table-scroll forensics-subtable max-w-full min-w-0 overflow-auto rounded-md border border-border"
         role="region"
         aria-label="Nested record table"
         tabIndex={0}
       >
-        <CarbonTable size="md" aria-label="Nested records">
-          <TableHead>
+        <Table className="w-full text-[13px]" aria-label="Nested records">
+          <TableHeader>
             <TableRow>
               {columns.map((column) => (
-                <TableHeader
+                <TableHead
                   key={column}
                   scope="col"
                   className={numericColumns.has(column) ? "forensics-table-numeric" : undefined}
                 >
                   {column ? column[0].toUpperCase() + column.slice(1) : column}
-                </TableHeader>
+                </TableHead>
               ))}
             </TableRow>
-          </TableHead>
+          </TableHeader>
           <TableBody>
             {visibleRows.map((member, index) => (
               <TableRow key={index}>
@@ -261,8 +353,8 @@ export function SubTable({ rows }: { rows: unknown[] }): JSX.Element {
               </TableRow>
             ))}
           </TableBody>
-        </CarbonTable>
-      </TableContainer>
+        </Table>
+      </div>
     </>
   );
 }
@@ -283,36 +375,32 @@ function primText(v: unknown): string {
 /** Expandable key/value panel for dict-valued fields. Collapsed shows
  *  only the top-level keys; expanded recurses. NEVER renders raw JSON. */
 export function DictPanel({ data, initialOpen }: { data: Record<string, unknown>; initialOpen?: boolean }): JSX.Element {
-  const [open, setOpen] = useState<boolean>(initialOpen ?? false);
   const keys = Object.keys(data);
   if (keys.length === 0) return <span className="forensics-missing">{"{}"}</span>;
   return (
-    <div className="forensics-dict">
-      <button
-        type="button"
-        className="forensics-dict-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
-        <span>
-          {keys.length} key{keys.length === 1 ? "" : "s"}
-        </span>
-        <span className="forensics-dict-keys">
-          {keys.slice(0, 5).join(", ")}{keys.length > 5 ? "\u2026" : ""}
-        </span>
-      </button>
-      {open ? (
-        <div className="forensics-dict-grid">
-          {keys.map((k) => (
-            <span key={k} className="forensics-kv-entry">
-              <span className="forensics-kv-label">{k}</span>
-              <span className="forensics-kv-value">{renderValue(data[k])}</span>
+    <Accordion
+      className="forensics-dict"
+      defaultValue={initialOpen ? ["records"] : []}
+    >
+      <AccordionItem value="records" className="border-0">
+        <AccordionTrigger className="forensics-dict-toggle">
+          <span>
+            {keys.length} key{keys.length === 1 ? "" : "s"}
+          </span>
+          <span className="forensics-dict-keys">
+            {keys.slice(0, 5).join(", ")}{keys.length > 5 ? "…" : ""}
+          </span>
+        </AccordionTrigger>
+        <AccordionContent className="forensics-dict-grid">
+          {keys.map((key) => (
+            <span key={key} className="forensics-kv-entry">
+              <span className="forensics-kv-label">{key}</span>
+              <span className="forensics-kv-value">{renderValue(data[key])}</span>
             </span>
           ))}
-        </div>
-      ) : null}
-    </div>
+        </AccordionContent>
+      </AccordionItem>
+    </Accordion>
   );
 }
 
@@ -437,71 +525,76 @@ export function DataTable<R extends object>({
   }, [idOf, rows, sort, sortColumn]);
 
   if (rows.length === 0) return (
-    <InlineNotification
-      className="forensics-empty-note"
-      kind="info"
-      lowContrast
-      hideCloseButton
-      title={empty ?? "no records."}
-    />
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader>
+        <EmptyTitle>{empty ?? "no records."}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
   );
   return (
-    <TableContainer
-      className={`data-table-scroll forensics-table${className ? ` ${className}` : ""}`}
+    <div
+      className={`data-table-scroll forensics-table max-w-full min-w-0 overflow-auto${className ? ` ${className}` : ""}`}
       role="region"
       aria-label={caption}
       tabIndex={0}
     >
-      <CarbonTable role={onSelect ? "grid" : undefined} aria-label={caption} isSortable={sortable} size="md">
+      <Table role={onSelect ? "grid" : undefined} aria-label={caption} className="w-full text-[13px]">
         <colgroup>
           {columns.map((column) => (
             <col key={column.field} style={column.width ? { width: column.width } : undefined} />
           ))}
           {rowActions ? <col /> : null}
         </colgroup>
-        <TableHead>
+        <TableHeader>
           <TableRow>
             {columns.map((column) => {
               const direction = sort?.field === column.field ? sort.direction : null;
               const label = column.label ? column.label[0].toUpperCase() + column.label.slice(1) : column.label;
+              const sortTitle = direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending";
               return (
-                <TableHeader
+                <TableHead
                   key={column.field}
                   scope="col"
                   className={column.numeric ? "forensics-table-numeric" : undefined}
-                  isSortable={sortable}
-                  isSortHeader={direction !== null}
-                  sortDirection={direction === "ascending" ? "ASC" : direction === "descending" ? "DESC" : "NONE"}
-                  aria-label={sortable ? `Sort by ${label}` : undefined}
-                  title={sortable
-                    ? direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"
-                    : undefined}
-                  onClick={sortable ? () => setSort((current) => {
-                    if (!current || current.field !== column.field) return { field: column.field, direction: "ascending" };
-                    return current.direction === "ascending" ? { field: column.field, direction: "descending" } : null;
-                  }) : undefined}
+                  aria-sort={sortable ? direction ?? "none" : undefined}
                 >
-                  {label}
-                </TableHeader>
+                  {sortable ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className={`h-8 px-0 font-semibold hover:bg-transparent${column.numeric ? " w-full justify-end" : ""}`}
+                      aria-label={`Sort by ${label}`}
+                      title={sortTitle}
+                      onClick={() => setSort((current) => {
+                        if (!current || current.field !== column.field) return { field: column.field, direction: "ascending" };
+                        return current.direction === "ascending" ? { field: column.field, direction: "descending" } : null;
+                      })}
+                    >
+                      {label}
+                      {direction === "ascending" ? <ArrowUp aria-hidden="true" /> : direction === "descending" ? <ArrowDown aria-hidden="true" /> : null}
+                    </Button>
+                  ) : label}
+                </TableHead>
               );
             })}
             {rowActions ? (
-              <TableHeader scope="col" className="forensics-table-actions-heading">
+              <TableHead scope="col" className="forensics-table-actions-heading">
                 Actions
-              </TableHeader>
+              </TableHead>
             ) : null}
           </TableRow>
-        </TableHead>
+        </TableHeader>
         <TableBody>
           {orderedRows.map(({ row, rowId, sourceIndex }) => {
             const active = selectedId != null && selectedId === rowId;
             return (
               <TableRow
                 key={`${rowId}:${sourceIndex}`}
-                className={`${active ? "is-active" : ""}${onSelect ? " is-selectable" : ""}`.trim() || undefined}
+                className={`${active ? "is-active bg-primary/10" : ""}${onSelect ? " is-selectable cursor-pointer" : ""}`.trim() || undefined}
                 data-row-id={rowId}
+                data-state={onSelect && active ? "selected" : undefined}
                 tabIndex={onSelect ? 0 : undefined}
-                isSelected={onSelect ? active : undefined}
                 aria-selected={onSelect ? active : undefined}
                 onClick={onSelect ? () => onSelect(row) : undefined}
                 onKeyDown={onSelect ? (event) => {
@@ -540,7 +633,7 @@ export function DataTable<R extends object>({
             );
           })}
         </TableBody>
-      </CarbonTable>
-    </TableContainer>
+      </Table>
+    </div>
   );
 }

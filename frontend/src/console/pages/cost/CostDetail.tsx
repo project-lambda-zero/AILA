@@ -7,90 +7,54 @@
  * bounded discovery fetch (200 recent rows) and, on pick, expands to the
  * exact task_type list that module owns, so filtering stays server-side.
  */
+import { X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { JSX, KeyboardEvent } from "react";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
-  Button,
-  InlineLoading,
-  InlineNotification,
   Pagination,
+  PaginationContent,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
+} from "@/components/ui/pagination";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import {
   Table,
   TableBody,
   TableCell,
-  TableContainer,
   TableHead,
   TableHeader,
   TableRow,
-} from "@carbon/react";
-import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX, KeyboardEvent } from "react";
+} from "@/components/ui/table";
 
 import type { LlmLogEntry, LlmLogQuery } from "../../../api/cost";
 import { useLlmLog, useRunBreakdown } from "../../../api/cost";
-import { css } from "../../css";
 import {
   apiErrMessage,
-  btnGhost,
-  btnPrimary,
-  chipFaint,
   EMPTY_DETAIL_FILTERS,
   fmtInt,
   fmtUsd,
-  inputStyle,
-  label,
+  formatPricingExclusions,
   moduleOf,
-  pad,
-  panelBox,
-  panelTitle,
-  dot,
-  scroll,
-  stack,
 } from "./kit";
 import type { CostDetailProps, DetailFilters } from "./kit";
 
 const PAGE_LIMIT = 50;
-const SIDE_PANEL_WIDTH = 330;
-
-const rootRow = css(
-  "display:flex;gap:12px;min-height:0;flex:1;align-items:stretch;",
-);
-const filterGrid = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:9px 12px;",
-);
-const filterFoot = css(
-  "display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding-top:10px;",
-);
-const filterNote = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.03em;",
-);
-const runCell = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);max-width:180px;overflow:hidden;text-overflow:ellipsis;",
-);
-const sidePanel = css(
-  `flex:0 0 ${SIDE_PANEL_WIDTH}px;max-width:${SIDE_PANEL_WIDTH}px;`,
-);
-const sideHead = css(
-  "display:flex;align-items:center;justify-content:space-between;gap:8px;",
-);
-const sideKV = css(
-  "display:flex;justify-content:space-between;gap:12px;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:4px 0;border-bottom:1px solid var(--border-faint);",
-);
-const sideKVKey = css(
-  "color:var(--text-faint);text-transform:uppercase;letter-spacing:0.08em;font-size:12px;",
-);
-const modelList = css(
-  "display:flex;flex-direction:column;gap:6px;margin-top:10px;",
-);
-const modelRow = css(
-  "display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;font-family:var(--font-mono);font-size:13px;color:var(--text-primary);padding:5px 7px;border:1px solid var(--border-faint);border-radius:2px;",
-);
-const modelName = css(
-  "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-);
-const modelMeta = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-muted);white-space:nowrap;",
-);
-const closeBtn = css(
-  "padding:3px 8px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:13px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
 
 interface ModuleDiscovery {
   modules: string[];
@@ -163,209 +127,141 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
   const total = log.data?.total ?? 0;
   const items: LlmLogEntry[] = log.data?.items ?? [];
   const totalCost = log.data?.total_cost_usd ?? 0;
+  const knownLegacyCost = log.data?.known_legacy_cost_usd ?? 0;
+  const knownCost = log.data?.known_cost_usd ?? 0;
+  const unpricedCount = log.data?.unpriced_count ?? 0;
+  const unknownPricingCount = log.data?.unknown_pricing_count ?? 0;
+  const unpricedTotalText = unpricedCount > 0 ? ` · ${fmtInt(unpricedCount)} unpriced` : "";
+  const unknownPricingTotalText = unknownPricingCount > 0 ? ` · ${fmtInt(unknownPricingCount)} unknown pricing` : "";
+  const legacyTotalText = knownLegacyCost > 0 ? ` · recorded legacy ${fmtUsd(knownLegacyCost)}` : "";
+  const runPricingExclusions = formatPricingExclusions(
+    breakdown.data?.unpriced_count ?? 0,
+    breakdown.data?.unknown_pricing_count ?? 0,
+  );
+
+  const page = Math.floor(offset / PAGE_LIMIT) + 1;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+  const rangeStart = total === 0 ? 0 : offset + 1;
+  const rangeEnd = offset + items.length;
+  const pageSummary = `${rangeStart}–${rangeEnd} of ${fmtInt(total)} · known ${fmtUsd(knownCost)} · configured ${fmtUsd(totalCost)}${legacyTotalText}${unpricedTotalText}${unknownPricingTotalText}`;
 
   return (
-    <div style={{ ...stack, flex: 1, minHeight: 0 }}>
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <section className="flex flex-none flex-col overflow-hidden rounded-lg border border-border bg-card">
+        <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+          <span className="size-2 rounded-sm bg-primary" />
           <span>filters</span>
-        </div>
-        <div style={pad}>
-          <div style={filterGrid}>
-            <label style={label}>
-              <span>model</span>
-              <input
-                style={inputStyle}
-                type="text"
-                placeholder="claude-*, gpt-4o (comma OR)"
-                value={draft.model}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, model: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>task_type</span>
-              <input
-                style={inputStyle}
-                type="text"
-                placeholder="task_type list (comma OR)"
-                value={draft.taskType.join(", ")}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, taskType: splitCommaOr(e.target.value) })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>module</span>
-              <select
-                style={inputStyle}
+        </header>
+        <div className="p-3">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-3 gap-y-2">
+            <Field>
+              <FieldLabel htmlFor="cost-filter-model">model</FieldLabel>
+              <Input id="cost-filter-model" placeholder="claude-*, gpt-4o (comma OR)" value={draft.model}
+                onChange={(event) => setDraft({ ...draft, model: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-task-type">task_type</FieldLabel>
+              <Input id="cost-filter-task-type" placeholder="task_type list (comma OR)" value={draft.taskType.join(", ")}
+                onChange={(event) => setDraft({ ...draft, taskType: splitCommaOr(event.target.value) })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-module">module</FieldLabel>
+              <Select
                 value={moduleSel}
-                onChange={(e: ChangeEvent<HTMLSelectElement>) => {
-                  const m = e.target.value;
-                  setModuleSel(m);
-                  if (m && discovery.taskTypesByModule[m]) {
-                    setDraft({ ...draft, taskType: discovery.taskTypesByModule[m] });
+                onValueChange={(value) => {
+                  const selected = value ?? "";
+                  setModuleSel(selected);
+                  if (selected && discovery.taskTypesByModule[selected]) {
+                    setDraft({ ...draft, taskType: discovery.taskTypesByModule[selected] });
                   }
                 }}
               >
-                <option value="">{"\u2014 module \u2014"}</option>
-                {discovery.modules.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label style={label}>
-              <span>user</span>
-              <input
-                style={inputStyle}
-                type="text"
-                placeholder="user_id"
-                value={draft.userId}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, userId: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>status</span>
-              <input
-                style={inputStyle}
-                type="text"
-                placeholder="ok, error (comma OR)"
-                value={draft.status}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, status: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>since</span>
-              <input
-                style={inputStyle}
-                type="date"
-                value={draft.since}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, since: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>until</span>
-              <input
-                style={inputStyle}
-                type="date"
-                value={draft.until}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, until: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>cost min ($)</span>
-              <input
-                style={inputStyle}
-                type="number"
-                step="0.0001"
-                min="0"
-                value={draft.costMin}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, costMin: e.target.value })
-                }
-              />
-            </label>
-            <label style={label}>
-              <span>cost max ($)</span>
-              <input
-                style={inputStyle}
-                type="number"
-                step="0.0001"
-                min="0"
-                value={draft.costMax}
-                onChange={(e: ChangeEvent<HTMLInputElement>) =>
-                  setDraft({ ...draft, costMax: e.target.value })
-                }
-              />
-            </label>
+                <SelectTrigger id="cost-filter-module" className="w-full" aria-label="module">
+                  <SelectValue placeholder="— module —" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="">— module —</SelectItem>
+                  {discovery.modules.map((module) => <SelectItem key={module} value={module}>{module}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-user">user</FieldLabel>
+              <Input id="cost-filter-user" placeholder="user_id" value={draft.userId}
+                onChange={(event) => setDraft({ ...draft, userId: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-status">status</FieldLabel>
+              <Input id="cost-filter-status" placeholder="ok, error (comma OR)" value={draft.status}
+                onChange={(event) => setDraft({ ...draft, status: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-since">since</FieldLabel>
+              <Input id="cost-filter-since" type="date" value={draft.since}
+                onChange={(event) => setDraft({ ...draft, since: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-until">until</FieldLabel>
+              <Input id="cost-filter-until" type="date" value={draft.until}
+                onChange={(event) => setDraft({ ...draft, until: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-min">cost min ($)</FieldLabel>
+              <Input id="cost-filter-min" type="number" step="0.0001" min="0" value={draft.costMin}
+                onChange={(event) => setDraft({ ...draft, costMin: event.target.value })} />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="cost-filter-max">cost max ($)</FieldLabel>
+              <Input id="cost-filter-max" type="number" step="0.0001" min="0" value={draft.costMax}
+                onChange={(event) => setDraft({ ...draft, costMax: event.target.value })} />
+            </Field>
           </div>
-          <div style={filterFoot}>
-            <button
-              type="button"
-              style={btnPrimary}
-              onClick={() => onFilters(draft)}
-            >
-              apply
-            </button>
-            <button
-              type="button"
-              style={btnGhost}
-              onClick={() => {
-                setModuleSel("");
-                onFilters(EMPTY_DETAIL_FILTERS);
-              }}
-            >
-              reset
-            </button>
-            <span style={chipFaint}>
-              module options: top of {fmtInt(disc.data?.items.length ?? 0)} recent calls
-            </span>
-            <span style={filterNote}>
+          <div className="flex flex-wrap items-center gap-2 pt-3">
+            <Button onClick={() => onFilters(draft)}>apply</Button>
+            <Button variant="outline" onClick={() => { setModuleSel(""); onFilters(EMPTY_DETAIL_FILTERS); }}>reset</Button>
+            <Badge variant="outline">module options: top of {fmtInt(disc.data?.items.length ?? 0)} recent calls</Badge>
+            <span className="text-[13px] tracking-[0.03em] text-muted-foreground">
               module list derived from recent activity (200-row window).
             </span>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div style={rootRow}>
-        <div style={{ ...panelBox, flex: 1, minWidth: 0 }}>
-          <div style={panelTitle}>
-            <span style={dot} />
+      <div className="flex min-h-0 flex-1 items-stretch gap-3">
+        <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+          <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+            <span className="size-2 rounded-sm bg-primary" />
             <span>interaction log</span>
-          </div>
+          </header>
           {log.isPending ? (
-            <InlineLoading status="active" description="Loading interaction log…" />
+            <div className="flex items-center gap-2 p-4 text-muted-foreground" role="status">
+              <Spinner aria-hidden="true" /> <span>Loading interaction log…</span>
+            </div>
           ) : log.isError ? (
-            <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
-              <InlineNotification
-                kind="error"
-                lowContrast
-                hideCloseButton
-                title="Could not load the interaction log"
-                subtitle={apiErrMessage(log.error)}
-              />
-              <Button kind="ghost" size="sm" onClick={() => void log.refetch()}>Retry</Button>
+            <div className="flex flex-col items-start gap-2 p-3">
+              <Alert variant="destructive">
+                <AlertTitle>Could not load the interaction log</AlertTitle>
+                <AlertDescription>{apiErrMessage(log.error)}</AlertDescription>
+              </Alert>
+              <Button variant="outline" size="sm" onClick={() => void log.refetch()}>Retry</Button>
             </div>
           ) : items.length === 0 ? (
-            <InlineNotification
-              kind="info"
-              lowContrast
-              hideCloseButton
-              title="No LLM calls match these filters"
-            />
+            <Empty><EmptyHeader><EmptyTitle>No LLM calls match these filters</EmptyTitle></EmptyHeader></Empty>
           ) : (
             <>
-              <TableContainer
-                title="LLM interaction log"
-                role="region"
-                aria-label="LLM interaction log"
-                tabIndex={0}
-                style={{ ...scroll, maxWidth: "100%", minWidth: 0 }}
-              >
-                <Table size="sm">
-                  <TableHead>
+              <div role="region" aria-label="LLM interaction log" tabIndex={0} className="min-h-0 min-w-0 flex-1 overflow-auto">
+                <Table aria-label="LLM interaction log">
+                  <TableHeader>
                     <TableRow>
-                      <TableHeader scope="col">When</TableHeader>
-                      <TableHeader scope="col">Model</TableHeader>
-                      <TableHeader scope="col">Task type</TableHeader>
-                      <TableHeader scope="col" style={{ textAlign: "right" }}>Cost</TableHeader>
-                      <TableHeader scope="col">Status</TableHeader>
-                      <TableHeader scope="col">User</TableHeader>
-                      <TableHeader scope="col">Run</TableHeader>
+                      <TableHead scope="col">When</TableHead>
+                      <TableHead scope="col">Model</TableHead>
+                      <TableHead scope="col">Task type</TableHead>
+                      <TableHead scope="col" className="text-right">Cost</TableHead>
+                      <TableHead scope="col">Status</TableHead>
+                      <TableHead scope="col">User</TableHead>
+                      <TableHead scope="col">Run</TableHead>
                     </TableRow>
-                  </TableHead>
+                  </TableHeader>
                   <TableBody>
                     {items.map((row) => {
                       const active = selectedRun === row.run_id;
@@ -373,10 +269,10 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                       return (
                         <TableRow
                           key={row.id}
-                          isSelected={active}
+                          data-state={active ? "selected" : undefined}
                           aria-selected={active}
                           tabIndex={0}
-                          style={{ cursor: "pointer" }}
+                          className="cursor-pointer"
                           onClick={activate}
                           onKeyDown={(event: KeyboardEvent<HTMLTableRowElement>) => {
                             if (event.target !== event.currentTarget) return;
@@ -389,117 +285,101 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
                           <TableCell>{new Date(row.timestamp).toLocaleString()}</TableCell>
                           <TableCell>{row.model}</TableCell>
                           <TableCell>{row.task_type}</TableCell>
-                          <TableCell style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                            {fmtUsd(row.cost_usd)}
-                          </TableCell>
+                          <TableCell className="text-right tabular-nums">{fmtUsd(row.cost_usd)}</TableCell>
                           <TableCell>{row.status}</TableCell>
-                          <TableCell>{row.user_id ?? "\u2014"}</TableCell>
-                          <TableCell style={runCell}>{truncRun(row.run_id)}</TableCell>
+                          <TableCell>{row.user_id ?? "—"}</TableCell>
+                          <TableCell className="max-w-45 overflow-hidden text-ellipsis font-mono text-[13px] text-muted-foreground">
+                            {truncRun(row.run_id)}
+                          </TableCell>
                         </TableRow>
                       );
                     })}
                   </TableBody>
                 </Table>
-              </TableContainer>
-              <Pagination
-                page={Math.floor(offset / PAGE_LIMIT) + 1}
-                pageSize={PAGE_LIMIT}
-                pageSizes={[PAGE_LIMIT]}
-                totalItems={total}
-                itemsPerPageText="Calls per page"
-                itemRangeText={(min, max, count) => `${min}–${max} of ${fmtInt(count)} · ${fmtUsd(totalCost)}`}
-                onChange={({ page }) => setOffset((page - 1) * PAGE_LIMIT)}
-              />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-2">
+                <span className="text-xs text-muted-foreground">{pageSummary} · {PAGE_LIMIT} calls per page</span>
+                <Pagination className="mx-0 w-auto" aria-label="LLM interaction log pagination">
+                  <PaginationContent>
+                    <PaginationItem>
+                      <PaginationPrevious href="#" aria-disabled={page <= 1} tabIndex={page <= 1 ? -1 : undefined}
+                        onClick={(event) => { event.preventDefault(); if (page > 1) setOffset((page - 2) * PAGE_LIMIT); }} />
+                    </PaginationItem>
+                    <PaginationItem>
+                      <PaginationLink href="#" isActive aria-label={`Page ${page}`} onClick={(event) => event.preventDefault()}>{page}</PaginationLink>
+                    </PaginationItem>
+                    <PaginationItem>
+                      <PaginationNext href="#" aria-disabled={page >= totalPages} tabIndex={page >= totalPages ? -1 : undefined}
+                        onClick={(event) => { event.preventDefault(); if (page < totalPages) setOffset(page * PAGE_LIMIT); }} />
+                    </PaginationItem>
+                  </PaginationContent>
+                </Pagination>
+              </div>
             </>
           )}
-        </div>
+        </section>
 
-        {selectedRun && (
-          <div style={{ ...panelBox, ...sidePanel }}>
-            <div style={panelTitle}>
-              <span style={dot} />
-              <span style={{ ...sideHead, flex: 1 }}>
-                <span>
-                  run {truncRun(selectedRun)}
-                </span>
-                <button
-                  type="button"
-                  style={closeBtn}
-                  onClick={() => setSelectedRun(null)}
-                  aria-label="close"
-                >
-                  close
-                </button>
-              </span>
-            </div>
-            {breakdown.isPending && selectedRun ? (
-              <InlineLoading status="active" description="Loading run breakdown…" />
+        {selectedRun ? (
+          <aside className="flex max-w-[330px] flex-[0_0_330px] flex-col overflow-hidden rounded-lg border border-border bg-card" aria-label={`Run ${truncRun(selectedRun)} breakdown`}>
+            <header className="flex h-8 flex-none items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+              <span>run {truncRun(selectedRun)}</span>
+              <Button variant="ghost" size="icon-sm" onClick={() => setSelectedRun(null)} aria-label="close">
+                <X aria-hidden="true" />
+              </Button>
+            </header>
+            {breakdown.isPending ? (
+              <div className="flex items-center gap-2 p-4 text-muted-foreground" role="status">
+                <Spinner aria-hidden="true" /> <span>Loading run breakdown…</span>
+              </div>
             ) : breakdown.isError ? (
-              <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
-                <InlineNotification
-                  kind="error"
-                  lowContrast
-                  hideCloseButton
-                  title="Could not load the run breakdown"
-                  subtitle={apiErrMessage(breakdown.error)}
-                />
-                <Button kind="ghost" size="sm" onClick={() => void breakdown.refetch()}>Retry</Button>
+              <div className="flex flex-col items-start gap-2 p-3">
+                <Alert variant="destructive">
+                  <AlertTitle>Could not load the run breakdown</AlertTitle>
+                  <AlertDescription>{apiErrMessage(breakdown.error)}</AlertDescription>
+                </Alert>
+                <Button variant="outline" size="sm" onClick={() => void breakdown.refetch()}>Retry</Button>
               </div>
             ) : !breakdown.data ? (
-              <InlineNotification kind="info" lowContrast hideCloseButton title="No breakdown for this run" />
+              <Empty><EmptyHeader><EmptyTitle>No breakdown for this run</EmptyTitle></EmptyHeader></Empty>
             ) : (
-              <div style={{ ...scroll, ...pad }}>
-                <div style={sideKV}>
-                  <span style={sideKVKey}>total cost</span>
-                  <span>{fmtUsd(breakdown.data.total_cost_usd)}</span>
-                </div>
-                <div style={sideKV}>
-                  <span style={sideKVKey}>total tokens</span>
-                  <span>{fmtInt(breakdown.data.total_tokens)}</span>
-                </div>
-                <div style={sideKV}>
-                  <span style={sideKVKey}>cache hit rate</span>
-                  <span>
-                    {(breakdown.data.cache_hit_rate * 100).toFixed(1)}%
-                  </span>
-                </div>
-                <div style={sideKV}>
-                  <span style={sideKVKey}>cache read tokens</span>
-                  <span>{fmtInt(breakdown.data.cache_read_tokens)}</span>
-                </div>
-                <div style={sideKV}>
-                  <span style={sideKVKey}>cache write tokens</span>
-                  <span>{fmtInt(breakdown.data.cache_write_tokens)}</span>
-                </div>
+              <div className="min-h-0 flex-1 overflow-auto p-3">
+                <dl className="font-mono text-[13px]">
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">known cost</dt><dd>{fmtUsd(breakdown.data.known_cost_usd)}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">configured cost</dt><dd>{fmtUsd(breakdown.data.total_cost_usd)}</dd></div>
+                  {breakdown.data.known_legacy_cost_usd > 0 ? (
+                    <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">recorded legacy</dt><dd>{fmtUsd(breakdown.data.known_legacy_cost_usd)}</dd></div>
+                  ) : null}
+                  {runPricingExclusions ? (
+                    <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">excluded</dt><dd>{runPricingExclusions}</dd></div>
+                  ) : null}
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">configured tokens</dt><dd>{fmtInt(breakdown.data.total_tokens)}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">cache hit rate</dt><dd>{(breakdown.data.cache_hit_rate * 100).toFixed(1)}%</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">cache read tokens</dt><dd>{fmtInt(breakdown.data.cache_read_tokens)}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-border py-1"><dt className="text-xs uppercase text-muted-foreground">cache write tokens</dt><dd>{fmtInt(breakdown.data.cache_write_tokens)}</dd></div>
+                </dl>
                 {breakdown.data.models.length === 0 ? (
-                  <InlineNotification
-                    kind="info"
-                    lowContrast
-                    hideCloseButton
-                    title="No per-model rows for this run"
-                  />
+                  <Empty><EmptyHeader><EmptyTitle>No recorded-cost per-model rows for this run</EmptyTitle></EmptyHeader></Empty>
                 ) : (
-                  <div style={modelList}>
-                    {breakdown.data.models.map((m) => (
-                      <div key={m.model_id} style={modelRow}>
-                        <span style={modelName} title={m.model_id}>
-                          {m.model_id}
-                        </span>
-                        <span style={modelMeta}>{fmtUsd(m.cost_usd)}</span>
-                        <span style={modelMeta}>
-                          {fmtInt(m.call_count)} call{m.call_count === 1 ? "" : "s"}
-                        </span>
-                        <span style={modelMeta}>
-                          {fmtInt(m.total_tokens)} tok
-                        </span>
+                  <div className="mt-3 flex flex-col gap-2">
+                    {breakdown.data.models.map((model) => (
+                      <div key={model.model_id} className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-2 rounded-md border border-border p-2 font-mono text-[13px]">
+                        <span className="overflow-hidden text-ellipsis whitespace-nowrap" title={model.model_id}>{model.model_id}</span>
+                        <span className="whitespace-nowrap text-muted-foreground">{fmtUsd(model.known_cost_usd)}</span>
+                        <span className="whitespace-nowrap text-muted-foreground">{fmtInt(model.call_count)} configured call{model.call_count === 1 ? "" : "s"}</span>
+                        <span className="whitespace-nowrap text-muted-foreground">{fmtInt(model.total_tokens)} configured tok</span>
+                        {model.known_legacy_cost_usd > 0 ? (
+                          <span className="col-span-full whitespace-normal text-muted-foreground">
+                            configured {fmtUsd(model.cost_usd)} + recorded legacy {fmtUsd(model.known_legacy_cost_usd)}
+                          </span>
+                        ) : null}
                       </div>
                     ))}
                   </div>
                 )}
               </div>
             )}
-          </div>
-        )}
+          </aside>
+        ) : null}
       </div>
     </div>
   );

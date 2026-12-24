@@ -448,10 +448,13 @@ def _context(
     role: str = "operator",
     team_id: str | None = "team-1",
     auth_type: str = "user",
+    is_platform_admin: bool | None = None,
     credentials: bool = True,
     api_key: bool = False,
     icuhub_grant_id: str | None = None,
 ) -> OperationContext:
+    if is_platform_admin is None:
+        is_platform_admin = role == "admin" and team_id is None
     auth_headers: dict[str, str] = {}
     if credentials:
         auth_headers["Authorization"] = "Bearer caller-token"
@@ -462,6 +465,7 @@ def _context(
         team_id=team_id,
         role=role,
         auth_type=auth_type,
+        is_platform_admin=is_platform_admin,
         asgi_app=app,
         auth_headers=auth_headers,
         session_id="session-1",
@@ -499,6 +503,51 @@ async def _http_descriptor(
         and descriptor.binding.method == method
         and descriptor.binding.path == path
     )
+
+
+@pytest.mark.asyncio
+async def test_module_facets_survive_module_filter_in_one_search(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+
+    @app.get("/platform-status", response_model=_ReadResponse)
+    async def platform_status() -> dict[str, str]:
+        return {"value": "ready"}
+
+    service = OperationService(platform, app)
+    page = await service.search_page(
+        "",
+        context=_context(app, role="admin", team_id=None),
+        module_id="synthetic",
+        limit=100,
+    )
+
+    assert page.items
+    assert all(item.module_id == "synthetic" for item in page.items)
+    assert page.module_counts["synthetic"] == page.total
+    assert page.module_counts["platform"] == 1
+
+
+@pytest.mark.asyncio
+async def test_search_page_offsets_sorted_matches_without_changing_total_or_facets(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    service = OperationService(platform, app)
+    context = _context(app, role="admin", team_id=None)
+
+    first_page = await service.search_page("synthetic", context=context, limit=100)
+    offset_page = await service.search_page(
+        "synthetic", context=context, limit=2, offset=2
+    )
+
+    assert offset_page.items == first_page.items[2:4]
+    assert offset_page.total == first_page.total
+    assert offset_page.module_counts == first_page.module_counts
+    assert offset_page.origin_counts == first_page.origin_counts
+    with pytest.raises(ValueError, match="offset must be non-negative"):
+        await service.search_page("synthetic", context=context, offset=-1)
 
 
 @pytest.mark.asyncio
@@ -577,6 +626,48 @@ async def test_http_read_executes_with_caller_auth_headers(
     assert result.data == {"value": "a b:authorized"}
     assert api_key_result.status == "completed"
     assert api_key_result.data == {"value": "key:authorized"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("team_id", "expected"),
+    [("team-effective", "team-effective|-"), (None, "-|-")],
+)
+async def test_http_invocation_injects_only_canonical_effective_team(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+    team_id: str | None,
+    expected: str,
+) -> None:
+    app, platform, _ = operation_env
+
+    @app.get(
+        "/synthetic/scope",
+        response_model=_ReadResponse,
+        dependencies=[Depends(require_user_or_api_key)],
+    )
+    async def read_scope(request: Request) -> dict[str, str]:
+        team_header = request.headers.get("X-AILA-Team-ID") or "-"
+        arbitrary = request.headers.get("X-Arbitrary-Header") or "-"
+        return {"value": f"{team_header}|{arbitrary}"}
+
+    service = OperationService(platform, app)
+    context = _context(app, team_id=team_id)
+    context.auth_headers.update({
+        "X-AILA-Team-ID": "foreign-team",
+        "X-Arbitrary-Header": "must-not-forward",
+    })
+    descriptor = await _http_descriptor(
+        service, context, "GET", "/synthetic/scope"
+    )
+
+    result = await service.invoke(
+        descriptor.operation_id,
+        {},
+        context=context,
+    )
+
+    assert result.status == "completed"
+    assert result.data == {"value": expected}
 
 
 @pytest.mark.asyncio
@@ -849,7 +940,7 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             )
             assert response.status_code == 200, response.text
             assert plaintext not in response.text
-            return response.json()
+            return response.json()["data"]
 
         first = await propose()
         first_action = first["action"]
@@ -858,12 +949,12 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             json={"secrets": {pointer: "wrong-cookie"}},
         )
         assert wrong.status_code == 200, wrong.text
-        assert wrong.json()["result"]["error"]["kind"] == "secure_input_confirmation"
+        assert wrong.json()["data"]["result"]["error"]["kind"] == "secure_input_confirmation"
         replay_after_failure = await client.post(
             f"/sessions/secure-session/actions/{first_action['id']}/confirm",
             json={"secrets": {pointer: plaintext}},
         )
-        assert replay_after_failure.json()["action"]["status"] == "failed"
+        assert replay_after_failure.json()["data"]["action"]["status"] == "failed"
         assert effects["secure_writes"] == []
 
         second = await propose()
@@ -873,15 +964,15 @@ async def test_session_secure_confirmation_persists_no_plaintext_and_never_repla
             json={"secrets": {pointer: plaintext}},
         )
         assert confirmed.status_code == 200, confirmed.text
-        assert confirmed.json()["action"]["status"] == "completed"
+        assert confirmed.json()["data"]["action"]["status"] == "completed"
         assert plaintext not in confirmed.text
         replay = await client.post(
             f"/sessions/secure-session/actions/{second_action['id']}/confirm",
             json={"secrets": {pointer: plaintext}},
         )
         assert replay.status_code == 200
-        assert replay.json()["action"]["status"] == "completed"
-        assert replay.json()["message"] is None
+        assert replay.json()["data"]["action"]["status"] == "completed"
+        assert replay.json()["data"]["message"] is None
 
     assert len(effects["secure_writes"]) == 1
     with session_scope() as session:
@@ -1302,6 +1393,47 @@ async def test_direct_tools_keep_existing_operator_authorization(
 
 
 @pytest.mark.asyncio
+async def test_direct_tool_admin_gate_uses_canonical_claim_with_selected_team(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    service = OperationService(platform, app)
+    selected_god = _context(
+        app, role="admin", team_id="team-selected", is_platform_admin=True
+    )
+    proposal = await service.invoke(
+        "tool:synthetic.write", {"value": "selected"}, context=selected_god
+    )
+    selected_result = await service.invoke(
+        "tool:synthetic.write",
+        {"value": "selected"},
+        context=selected_god,
+        confirmed=True,
+        expected_fingerprint=proposal.proposal.fingerprint
+        if proposal.proposal
+        else None,
+    )
+
+    assert proposal.status == "awaiting_confirmation"
+    assert selected_result.status == "completed"
+    assert platform.write_tool.calls == [{"value": "selected"}]
+
+    for permanent_admin in (
+        _context(app, role="admin", team_id="team-home", is_platform_admin=False),
+        _context(app, role="admin", team_id=None, is_platform_admin=False),
+    ):
+        denied = await service.invoke(
+            "tool:synthetic.write",
+            {"value": "forbidden"},
+            context=permanent_admin,
+            confirmed=True,
+        )
+        assert denied.status == "denied"
+        assert denied.error and denied.error.kind == "authorization"
+    assert platform.write_tool.calls == [{"value": "selected"}]
+
+
+@pytest.mark.asyncio
 async def test_nested_secrets_are_rejected_for_every_static_origin_before_proposal(
     operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
 ) -> None:
@@ -1420,7 +1552,7 @@ async def test_session_rejects_plaintext_without_persisting_an_action_row(
         )
 
     assert response.status_code == 200, response.text
-    payload = response.json()
+    payload = response.json()["data"]
     assert payload["action"] is None
     assert payload["result"]["status"] == "failed"
     assert payload["result"]["error"]["kind"] == "secret_arguments_rejected"

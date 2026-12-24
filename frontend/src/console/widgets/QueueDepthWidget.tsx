@@ -7,9 +7,14 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
 import type { WidgetProps } from "./types";
 
 const CANONICAL: readonly string[] = [
@@ -24,29 +29,11 @@ const CANONICAL: readonly string[] = [
 ];
 
 function toneFor(status: string): string {
-  if (status === "running") return "var(--status-info)";
-  if (status === "failed" || status === "dead_letter") return "var(--status-warn)";
-  if (status === "done") return "var(--status-ok)";
-  return "var(--text-muted)";
+  if (status === "running") return "border-chart-2/40 text-chart-2";
+  if (status === "failed" || status === "dead_letter") return "border-chart-4/40 text-chart-4";
+  if (status === "done") return "border-chart-3/40 text-chart-3";
+  return "text-muted-foreground";
 }
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;",
-);
-
-const LABEL = css(
-  "font-size:12px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
-);
-
-const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:13px;line-height:1.4;",
-);
-
-const EMPTY = css("font-size:13px;color:var(--text-faint);padding:6px 0;");
 
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
   const isGodTierAdmin = useIsGodTierAdmin();
@@ -54,32 +41,51 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
     queryKey: ["tasks", "queue-depth"],
     queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
     enabled: isGodTierAdmin,
+    retry: false,
     staleTime: 15000,
   });
 
   if (!isGodTierAdmin) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={EMPTY}>available to platform admins only</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">available to platform admins only</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
     );
   }
 
   if (q.isLoading) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={EMPTY}>loading...</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-3.5 w-full" />
+          <Skeleton className="h-3.5 w-5/6" />
+          <Skeleton className="h-3.5 w-2/3" />
+        </div>
+      </Card>
     );
   }
   if (q.isError) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>failed to load</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">
+            failed to load{q.error instanceof Error && q.error.message ? `: ${q.error.message}` : ""}
+          </AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => void q.refetch()}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
+      </Card>
     );
   }
 
@@ -88,26 +94,28 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
 
   if (present.length === 0) {
     return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={EMPTY}>no active tasks</div>
-      </div>
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">no active tasks</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
     );
   }
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>task queue by status</div>
-      {present.map((s) => (
-        <div key={s} style={ROW}>
-          <span style={{ color: toneFor(s), textTransform: "uppercase", letterSpacing: "0.06em" }}>
-            {s}
-          </span>
-          <span style={{ color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
-            {map[s]}
-          </span>
+    <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+      {present.map((status) => (
+        <div key={status} className="flex items-center justify-between gap-2 text-[13px] leading-snug">
+          <Badge variant="outline" className={`font-mono text-[11px] font-normal uppercase ${toneFor(status)}`}>
+            {status}
+          </Badge>
+          <span className="text-foreground tabular-nums">{map[status]}</span>
         </div>
       ))}
-    </div>
+    </Card>
   );
 }

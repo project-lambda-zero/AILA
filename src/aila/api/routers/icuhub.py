@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_user_or_api_key
+from aila.api.auth import AuthContext, TeamContext, require_user_or_api_key
 from aila.api.constants import (
     JWT_ALGORITHM,
     JWT_TYP_USER_REFRESH,
@@ -21,6 +21,7 @@ from aila.api.constants import (
 )
 from aila.api.deps import get_config_registry
 from aila.api.middleware.csrf import AILA_REFRESH_COOKIE
+from aila.api.schemas.auth import TeamScope, TeamScopesResponse
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.icuhub import (
     IcuHubBrowserTokenRequest,
@@ -28,6 +29,7 @@ from aila.api.schemas.icuhub import (
     IcuHubConnectionView,
     IcuHubDeploymentClientRequest,
     IcuHubDeploymentClientView,
+    IcuHubLinkStartRequest,
     IcuHubLinkStartResponse,
     IcuHubLinkView,
 )
@@ -52,6 +54,8 @@ from aila.storage.database import async_session_scope
 from aila.storage.db_models import (
     IcuHubConnectionMetadataRecord,
     RefreshTokenRecord,
+    TeamMemberRecord,
+    TeamRecord,
     UserRecord,
 )
 from aila.storage.secrets import SecretStore
@@ -71,11 +75,79 @@ async def _real_user(auth: AuthContext = Depends(require_user_or_api_key)) -> Us
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Personal ICUHUB links require a real user session",
         )
-    async with async_session_scope() as session:
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
         user = await session.get(UserRecord, auth.user_id)
-    if user is None or not user.is_active or getattr(user, "team_id", None) != auth.team_id:
+    if (
+        user is None
+        or not user.is_active
+        or user.role != auth.role
+        or getattr(user, "team_id", None) != auth.home_team_id
+    ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User session is invalid")
     return user
+
+
+@router.get("/me/team-scopes", response_model=DataEnvelope[TeamScopesResponse])
+async def get_team_scopes(
+    auth: AuthContext = Depends(require_user_or_api_key),
+    user: UserRecord = Depends(_real_user),
+) -> DataEnvelope[TeamScopesResponse]:
+    """List exactly the resource teams this real user may select."""
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
+        if auth.is_platform_admin:
+            rows = list(
+                (
+                    await session.exec(
+                        select(TeamRecord)
+                        .where(TeamRecord.deleted_at.is_(None))
+                        .order_by(TeamRecord.name, TeamRecord.id)
+                    )
+                ).all()
+            )
+        else:
+            memberships = list(
+                (
+                    await session.exec(
+                        select(TeamMemberRecord).where(TeamMemberRecord.user_id == user.id)
+                    )
+                ).all()
+            )
+            team_ids = list(
+                dict.fromkeys(
+                    [auth.home_team_id, *(membership.team_id for membership in memberships)]
+                )
+            )
+            rows = list(
+                (
+                    await session.exec(
+                        select(TeamRecord).where(
+                            TeamRecord.id.in_(team_ids),
+                            TeamRecord.deleted_at.is_(None),
+                        )
+                    )
+                ).all()
+                if team_ids
+                else []
+            )
+            rows.sort(
+                key=lambda row: (
+                    row.id != auth.home_team_id,
+                    row.name.casefold(),
+                    row.id,
+                )
+            )
+    return DataEnvelope(
+        data=TeamScopesResponse(
+            home_team_id=auth.home_team_id,
+            is_platform_admin=auth.is_platform_admin,
+            teams=[TeamScope(id=row.id, name=row.name) for row in rows],
+            can_switch_team=auth.is_platform_admin or len(rows) > 1,
+        )
+    )
 
 
 async def _god_tier_user(user: UserRecord = Depends(_real_user)) -> UserRecord:
@@ -112,7 +184,9 @@ def _connection_view(row: IcuHubConnectionMetadataRecord) -> IcuHubConnectionVie
     )
 
 
-def _snapshot_view(snapshot: IcuHubLinkSnapshot) -> IcuHubLinkView:
+def _snapshot_view(
+    snapshot: IcuHubLinkSnapshot, *, service_url: str | None = None
+) -> IcuHubLinkView:
     link = snapshot.link
     link_status = cast(
         Literal[
@@ -127,6 +201,7 @@ def _snapshot_view(snapshot: IcuHubLinkSnapshot) -> IcuHubLinkView:
     )
     return IcuHubLinkView(
         configured=snapshot.configured,
+        service_url=service_url,
         status=link_status,
         account_label=link.account_label if link else None,
         scopes=_string_list(link.scopes_json) if link else [],
@@ -163,13 +238,17 @@ async def get_link(
 ) -> DataEnvelope[IcuHubLinkView]:
     try:
         snapshot = await service.status(user)
+        settings = await service.settings(require_configured=False)
     except IcuHubConfigurationError:
         return DataEnvelope(data=IcuHubLinkView(configured=False, status="unavailable"))
     except IcuHubError as exc:
         _raise_safe(exc)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail="Invalid stored ICUHUB metadata") from exc
-    return DataEnvelope(data=_snapshot_view(snapshot))
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
 
 
 @router.post(
@@ -178,11 +257,15 @@ async def get_link(
 )
 async def start_link(
     response: Response,
+    body: IcuHubLinkStartRequest | None = None,
     user: UserRecord = Depends(_real_user),
     service: IcuHubLinkService = Depends(_link_service),
 ) -> DataEnvelope[IcuHubLinkStartResponse]:
     try:
-        started = await service.start_link(user)
+        started = await service.start_link(
+            user,
+            authorization_mode=body.authorization_mode if body is not None else "full",
+        )
     except IcuHubError as exc:
         _raise_safe(exc)
     response.set_cookie(
@@ -309,14 +392,13 @@ async def browser_token(
     response: Response,
     user: UserRecord = Depends(_real_user),
     service: IcuHubLinkService = Depends(_link_service),
+    auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[IcuHubBrowserTokenResponse]:
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["Pragma"] = "no-cache"
     principal = None
     try:
-        principal = await resolve_icuhub_principal(
-            user.id, team_id=getattr(user, "team_id", None)
-        )
+        principal = await resolve_icuhub_principal(user.id, team_id=auth.team_id)
         issued = await IcuHubTokenBroker(service.client).issue(
             principal, "icuhub-api", body.scope
         )
@@ -350,9 +432,13 @@ async def resync_link(
 ) -> DataEnvelope[IcuHubLinkView]:
     try:
         snapshot = await service.resync(user)
+        settings = await service.settings(require_configured=False)
     except IcuHubError as exc:
         _raise_safe(exc)
-    return DataEnvelope(data=_snapshot_view(snapshot))
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
 
 
 @router.delete("/me/integrations/icuhub/link", status_code=204)

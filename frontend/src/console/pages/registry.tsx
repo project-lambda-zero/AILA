@@ -2,9 +2,9 @@ import { lazy, Suspense } from "react";
 import type { JSX } from "react";
 
 import type { ModulePageProps } from "../contract";
-import { css } from "../css";
-import { PAGE_CONFIGS } from "./configs";
-import DataPage from "./DataPage";
+import { Spinner } from "@/components/ui/spinner";
+import type { ConfiguredPageKey } from "./ConfiguredDataPage";
+const ConfiguredDataPage = lazy(() => import("./ConfiguredDataPage"));
 
 export type PageRender = (p: ModulePageProps) => JSX.Element;
 export interface PageEntry {
@@ -17,9 +17,11 @@ export interface PageEntry {
 // Detail bodies used inside DataPage render props are lazy too; the shared
 // Suspense fallback below covers both the page and its drill-down bodies.
 const DocsPage = lazy(() => import("./DocsPage"));
+const NotFoundPage = lazy(() => import("./NotFoundPage"));
 const XRayPage = lazy(() => import("./XRayPage"));
 const MalwareXRayPage = lazy(() => import("./MalwareXRayPage"));
 const MalwareHealthPanel = lazy(() => import("./MalwareHealthPanel"));
+const PlatformHealthStatus = lazy(() => import("./PlatformHealthStatus"));
 const UploadForm = lazy(() => import("./UploadForm"));
 const NdayProjectForm = lazy(() => import("./NdayProjectForm"));
 const CveReproduceDetail = lazy(() => import("./NdayProjectForm").then((m) => ({ default: m.CveReproduceDetail })));
@@ -31,6 +33,7 @@ const PentestLiveSettingsPage = lazy(() => import("./pentest/PentestLiveSettings
 const VulnerabilityPage = lazy(() => import("./VulnerabilityPage"));
 const AdminDashboardPage = lazy(() => import("./AdminDashboardPage"));
 const OpsWarRoom = lazy(() => import("./OpsWarRoom"));
+const OperationsPage = lazy(() => import("./OperationsPage"));
 const SystemsRegistryPage = lazy(() => import("./SystemsRegistryPage"));
 const CostReportingPage = lazy(() => import("./cost/CostReportingPage"));
 const AdminFindingStatesPage = lazy(() => import("./AdminFindingStatesPage"));
@@ -42,6 +45,7 @@ const WidgetLayoutPage = lazy(() => import("./WidgetLayoutPage"));
 const PersonaModelRoutingPage = lazy(() => import("./PersonaModelRoutingPage"));
 const AutomationWizard = lazy(() => import("./AutomationWizard"));
 const AutomationActionDetail = lazy(() => import("./automation/AutomationActionDetail").then((m) => ({ default: m.AutomationActionDetail })));
+const AutomationScheduleDetail = lazy(() => import("./automation/AutomationScheduleDetail").then((m) => ({ default: m.AutomationScheduleDetail })));
 const ScheduledReportWizard = lazy(() => import("./ScheduledReportWizard"));
 const ScheduledReportDetail = lazy(() => import("./scheduledReport/ScheduledReportDetail").then((m) => ({ default: m.ScheduledReportDetail })));
 const McpInstanceToolsDetail = lazy(() => import("./McpInstanceToolsDetail").then((m) => ({ default: m.McpInstanceToolsDetail })));
@@ -63,13 +67,19 @@ const CrossTeamHeatmapPage = lazy(() => import("./admin/CrossTeamHeatmapPage"));
 /** Shared lazy fallback: the console's standard centered loading note
  * (matches the DataPage empty/loading note style). */
 function PageLoading(): JSX.Element {
-  return <div style={css("flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;")}>loading&#8230;</div>;
+  return (
+    <div className="flex flex-1 items-center justify-center gap-2 p-5 text-center font-mono text-sm tracking-[0.04em] text-muted-foreground" aria-busy="true">
+      <Spinner />
+      <span>loading…</span>
+    </div>
+  );
 }
 
 // Bespoke pages: the rich per-investigation X-Rays (VR + malware), the guided
 // target-upload wizards, the forensics project-detail window, and the designed
 // Vulnerability sub-views. Everything else is a declarative DataPage.
 const BESPOKE = {
+  "platform:not-found": { title: "Page Not Found", render: (p) => <NotFoundPage {...p} /> },
   "platform:docs": { title: "docs", render: (p) => <DocsPage {...p} /> },
   xray: { title: "x-ray", render: (p) => <XRayPage {...p} /> },
   // Registry alias so `onOpenPage("vr", "xray", ...)` (row-activate from the
@@ -86,10 +96,9 @@ const BESPOKE = {
   // reproduction, and a row's detail body carries a "reproduce" control that
   // opens the create flow prefilled with that cve_id.
   "vr:cves": {
-    title: PAGE_CONFIGS["vr:cves"].title,
+    title: configuredPageTitle("vr:cves"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["vr:cves"]}
+      <ConfiguredDataPage
         configKey="vr:cves"
         {...p}
         onNewClick={() => p.onOpenPage?.("vr", "new-project", "new n-day project")}
@@ -112,7 +121,7 @@ const BESPOKE = {
   // Patterns get a bespoke wrapper: the declarative DataPage (list + detail +
   // edit + promote/archive review actions + kind/status/scope filters) plus a
   // "preview applicable" toolbar control that simulates the retrieval gate.
-  "vr:patterns": { title: PAGE_CONFIGS["vr:patterns"].title, render: (p) => <VrPatternsPage {...p} /> },
+  "vr:patterns": { title: configuredPageTitle("vr:patterns"), render: (p) => <VrPatternsPage {...p} /> },
   "malware:new-target": { title: "malware \u00b7 upload target", render: (p) => <UploadForm module="malware" {...p} /> },
   "forensics:project": { title: "forensics \u00b7 project", render: (p) => <ForensicsProjectPage {...p} /> },
   "pentest:assessments": { title: "Agent Endpoint Tests", render: (p) => <PentestPage {...p} /> },
@@ -125,7 +134,18 @@ const BESPOKE = {
   "vulnerability:topology": { title: "vulnerability \u00b7 network topology", render: (p) => <VulnerabilityPage {...p} /> },
   "vulnerability:viz": { title: "vulnerability \u00b7 data visualization", render: (p) => <VulnerabilityPage {...p} /> },
   "vulnerability:reports": { title: "vulnerability \u00b7 reports", render: (p) => <VulnerabilityPage {...p} /> },
+  "admin:health": {
+    title: configuredPageTitle("admin:health"),
+    render: (p) => (
+      <ConfiguredDataPage
+        configKey="admin:health"
+        {...p}
+        toolbarExtra={<PlatformHealthStatus />}
+      />
+    ),
+  },
   "admin:dashboard": { title: "admin \u00b7 dashboard", render: (p) => <AdminDashboardPage {...p} /> },
+  "admin:operations": { title: "admin \u00b7 operations", render: (p) => <OperationsPage {...p} /> },
   "admin:ops-war-room": { title: "admin \u00b7 ops war room", render: (p) => <OpsWarRoom {...p} /> },
   // God-tier operator consoles (#212): ML-Ops lifecycle, eval benchmarks and
   // runs, prompt alias deploy/rollback with version diff, task reconcile,
@@ -168,13 +188,13 @@ const BESPOKE = {
     render: (p) => <AutomationWizard {...p} />,
   },
   "admin:automation": {
-    title: PAGE_CONFIGS["admin:automation"].title,
+    title: configuredPageTitle("admin:automation"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:automation"]}
+      <ConfiguredDataPage
         configKey="admin:automation"
         {...p}
         onNewClick={() => p.onOpenPage?.("admin", "new-automation", "new automation schedule")}
+        detailBody={(row) => <AutomationScheduleDetail row={row} onOpenPage={p.onOpenPage} />}
       />
     ),
   },
@@ -188,10 +208,9 @@ const BESPOKE = {
     render: (p) => <ScheduledReportWizard {...p} />,
   },
   "admin:scheduled-reports": {
-    title: PAGE_CONFIGS["admin:scheduled-reports"].title,
+    title: configuredPageTitle("admin:scheduled-reports"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:scheduled-reports"]}
+      <ConfiguredDataPage
         configKey="admin:scheduled-reports"
         {...p}
         onNewClick={() => p.onOpenPage?.("admin", "new-scheduled-report", "new scheduled report")}
@@ -203,10 +222,9 @@ const BESPOKE = {
   // renders the live tools schema + drift chip from
   // GET /platform/mcp/instances/{id}/tools alongside the row's fields.
   "admin:mcp-instances": {
-    title: PAGE_CONFIGS["admin:mcp-instances"].title,
+    title: configuredPageTitle("admin:mcp-instances"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:mcp-instances"]}
+      <ConfiguredDataPage
         configKey="admin:mcp-instances"
         {...p}
         detailBody={(row) => <McpInstanceToolsDetail row={row} />}
@@ -214,10 +232,9 @@ const BESPOKE = {
     ),
   },
   "admin:automation-actions": {
-    title: PAGE_CONFIGS["admin:automation-actions"].title,
+    title: configuredPageTitle("admin:automation-actions"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:automation-actions"]}
+      <ConfiguredDataPage
         configKey="admin:automation-actions"
         {...p}
         detailBody={(row) => (
@@ -242,10 +259,9 @@ const BESPOKE = {
   // transitions -- an ordered timeline with repeat-retry runs collapsed. The
   // detail replaces the generic field grid, so the component owns the header.
   "admin:workflows": {
-    title: PAGE_CONFIGS["admin:workflows"].title,
+    title: configuredPageTitle("admin:workflows"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:workflows"]}
+      <ConfiguredDataPage
         configKey="admin:workflows"
         {...p}
         detailBody={(row) => <WorkflowTransitionsDetail row={row} />}
@@ -257,10 +273,9 @@ const BESPOKE = {
   // that team's detail + member roster via GET /admin/teams/{team_id}, so the
   // operator moves from counts to one team's members without leaving the panel.
   "admin:teams-cross-view": {
-    title: PAGE_CONFIGS["admin:teams-cross-view"].title,
+    title: configuredPageTitle("admin:teams-cross-view"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["admin:teams-cross-view"]}
+      <ConfiguredDataPage
         configKey="admin:teams-cross-view"
         {...p}
         detailBody={(row) => <TeamCrossDetail row={row} />}
@@ -272,10 +287,9 @@ const BESPOKE = {
   // investigations, each opening the X-Ray -- Workspace -> Target ->
   // Investigation, without hopping out to the top-level targets list.
   "vr:workspaces": {
-    title: PAGE_CONFIGS["vr:workspaces"].title,
+    title: configuredPageTitle("vr:workspaces"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["vr:workspaces"]}
+      <ConfiguredDataPage
         configKey="vr:workspaces"
         {...p}
         detailBody={(row) => (
@@ -283,7 +297,7 @@ const BESPOKE = {
             workspaceId={String(row.id ?? "")}
             targetsEndpoint="/vr/targets"
             investigationsEndpoint="/vr/investigations"
-            onOpenXray={(inv) => p.onOpenPage?.("vr", "xray", "x-ray", inv.id)}
+            onOpenXray={(inv, section?: string) => p.onOpenPage?.("vr", `xray:${section ?? "overview"}`, "x-ray", inv.id)}
           />
         )}
       />
@@ -292,17 +306,16 @@ const BESPOKE = {
   // Targets create is a multipart upload wizard, not a typed field form: the
   // "+ new" button opens the module's upload window instead.
   "vr:targets": {
-    title: PAGE_CONFIGS["vr:targets"].title,
+    title: configuredPageTitle("vr:targets"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["vr:targets"]}
+      <ConfiguredDataPage
         configKey="vr:targets"
         {...p}
         onNewClick={() => p.onOpenPage?.("vr", "new-target", "upload target")}
         detailBody={(row) => (
           <VRTargetDetail
             row={row}
-            onOpenXray={(inv) => p.onOpenPage?.("vr", "xray", "x-ray", inv.id)}
+            onOpenXray={(inv, section?: string) => p.onOpenPage?.("vr", `xray:${section ?? "overview"}`, "x-ray", inv.id)}
           />
         )}
       />
@@ -311,10 +324,9 @@ const BESPOKE = {
   // Fuzz campaigns own the merged detail: proposals for the campaign's target
   // + crashes for the campaign itself, in one collapsible drill-down.
   "vr:fuzz-campaigns": {
-    title: PAGE_CONFIGS["vr:fuzz-campaigns"].title,
+    title: configuredPageTitle("vr:fuzz-campaigns"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["vr:fuzz-campaigns"]}
+      <ConfiguredDataPage
         configKey="vr:fuzz-campaigns"
         {...p}
         detailBody={(row) => (
@@ -330,10 +342,9 @@ const BESPOKE = {
   // Row-activate: clicking an investigation raises its X-Ray window directly
   // (same drill-down the targets page offers, one less hop).
   "vr:investigations": {
-    title: PAGE_CONFIGS["vr:investigations"].title,
+    title: configuredPageTitle("vr:investigations"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["vr:investigations"]}
+      <ConfiguredDataPage
         configKey="vr:investigations"
         {...p}
         onRowActivate={(row) => p.onOpenPage?.("vr", "xray", "x-ray", String(row.id ?? ""))}
@@ -341,10 +352,9 @@ const BESPOKE = {
     ),
   },
   "malware:targets": {
-    title: PAGE_CONFIGS["malware:targets"].title,
+    title: configuredPageTitle("malware:targets"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["malware:targets"]}
+      <ConfiguredDataPage
         configKey="malware:targets"
         {...p}
         onNewClick={() => p.onOpenPage?.("malware", "new-target", "upload target")}
@@ -358,10 +368,9 @@ const BESPOKE = {
     ),
   },
   "malware:investigations": {
-    title: PAGE_CONFIGS["malware:investigations"].title,
+    title: configuredPageTitle("malware:investigations"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["malware:investigations"]}
+      <ConfiguredDataPage
         configKey="malware:investigations"
         {...p}
         onRowActivate={(row) => p.onOpenPage?.("malware", "xray", "x-ray", String(row.id ?? ""))}
@@ -371,10 +380,9 @@ const BESPOKE = {
   // Forensics sub-resources are project-scoped: a project row opens the tabbed
   // detail window rather than an in-row detail panel.
   "forensics:projects": {
-    title: PAGE_CONFIGS["forensics:projects"].title,
+    title: configuredPageTitle("forensics:projects"),
     render: (p) => (
-      <DataPage
-        config={PAGE_CONFIGS["forensics:projects"]}
+      <ConfiguredDataPage
         configKey="forensics:projects"
         {...p}
         onNewClick={() => p.onOpenIntake?.({ moduleId: "forensics" })}
@@ -384,10 +392,25 @@ const BESPOKE = {
   },
 } satisfies Record<string, PageEntry>;
 
+const DATA_PAGE_KEYS = [
+  "vr:workspaces", "vr:targets", "vr:investigations", "vr:patterns", "vr:findings", "vr:disclosures", "vr:fuzz-campaigns", "vr:fuzz-proposals",
+  "malware:workspaces", "malware:targets", "malware:projects", "malware:investigations", "malware:observations",
+  "malware:patterns", "malware:findings", "malware:families", "malware:playbooks", "forensics:projects",
+  "admin:users", "admin:teams", "admin:api-keys", "admin:oidc-providers", "admin:task-queue", "admin:dead-letter",
+  "admin:health", "admin:automation", "admin:workflows", "admin:scheduled-reports", "admin:config", "admin:tools",
+  "admin:audit-logs", "admin:llm-log", "admin:sessions", "admin:mcp-instances", "admin:mcp-servers", "admin:mcp-call-log",
+  "admin:specialist-agents", "admin:prompts", "vr:cves", "vulnerability:cves", "vulnerability:reports",
+  "admin:automation-actions", "admin:eval-calibrators", "admin:calibration-proposals", "admin:teams-cross-view", "admin:queue-depth",
+] satisfies readonly ConfiguredPageKey[];
+
+function configuredPageTitle(key: ConfiguredPageKey): string {
+  return key.replace(":", " \u00b7 ").replaceAll("-", " ");
+}
+
 const DATA: Record<string, PageEntry> = Object.fromEntries(
-  Object.entries(PAGE_CONFIGS).map(([key, config]): [string, PageEntry] => [
+  DATA_PAGE_KEYS.map((key): [string, PageEntry] => [
     key,
-    { title: config.title, render: (p: ModulePageProps) => <DataPage config={config} configKey={key} {...p} /> },
+    { title: configuredPageTitle(key), render: (p: ModulePageProps) => <ConfiguredDataPage configKey={key} {...p} /> },
   ]),
 );
 

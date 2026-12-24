@@ -1,74 +1,68 @@
-import {
-  Button,
-  Header,
-  HeaderGlobalAction,
-  HeaderGlobalBar,
-  HeaderMenuButton,
-  HeaderMenuItem,
-  HeaderName,
-  HeaderNavigation,
-  IconButton,
-} from "@carbon/react";
-import { ArrowLeft, Close, Menu, Popup } from "@carbon/icons-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { ArrowLeft, BookOpen, Maximize2, Menu, Minimize2, Search, Shield, User, X } from "lucide-react";
 
-import "./styles/carbon-shell.css";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
-import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
-import type { BoundInvestigation, ModulePageProps } from "./console/contract";
-import type { WindowKind, WindowState } from "./console/window";
+import { useSessions } from "./api/sessions";
+import type { BoundInvestigation, ModulePageProps, UserSettingsSection } from "./console/contract";
+import type { WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
+import { moduleLabel } from "./console/nav";
 import { inertOutside } from "./console/useDialogFocus";
 import LeftRail from "./console/LeftRail";
 import Login from "./console/Login";
-import { MODULES } from "./console/nav";
 import NotificationsCenter from "./console/NotificationsCenter";
+import {
+  consolePageRouteForWindow,
+  formatConsolePageUrl,
+  parseConsolePageRoute,
+  parseConsoleSurfaceRoute,
+} from "./console/pageHistory";
+import type { ConsolePageRoute } from "./console/pageHistory";
 import { resolvePage } from "./console/pages/registry";
 import { ToastViewport } from "./console/toast";
-import ChatConsole from "./console/ChatConsole";
+import { useNavigationGeometry } from "./console/useNavigationGeometry";
 import WidgetHost from "./console/widgets/WidgetHost";
 import { ConsoleWindow } from "./console/window";
 import { resolveWizard } from "./console/wizards";
+import { WorkstreamTabs, useWorkstreams } from "./console/workstreams";
+import type { Workstream, WorkstreamPage } from "./console/workstreams";
 
+const WorkstreamChat = lazy(() => import("./console/workstreams/WorkstreamChat"));
 const SettingsOverlay = lazy(() => import("./console/SettingsOverlay"));
 const IntakeWizard = lazy(() => import("./console/IntakeWizard"));
 const CommandPalette = lazy(() => import("./console/CommandPalette"));
 
-// Faithful port of the `AILA Console` design page. Two modes: basic (console
-// tab -- general assistant, rail collapsed) and advanced (workspace tab -- full
-// left rail + bound investigation). The right rail is display:none in the mock;
-// module pages / x-ray open as an overlay in the center column. All data is live.
-
-const pad = (n: number): string => (n < 10 ? "0" : "") + n;
-
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled]):not([type='hidden'])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-  "[contenteditable='true']",
-].join(",");
-
-function focusableElements(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) => !element.closest("[hidden],[inert]") && element.getAttribute("aria-hidden") !== "true",
+function AsyncStatus({ children, fixed = false }: { children: ReactNode; fixed?: boolean }) {
+  return (
+    <Alert
+      role="status"
+      className={`async-overlay-loading${fixed ? " async-overlay-loading--fixed" : ""} flex items-center justify-center gap-2`}
+    >
+      <Spinner role="presentation" aria-hidden="true" />
+      <AlertDescription>{children}</AlertDescription>
+    </Alert>
   );
 }
 
 export default function App() {
-  const status = useAuth((s) => s.status);
-  // The startup refresh decides between the console and the sign-in form;
-  // render neither until it settles so a live session never flashes the form.
-  if (status === "restoring") {
-    return null;
-  }
-  if (status !== "authed") {
-    return <Login />;
-  }
+  const status = useAuth((state) => state.status);
+  if (status === "restoring") return null;
+  if (status !== "authed") return <Login />;
   return (
     <LiveEventsProvider>
       <Console />
@@ -76,332 +70,347 @@ export default function App() {
   );
 }
 
-function ShellClock() {
-  const [clock, setClock] = useState("");
+function newWorkstreamTitle(moduleId: string): string {
+  return `New · ${moduleLabel(moduleId)}`;
+}
 
-  useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      setClock(`${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, []);
+function pageTitle(route: ConsolePageRoute): string | null {
+  const entry = resolvePage(route.registryKey);
+  if (!entry) return null;
+  const fallback = route.registryKey.split(":").pop() ?? route.registryKey;
+  const base = entry.title || fallback;
+  if (route.investigationId && (route.registryKey === "xray" || route.registryKey.endsWith(":xray"))) {
+    return `${route.module} · ${shortCaseId(route.module, route.investigationId)} · x-ray`;
+  }
+  return base.startsWith(`${route.module} · `) ? base : `${route.module} · ${base}`;
+}
 
-  return clock;
+function pageWindow(page: WorkstreamPage): WindowState {
+  return {
+    id: page.id,
+    kind: page.windowKind,
+    title: page.title,
+    module: page.moduleId,
+    registryKey: page.registryKey,
+    section: page.section,
+    investigationId: page.investigationId,
+    minimized: false,
+    fullscreen: page.fullscreen,
+  };
+}
+
+interface ConsoleHistoryState {
+  ailaConsoleWindowId?: unknown;
+  ailaWorkstreamId?: unknown;
 }
 
 function Console() {
-  const user = useAuth((s) => s.user);
-
-  // Status-bar ROI badge (#212): last full month of LLM cost vs the
-  // human-equivalent baseline. Hidden until a run exists for the window.
-  const roiQ = useCostRoi(1);
-  const roiBadge =
-    roiQ.data && roiQ.data.run_count > 0 ? (
-      <span className="shell-statusbar__roi">
-        <span className="shell-statusbar__roi-label">roi</span>
-        <span className="shell-statusbar__roi-value">
-          {roiQ.data.roi_percentage >= 0 ? "+" : ""}
-          {roiQ.data.roi_percentage.toFixed(0)}%
-        </span>
-        <span className="shell-statusbar__roi-meta">
-          {"\u00b7"} {roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"} {"\u00b7"} ${roiQ.data.llm_cost_usd.toFixed(2)}
-        </span>
-      </span>
-    ) : null;
-
-  const [mode, setMode] = useState<"basic" | "advanced">("advanced");
-  const [moduleId, setModuleId] = useState("vr");
-  const [bound, setBound] = useState<BoundInvestigation | null>(null);
+  const user = useAuth((state) => state.user);
+  const userId = user?.id ?? "pending";
+  const workstreams = useWorkstreams(userId);
+  const activeWorkstream = workstreams.activeWorkstream;
+  const initialRoute = useMemo(() => parseConsolePageRoute(window.location), []);
+  const initialSurface = useMemo(() => parseConsoleSurfaceRoute(window.location), []);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<UserSettingsSection>("profile");
+  const [commandPaletteRequest, setCommandPaletteRequest] = useState(0);
+
+  // Keep emailed verify/recover links intact. Other ICUHUB callbacks open the
+  // same settings surface and remove only their one-shot settings marker.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const linkMarker = params.get("icuhub");
     const vendorMarker = params.get("icuhub_oauth");
+    const authMarker = params.get("icuhub_auth");
+    if (params.get("settings") === "icuhub" && ["verify", "recover"].includes(authMarker ?? "")) {
+      setSettingsSection("connectors");
+      setSettingsOpen(true);
+      return;
+    }
     if (
       params.get("settings") === "icuhub"
       && (["linked", "link_failed"].includes(linkMarker ?? "")
         || ["authorized", "failed", "cancelled"].includes(vendorMarker ?? ""))
     ) {
+      setSettingsSection("connectors");
       setSettingsOpen(true);
       params.delete("settings");
       const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+      );
     }
   }, []);
+
   const [compactNav, setCompactNav] = useState(
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches,
   );
-  const [railOpen, setRailOpen] = useState(false);
-  const railRef = useRef<HTMLElement>(null);
-  const railBackdropRef = useRef<HTMLButtonElement>(null);
+  const navigation = useNavigationGeometry({ userId, compact: compactNav });
+  const sessionInventory = useSessions();
+  const sessionTurnStatuses = useMemo(() => new Map(
+    (sessionInventory.data?.items ?? []).map((session) => [session.session_id, session.active_turn_status ?? null] as const),
+  ), [sessionInventory.data]);
+  const [railDialog, setRailDialog] = useState<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
-  const railWasOpen = useRef(false);
+  const userSettingsButtonRef = useRef<HTMLButtonElement>(null);
   const railReturnFocus = useRef(true);
-  const railModal = compactNav && railOpen;
+  const railModal = navigation.isModal;
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 900px)");
-    const update = () => {
-      setCompactNav(query.matches);
-      if (!query.matches) {
-        railReturnFocus.current = false;
-        setRailOpen(false);
-      }
-    };
+    const update = () => setCompactNav(query.matches);
     update();
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
   }, []);
 
-  useEffect(() => {
-    if (!railModal) {
-      if (!railWasOpen.current) return;
-      railWasOpen.current = false;
-      if (compactNav && railReturnFocus.current) {
-        menuButtonRef.current?.focus({ preventScroll: true });
-      }
-      return;
-    }
+  const openRail = useCallback(() => {
+    railReturnFocus.current = true;
+    navigation.openDrawer();
+  }, [navigation.openDrawer]);
 
-    railWasOpen.current = true;
-    const rail = railRef.current;
-    if (!rail) return;
-    const backdrop = railBackdropRef.current;
-    const backdropWasInert = backdrop?.inert ?? false;
-    const restoreInert = inertOutside(rail);
-    // The backdrop is the drawer's deliberate pointer-close control, not a
-    // background branch. Every other outer branch stays inert.
-    if (backdrop) backdrop.inert = backdropWasInert;
-    const focusTimer = window.setTimeout(() => {
-      (focusableElements(rail)[0] ?? rail).focus({ preventScroll: true });
-    }, 0);
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      const target = e.target instanceof HTMLElement
-        ? e.target
-        : document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-      const owningModal = target?.closest('[aria-modal="true"]');
-      if (owningModal && owningModal !== rail) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        railReturnFocus.current = true;
-        setRailOpen(false);
-        return;
-      }
-      if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
-      const items = focusableElements(rail);
-      if (items.length === 0) {
-        e.preventDefault();
-        rail.focus({ preventScroll: true });
-        return;
-      }
-      const first = items[0]!;
-      const last = items[items.length - 1]!;
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === rail || !rail.contains(active))) {
-        e.preventDefault();
-        last.focus({ preventScroll: true });
-      } else if (!e.shiftKey && (active === last || !rail.contains(active))) {
-        e.preventDefault();
-        first.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener("keydown", onKey, true);
-      restoreInert();
-    };
-  }, [railModal, compactNav]);
-
-  const closeRail = (returnFocus = true) => {
+  const closeRail = useCallback((returnFocus = true) => {
     railReturnFocus.current = returnFocus;
-    setRailOpen(false);
-  };
-  // Multi-window host: an ordered back-to-front stack plus the focused id.
-  // `page`/`overlay` surfaces form the center-column drill stack (only the top
-  // non-minimized one renders); `floater` surfaces (added by later reqs) render
-  // concurrently. Closing a window falls back to the previously focused one.
-  const [windows, setWindows] = useState<WindowState[]>([]);
-  const [focusedId, setFocusedId] = useState<string | null>(null);
-  const winSeq = useRef(0);
+    navigation.closeDrawer();
+  }, [navigation.closeDrawer]);
 
-  const pageWindows = windows.filter((w) => w.kind === "page" || w.kind === "overlay");
-  const activePage = [...pageWindows].reverse().find((w) => !w.minimized) ?? null;
-  const minimizedWindows = windows.filter((w) => w.minimized);
-
-  const adv = mode === "advanced";
-  const modDef = MODULES.find((m) => m.id === moduleId) ?? MODULES[0];
-  const engineLabel = useMemo(() => {
-    if (activePage) {
-      return activePage.title;
-    }
-    if (adv) {
-      return bound ? `${shortCaseId(moduleId, bound.id)} \u00b7 ${moduleId}` : `${modDef.id} \u00b7 ready`;
-    }
-    return "idle \u00b7 ready";
-  }, [activePage, adv, bound, moduleId, modDef.id]);
-
-  const nav: { label: string; on: boolean; onClick: () => void }[] = [
-    { label: "console", on: !adv, onClick: () => setMode("basic") },
-    { label: "workspace", on: adv, onClick: () => setMode("advanced") },
-    { label: "docs", on: windows.some((w) => w.id === focusedId && w.registryKey === "platform:docs" && !w.minimized), onClick: () => openNamedPage("platform", "docs", "docs") },
-  ];
-
-  // Open any registered page (left-rail page / admin item) as a window. An
-  // optional entity id binds the window to a selected row (e.g. a forensics
-  // project detail), reusing the ModulePageProps.investigationId channel.
-  //
-  // A `section` may carry an in-page sub-intent past a colon (e.g.
-  // "scan:<run_id>", "reports:<run_id>"). The registry key is derived from the
-  // base slug (part before the colon) so the same registered renderer serves
-  // both the base view and its sub-intents; the full section string is
-  // handed through to the page so it can react to the intent.
-  // Raise a page window, pushing whatever page is currently open onto the
-  // history trail first (only when the target is a genuinely different page,
-  // so an in-place section change never self-stacks). "back" walks this trail.
-  const focused = windows.find((w) => w.id === focusedId) ?? null;
-
-  // Raise a window to the top of the z-stack and give it keyboard focus.
-  const focusWindow = (id: string) => {
-    setWindows((cur) => {
-      const w = cur.find((x) => x.id === id);
-      return w ? [...cur.filter((x) => x.id !== id), w] : cur;
-    });
-    setFocusedId(id);
-  };
-
-  // Ctrl+Backquote cycles keyboard focus across open (non-minimized) windows in
-  // z-order, wrapping from the front window back to the back one. Bare Ctrl only:
-  // Shift/Alt/Meta variants fall through so the chord does not shadow other
-  // shortcuts. ConsoleWindow's own shortcut handler early-returns on ctrlKey, so
-  // this host-level cycle is the single owner of the chord (see the primitive's
-  // header comment). With fewer than two open windows there is nothing to cycle,
-  // so the event is left untouched.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.code !== "Backquote") return;
-      const open = windows.filter((w) => !w.minimized);
-      if (open.length < 2) return;
-      e.preventDefault();
-      const idx = open.findIndex((w) => w.id === focusedId);
-      focusWindow(open[(idx + 1) % open.length].id);
+    if (!railModal || !railDialog) return;
+    const portal = railDialog.closest<HTMLElement>("[data-base-ui-portal]") ?? railDialog;
+    const invoker = menuButtonRef.current
+      ?? document.getElementById("console-navigation-trigger") as HTMLButtonElement | null;
+    const restoreInert = inertOutside(portal);
+    return () => {
+      restoreInert();
+      if (railReturnFocus.current && invoker?.isConnected) invoker.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [windows, focusedId]);
+  }, [railModal, railDialog]);
 
-  // Open a registered surface as a window. Re-opening the focused page surface
-  // (same registry key + entity) updates it in place instead of stacking a
-  // duplicate; anything else pushes a new window and focuses it.
-  const openWindow = (spec: { kind: WindowKind; module: string; registryKey: string; title: string; section: string | null; investigationId: string | null }) => {
-    if (
-      focused &&
-      (focused.kind === "page" || focused.kind === "overlay") &&
-      !focused.minimized &&
-      focused.registryKey === spec.registryKey &&
-      (focused.investigationId ?? null) === spec.investigationId
-    ) {
-      // The existing surface does not remount, so the drawer's normal focus
-      // return is still required.
-      closeRail();
-      setWindows(windows.map((w) => (w.id === focused.id ? { ...w, title: spec.title, section: spec.section } : w)));
-      return;
+  const moduleId = activeWorkstream?.moduleId ?? initialRoute?.module ?? "vr";
+  const bound = activeWorkstream?.bound ?? null;
+  const activePage = activeWorkstream?.activeSurface === "page" ? activeWorkstream.page : null;
+  const activeSpecialist = activeWorkstream?.activeSurface === "specialist" ? activeWorkstream.specialist : null;
+  useEffect(() => {
+    const title = activePage?.title ?? activeSpecialist?.title ?? activeWorkstream?.title;
+    document.title = title ? `${title} · AILA` : "AILA Console";
+  }, [activePage?.title, activeSpecialist?.title, activeWorkstream?.title]);
+  const initializedUser = useRef<string | null>(null);
+
+  const writeRouteHistory = (
+    route: ConsolePageRoute | null,
+    workstreamId: string | null,
+    pageId: string | null,
+    mode: "push" | "replace" = "push",
+  ) => {
+    const historyState: ConsoleHistoryState | null = route && workstreamId && pageId
+      ? { ailaConsoleWindowId: pageId, ailaWorkstreamId: workstreamId }
+      : null;
+    const target = workstreamId ? workstreams.getWorkstream(workstreamId) : null;
+    const specialist = !route && target?.activeSurface === "specialist" ? target.specialist : null;
+    const nextUrl = formatConsolePageUrl(window.location, route, {
+      moduleId: target?.moduleId ?? route?.module ?? null,
+      workstreamId,
+      sessionId: !route && target?.activeSurface === "chat" ? target.sessionId : null,
+      specialistModuleId: specialist?.moduleId ?? null,
+      investigationId: specialist?.investigationId ?? null,
+      branchId: specialist?.branchId ?? null,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl || mode === "replace") {
+      window.history.replaceState(historyState, "", nextUrl);
+    } else {
+      window.history.pushState(historyState, "", nextUrl);
     }
-    // A newly raised surface receives focus; do not send focus back to the
-    // drawer's menu button as the compact rail closes underneath it.
-    closeRail(false);
-    const id = `w${(winSeq.current += 1)}`;
-    setWindows([...windows, { id, minimized: false, fullscreen: false, ...spec }]);
-    setFocusedId(id);
   };
 
-  const openNamedPage = (moduleKey: string, section: string, label: string, investigationId: string | null = null) => {
+  const writeWorkstreamHistory = (target: Workstream | null, mode: "push" | "replace" = "push") => {
+    const page = target?.activeSurface === "page" ? target.page : null;
+    const route = page && resolvePage(page.registryKey) ? consolePageRouteForWindow(pageWindow(page)) : null;
+    writeRouteHistory(route, target?.id ?? null, page?.id ?? null, mode);
+  };
+
+  // Canonicalization follows the active workstream and never creates entries.
+  useEffect(() => {
+    if (!activeWorkstream || initializedUser.current !== userId) return;
+    writeWorkstreamHistory(activeWorkstream, "replace");
+  }, [activeWorkstream, userId]);
+
+  const selectWorkstreamTab = (workstreamId: string) => {
+    const target = workstreams.getWorkstream(workstreamId);
+    if (!target) return;
+    workstreams.selectWorkstream(workstreamId);
+    writeWorkstreamHistory(target);
+  };
+
+  const createWorkstreamTab = () => {
+    const created = workstreams.createNewWorkstream(moduleId, newWorkstreamTitle(moduleId));
+    writeRouteHistory(null, created.id, null);
+  };
+
+  const closeWorkstreamTab = (workstreamId: string) => {
+    const closing = workstreams.getWorkstream(workstreamId);
+    if (!closing) return;
+    const index = workstreams.workstreams.findIndex((workstream) => workstream.id === workstreamId);
+    const remaining = workstreams.workstreams.filter((workstream) => workstream.id !== workstreamId);
+    workstreams.closeWorkstream(workstreamId);
+    if (workstreams.activeWorkstreamId === workstreamId) {
+      writeWorkstreamHistory(remaining[index] ?? remaining[index - 1] ?? null);
+    }
+  };
+
+  const openWindow = (
+    spec: {
+      kind: "page" | "overlay";
+      module: string;
+      registryKey: string;
+      title: string;
+      section: string | null;
+      investigationId: string | null;
+    },
+    targetWorkstreamId = activeWorkstream?.id ?? null,
+    historyMode: "push" | "replace" | "none" = "push",
+  ): WorkstreamPage | null => {
+    if (!targetWorkstreamId || !workstreams.getWorkstream(targetWorkstreamId)) return null;
+    if (navigation.isModal) closeRail(false);
+    const page: WorkstreamPage = {
+      id: `${targetWorkstreamId}:page`,
+      title: spec.title,
+      moduleId: spec.module,
+      registryKey: spec.registryKey,
+      section: spec.section,
+      investigationId: spec.investigationId,
+      windowKind: spec.kind,
+      fullscreen: false,
+    };
+    workstreams.openPage(targetWorkstreamId, page);
+    if (historyMode !== "none") {
+      writeRouteHistory({
+        module: page.moduleId,
+        registryKey: page.registryKey,
+        section: page.section,
+        investigationId: page.investigationId,
+      }, targetWorkstreamId, page.id, historyMode);
+    }
+    return page;
+  };
+
+  const openNamedPage = (
+    moduleKey: string,
+    section: string,
+    label: string,
+    investigationId: string | null = null,
+    targetWorkstreamId?: string,
+    historyMode: "push" | "replace" | "none" = "push",
+  ) => {
     const colon = section.indexOf(":");
     const baseSection = colon >= 0 ? section.slice(0, colon) : section;
     const key = `${moduleKey}:${baseSection}`;
-    if (!resolvePage(key)) return;
-
-    // Clean label: strip any duplicated `${moduleKey} · ` prefix from label
-    const prefix = `${moduleKey} \u00b7 `;
+    if (!resolvePage(key)) return null;
+    const prefix = `${moduleKey} · `;
     let cleanLabel = label;
-    while (cleanLabel.startsWith(prefix)) {
-      cleanLabel = cleanLabel.slice(prefix.length);
-    }
-
-    let title: string;
-    if (investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("\u00b7 x-ray"))) {
-      title = `${moduleKey} \u00b7 ${shortCaseId(moduleKey, investigationId)} \u00b7 x-ray`;
-    } else {
-      title = `${moduleKey} \u00b7 ${cleanLabel}`;
-    }
-
-    openWindow({ kind: "page", module: moduleKey, registryKey: key, title, section, investigationId });
+    while (cleanLabel.startsWith(prefix)) cleanLabel = cleanLabel.slice(prefix.length);
+    const title = investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("· x-ray"))
+      ? `${moduleKey} · ${shortCaseId(moduleKey, investigationId)} · x-ray`
+      : `${moduleKey} · ${cleanLabel}`;
+    const destinationWorkstreamId = targetWorkstreamId
+      ?? (activeWorkstream?.moduleId === moduleKey
+        ? activeWorkstream.id
+        : workstreams.selectModule(moduleKey, newWorkstreamTitle(moduleKey)).id);
+    return openWindow(
+      { kind: "page", module: moduleKey, registryKey: key, title, section, investigationId },
+      destinationWorkstreamId,
+      historyMode,
+    );
   };
 
-  // First-run onboarding (#246): a god-tier admin whose platform has not yet
-  // recorded onboarding_completed gets the wizard opened once per console mount.
+  const openRoute = (
+    route: ConsolePageRoute,
+    targetWorkstreamId: string,
+    historyMode: "push" | "replace" | "none" = "push",
+  ) => {
+    const title = pageTitle(route);
+    if (!title) return null;
+    return openWindow({
+      kind: "page",
+      module: route.module,
+      registryKey: route.registryKey,
+      title,
+      section: route.section,
+      investigationId: route.investigationId,
+    }, targetWorkstreamId, historyMode);
+  };
+
+  useEffect(() => {
+    if (initializedUser.current === userId || !user) return;
+    initializedUser.current = userId;
+    const route = initialRoute && resolvePage(initialRoute.registryKey) ? initialRoute : null;
+    const historyState = window.history.state as ConsoleHistoryState | null;
+    const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string"
+      ? historyState.ailaWorkstreamId
+      : initialSurface.workstreamId;
+    let target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId) ?? null;
+    if (!target && route) target = workstreams.selectModule(route.module, newWorkstreamTitle(route.module));
+    if (!target && initialSurface.moduleId) target = workstreams.selectModule(initialSurface.moduleId, newWorkstreamTitle(initialSurface.moduleId));
+    if (!target) target = activeWorkstream ?? workstreams.workstreams[0] ?? workstreams.selectModule("vr", newWorkstreamTitle("vr"));
+    if (workstreams.activeWorkstreamId !== target.id) workstreams.selectWorkstream(target.id);
+    if (route) {
+      openRoute(route, target.id, "replace");
+    } else if (
+      initialSurface.specialistModuleId
+      && initialSurface.investigationId
+      && initialSurface.branchId
+    ) {
+      workstreams.openSpecialist(target.id, {
+        title: initialSurface.branchId,
+        moduleId: initialSurface.specialistModuleId,
+        investigationId: initialSurface.investigationId,
+        branchId: initialSurface.branchId,
+        draft: "",
+      });
+    } else {
+      if (initialSurface.sessionId && target.sessionId !== initialSurface.sessionId) {
+        workstreams.updateSession(target.id, initialSurface.sessionId);
+      }
+      workstreams.focusSurface(target.id, "chat");
+    }
+  }, [userId, user]);
+
   const isGodTierAdmin = user?.role === "admin" && !user?.team_id;
   const onboardingQ = usePlatformSchema(isGodTierAdmin);
   const onboardingOpened = useRef(false);
   useEffect(() => {
-    if (onboardingOpened.current || onboardingQ.data?.onboardingCompleted !== false) return;
+    if (!activeWorkstream || onboardingOpened.current || onboardingQ.data?.onboardingCompleted !== false) return;
     onboardingOpened.current = true;
     openNamedPage("admin", "onboarding", "onboarding");
-  }, [onboardingQ.data]);
+  }, [onboardingQ.data, activeWorkstream]);
 
-  // Intake wizards live in the same windows[] stack as every other page, as
-  // `overlay` windows keyed on "wizard:intake". Reusing WindowState means the
-  // intake participates in the dock, z-order, and fullscreen chrome instead
-  // of floating as a bespoke overlay outside the host.
   const openIntakeWindow = (module: string, targetId: string | null): void => {
     openWindow({
       kind: "overlay",
       module,
       registryKey: "wizard:intake",
-      title: `${module} \u00b7 new investigation`,
+      title: `${module} · new investigation`,
       section: null,
       investigationId: targetId,
     });
   };
 
-  // Registry-driven wizard opener. Intake wizards hit `openIntakeWindow`; page
-  // wizards route through `openNamedPage`. Chat's picker and confirmed
-  // wizard-bound operation handoffs both funnel through here so the console
-  // never offers a wizard the registry doesn't back with a real surface.
   const openWizard = (wizardId: string, opts?: { targetId?: string }): void => {
-    const w = resolveWizard(wizardId);
-    if (!w) return;
-    if (w.open.kind === "intake") {
-      openIntakeWindow(w.module, opts?.targetId ?? null);
-      return;
-    }
-    openNamedPage(w.open.moduleKey, w.open.section, w.label, null);
+    const wizard = resolveWizard(wizardId);
+    if (!wizard) return;
+    if (wizard.open.kind === "intake") openIntakeWindow(wizard.module, opts?.targetId ?? null);
+    else openNamedPage(wizard.open.moduleKey, wizard.open.section, wizard.label, null);
   };
 
-  // LeftRail's "+" is module-aware: for vulnerability it raises the
-  // platform-owned admin systems registry (there is no duplicate
-  // IntakeWizard variant for that module); pentest raises its assessments
-  // page, where target and assessment creation live, because IntakeWizard has
-  // no pentest variant and would fall through to the VR wizard. Every other
-  // module opens its IntakeWizard as an overlay window.
   const requestIntake = (opts?: { moduleId?: string; targetId?: string }): void => {
     const effectiveModule = opts?.moduleId ?? moduleId;
     const targetId = opts?.targetId ?? null;
     if (effectiveModule === "vulnerability") {
-      // Systems registry is platform-owned (system-registry-platform.md
-      // req 11): the vulnerability module's "+" jumps to the admin systems
-      // page, where "+ register system" inside opens the create form.
-      openNamedPage("admin", "systems", "admin \u00b7 systems");
+      openNamedPage("admin", "systems", "admin · systems");
       return;
     }
     if (effectiveModule === "pentest") {
@@ -411,338 +420,417 @@ function Console() {
     openIntakeWindow(effectiveModule, targetId);
   };
 
-  // Opening a rail row binds it and raises the module's detail window. For
-  // vr/malware that's the X-Ray; for forensics the row is a project, so we
-  // route through the shared ForensicsProjectPage via the page registry.
-  const openInvestigation = (inv: BoundInvestigation) => {
-    setBound(inv);
-    if (moduleId === "vr") {
-      openWindow({ kind: "page", module: "vr", registryKey: "xray", title: `vr \u00b7 ${shortCaseId("vr", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
-    } else if (moduleId === "malware") {
-      openWindow({ kind: "page", module: "malware", registryKey: "malware:xray", title: `malware \u00b7 ${shortCaseId("malware", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
-    } else if (moduleId === "forensics") {
-      openNamedPage("forensics", "project", inv.title, inv.id);
+  const openInvestigation = (investigation: BoundInvestigation, sourceModule = moduleId) => {
+    if (!activeWorkstream) return;
+    workstreams.updateBound(activeWorkstream.id, investigation);
+    if (sourceModule === "vr") {
+      openWindow({
+        kind: "page",
+        module: "vr",
+        registryKey: "xray",
+        title: `vr · ${shortCaseId("vr", investigation.id)} · x-ray`,
+        section: "overview",
+        investigationId: investigation.id,
+      });
+    } else if (sourceModule === "malware") {
+      openWindow({
+        kind: "page",
+        module: "malware",
+        registryKey: "malware:xray",
+        title: `malware · ${shortCaseId("malware", investigation.id)} · x-ray`,
+        section: "overview",
+        investigationId: investigation.id,
+      });
+    } else if (sourceModule === "forensics") {
+      openNamedPage("forensics", "project", investigation.title, investigation.id);
     }
   };
 
-  const closeWindow = (id: string) => {
-    const remaining = windows.filter((w) => w.id !== id);
-    setWindows(remaining);
-    if (focusedId === id) {
-      const next = [...remaining].reverse().find((w) => !w.minimized) ?? null;
-      setFocusedId(next ? next.id : null);
-      if (compactNav && !next) {
-        window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
-      }
+  const showChat = (workstreamId: string, historyMode: "push" | "none" = "push") => {
+    workstreams.focusSurface(workstreamId, "chat");
+    if (historyMode !== "none" && workstreamId === workstreams.activeWorkstreamId) {
+      writeRouteHistory(null, workstreamId, null);
     }
   };
 
-  const setMinimized = (id: string, minimized: boolean) => {
-    setWindows(windows.map((w) => (w.id === id ? { ...w, minimized } : w)));
-    if (minimized) {
-      if (focusedId === id) {
-        const next = [...windows].reverse().find((w) => w.id !== id && !w.minimized) ?? null;
-        setFocusedId(next ? next.id : null);
-        if (compactNav && !next) {
-          window.requestAnimationFrame(() => menuButtonRef.current?.focus({ preventScroll: true }));
+  const updateSection = (section: string) => {
+    if (!activeWorkstream || !activePage) return;
+    workstreams.updatePage(activeWorkstream.id, { section });
+    writeRouteHistory({
+      module: activePage.moduleId,
+      registryKey: activePage.registryKey,
+      section,
+      investigationId: activePage.investigationId,
+    }, activeWorkstream.id, activePage.id);
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      const parsed = parseConsolePageRoute(window.location);
+      const surface = parseConsoleSurfaceRoute(window.location);
+      const route = parsed && resolvePage(parsed.registryKey) ? parsed : null;
+      const historyState = window.history.state as ConsoleHistoryState | null;
+      const historyWorkstreamId = typeof historyState?.ailaWorkstreamId === "string"
+        ? historyState.ailaWorkstreamId
+        : surface.workstreamId;
+      const target = workstreams.state.workstreams.find((workstream) => workstream.id === historyWorkstreamId)
+        ?? activeWorkstream
+        ?? (route ? workstreams.selectModule(route.module, newWorkstreamTitle(route.module)) : null)
+        ?? (surface.moduleId ? workstreams.selectModule(surface.moduleId, newWorkstreamTitle(surface.moduleId)) : null);
+      if (!target) return;
+      if (target.id !== workstreams.activeWorkstreamId) workstreams.selectWorkstream(target.id);
+      if (!route) {
+        if (surface.specialistModuleId && surface.investigationId && surface.branchId) {
+          workstreams.openSpecialist(target.id, {
+            title: surface.branchId,
+            moduleId: surface.specialistModuleId,
+            investigationId: surface.investigationId,
+            branchId: surface.branchId,
+            draft: "",
+          });
+        } else {
+          if (target.sessionId !== surface.sessionId) workstreams.updateSession(target.id, surface.sessionId);
+          workstreams.focusSurface(target.id, "chat");
         }
+        writeRouteHistory(null, target.id, null, "replace");
+        return;
       }
-    } else {
-      setFocusedId(id);
-    }
-  };
+      openRoute(route, target.id, "none");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [activeWorkstream, workstreams.state]);
 
-  const toggleFullscreen = (id: string) => setWindows(windows.map((w) => (w.id === id ? { ...w, fullscreen: !w.fullscreen } : w)));
-  const updateSection = (id: string, section: string) => setWindows(windows.map((w) => (w.id === id ? { ...w, section } : w)));
-
-  // A drill window (or full viewport when fullscreen). Intake-wizard windows
-  // are hosted inline (wrapped in <ConsoleWindow> so they share the dock /
-  // z-order / fullscreen chrome); every other key resolves through the page
-  // registry, where the page returns its own <ConsoleWindow>.
-  const renderPage = (w: WindowState) => {
-    if (w.registryKey === "wizard:intake") {
+  const renderPage = (page: WorkstreamPage) => {
+    const windowState = pageWindow(page);
+    if (page.registryKey === "wizard:intake") {
       return (
         <ConsoleWindow
-          id={w.id}
-          title={w.title}
+          id={page.id}
+          title={page.title}
           kind="overlay"
-          isFocused={focusedId === w.id}
-          isFullscreen={w.fullscreen}
-          isMinimized={w.minimized}
-          onFocus={() => focusWindow(w.id)}
-          onClose={() => closeWindow(w.id)}
-          onMinimize={() => setMinimized(w.id, true)}
-          onToggleFullscreen={() => toggleFullscreen(w.id)}
+          isFocused
+          isFullscreen={page.fullscreen}
+          isMinimized={false}
+          onClose={() => activeWorkstream && showChat(activeWorkstream.id)}
+          onMinimize={() => activeWorkstream && showChat(activeWorkstream.id)}
+          onToggleFullscreen={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !page.fullscreen })}
         >
-          <Suspense
-            fallback={(
-              <div className="async-overlay-loading" role="status">
-                loading intake…
-              </div>
-            )}
-          >
+          <Suspense fallback={<AsyncStatus>loading intake…</AsyncStatus>}>
             <IntakeWizard
-              moduleId={w.module}
-              prefill={{ targetId: w.investigationId ?? undefined }}
-              onBind={(inv) => {
-                closeWindow(w.id);
-                openInvestigation(inv);
-              }}
-              onRequestUpload={() => {
-                closeWindow(w.id);
-                openNamedPage(w.module, "new-target", "upload target");
-              }}
+              moduleId={page.moduleId}
+              prefill={{ targetId: page.investigationId ?? undefined }}
+              onBind={(investigation) => openInvestigation(investigation, page.moduleId)}
+              onRequestUpload={() => openNamedPage(page.moduleId, "new-target", "upload target")}
             />
           </Suspense>
         </ConsoleWindow>
       );
     }
-    const entry = resolvePage(w.registryKey);
+    const entry = resolvePage(page.registryKey);
+    if (!entry) return (
+      <Alert variant="destructive" className="workstream-page-unavailable">
+        <AlertDescription>page not available: {page.registryKey}</AlertDescription>
+      </Alert>
+    );
     const shared: ModulePageProps = {
-      section: w.section,
-      investigationId: w.investigationId,
-      windowId: w.id,
-      title: w.title,
-      isFocused: focusedId === w.id,
-      onFocus: () => focusWindow(w.id),
-      onBack: () => closeWindow(w.id),
-      onMinimize: () => setMinimized(w.id, true),
-      onNavigate: (section: string) => updateSection(w.id, section),
-      isFullscreen: w.fullscreen,
-      onToggleFullscreen: () => toggleFullscreen(w.id),
-      onOpenPage: (m: string, s: string, l: string, invId?: string | null) => openNamedPage(m, s, l, invId ?? null),
+      section: page.section,
+      investigationId: page.investigationId,
+      windowId: page.id,
+      title: page.title,
+      isFocused: true,
+      onBack: () => activeWorkstream && showChat(activeWorkstream.id),
+      onMinimize: () => activeWorkstream && showChat(activeWorkstream.id),
+      onNavigate: updateSection,
+      isFullscreen: page.fullscreen,
+      onToggleFullscreen: () => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !page.fullscreen }),
+      onOpenPage: (module, section, label, investigationId) => openNamedPage(module, section, label, investigationId ?? null),
+      onOpenSettings: (section = "profile") => {
+        setSettingsSection(section);
+        setSettingsOpen(true);
+      },
       onOpenIntake: requestIntake,
     };
-    if (!entry) {
-      return (
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-faint)", fontFamily: "var(--font-mono)", fontSize: 12 }}>
-          page not available: {w.registryKey}
-        </div>
-      );
-    }
     return entry.render(shared);
   };
 
-  return (
-    <div className="shell-root">
-      {/* menu bar */}
-      <Header className="shell-topbar" aria-label="AILA console">
-        <HeaderMenuButton
-          ref={menuButtonRef}
-          className={`shell-menu-button${railModal ? " is-active" : ""}`}
-          aria-label={railModal ? "Close navigation" : "Open navigation"}
-          aria-expanded={railModal}
-          aria-controls="console-navigation"
-          isActive={railModal}
-          isCollapsible
-          renderMenuIcon={<Menu size={20} />}
-          renderCloseIcon={<Close size={20} />}
-          onClick={() => {
-            if (railModal) {
-              closeRail();
-            } else {
-              railReturnFocus.current = true;
-              setRailOpen(true);
-            }
-          }}
-        />
-        <HeaderName as="div" prefix="" className="shell-brand">
-          <img src="/aila-monogram.svg" alt="" />
-          <span>AILA</span>
-        </HeaderName>
-        <HeaderNavigation className="shell-nav" aria-label="Primary navigation">
-          {nav.map((item) => (
-            <HeaderMenuItem
-              key={item.label}
-              as="button"
-              type="button"
-              className={`shell-nav-item${item.on ? " is-active" : ""}`}
-              aria-pressed={item.on}
-              aria-current={item.on ? "page" : undefined}
-              onClick={item.onClick}
-            >
-              {item.label}
-            </HeaderMenuItem>
-          ))}
-        </HeaderNavigation>
+  const openSettings = () => {
+    closeRail(false);
+    setSettingsOpen(true);
+  };
+  const emptyChat = activeWorkstream?.activeSurface === "chat" && !activeWorkstream.sessionId;
+  const menuButton = (
+    <Button
+      ref={menuButtonRef}
+      id="console-navigation-trigger"
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="shell-menu-button"
+      aria-label={navigation.isOpen ? "Close navigation" : "Open navigation"}
+      aria-expanded={navigation.isOpen}
+      aria-controls="console-navigation"
+      onClick={compactNav ? undefined : navigation.toggleDrawer}
+    >
+      {navigation.isOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
+    </Button>
+  );
+  const railContents = navigation.isOpen ? (
+    <>
+      <div className="shell-drawer-utilities" aria-label="Console utilities">
+        <Button type="button" variant="ghost" size="sm" aria-label="docs" onClick={() => openNamedPage("platform", "docs", "docs")}>
+          <BookOpen aria-hidden="true" />
+          docs
+        </Button>
+        <NotificationsCenter />
         {activePage ? (
-          <HeaderGlobalBar className="shell-back-bar">
-            <HeaderGlobalAction aria-label="back" onClick={() => closeWindow(activePage.id)}>
-              <ArrowLeft size={20} />
-            </HeaderGlobalAction>
-          </HeaderGlobalBar>
-        ) : null}
-        <div className="shell-topbar-spacer" />
-        <HeaderGlobalBar className="shell-global-bar">
-          <NotificationsCenter />
-          <div className="shell-context" title={engineLabel}>
-            <span
-              aria-hidden="true"
-              className={`status-icon ${activePage || adv ? "tone-ok" : "tone-muted"}`}
-            />
-            <span>{engineLabel}</span>
-          </div>
-          <div className="shell-clock">
-            <ShellClock />
-          </div>
-        </HeaderGlobalBar>
-      </Header>
-
-      {/* body */}
-      <main className="shell-main">
-        {railModal ? (
-          <button
-            ref={railBackdropRef}
+          <Button
             type="button"
-            className="shell-rail-backdrop"
-            aria-label="Close navigation"
-            tabIndex={-1}
-            onClick={() => closeRail()}
-          />
-        ) : null}
-        {adv || compactNav ? (
-          <aside
-            ref={railRef}
-            id="console-navigation"
-            className={`shell-rail${railModal ? " is-open" : ""}`}
-            role={railModal ? "dialog" : undefined}
-            aria-label="Console navigation"
-            aria-modal={railModal ? true : undefined}
-            aria-hidden={compactNav ? !railOpen : undefined}
-            inert={compactNav && !railOpen ? true : undefined}
-            tabIndex={railModal ? -1 : undefined}
+            variant="ghost"
+            size="sm"
+            aria-label="back"
+            onClick={() => {
+              if (activeWorkstream) showChat(activeWorkstream.id);
+              if (navigation.isModal) closeRail(false);
+            }}
           >
-            {adv || railOpen ? (
-              <LeftRail
-                moduleId={moduleId}
-                activeRegistryKey={activePage?.registryKey ?? null}
-                onSelectModule={(m) => {
-                  setModuleId(m);
-                  setBound(null);
-                  closeRail();
-                }}
-                bound={bound}
-                onBind={(inv) => {
-                  if (inv) {
-                    openInvestigation(inv);
-                  } else {
-                    setBound(null);
-                    closeRail();
-                  }
-                }}
-                pagesOpen={pagesOpen}
-                onTogglePages={() => setPagesOpen((v) => !v)}
-                adminOpen={adminOpen}
-                onToggleAdmin={() => setAdminOpen((v) => !v)}
-                onOpenIntake={requestIntake}
-                onOpenSettings={() => {
-                  closeRail(false);
-                  setSettingsOpen(true);
-                }}
-                onOpenPage={openNamedPage}
+            <ArrowLeft aria-hidden="true" />
+            back
+          </Button>
+        ) : null}
+        {activePage ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={activePage.fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+            onClick={() => activeWorkstream && workstreams.updatePage(activeWorkstream.id, { fullscreen: !activePage.fullscreen })}
+          >
+            {activePage.fullscreen ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+            {activePage.fullscreen ? "exit fullscreen" : "enter fullscreen"}
+          </Button>
+        ) : null}
+        {compactNav ? (
+          <SheetClose
+            render={(
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="ml-auto"
+                aria-label="Dismiss navigation"
+                title="Close navigation"
               />
-            ) : null}
+            )}
+          >
+            <X aria-hidden="true" />
+          </SheetClose>
+        ) : null}
+      </div>
+      <LeftRail
+        moduleId={moduleId}
+        activeRegistryKey={activePage?.registryKey ?? null}
+        onSelectModule={(selectedModule) => {
+          const target = workstreams.selectModule(selectedModule, newWorkstreamTitle(selectedModule));
+          if (navigation.isModal) closeRail();
+          writeWorkstreamHistory(target);
+        }}
+        bound={bound}
+        onBind={(investigation) => {
+          if (investigation) openInvestigation(investigation);
+          else if (activeWorkstream) {
+            workstreams.updateBound(activeWorkstream.id, null);
+            closeRail();
+          }
+        }}
+        pagesOpen={pagesOpen}
+        onTogglePages={() => setPagesOpen((value) => !value)}
+        adminOpen={adminOpen}
+        onToggleAdmin={() => setAdminOpen((value) => !value)}
+        onOpenIntake={requestIntake}
+        onOpenSettings={openSettings}
+        onOpenPage={openNamedPage}
+      />
+    </>
+  ) : null;
+
+  return (
+    <Sheet
+      open={railModal}
+      onOpenChange={(open) => {
+        if (open) openRail();
+        else closeRail();
+      }}
+    >
+      <div className="shell-root">
+        <header className="shell-topbar" aria-label="AILA console">
+          {compactNav ? <SheetTrigger render={menuButton} /> : menuButton}
+          <div className="shell-brand"><span>AILA</span></div>
+          <WorkstreamTabs
+            workstreams={workstreams.workstreams}
+            sessionTurnStatuses={sessionTurnStatuses}
+            activeWorkstreamId={workstreams.activeWorkstreamId}
+            onSelect={selectWorkstreamTab}
+            onNew={createWorkstreamTab}
+            onClose={closeWorkstreamTab}
+            onRename={workstreams.renameWorkstream}
+          />
+          <div className="shell-global-bar">
+            <Button
+              type="button"
+              variant="ghost"
+              className="shell-search"
+              aria-label="Search"
+              onClick={() => setCommandPaletteRequest((request) => request + 1)}
+            >
+              <Search aria-hidden="true" />
+              SEARCH
+            </Button>
+          </div>
+        </header>
+
+      <main className="shell-main">
+        {compactNav ? (
+          <SheetContent
+            ref={setRailDialog}
+            id="console-navigation"
+            side="left"
+            showCloseButton={false}
+            className="shell-rail navigation-sheet"
+            style={navigation.railStyle}
+            aria-label="Console navigation"
+            aria-modal
+            finalFocus={false}
+          >
+            <SheetTitle className="sr-only">Console navigation</SheetTitle>
+            {railContents}
+          </SheetContent>
+        ) : (
+          <aside
+            id="console-navigation"
+            className={navigation.railClassName}
+            style={navigation.railStyle}
+            aria-label="Console navigation"
+            aria-hidden={!navigation.isOpen}
+            inert={!navigation.isOpen}
+          >
+            {railContents}
+            {navigation.isOpen ? <span {...navigation.resizeHandleProps} /> : null}
+          </aside>
+        )}
+
+        {!compactNav && !navigation.isOpen ? (
+          <aside className="shell-rail-minimized" aria-label="Quick settings">
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="shell-rail-minimized__admin"
+                    aria-label="Admin settings"
+                    onClick={() => {
+                      setAdminOpen(true);
+                      openRail();
+                    }}
+                  />
+                )}
+              >
+                <Shield aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="right">Admin settings</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={(
+                  <Button
+                    ref={userSettingsButtonRef}
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="shell-rail-minimized__user"
+                    aria-label="User settings"
+                    onClick={openSettings}
+                  />
+                )}
+              >
+                <User aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent side="right">User settings</TooltipContent>
+            </Tooltip>
           </aside>
         ) : null}
 
         <section className="shell-workspace" aria-label="Console workspace">
           {settingsOpen ? (
-            <Suspense
-              fallback={(
-                <div className="async-overlay-loading async-overlay-loading--fixed" role="status">
-                  loading settings…
-                </div>
-              )}
-            >
+            <Suspense fallback={<AsyncStatus fixed>loading settings…</AsyncStatus>}>
               <SettingsOverlay
                 user={user}
-                invokerRef={compactNav ? menuButtonRef : undefined}
+                initialSection={settingsSection}
+                invokerRef={compactNav ? menuButtonRef : userSettingsButtonRef}
                 onClose={() => setSettingsOpen(false)}
-                onOpenPage={(mod, page, title) => openNamedPage(mod, page, title ?? page)}
+                onOpenPage={(module, page, title) => openNamedPage(module, page, title ?? page)}
               />
             </Suspense>
           ) : null}
-          {!activePage ? (
-            <ChatConsole
-              mode={mode}
-              moduleId={moduleId}
-              investigationId={bound?.id ?? null}
-              investigationTitle={bound?.title ?? null}
-              onToggleMode={() => setMode(adv ? "basic" : "advanced")}
-              onOpenIntake={requestIntake}
-              onOpenWizard={openWizard}
-              onOpenXray={bound ? () => openInvestigation(bound) : undefined}
-              dockOpen={minimizedWindows.length > 0}
-            />
-          ) : null}
-          {!activePage ? (
+
+          {activeWorkstream ? (
+            <section
+              key={`${activeWorkstream.id}:${activeWorkstream.activeSurface}`}
+              id={`workstream-panel-${activeWorkstream.id}`}
+              role="tabpanel"
+              aria-labelledby={`workstream-tab-${activeWorkstream.id}`}
+              aria-label={activePage?.title ?? activeSpecialist?.title ?? activeWorkstream.title}
+              className={`workstream-surface${emptyChat ? " workstream-surface--empty" : ""}`}
+              data-workstream-id={activeWorkstream.id}
+              data-surface={activeWorkstream.activeSurface}
+            >
+              {activePage ? renderPage(activePage) : (
+                <Suspense fallback={<AsyncStatus>loading chat…</AsyncStatus>}>
+                  <WorkstreamChat
+                    workstream={activeWorkstream}
+                    specialist={activeSpecialist}
+                    onSessionChange={(workstreamId, sessionId, title) => {
+                      const previous = workstreams.getWorkstream(workstreamId)?.sessionId ?? null;
+                      workstreams.updateSession(workstreamId, sessionId, title);
+                      writeRouteHistory(null, workstreamId, null, previous === sessionId ? "replace" : "push");
+                    }}
+                    onDraftChange={workstreams.updateDraft}
+                    onSpecialistDraftChange={workstreams.updateSpecialistDraft}
+                    onOpenSpecialist={(workstreamId, specialist) => {
+                      workstreams.openSpecialist(workstreamId, specialist);
+                      writeRouteHistory(null, workstreamId, null);
+                    }}
+                    onShowChat={(workstreamId) => showChat(workstreamId)}
+                    onOpenWizard={(wizardId) => openWizard(wizardId)}
+                    onOpenXRay={openInvestigation}
+                  />
+                </Suspense>
+              )}
+            </section>
+          ) : (
+            <div className="workstream-empty">
+              <Button type="button" className="h-[42px] px-5" onClick={createWorkstreamTab}>New workstream</Button>
+            </div>
+          )}
+          {activeWorkstream && !activePage ? (
             <WidgetHost
               moduleId={moduleId}
               boundId={bound?.id ?? null}
-              adv={adv}
+              adv
               onOpenPage={openNamedPage}
-              onUnbind={() => setBound(null)}
+              onUnbind={() => workstreams.updateBound(activeWorkstream.id, null)}
             />
-          ) : null}
-
-          {/* Module page opens as a contained inner window inside the center
-              column -- the menu bar and left rail stay visible around it (the
-              mock's embedded look). The page's own root is position:absolute;
-              inset:0 and paints over the themed surface. No top nav. */}
-          {activePage ? renderPage(activePage) : null}
-          {minimizedWindows.length > 0 ? (
-            <div className="shell-dock">
-              <span className="shell-dock__label">minimized</span>
-              {minimizedWindows.map((w) => (
-                <div key={w.id} className="shell-dock__item">
-                  <span className="shell-dock__indicator" aria-hidden="true" />
-                  <Button
-                    type="button"
-                    kind="ghost"
-                    size="sm"
-                    renderIcon={Popup}
-                    onClick={() => setMinimized(w.id, false)}
-                    title="restore"
-                    aria-label={`restore ${w.title}`}
-                    className="shell-dock__restore"
-                  >
-                    <span className="shell-dock__restore-label">{w.title}</span>
-                  </Button>
-                  <IconButton
-                    type="button"
-                    kind="ghost"
-                    size="sm"
-                    onClick={() => closeWindow(w.id)}
-                    title="close"
-                    label={`close ${w.title}`}
-                    aria-label={`close ${w.title}`}
-                    className="shell-dock__close"
-                  >
-                    <Close size={16} />
-                  </IconButton>
-                </div>
-              ))}
-            </div>
           ) : null}
         </section>
       </main>
 
-      {/* status bar */}
-      <footer className="shell-statusbar">
-        <span className={adv ? "shell-statusbar__mode is-advanced" : "shell-statusbar__mode is-basic"}>
-          {adv ? "advanced" : "basic"}
-        </span>
-        <div className="shell-statusbar__spacer" />
-        {roiBadge}
-        <div className="shell-statusbar__host">
-          <span>aila.sh</span>
-        </div>
-      </footer>
       <Suspense fallback={null}>
-        <CommandPalette onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
+        <CommandPalette openRequest={commandPaletteRequest} onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
       </Suspense>
       <ToastViewport />
-    </div>
+      </div>
+    </Sheet>
   );
 }
-

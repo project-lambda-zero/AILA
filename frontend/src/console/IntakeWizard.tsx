@@ -12,9 +12,9 @@
  *    (./intake/ForensicsWizard) with its own project-kind and analyzer-OS
  *    cards and a real backend readiness check before the confirm summary.
  *
- * Styling copies the mock's inline style strings 1:1 through css(). No
- * completion is fabricated: every flow drives a real backend call and binds
- * the created row through onBind.
+ * Shared wizard chrome and intake controls use the stock shadcn/Tailwind
+ * primitives. No completion is fabricated: every flow drives a real backend
+ * call and binds the created row through onBind.
  */
 
 import type { JSX } from "react";

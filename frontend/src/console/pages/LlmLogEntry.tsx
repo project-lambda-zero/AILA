@@ -12,9 +12,11 @@
  * structured-output response still gets an honest indented view rather than
  * a fabricated turn split.
  */
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
-import { css } from "../css";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+
 import { StructuredData } from "../StructuredData";
 
 export interface ChatMessage {
@@ -85,19 +87,11 @@ function tryJson(text: string): unknown {
   }
 }
 
-const BUBBLE_LABEL_COLOR: Record<string, string> = {
-  user: "var(--accent)",
-  assistant: "var(--status-ok)",
-  system: "var(--text-muted)",
+const BUBBLE_LABEL_CLASS: Record<string, string> = {
+  user: "border-primary/40 text-primary",
+  assistant: "border-[var(--status-ok)] text-[var(--status-ok)]",
+  system: "border-border text-muted-foreground",
 };
-
-const transcriptWrap = css("display:flex;flex-direction:column;gap:6px;min-width:0;");
-const bubbleBody = css(
-  "font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;",
-);
-const monoBlock = css(
-  "margin:0;padding:6px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:100%;overflow:auto;",
-);
 
 /** Full transcript view: role-labeled bubbles (system / user / assistant /
  * tool). Falls back to a mono block when the value isn't a chat array so
@@ -108,39 +102,44 @@ export function LlmChatTranscript({ value }: { value: unknown }): JSX.Element {
   const messages = parseChatMessages(value);
   if (messages) {
     return (
-      <div style={transcriptWrap}>
+      <div className="flex min-w-0 flex-col gap-1.5">
         {messages.map((m, i) => {
-          const r = m.role.toLowerCase();
-          const border = KNOWN_ROLES[r] ? "var(--border-soft)" : "var(--border-faint)";
-          const bubbleStyle: CSSProperties = css(
-            `display:flex;flex-direction:column;gap:3px;padding:6px 8px;border:1px solid ${border};border-radius:2px;background:var(--surface-sunk);min-width:0;`,
-          );
-          const labelColor = BUBBLE_LABEL_COLOR[r] ?? "var(--text-faint)";
-          const labelStyle: CSSProperties = css(
-            `font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:${labelColor};`,
-          );
+          const role = m.role.toLowerCase();
           return (
-            <div key={i} style={bubbleStyle}>
-              <div style={labelStyle}>{m.role}</div>
-              {"structured" in m ? <StructuredData label={`${m.role} content`} value={m.structured} /> : <div style={bubbleBody}>{m.content === "" ? "\u2014" : m.content}</div>}
+            <div
+              key={i}
+              className={cn(
+                "flex min-w-0 flex-col gap-1 rounded-md border bg-muted/30 px-2 py-1.5",
+                KNOWN_ROLES[role] ? "border-border" : "border-border/60",
+              )}
+            >
+              <Badge
+                variant="outline"
+                className={cn("font-mono text-xs font-normal uppercase tracking-widest", BUBBLE_LABEL_CLASS[role] ?? "border-border/60 text-muted-foreground")}
+              >
+                {m.role}
+              </Badge>
+              {"structured" in m ? (
+                <StructuredData label={`${m.role} content`} value={m.structured} />
+              ) : (
+                <div className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-foreground">{m.content === "" ? "—" : m.content}</div>
+              )}
             </div>
           );
         })}
       </div>
     );
   }
-  if (value === null || value === undefined) {
-    return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-  }
+  if (value === null || value === undefined) return <span className="text-muted-foreground">—</span>;
   const parsed = typeof value === "string" ? tryJson(value) : value;
-  if (parsed !== null && typeof parsed === "object") {
-    return <StructuredData label="LLM content" value={parsed} />;
-  }
+  if (parsed !== null && typeof parsed === "object") return <StructuredData label="LLM content" value={parsed} />;
   const display = typeof value === "string" ? value : String(value);
-  if (display.trim() === "") {
-    return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-  }
-  return <pre style={monoBlock}>{display}</pre>;
+  if (display.trim() === "") return <span className="text-muted-foreground">—</span>;
+  return (
+    <pre className="m-0 max-h-full overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 px-2 py-1.5 font-mono text-[13px] leading-snug text-foreground">
+      {display}
+    </pre>
+  );
 }
 
 export default LlmChatTranscript;

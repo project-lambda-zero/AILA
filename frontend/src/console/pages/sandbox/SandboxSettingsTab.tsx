@@ -1,24 +1,25 @@
 /** The sandbox Settings & Policy tab: the platform isolation config rows
  * (limits, timeouts, guest binary paths) with inline editing. */
 
-import {
-  Button,
-  InlineLoading,
-  InlineNotification,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@carbon/react";
 import { useState } from "react";
 import type { JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useSandboxConfig, useUpdateSandboxConfig } from "../../../api/sandbox";
 import type { SandboxConfigRow } from "../../../api/sandbox";
-import { css } from "../../css";
 
 export function SandboxSettingsTab(): JSX.Element {
   const configQ = useSandboxConfig();
@@ -57,94 +58,79 @@ export function SandboxSettingsTab(): JSX.Element {
   };
 
   return (
-    <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:14px;")}>
-      <div style={css("font-family:var(--font-mono);font-size:13px;color:var(--text-muted);")}>
+    <section className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto p-5">
+      <p className="text-[13px] text-muted-foreground">
         Platform isolation limits, execution timeouts, and guest binary paths:
-      </div>
+      </p>
 
       {configQ.isPending ? (
-        <InlineLoading status="active" description="Loading sandbox settings…" />
+        <div className="flex items-center gap-2 text-muted-foreground" role="status">
+          <Spinner aria-hidden="true" /> <span>Loading sandbox settings…</span>
+        </div>
       ) : configQ.isError ? (
-        <div style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;")}>
-          <InlineNotification
-            kind="error"
-            lowContrast
-            hideCloseButton
-            title="Could not load sandbox settings"
-            subtitle={configQ.error instanceof Error ? configQ.error.message : "Request failed"}
-          />
-          <Button kind="ghost" size="sm" onClick={() => void configQ.refetch()}>Retry</Button>
+        <div className="flex flex-col items-start gap-2">
+          <Alert variant="destructive">
+            <AlertTitle>Could not load sandbox settings</AlertTitle>
+            <AlertDescription>{configQ.error instanceof Error ? configQ.error.message : "Request failed"}</AlertDescription>
+          </Alert>
+          <Button variant="outline" size="sm" onClick={() => void configQ.refetch()}>Retry</Button>
         </div>
       ) : rows.length === 0 ? (
-        <InlineNotification
-          kind="info"
-          lowContrast
-          hideCloseButton
-          title="No sandbox settings are available."
-        />
+        <Empty><EmptyHeader><EmptyTitle>No sandbox settings are available.</EmptyTitle></EmptyHeader></Empty>
       ) : (
-        <TableContainer
-          title="Sandbox settings"
-          role="region"
-          aria-label="Sandbox settings"
-          tabIndex={0}
-          style={{ maxWidth: "100%", minWidth: 0, overflowX: "auto" }}
-        >
-          <Table size="sm">
-            <TableHead>
+        <div role="region" aria-label="Sandbox settings" tabIndex={0} className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border">
+          <Table aria-label="Sandbox settings">
+            <TableHeader>
               <TableRow>
-                <TableHeader scope="col">Setting key</TableHeader>
-                <TableHeader scope="col">Effective value</TableHeader>
-                <TableHeader scope="col">Source</TableHeader>
-                <TableHeader scope="col" style={{ textAlign: "right" }}>Actions</TableHeader>
+                <TableHead scope="col">Setting key</TableHead>
+                <TableHead scope="col">Effective value</TableHead>
+                <TableHead scope="col">Source</TableHead>
+                <TableHead scope="col" className="text-right">Actions</TableHead>
               </TableRow>
-            </TableHead>
+            </TableHeader>
             <TableBody>
-              {rows.map((r) => (
-                <TableRow key={r.key}>
-                  <TableCell>{r.key}</TableCell>
+              {rows.map((row) => (
+                <TableRow key={row.key}>
+                  <TableCell>{row.key}</TableCell>
                   <TableCell>
-                    {editKey === r.key ? (
-                      <input
-                        type="text"
-                        aria-label={`Value for ${r.key}`}
+                    {editKey === row.key ? (
+                      <Input
+                        aria-label={`Value for ${row.key}`}
                         value={editVal}
-                        onChange={(e) => setEditVal(e.target.value)}
-                        style={css("min-height:var(--control-h);background:var(--surface-sunk);border:1px solid var(--accent);color:var(--text-primary);font-size:13px;padding:3px 6px;border-radius:2px;width:100%;")}
+                        onChange={(event) => setEditVal(event.target.value)}
                       />
                     ) : (
-                      <span>{r.effective_value || r.value || "\u2014"}</span>
+                      <span>{row.effective_value || row.value || "—"}</span>
                     )}
                   </TableCell>
-                  <TableCell>{r.effective_source}</TableCell>
-                  <TableCell style={{ textAlign: "right" }}>
-                    {editKey === r.key ? (
-                      <div style={css("display:inline-flex;gap:4px;")}>
-                        <Button size="sm" onClick={() => void handleSave(r)} disabled={updateConfig.isPending}>
+                  <TableCell>{row.effective_source}</TableCell>
+                  <TableCell className="text-right">
+                    {editKey === row.key ? (
+                      <ButtonGroup>
+                        <Button size="sm" onClick={() => void handleSave(row)} disabled={updateConfig.isPending}>
                           {updateConfig.isPending ? "Saving…" : "Save"}
                         </Button>
-                        <Button kind="ghost" size="sm" onClick={() => setEditKey(null)}>Cancel</Button>
-                      </div>
+                        <Button variant="outline" size="sm" onClick={() => setEditKey(null)}>
+                          Cancel
+                        </Button>
+                      </ButtonGroup>
                     ) : (
-                      <Button kind="ghost" size="sm" onClick={() => handleStartEdit(r)}>Edit</Button>
+                      <Button variant="outline" size="sm" onClick={() => handleStartEdit(row)}>Edit</Button>
                     )}
                   </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-        </TableContainer>
+        </div>
       )}
 
       {updateConfig.isError ? (
-        <InlineNotification
-          kind="error"
-          lowContrast
-          hideCloseButton
-          title="Could not save the sandbox setting"
-          subtitle={updateConfig.error instanceof Error ? updateConfig.error.message : "Request failed"}
-        />
+        <Alert variant="destructive">
+          <AlertTitle>Could not save the sandbox setting</AlertTitle>
+          <AlertDescription>{updateConfig.error instanceof Error ? updateConfig.error.message : "Request failed"}</AlertDescription>
+        </Alert>
       ) : null}
-    </div>
+    </section>
   );
 }

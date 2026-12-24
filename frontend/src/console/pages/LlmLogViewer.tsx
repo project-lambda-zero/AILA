@@ -18,9 +18,15 @@ import type { JSX, ReactNode } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
+
 import { apiFetch } from "../../api/client";
 import { readNum, readStr } from "../../api/parse";
-import { css } from "../css";
+import { formatCost } from "./badges";
 import { LlmChatTranscript } from "./LlmLogEntry";
 
 /** Response shape of GET /admin/llm-log/{id}/content (envelope unwrapped by
@@ -45,15 +51,6 @@ export function useLlmLogContent(id: string | null) {
   });
 }
 
-/** Format a USD cost with enough precision to read individual model calls
- * (which fall well under a cent) without a trailing string of zeros. */
-function formatCost(n: number | null): string {
-  if (n === null) return "\u2014";
-  if (n === 0) return "$0";
-  if (Math.abs(n) < 0.01) return `$${n.toFixed(6)}`;
-  return `$${n.toFixed(4)}`;
-}
-
 function formatMs(n: number | null): string {
   if (n === null) return "\u2014";
   if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
@@ -64,10 +61,18 @@ function formatMs(n: number | null): string {
  * cadence as the DataPage detail grid. */
 function Chip({ label, value }: { label: string; value: ReactNode }): JSX.Element {
   return (
-    <span style={chipWrap}>
-      <span style={chipLabel}>{label}</span>
-      <span style={chipValue}>{value}</span>
-    </span>
+    <Badge variant="outline" className="h-auto gap-1.5 rounded-md bg-card px-2 py-1 font-mono font-normal">
+      <span className="text-xs uppercase tracking-widest text-muted-foreground">{label}</span>
+      <span className="text-[13px] text-card-foreground tabular-nums">{value}</span>
+    </Badge>
+  );
+}
+
+function ViewerEmpty({ children }: { children: string }): JSX.Element {
+  return (
+    <Empty className="min-h-40 flex-1 border border-dashed border-border">
+      <EmptyHeader><EmptyTitle className="max-w-prose font-mono text-sm font-normal">{children}</EmptyTitle></EmptyHeader>
+    </Empty>
   );
 }
 
@@ -81,7 +86,18 @@ function SourceBanner({ source, taskType, configFlag }: { source: LlmLogContent[
     source === "missing"
       ? `no stored body or preview exists for this call; enable \`${flag}=true\` in config so future calls of task_type "${taskType || "?"}" persist the full transcript`
       : `stored full bodies are disabled for task_type "${taskType || "?"}"; enable \`${flag}=true\` in config to see the full transcript. showing the row preview instead.`;
-  return <div style={source === "missing" ? bannerMissing : bannerPreview}>{message}</div>;
+  return (
+    <Alert
+      role="status"
+      className={source === "missing"
+        ? "border-border bg-muted/30 font-mono text-[13px] text-muted-foreground"
+        : "border-[var(--status-warn)] bg-card font-mono text-[13px] text-[var(--status-warn)]"}
+    >
+      <AlertDescription className={source === "missing" ? "font-mono text-[13px] text-muted-foreground" : "font-mono text-[13px] text-[var(--status-warn)]"}>
+        {message}
+      </AlertDescription>
+    </Alert>
+  );
 }
 
 /** Two-pane viewer. The row summary sits above; the panes below stack on
@@ -96,7 +112,7 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
   const q = useLlmLogContent(id);
 
   const chips: ReactNode = (
-    <div style={chipStrip}>
+    <div className="flex shrink-0 flex-wrap gap-x-3 gap-y-1.5 border-b border-border bg-muted/40 px-3.5 py-2.5">
       <Chip label="model" value={readStr(rec, "model") || "\u2014"} />
       <Chip label="persona" value={readStr(rec, "task_type") || "\u2014"} />
       <Chip label="in" value={readNum(rec, "input_tokens")?.toLocaleString() ?? "\u2014"} />
@@ -109,36 +125,44 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
 
   let paneBody: ReactNode;
   if (!id) {
-    paneBody = <div style={emptyNote}>this row has no id; cannot fetch stored content.</div>;
+    paneBody = <ViewerEmpty>this row has no id; cannot fetch stored content.</ViewerEmpty>;
   } else if (q.isLoading) {
-    paneBody = <div style={emptyNote}>loading{"\u2026"}</div>;
+    paneBody = (
+      <div role="status" className="flex min-h-40 flex-col justify-center gap-2 font-mono text-[13px] text-muted-foreground">
+        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-24 w-full" />
+        <span>loading…</span>
+      </div>
+    );
   } else if (q.isError) {
     paneBody = (
-      <div style={emptyNote}>
-        could not load /admin/llm-log/{id}/content{q.error instanceof Error ? ` \u2014 ${q.error.message}` : ""}
-      </div>
+      <Alert variant="destructive" className="font-mono text-[13px]">
+        <AlertDescription className="break-words font-mono text-[13px] text-destructive">
+          could not load /admin/llm-log/{id}/content{q.error instanceof Error ? ` — ${q.error.message}` : ""}
+        </AlertDescription>
+      </Alert>
     );
   } else {
     const data: LlmLogContent | undefined = q.data;
     if (!data) {
-      paneBody = <div style={emptyNote}>empty response.</div>;
+      paneBody = <ViewerEmpty>empty response.</ViewerEmpty>;
     } else {
       paneBody = (
-        <div style={paneStackWrap}>
+        <div className="flex min-h-0 flex-col gap-2.5">
           <SourceBanner source={data.source} taskType={data.task_type} configFlag={data.config_flag} />
-          <div style={paneSplit}>
-            <section style={pane}>
-              <header style={paneHeader}>prompt</header>
-              <div style={paneBodyBox}>
+          <div className="flex min-h-0 flex-wrap items-stretch gap-2.5">
+            <Card className="min-w-[280px] flex-[1_1_320px] gap-0 rounded-lg py-0">
+              <h3 className="m-0 border-b border-border bg-muted/40 px-3 py-2 font-mono text-xs font-normal uppercase tracking-widest text-muted-foreground">prompt</h3>
+              <div className="min-h-0 flex-1 overflow-auto px-3 py-2.5">
                 <LlmChatTranscript value={data.prompt_content} />
               </div>
-            </section>
-            <section style={pane}>
-              <header style={paneHeader}>response</header>
-              <div style={paneBodyBox}>
+            </Card>
+            <Card className="min-w-[280px] flex-[1_1_320px] gap-0 rounded-lg py-0">
+              <h3 className="m-0 border-b border-border bg-muted/40 px-3 py-2 font-mono text-xs font-normal uppercase tracking-widest text-muted-foreground">response</h3>
+              <div className="min-h-0 flex-1 overflow-auto px-3 py-2.5">
                 <LlmChatTranscript value={data.response_content} />
               </div>
-            </section>
+            </Card>
           </div>
         </div>
       );
@@ -146,47 +170,11 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
   }
 
   return (
-    <div style={wrap}>
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
       {chips}
-      <div style={scrollArea}>{paneBody}</div>
+      <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3">{paneBody}</div>
     </div>
   );
 }
-
-const wrap = css("flex:1;min-height:0;display:flex;flex-direction:column;background:var(--surface-page);");
-const chipStrip = css(
-  "flex:0 0 auto;display:flex;flex-wrap:wrap;gap:6px 12px;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface-chrome);",
-);
-const chipWrap = css("display:inline-flex;align-items:baseline;gap:5px;min-width:0;");
-const chipLabel = css(
-  "font-family:var(--font-mono);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
-);
-const chipValue = css(
-  "font-family:var(--font-mono);font-size:13px;color:var(--text-primary);font-variant-numeric:tabular-nums;",
-);
-const scrollArea = css("flex:1;min-height:0;overflow:auto;padding:12px 14px;");
-const emptyNote = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:13px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-const paneStackWrap = css("display:flex;flex-direction:column;gap:10px;min-height:0;");
-// Two panes side by side above ~720px, stacked below. `flex-wrap` on the
-// row gives the responsive stack without a media query: min-width:280px
-// forces a break when the container can't fit both at that width.
-const paneSplit = css(
-  "display:flex;flex-wrap:wrap;gap:10px;min-height:0;align-items:stretch;",
-);
-const pane = css(
-  "flex:1 1 320px;min-width:280px;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;",
-);
-const paneHeader = css(
-  "flex:0 0 auto;display:flex;align-items:center;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:12px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const paneBodyBox = css("flex:1;min-height:0;overflow:auto;padding:10px 12px;");
-const bannerPreview = css(
-  "border:1px solid #ffb85f;border-radius:2px;padding:8px 10px;background:color-mix(in srgb,#ffb85f 12%,transparent);color:#ffb85f;font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
-);
-const bannerMissing = css(
-  "border:1px solid var(--border);border-radius:2px;padding:8px 10px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-mono);font-size:13px;line-height:1.5;letter-spacing:0.02em;",
-);
 
 export default LlmLogViewer;

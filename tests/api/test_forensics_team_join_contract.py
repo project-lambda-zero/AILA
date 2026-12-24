@@ -98,6 +98,7 @@ def _auth(team_id: str | None, role: str = "operator") -> AuthContext:
         role=role,
         auth_type="user",
         team_id=team_id,
+        home_team_id=team_id,
     )
 
 
@@ -197,19 +198,37 @@ def test_require_project_ownership_same_team_passes() -> None:
     proj = ForensicsProjectRecord(
         name="p", system_id=1, evidence_directory="/tmp/x", team_id="team-a",
     )
-    require_project_ownership(proj, "team-a")
+    require_project_ownership(proj, "team-a", is_platform_admin=False)
 
 
-def test_require_project_ownership_admin_passes_for_any_team() -> None:
-    """auth_team_id=None is the admin god-tier: no rejection ever."""
+def test_require_project_ownership_platform_admin_passes_for_any_team() -> None:
     proj_a = ForensicsProjectRecord(
         name="a", system_id=1, evidence_directory="/tmp/a", team_id="team-a",
     )
     proj_b = ForensicsProjectRecord(
         name="b", system_id=1, evidence_directory="/tmp/b", team_id=None,
     )
-    require_project_ownership(proj_a, None)
-    require_project_ownership(proj_b, None)
+    require_project_ownership(proj_a, None, is_platform_admin=True)
+    require_project_ownership(proj_b, None, is_platform_admin=True)
+
+
+def test_selected_platform_admin_remains_in_effective_team_scope() -> None:
+    proj = ForensicsProjectRecord(
+        name="p", system_id=1, evidence_directory="/tmp/x", team_id="team-a",
+    )
+    require_project_ownership(proj, "team-a", is_platform_admin=True)
+    with pytest.raises(HTTPException) as info:
+        require_project_ownership(proj, "team-b", is_platform_admin=True)
+    assert info.value.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_teamless_non_admin_does_not_inherit_god_tier_access() -> None:
+    proj = ForensicsProjectRecord(
+        name="p", system_id=1, evidence_directory="/tmp/x", team_id=None,
+    )
+    with pytest.raises(HTTPException) as info:
+        require_project_ownership(proj, None, is_platform_admin=False)
+    assert info.value.status_code == status.HTTP_403_FORBIDDEN
 
 
 def test_require_project_ownership_cross_team_raises_403() -> None:
@@ -217,20 +236,16 @@ def test_require_project_ownership_cross_team_raises_403() -> None:
         name="p", system_id=1, evidence_directory="/tmp/x", team_id="team-a",
     )
     with pytest.raises(HTTPException) as info:
-        require_project_ownership(proj, "team-b")
+        require_project_ownership(proj, "team-b", is_platform_admin=False)
     assert info.value.status_code == status.HTTP_403_FORBIDDEN
 
 
 def test_require_project_ownership_null_team_project_rejected_by_team_caller() -> None:
-    """A row whose team_id is None is admin-owned and MUST reject any
-    team-scoped caller. This mirrors the ``WHERE team_id == :caller``
-    filter used by ``_team_filter`` in the router (which excludes
-    NULL-team rows for team callers)."""
     proj = ForensicsProjectRecord(
         name="p", system_id=1, evidence_directory="/tmp/x", team_id=None,
     )
     with pytest.raises(HTTPException) as info:
-        require_project_ownership(proj, "team-a")
+        require_project_ownership(proj, "team-a", is_platform_admin=False)
     assert info.value.status_code == status.HTTP_403_FORBIDDEN
 
 
@@ -243,24 +258,24 @@ async def test_load_project_for_team_returns_row_on_match(test_db) -> None:
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix, team_id="team-a")
     async with async_session_scope() as session:
-        row = await load_project_for_team(session, pid, "team-a")
+        row = await load_project_for_team(session, pid, "team-a", is_platform_admin=False)
     assert row is not None
     assert row.id == pid
     assert row.team_id == "team-a"
 
 
-async def test_load_project_for_team_admin_bypasses_gate(test_db) -> None:
+async def test_load_project_for_team_unscoped_platform_admin_bypasses_gate(test_db) -> None:
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix, team_id="team-a")
     async with async_session_scope() as session:
-        row = await load_project_for_team(session, pid, None)
+        row = await load_project_for_team(session, pid, None, is_platform_admin=True)
     assert row.id == pid
 
 
 async def test_load_project_for_team_missing_raises_404(test_db) -> None:
     async with async_session_scope() as session:
         with pytest.raises(HTTPException) as info:
-            await load_project_for_team(session, "does-not-exist", "team-a")
+            await load_project_for_team(session, "does-not-exist", "team-a", is_platform_admin=False)
     assert info.value.status_code == status.HTTP_404_NOT_FOUND
 
 
@@ -269,7 +284,7 @@ async def test_load_project_for_team_mismatch_raises_403(test_db) -> None:
     pid = await _seed_project(suffix, team_id="team-a")
     async with async_session_scope() as session:
         with pytest.raises(HTTPException) as info:
-            await load_project_for_team(session, pid, "team-b")
+            await load_project_for_team(session, pid, "team-b", is_platform_admin=False)
     assert info.value.status_code == status.HTTP_403_FORBIDDEN
 
 

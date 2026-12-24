@@ -17,12 +17,22 @@ import pytest
 import pytest_asyncio
 from httpx import AsyncClient
 
+from aila.api.auth import generate_api_key, hash_api_key, issue_jwt_token, issue_user_jwt
 from aila.platform.llm.cost_record import LLMCostRecord
 from aila.storage.database import async_session_scope
+from aila.storage.db_models import ApiKeyRecord, AuditSealRecord, TeamRecord, UserRecord
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+@pytest_asyncio.fixture
+async def _active_llm_teams(test_db) -> None:
+    async with async_session_scope() as session:
+        session.add(TeamRecord(id="team-alpha", name="LLM log team alpha"))
+        session.add(TeamRecord(id="team-beta", name="LLM log team beta"))
+        await session.commit()
 
 
 @pytest_asyncio.fixture(scope="function")
@@ -107,6 +117,9 @@ async def seeded_llm_log(test_db):
         ),
     ]
 
+    for record in records:
+        record.pricing_status = "configured"
+
     async with async_session_scope() as session:
         for r in records:
             session.add(r)
@@ -149,7 +162,12 @@ async def test_happy_path_returns_all_with_total_cost(
     # Pagination defaults: limit=50, offset=0 -> all rows in one page
     assert len(body["data"]["items"]) == 5
     expected_total = round(0.05 + 0.01 + 0.75 + 0.002 + 0.003, 6)
-    assert body["data"]["total_cost_usd"] == expected_total
+    assert body["data"]["total_cost_usd"] == pytest.approx(expected_total)
+    assert body["data"]["known_legacy_cost_usd"] == 0.0
+    assert body["data"]["known_cost_usd"] == pytest.approx(expected_total)
+    assert body["data"]["unpriced_count"] == 0
+    assert body["data"]["unknown_pricing_count"] == 0
+    assert {item["pricing_status"] for item in body["data"]["items"]} == {"configured"}
 
 
 @pytest.mark.asyncio
@@ -277,7 +295,107 @@ async def test_total_cost_matches_all_rows_not_page(
     body = resp.json()
     assert len(body["data"]["items"]) == 1
     expected_total = round(0.05 + 0.01 + 0.75 + 0.002 + 0.003, 6)
-    assert body["data"]["total_cost_usd"] == expected_total
+    assert body["data"]["total_cost_usd"] == pytest.approx(expected_total)
+
+
+@pytest.mark.asyncio
+async def test_unpriced_and_legacy_costs_preserve_recorded_dollars(
+    async_client: AsyncClient, admin_token: str, test_db
+) -> None:
+    del test_db
+    now = _utc_now()
+    records = [
+        LLMCostRecord(
+            id="configured-zero",
+            run_id="run-pricing",
+            model_id="free-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0,
+            pricing_status="configured",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="configured-small",
+            run_id="run-pricing",
+            model_id="priced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.00000012345,
+            pricing_status="configured",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="unpriced-call",
+            run_id="run-pricing",
+            model_id="unpriced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.0,
+            pricing_status="unpriced",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="unpriced-recorded",
+            run_id="run-pricing",
+            model_id="recorded-unpriced-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.5,
+            pricing_status="unpriced",
+            created_at=now,
+        ),
+        LLMCostRecord(
+            id="legacy-unknown",
+            run_id="run-pricing",
+            model_id="legacy-model",
+            task_type="scoring",
+            prompt_tokens=100,
+            completion_tokens=50,
+            cost_usd=0.75,
+            pricing_status=None,
+            created_at=now,
+        ),
+    ]
+    async with async_session_scope() as session:
+        for record in records:
+            session.add(record)
+        await session.commit()
+
+    resp = await async_client.get(
+        "/admin/llm-log",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["total"] == 5
+    assert data["total_cost_usd"] == pytest.approx(0.00000012345)
+    assert data["known_legacy_cost_usd"] == pytest.approx(1.25)
+    assert data["known_cost_usd"] == pytest.approx(1.25000012345)
+    assert data["unpriced_count"] == 2
+    assert data["unknown_pricing_count"] == 1
+    by_id = {item["id"]: item for item in data["items"]}
+    assert by_id["configured-zero"]["cost_usd"] == 0.0
+    assert by_id["configured-zero"]["pricing_status"] == "configured"
+    assert by_id["configured-small"]["cost_usd"] == pytest.approx(0.00000012345)
+    assert by_id["unpriced-call"]["cost_usd"] is None
+    assert by_id["unpriced-call"]["pricing_status"] == "unpriced"
+    assert by_id["unpriced-recorded"]["cost_usd"] == pytest.approx(0.5)
+    assert by_id["unpriced-recorded"]["pricing_status"] == "unpriced"
+    assert by_id["legacy-unknown"]["cost_usd"] == pytest.approx(0.75)
+    assert by_id["legacy-unknown"]["pricing_status"] == "unknown"
+
+    free_only = await async_client.get(
+        "/admin/llm-log",
+        params={"cost_usd_max": 0},
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert free_only.status_code == 200
+    assert [item["id"] for item in free_only.json()["data"]["items"]] == ["configured-zero"]
 
 
 @pytest.mark.asyncio
@@ -437,8 +555,6 @@ async def seeded_llm_log_content(test_db):
     * ``content-prev``  -- previews only, no seal            -> source=preview
     * ``content-none``  -- previews null, no seal            -> source=missing
     """
-    from aila.storage.db_models import AuditSealRecord
-
     now = _utc_now()
     cost_rows = [
         LLMCostRecord(
@@ -572,11 +688,40 @@ async def test_content_unknown_id_returns_404(
 
 
 @pytest_asyncio.fixture(scope="function")
-async def team_scoped_admin_token(test_db):
-    """Admin ApiKeyRecord scoped to a specific team_id -> its JWT."""
-    from aila.api.auth import generate_api_key, hash_api_key, issue_jwt_token
-    from aila.storage.db_models import ApiKeyRecord
+async def team_alpha_user_token(_active_llm_teams: None) -> str:
+    user = UserRecord(
+        username="llm-team-alpha-admin",
+        role="admin",
+        team_id="team-alpha",
+        is_active=True,
+    )
+    async with async_session_scope() as session:
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+    token, _ = issue_user_jwt(user.id, user.role, team_id=user.team_id)
+    return token
 
+
+@pytest_asyncio.fixture(scope="function")
+async def platform_admin_user_token(_active_llm_teams: None) -> str:
+    user = UserRecord(
+        username="llm-platform-admin",
+        role="admin",
+        team_id=None,
+        is_active=True,
+    )
+    async with async_session_scope() as session:
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+    token, _ = issue_user_jwt(user.id, user.role, team_id=None)
+    return token
+
+
+@pytest_asyncio.fixture(scope="function")
+async def team_scoped_admin_token(_active_llm_teams: None):
+    """Admin ApiKeyRecord scoped to a specific team_id -> its JWT."""
     raw_key = generate_api_key()
     record = ApiKeyRecord(
         hashed_key=hash_api_key(raw_key),
@@ -631,3 +776,94 @@ async def test_content_team_scoped_admin_gets_404_on_foreign_row(
         headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code == 404
+
+
+@pytest_asyncio.fixture(scope="function")
+async def seeded_alpha_team_llm_row(test_db):
+    row = LLMCostRecord(
+        id="alpha-team-row",
+        run_id="run-alpha",
+        model_id="gpt-4o",
+        task_type="scoring",
+        team_id="team-alpha",
+        prompt_tokens=10,
+        completion_tokens=5,
+        cost_usd=0.01,
+        prompt_preview="alpha team prompt",
+        response_preview="alpha team response",
+        duration_ms=100,
+        status="ok",
+        created_at=_utc_now(),
+    )
+    async with async_session_scope() as session:
+        session.add(row)
+        await session.commit()
+    return row
+
+
+async def _assert_team_fixed_admin_cannot_override_llm_scope(
+    async_client: AsyncClient,
+    token: str,
+) -> None:
+    headers = {"Authorization": f"Bearer {token}"}
+
+    mismatch = await async_client.get(
+        "/admin/llm-log", params={"team_id": "team-beta"}, headers=headers
+    )
+    assert mismatch.status_code == 403, mismatch.text
+    assert mismatch.json()["detail"] == "Cannot inspect another team's LLM log."
+    assert "foreign team prompt" not in mismatch.text
+
+    own_team = await async_client.get("/admin/llm-log", headers=headers)
+    assert own_team.status_code == 200, own_team.text
+    assert {row["id"] for row in own_team.json()["data"]["items"]} == {"alpha-team-row"}
+    assert "foreign team prompt" not in own_team.text
+
+    preview = await async_client.get("/admin/llm-log/foreign-team-row/content", headers=headers)
+    assert preview.status_code == 404
+    assert "foreign team prompt" not in preview.text
+    assert "foreign team response" not in preview.text
+
+
+@pytest.mark.asyncio
+async def test_team_admin_user_cannot_override_llm_team_or_read_foreign_preview(
+    async_client: AsyncClient,
+    team_alpha_user_token: str,
+    seeded_alpha_team_llm_row,
+    seeded_foreign_team_llm_row,
+) -> None:
+    await _assert_team_fixed_admin_cannot_override_llm_scope(async_client, team_alpha_user_token)
+
+
+@pytest.mark.asyncio
+async def test_team_fixed_admin_key_cannot_override_llm_team_or_read_foreign_preview(
+    async_client: AsyncClient,
+    team_scoped_admin_token: str,
+    seeded_alpha_team_llm_row,
+    seeded_foreign_team_llm_row,
+) -> None:
+    await _assert_team_fixed_admin_cannot_override_llm_scope(async_client, team_scoped_admin_token)
+
+
+@pytest.mark.asyncio
+async def test_platform_admin_controls_llm_team_filter_selected_and_unselected(
+    async_client: AsyncClient,
+    platform_admin_user_token: str,
+    seeded_alpha_team_llm_row,
+    seeded_foreign_team_llm_row,
+) -> None:
+    for selected_team in (None, "team-alpha"):
+        headers = {"Authorization": f"Bearer {platform_admin_user_token}"}
+        if selected_team is not None:
+            headers["X-AILA-Team-ID"] = selected_team
+
+        listed = await async_client.get(
+            "/admin/llm-log", params={"team_id": "team-beta"}, headers=headers
+        )
+        assert listed.status_code == 200, listed.text
+        assert {row["id"] for row in listed.json()["data"]["items"]} == {"foreign-team-row"}
+
+        preview = await async_client.get("/admin/llm-log/foreign-team-row/content", headers=headers)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["data"]["prompt_content"] == "foreign team prompt"
+        assert preview.json()["data"]["response_content"] == "foreign team response"

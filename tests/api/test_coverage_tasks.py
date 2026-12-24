@@ -232,7 +232,7 @@ async def test_list_tasks_filter_by_track(
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert all(t["track"] == "vuln" for t in data["tasks"])
+    assert all(t["track"] == "vuln" for t in data["data"])
 
 
 @pytest.mark.asyncio
@@ -251,4 +251,4 @@ async def test_list_tasks_filter_by_status(
     )
     assert resp.status_code == 200
     data = resp.json()
-    assert all(t["status"] == "done" for t in data["tasks"])
+    assert all(t["status"] == "done" for t in data["data"])

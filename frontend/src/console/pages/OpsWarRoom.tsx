@@ -1,9 +1,10 @@
 /**
  * Ops War Room (#212) -- one admin view of what the platform is doing now.
  *
- *   - vitals: task queue depth by status (GET /tasks/queue-depth), the
- *     dead-letter count (GET /admin/tasks/dead-letter), and the state of the
- *     shell's /events/stream connection;
+ *   - vitals: authoritative task queue depth by status (GET
+ *     /tasks/queue-depth), including dead_letter TaskRecords, and the state of
+ *     the shell's /events/stream connection; dead-letter entry rows remain
+ *     isolated in their own table page;
  *   - active runs: running tasks (GET /tasks?status=running) and running VR /
  *     malware investigations (list endpoints filtered by status=running); a
  *     row opens the existing task queue or X-Ray window;
@@ -16,14 +17,20 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
 
 import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
-import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
+import { asRecord, readNum, readStr } from "../../api/parse";
 import type { SseConnectionState } from "../../api/sse";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "cn";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 
@@ -47,11 +54,11 @@ interface RunningInvestigation {
 }
 
 function parseRunningTasks(raw: unknown): RunningTask[] {
-  const o = asRecord(raw);
-  if (!o) throw new Error("Unexpected /tasks response shape");
-  return readRecordArray(o, "tasks").flatMap((t) => {
-    const taskId = readStr(t, "task_id");
-    if (taskId === null) return [];
+  if (!Array.isArray(raw)) throw new Error("Unexpected /tasks response shape");
+  return raw.flatMap((value) => {
+    const t = asRecord(value);
+    const taskId = t ? readStr(t, "task_id") : null;
+    if (!t || taskId === null) return [];
     return [{
       taskId,
       track: readStr(t, "track") ?? "",
@@ -92,62 +99,12 @@ function useRunningInvestigations(module: "vr" | "malware") {
 
 /* ------------------------------ styling ---------------------------------- */
 
-const sectionCss: CSSProperties = {
-  border: "1px solid var(--border-soft)",
-  background: "var(--surface-chrome)",
-  padding: 12,
-  display: "flex",
-  flexDirection: "column",
-  gap: 8,
-  minWidth: 0,
-};
-
-const headingCss: CSSProperties = {
-  fontFamily: "var(--font-display)",
-  fontSize: 12,
-  letterSpacing: "0.14em",
-  textTransform: "uppercase",
-  color: "var(--text-muted)",
-  margin: 0,
-};
-
-const mutedCss: CSSProperties = { fontSize: 12, color: "var(--text-faint)" };
-const bodyMutedCss: CSSProperties = { fontSize: 13, color: "var(--text-faint)" };
-
-const rowButtonCss: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "70px 1fr auto",
-  gap: 8,
-  alignItems: "center",
-  minHeight: "var(--control-h)",
-  width: "100%",
-  padding: "4px 8px",
-  border: "1px solid var(--border-soft)",
-  background: "transparent",
-  color: "var(--text-primary)",
-  fontSize: 13,
-  textAlign: "left",
-  cursor: "pointer",
-};
-
-const STATE_COLOR = {
-  open: "var(--status-ok)",
-  connecting: "var(--status-warn)",
-  reconnecting: "var(--status-warn)",
-  closed: "var(--status-signal)",
+const STATE_TONE = {
+  open: "text-[var(--status-ok-text)]",
+  connecting: "text-[var(--status-warn-text)]",
+  reconnecting: "text-[var(--status-warn-text)]",
+  closed: "text-[var(--status-signal-text)]",
 } satisfies Record<SseConnectionState, string>;
-
-function chipCss(active: boolean): CSSProperties {
-  return {
-    minHeight: "var(--control-h)",
-    padding: "4px 10px",
-    fontSize: 13,
-    border: `1px solid ${active ? "var(--accent)" : "var(--border-soft)"}`,
-    background: active ? "var(--surface-hover)" : "transparent",
-    color: active ? "var(--accent)" : "var(--text-muted)",
-    cursor: "pointer",
-  };
-}
 
 function since(iso: string | null): string {
   if (!iso) return "\u2014";
@@ -161,6 +118,17 @@ function since(iso: string | null): string {
 
 function errorLine(err: unknown): string {
   return err instanceof Error ? err.message : "request failed";
+}
+
+function WarSection({ label, title, children, className }: { label: string; title: string; children: ReactNode; className?: string }): JSX.Element {
+  return (
+    <section aria-label={label} className={cn("min-w-0", className)}>
+      <Card className="h-full min-w-0 gap-2 rounded-md bg-card py-3">
+        <CardHeader className="px-3"><CardTitle className="font-[var(--font-display)] text-xs font-normal uppercase tracking-[0.14em] text-muted-foreground">{title}</CardTitle></CardHeader>
+        <CardContent className="flex min-h-0 flex-col gap-2 px-3">{children}</CardContent>
+      </Card>
+    </section>
+  );
 }
 
 /* ------------------------------- page ------------------------------------ */
@@ -183,7 +151,7 @@ export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): 
       {isGodTierAdmin ? (
         <WarRoomBody onOpenPage={props.onOpenPage} />
       ) : (
-        <div style={{ ...bodyMutedCss, padding: 16 }}>The ops war room is available to platform admins only.</div>
+        <div className="p-4 text-sm text-muted-foreground">The ops war room is available to platform admins only.</div>
       )}
     </ConsoleWindow>
   );
@@ -197,15 +165,6 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
     queryFn: async () => parseQueueDepth(await apiFetch<unknown>("/tasks/queue-depth")),
     refetchInterval: POLL_MS,
   });
-  const deadLetter = useQuery({
-    queryKey: ["ops-war-room", "dead-letter-count"],
-    queryFn: async () => {
-      const rows = await apiFetch<unknown>("/admin/tasks/dead-letter");
-      if (!Array.isArray(rows)) throw new Error("Unexpected dead-letter response shape");
-      return rows.length;
-    },
-    refetchInterval: POLL_MS,
-  });
   const tasks = useQuery({
     queryKey: ["ops-war-room", "running-tasks"],
     queryFn: async () => parseRunningTasks(await apiFetch<unknown>("/tasks?status=running&limit=100")),
@@ -215,43 +174,45 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
   const malwareRunning = useRunningInvestigations("malware");
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 12, overflow: "auto", height: "100%" }}>
-      <section style={sectionCss} aria-label="vitals">
-        <h3 style={headingCss}>vitals</h3>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "baseline" }}>
+    <div className="flex h-full flex-col gap-3 overflow-auto bg-background p-3 text-foreground">
+      <WarSection label="vitals" title="vitals">
+        <div className="flex flex-wrap items-baseline gap-4">
           <Vital label="event stream">
-            <span style={{ color: STATE_COLOR[live.state] }}>{live.state}</span>
-            {live.reconnects > 0 ? <span style={mutedCss}>{` \u00b7 ${live.reconnects} reconnects`}</span> : null}
-            {live.error ? <span style={{ ...bodyMutedCss, color: "var(--status-signal)" }}>{` \u00b7 ${live.error}`}</span> : null}
-          </Vital>
-          <Vital label="dead letter">
-            {deadLetter.isPending ? "\u2026" : deadLetter.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(deadLetter.error)}</span> : (
-              <button
-                type="button"
-                onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
-                style={{ ...chipCss(deadLetter.data > 0), color: deadLetter.data > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
-              >
-                {deadLetter.data}
-              </button>
-            )}
+            <span className={STATE_TONE[live.state]}>{live.state}</span>
+            {live.reconnects > 0 ? <span className="text-xs text-muted-foreground">{` · ${live.reconnects} reconnects`}</span> : null}
+            {live.error ? <span className="text-sm text-[var(--status-signal-text)]">{` · ${live.error}`}</span> : null}
           </Vital>
           <Vital label="queue depth">
-            {queueDepth.isPending ? "\u2026" : queueDepth.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(queueDepth.error)}</span> : (
-              <span style={{ display: "inline-flex", gap: 10, flexWrap: "wrap" }}>
+            {queueDepth.isPending ? (
+              <span className="inline-flex items-center gap-2"><Spinner /><span>Loading queue depth…</span></span>
+            ) : queueDepth.isError ? (
+              <VitalError label="queue depth" error={queueDepth.error} onRetry={() => void queueDepth.refetch()} />
+            ) : (
+              <span className="inline-flex flex-wrap gap-2.5">
                 {queueDepth.data.map(([status, n]) => (
-                  <span key={status}>
-                    <span style={mutedCss}>{status}</span> {n}
+                  <span key={status} className="inline-flex items-center gap-1">
+                    <span className="text-xs text-muted-foreground">{status}</span>
+                    {status === "dead_letter" ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={n > 0 ? "default" : "outline"}
+                        onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
+                        title="Open the dead-letter entry table"
+                      >
+                        {n}
+                      </Button>
+                    ) : n}
                   </span>
                 ))}
               </span>
             )}
           </Vital>
         </div>
-      </section>
+      </WarSection>
 
-      <section style={sectionCss} aria-label="active runs">
-        <h3 style={headingCss}>active runs</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12 }}>
+      <WarSection label="active runs" title="active runs">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
           <RunColumn
             label="tasks"
             pending={tasks.isPending}
@@ -260,7 +221,7 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
               key: t.taskId,
               tag: t.track,
               label: t.fnPath || t.taskId,
-              meta: `${since(t.startedAt)} \u00b7 beat ${since(t.heartbeatAt)}`,
+              meta: `${since(t.startedAt)} · beat ${since(t.heartbeatAt)}`,
               onOpen: () => onOpenPage?.("admin", "task-queue", "task queue", t.taskId),
             }))}
           />
@@ -277,19 +238,30 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
             }))}
           />
         </div>
-      </section>
+      </WarSection>
 
       <LiveFeed events={live.events} />
     </div>
   );
 }
 
-function Vital({ label, children }: { label: string; children: JSX.Element | (JSX.Element | string | null)[] | string }): JSX.Element {
+function Vital({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-      <span style={mutedCss}>{label}</span>
-      <span>{children}</span>
+    <div className="flex flex-col gap-1 text-sm">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <div>{children}</div>
     </div>
+  );
+}
+
+function VitalError({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }): JSX.Element {
+  return (
+    <Alert variant="destructive" className="max-w-xl">
+      <AlertTitle>{errorLine(error)}</AlertTitle>
+      <AlertDescription>
+        <Button type="button" variant="ghost" size="sm" aria-label={`Retry ${label}`} onClick={onRetry}>Retry</Button>
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -303,17 +275,26 @@ interface RunRow {
 
 function RunColumn({ label, pending, error, rows }: { label: string; pending: boolean; error: string | null; rows: RunRow[] }): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-      <span style={mutedCss}>{`${label} (${rows.length})`}</span>
-      {error ? <span style={{ fontSize: 13, color: "var(--status-signal)" }}>{error}</span> : null}
-      {pending ? <span style={bodyMutedCss}>loading&#8230;</span> : null}
-      {!pending && !error && rows.length === 0 ? <span style={bodyMutedCss}>{`no running ${label}.`}</span> : null}
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-xs text-muted-foreground">{`${label} (${rows.length})`}</span>
+      {error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : null}
+      {pending ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading…</span></div>
+      ) : null}
+      {!pending && !error && rows.length === 0 ? <span className="text-sm text-muted-foreground">{`no running ${label}.`}</span> : null}
       {rows.map((r) => (
-        <button key={r.key} type="button" onClick={r.onOpen} style={rowButtonCss} title={r.label}>
-          <span style={{ ...mutedCss, overflow: "hidden", textOverflow: "ellipsis" }}>{r.tag}</span>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.label}</span>
-          <span style={mutedCss}>{r.meta}</span>
-        </button>
+        <Button
+          key={r.key}
+          type="button"
+          variant="outline"
+          onClick={r.onOpen}
+          title={r.label}
+          className="grid h-auto min-h-8 w-full grid-cols-[70px_minmax(0,1fr)_auto] items-center gap-2 px-2 py-1 text-left text-sm"
+        >
+          <span className="truncate text-xs text-muted-foreground">{r.tag}</span>
+          <span className="truncate">{r.label}</span>
+          <span className="text-xs text-muted-foreground">{r.meta}</span>
+        </Button>
       ))}
     </div>
   );
@@ -338,31 +319,34 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
   };
 
   return (
-    <section style={{ ...sectionCss, flex: "1 1 auto", minHeight: 200 }} aria-label="live feed">
-      <h3 style={headingCss}>{`live feed (${events.length})`}</h3>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        <button type="button" style={chipCss(selected === null)} onClick={() => setSelected(null)}>
-          all
-        </button>
-        {types.map((t) => (
-          <button key={t} type="button" style={chipCss(selected?.has(t) ?? false)} onClick={() => toggle(t)}>
-            {t}
-          </button>
-        ))}
+    <WarSection label="live feed" title={`live feed (${events.length})`} className="min-h-[200px] flex-1">
+      <div className="flex flex-wrap gap-1.5">
+        <Button type="button" size="sm" variant={selected === null ? "default" : "outline"} aria-pressed={selected === null} onClick={() => setSelected(null)}>all</Button>
+        {types.map((t) => {
+          const active = selected?.has(t) ?? false;
+          return (
+            <Button key={t} type="button" size="sm" variant={active ? "default" : "outline"} aria-pressed={active} onClick={() => toggle(t)}>{t}</Button>
+          );
+        })}
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 2, overflow: "auto" }}>
+      <div className="min-h-0 overflow-auto rounded-md border border-border">
         {shown.length === 0 ? (
-          <span style={bodyMutedCss}>no events received on this session yet.</span>
+          <div className="p-3 text-sm text-muted-foreground">no events received on this session yet.</div>
         ) : (
-          shown.map((e) => (
-            <div key={e.seq} style={{ display: "grid", gridTemplateColumns: "80px 220px 1fr", gap: 8, fontSize: 13, padding: "3px 0", borderBottom: "1px solid var(--border-soft)" }}>
-              <span style={mutedCss}>{new Date(e.timestamp).toLocaleTimeString()}</span>
-              <span style={{ color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis" }}>{e.type}</span>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={e.summary}>{e.summary}</span>
-            </div>
-          ))
+          <Table>
+            <TableHeader><TableRow><TableHead>Time</TableHead><TableHead>Type</TableHead><TableHead>Summary</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {shown.map((e) => (
+                <TableRow key={e.seq}>
+                  <TableCell className="w-24 text-xs text-muted-foreground">{new Date(e.timestamp).toLocaleTimeString()}</TableCell>
+                  <TableCell className="w-56 truncate text-primary">{e.type}</TableCell>
+                  <TableCell className="max-w-0 truncate" title={e.summary}>{e.summary}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </div>
-    </section>
+    </WarSection>
   );
 }

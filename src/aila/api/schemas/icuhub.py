@@ -13,6 +13,7 @@ __all__ = [
     "IcuHubConnectionView",
     "IcuHubDeploymentClientRequest",
     "IcuHubDeploymentClientView",
+    "IcuHubLinkStartRequest",
     "IcuHubLinkStartResponse",
     "IcuHubLinkView",
 ]
@@ -39,6 +40,7 @@ class IcuHubConnectionView(_ApiModel):
 
 class IcuHubLinkView(_ApiModel):
     configured: bool
+    service_url: str | None = None
     status: Literal[
         "not_configured",
         "unlinked",
@@ -58,13 +60,17 @@ class IcuHubLinkView(_ApiModel):
     connections: list[IcuHubConnectionView] = Field(default_factory=list)
 
 
+class IcuHubLinkStartRequest(_ApiModel):
+    authorization_mode: Literal["bootstrap", "full"] = "full"
+
+
 class IcuHubLinkStartResponse(_ApiModel):
     authorization_url: str
     expires_at: datetime
 
 
 class IcuHubBrowserTokenRequest(_ApiModel):
-    scope: Literal["connections.read", "connections.manage", "operations.execute"]
+    scope: Literal["connections:read", "connections:manage", "operations:execute"]
 
 
 class IcuHubBrowserTokenResponse(_ApiModel):

@@ -4,6 +4,7 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -62,15 +63,27 @@ const vendorChunkGroups = [
     includeDependenciesRecursively: false,
   },
   {
-    name: "vendor-carbon",
-    test: /[\\/]node_modules[\\/](@carbon|@ibm|flatpickr|react-fast-compare)[\\/]/,
+    name: "vendor-tanstack",
+    test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
     priority: 1,
     includeDependenciesRecursively: false,
   },
   {
-    name: "vendor-tanstack",
-    test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
-    priority: 1,
+    name: "vendor-assistant-ui",
+    test: /[\\/]node_modules[\\/]@assistant-ui[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-markdown",
+    test: /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark|mdast-[^\\/]+|unist-[^\\/]+|unified|vfile|hast-[^\\/]+)[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-ag-grid",
+    test: /[\\/]node_modules[\\/]ag-grid-(community|react)[\\/]/,
+    priority: 0,
     includeDependenciesRecursively: false,
   },
   {
@@ -82,7 +95,7 @@ const vendorChunkGroups = [
 ];
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   define: {
     // Compile-time substitutions for the app version and build SHA.
     // JSON.stringify wraps each value as a string literal so the

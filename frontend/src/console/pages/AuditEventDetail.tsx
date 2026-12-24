@@ -1,18 +1,9 @@
 import type { ReactNode } from "react";
 
-import { css } from "../css";
 import { StructuredData } from "../StructuredData";
+import { displayAuditActor, formatTimestamp, humanizeAction, StatusBadge } from "./badges";
 
 /** Audit action summary followed by structured detail fields. */
-
-/** Parse an ISO timestamp to the local wall-clock string; fall back to the
- * raw string on an unparseable value rather than printing "Invalid Date". */
-function fmtWhen(value: unknown): string {
-  const s = value === null || value === undefined ? "" : String(value);
-  if (!s) return "";
-  const t = Date.parse(s);
-  return Number.isNaN(t) ? s : new Date(t).toLocaleString();
-}
 
 export function AuditEventDetail({
   value,
@@ -21,19 +12,20 @@ export function AuditEventDetail({
   value: unknown;
   row: Record<string, unknown>;
 }): ReactNode {
-  const actor = String(row["user_id"] ?? "").trim() || "system";
-  const action = String(row["action"] ?? "").trim() || "acted";
+  const actor = displayAuditActor(row);
+  const action = humanizeAction(row["action"]) || "acted";
   const target = String(row["target"] ?? "").trim() || "(no target)";
   const status = String(row["status"] ?? "").trim() || "unknown";
-  const when = fmtWhen(row["created_at"]);
+  const rawWhen = row["created_at"];
+  const when = typeof rawWhen === "string" || typeof rawWhen === "number" ? formatTimestamp(rawWhen) : "";
   return (
-    <div style={css("display:flex;flex-direction:column;gap:8px;min-width:0;")}>
-      <div style={css("color:var(--text-primary);line-height:1.5;word-break:break-word;")}>
-        <b>{actor}</b> {action} <b>{target}</b>
+    <div className="flex min-w-0 flex-col gap-2">
+      <p className="m-0 break-words leading-relaxed text-foreground">
+        <strong>{actor}</strong> {action} <strong>{target}</strong>
         {when ? ` at ${when}` : ""}
-        {" \u2192 "}
-        {status}
-      </div>
+        {" → "}
+        <StatusBadge value={status} />
+      </p>
       <StructuredData label="Audit detail" value={value} />
     </div>
   );

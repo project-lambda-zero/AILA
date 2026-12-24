@@ -524,10 +524,22 @@ class TestTaskRepositorySetPaused:
 class TestTaskRepositorySetQueuedFromPaused:
     """Prove set_queued_from_paused transitions PAUSED -> QUEUED."""
 
-    async def test_paused_to_queued(self, test_db) -> None:
+    async def test_paused_to_queued(self, test_db, monkeypatch) -> None:
         """FILE-30: set_queued_from_paused transitions PAUSED task to QUEUED."""
         from aila.platform.tasks.models import TaskRecord
         from aila.platform.tasks.storage import TaskRepository
+
+        async def _successful_enqueue(**_broker_options: object) -> bool:
+            return True
+
+        monkeypatch.setattr(
+            "aila.platform.tasks.storage._env_redis_url",
+            lambda: "redis://resume-test.invalid/0",
+        )
+        monkeypatch.setattr(
+            "aila.platform.tasks.storage._enqueue_arq_job",
+            _successful_enqueue,
+        )
 
         task_id = _create_task(status="paused", group_id="operator")
         auth = _make_auth(role="operator")
@@ -687,9 +699,12 @@ class TestCrossUserIsolation:
 
         assert result is False, "Cross-group cancel must be blocked"
 
-    async def test_admin_can_operate_on_any_group(self, test_db) -> None:
+    async def test_admin_can_operate_on_any_group(self, test_db, monkeypatch) -> None:
         """FILE-30: Admin can pause, resume, and cancel tasks from any group."""
+        from aila.platform.tasks import storage
         from aila.platform.tasks.storage import TaskRepository
+
+        monkeypatch.setattr(storage, "_enqueue_arq_job", AsyncMock(return_value=True))
 
         task_id = _create_task(group_id="reader", status="running")
         admin_auth = _make_auth(role="admin")

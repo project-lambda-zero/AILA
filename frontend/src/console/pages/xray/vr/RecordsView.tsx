@@ -1,5 +1,7 @@
 import type { Dispatch, JSX, SetStateAction } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription } from "@/components/ui/empty";
 import type { Branch, Hypothesis, LedgerRow } from "../../../../api/types";
 import { css } from "../../../css";
 import { HypothesisDetailPanel, HypothesisListPanel } from "../hypotheses";
@@ -7,7 +9,7 @@ import { grid2, type PaneView } from "../layout";
 import { Panel } from "../Panel";
 import { clockTime, ledgerText } from "../parsers";
 import { personaTone } from "../persona";
-import { H, emptyNote, kLabel, kVal, kv } from "../theme";
+import { H, kLabel, kVal, kv } from "../theme";
 
 // 2 RECORDS: LEDGER + LEDGER ENTRY + HYPOTHESES + HYPOTHESIS.
 export function RecordsView({
@@ -42,26 +44,29 @@ export function RecordsView({
   return (
     <div style={grid2}>
       <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
-        <span style={css("display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-faint);")}>
+        <span style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--text-faint);")}>
           <span>{narrativeLedger.length} entries</span>
           {auditLedger.length > 0 ? (
-            <button
+            <Button
               type="button"
+              variant={showAudit ? "secondary" : "ghost"}
+              size="xs"
               aria-pressed={showAudit}
               onClick={(ev) => { ev.stopPropagation(); setShowAudit((v) => !v); }}
-              className="xray-control-button"
-              style={css(`border-color:${showAudit ? "var(--status-warn)" : "var(--border-faint)"};color:${showAudit ? "var(--status-warn)" : "var(--text-faint)"};`)}
+              className="h-7 rounded-sm px-2 font-mono text-xs font-normal"
               title={showAudit ? "hide recovery / audit events" : "show recovery / audit events"}
-            >{auditLedger.length} audit</button>
+            >{auditLedger.length} audit</Button>
           ) : null}
         </span>
       }>
         {visibleLedger.length === 0 ? (
-          <div style={emptyNote}>
-            {auditLedger.length > 0
-              ? `no narrative ledger entries yet - ${auditLedger.length} recovery/audit events hidden (use the "audit" toggle above).`
-              : "no ledger entries yet - append-only."}
-          </div>
+          <Empty className="gap-0 border-0 p-4">
+            <EmptyDescription>
+              {auditLedger.length > 0
+                ? `no narrative ledger entries yet - ${auditLedger.length} recovery/audit events hidden (use the "audit" toggle above).`
+                : "no ledger entries yet - append-only."}
+            </EmptyDescription>
+          </Empty>
         ) : (
           visibleLedger.map((e) => {
             const who = (branchMap.get(e.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase();
@@ -73,7 +78,7 @@ export function RecordsView({
                 aria-pressed={ledgerSel?.id === e.id}
                 onClick={() => setLedgerSel(e)}
                 className="xray-record-button"
-                style={css(`display:flex;align-items:center;gap:9px;${isAudit ? "opacity:0.55;" : ""}`)}
+                style={css(`display:flex;align-items:center;gap:var(--space-2);${isAudit ? "opacity:0.55;" : ""}`)}
               >
                 <span style={css("flex:0 0 auto;min-width:52px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-faint);")}>{clockTime(e.created_at) || "\u2014"}</span>
                 <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;min-width:64px;color:${e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream};`)}>{e.intent ? e.intent.replace(/_/g, " ") : e.kind}</span>
@@ -99,15 +104,15 @@ export function RecordsView({
             <span style={kLabel}>text</span><span style={kVal}>{ledgerText(ledgerSel.text)}</span>
           </div>
         ) : (
-          <div style={css("padding:13px;")}>
-            <div style={css("font-size:13px;line-height:1.45;color:var(--text-muted);")}>Select an entry on the left.</div>
-            <div style={css("margin-top:11px;")}>
+          <Empty className="items-start justify-start gap-3 border-0 p-3 text-left">
+            <EmptyDescription>Select an entry on the left.</EmptyDescription>
+            <EmptyContent className="max-w-none items-start">
               <div style={kv}>
                 <span style={kLabel}>entries</span><span style={kVal}>{narrativeLedger.length} narrative, {auditLedger.length} audit</span>
                 <span style={kLabel}>kinds</span><span style={kVal}>discovery, request, decision, objective, note, recovery</span>
               </div>
-            </div>
-          </div>
+            </EmptyContent>
+          </Empty>
         )}
       </Panel>
       <HypothesisListPanel pane={pv("hypotheses")} hypList={hypList} liveHyps={liveHyps} selected={hypSel} onSelect={setHypSel} />

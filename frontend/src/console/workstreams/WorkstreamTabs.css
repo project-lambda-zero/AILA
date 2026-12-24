@@ -1,0 +1,35 @@
+.workstream-tabs__rename {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 42px;
+}
+
+@media (max-width: 600px), (pointer: coarse) {
+  .shell-root .shell-topbar .workstream-tab,
+  .shell-root .shell-topbar .workstream-tab.is-active,
+  .shell-root .shell-topbar .workstream-tab.is-active:not(.has-activity) {
+    width: 128px;
+    min-width: 128px;
+    max-width: 128px;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__close {
+    top: 1px;
+    right: 2px;
+    width: 40px;
+    height: 40px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__select {
+    padding-right: 48px;
+  }
+
+  .shell-root .workstream-tab .workstream-tab__activity {
+    display: none;
+  }
+}

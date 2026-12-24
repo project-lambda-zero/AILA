@@ -13,7 +13,21 @@
  * format rule before the add can fire.
  */
 import { useRef, useState, type JSX } from "react";
-import { createPortal } from "react-dom";
+
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 
 import { apiErrDetail } from "../../../api/parse";
 import {
@@ -21,7 +35,7 @@ import {
   useDeleteVocabEntry,
   useTagVocabulary,
 } from "../../../api/systems";
-import { useDialogFocus } from "../../useDialogFocus";
+import { toast } from "../../toast";
 import { WizardShell, type WizardFieldIssue } from "../../wizards";
 import { StatusBadge } from "../badges";
 import "./Systems.css";
@@ -55,7 +69,8 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
     create.mutate(
       { tag_key: tagKey.trim(), description: description.trim() },
       {
-        onSuccess: () => {
+        onSuccess: (_entry, body) => {
+          toast.success(`tag key ${body.tag_key} created`);
           setTagKey("");
           setDescription("");
         },
@@ -64,38 +79,24 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
   };
 
   const busy = create.isPending || del.isPending;
+  const doRemove = (key: string): void => {
+    del.mutate(key, { onSuccess: () => toast.success(`tag key ${key} deleted`) });
+  };
   const closeRef = useRef<HTMLButtonElement>(null);
   const requestClose = (): void => {
     if (!busy) props.onClose();
   };
-  const dialogRef = useDialogFocus<HTMLDivElement>({
-    active: true,
-    onEscape: requestClose,
-    initialFocusRef: closeRef,
-    escapeDisabled: busy,
-  });
 
-  return createPortal(
-    <div className="systems-modal-scrim systems-modal-scrim--vocabulary" onClick={requestClose}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="tag vocabulary"
-        tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
-        className="systems-dialog systems-dialog--vocabulary"
-      >
-        <button
-          ref={closeRef}
-          type="button"
-          onClick={requestClose}
-          disabled={busy}
-          aria-label="close"
-          className="button-ghost systems-dialog__close"
-        >
-          {"\u2715"}
-        </button>
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }} disablePointerDismissal={busy}>
+      <DialogContent className="systems-dialog systems-dialog--vocabulary max-h-[90vh] overflow-auto sm:max-w-3xl" showCloseButton={false} initialFocus={closeRef} aria-modal="true">
+        <DialogHeader className="sr-only">
+          <DialogTitle>tag vocabulary</DialogTitle>
+          <DialogDescription>Manage the tag keys operators may assign to registered systems.</DialogDescription>
+        </DialogHeader>
+        <DialogClose ref={closeRef} disabled={busy} render={<Button variant="ghost" size="icon-sm" aria-label="close" className="systems-dialog__close" />}>
+          <span aria-hidden="true">{"\u2715"}</span>
+        </DialogClose>
         <div className="systems-wizard">
           <WizardShell
             heading="tag vocabulary"
@@ -112,16 +113,23 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
             finishLabel="add tag key"
             busy={busy}
             error={create.isError ? "server: " + apiErrDetail(create.error) : null}
+            onRetry={create.isError && issues.length === 0 ? doAdd : undefined}
           >
             <div className="systems-vocab">
               <h3 className="systems-vocab__title">vocabulary {entries.length ? "(" + entries.length + ")" : ""}</h3>
               <div className="systems-vocab__list">
                 {vocabQ.isLoading ? (
-                  <div className="systems-state" role="status">loading {"\u2026"}</div>
+                  <div className="systems-state" role="status"><Spinner /> loading {"\u2026"}</div>
                 ) : vocabQ.isError ? (
-                  <div className="systems-state systems-state--error" role="alert">
-                    could not load vocabulary {"\u2014"} {apiErrDetail(vocabQ.error)}
-                  </div>
+                  <Alert variant="destructive">
+                    <AlertTitle>Could not load vocabulary</AlertTitle>
+                    <AlertDescription>{apiErrDetail(vocabQ.error)}</AlertDescription>
+                    <AlertAction>
+                      <Button variant="ghost" size="sm" disabled={vocabQ.isFetching} onClick={() => void vocabQ.refetch()}>
+                        Retry vocabulary query
+                      </Button>
+                    </AlertAction>
+                  </Alert>
                 ) : entries.length === 0 ? (
                   <div className="systems-state systems-state--empty">no tag keys yet {"\u2014"} add one below.</div>
                 ) : entries.map((v) => (
@@ -133,50 +141,65 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
                     {v.is_system_default ? (
                       <StatusBadge value="default" tone="muted" />
                     ) : (
-                      <button
+                      <Button
                         type="button"
-                        onClick={() => del.mutate(v.tag_key)}
+                        variant="destructive"
+                        size="sm"
+                        onClick={() => doRemove(v.tag_key)}
                         disabled={busy}
-                        className="button-danger"
                       >
                         remove
-                      </button>
+                      </Button>
                     )}
                   </div>
                 ))}
               </div>
               {del.isError ? (
-                <div className="systems-error" role="alert">remove failed {"\u2014"} {apiErrDetail(del.error)}</div>
+                <Alert variant="destructive">
+                  <AlertTitle>Remove failed</AlertTitle>
+                  <AlertDescription>{apiErrDetail(del.error)}</AlertDescription>
+                  <AlertAction>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={!del.variables || busy}
+                      onClick={() => { if (del.variables) doRemove(del.variables); }}
+                    >
+                      Retry remove
+                    </Button>
+                  </AlertAction>
+                </Alert>
               ) : null}
             </div>
 
             <div className="systems-vocab__form">
               <h3 className="systems-vocab__title">new tag key</h3>
-              <label className="systems-field">
-                <span className="systems-field__label">tag key</span>
-                <input
+              <Field>
+                <FieldLabel htmlFor="vocabulary-tag-key">tag key</FieldLabel>
+                <Input
+                  id="vocabulary-tag-key"
                   type="text"
                   value={tagKey}
                   onChange={(e) => setTagKey(e.target.value)}
                   placeholder="lowercase alphanumeric + underscore/hyphen"
-                  className="systems-input"
+                  aria-describedby="vocabulary-tag-key-hint"
                 />
-                <span className="systems-field__hint">pattern ^[a-z0-9_-]+$</span>
-              </label>
-              <label className="systems-field">
-                <span className="systems-field__label">description</span>
-                <textarea
+                <FieldDescription id="vocabulary-tag-key-hint">pattern ^[a-z0-9_-]+$</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="vocabulary-description">description</FieldLabel>
+                <Textarea
+                  id="vocabulary-description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   rows={2}
-                  className="systems-input systems-textarea"
                 />
-              </label>
+              </Field>
             </div>
           </WizardShell>
         </div>
-      </div>
-    </div>,
-    document.body,
+      </DialogContent>
+    </Dialog>
   );
 }

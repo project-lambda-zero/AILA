@@ -7,6 +7,10 @@ import type { JSX } from "react";
 import { useMemo, useState } from "react";
 
 import { parseStructuredAnalysis, useForensicsQuery } from "../../../../api/forensics";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CtlBtn, DataTable, DictPanel, Panel, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
 import { detailCaption } from "./shared";
@@ -93,57 +97,70 @@ function StructuredAnalysisTab({
     ),
   );
   const [active, setActive] = useState<string>(sections[0][0]);
-  if (q.isLoading) return <div className="forensics-empty-note">{"loading\u2026"}</div>;
+  if (q.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading…"}</span>
+    </div>
+  );
   if (q.isError) {
     const msg = q.error instanceof Error ? q.error.message : "request failed";
     return (
-      <div className="forensics-empty-note forensics-query-error tone-err" role="alert">
-        <span className="forensics-query-error-message">could not load {title}: {msg}</span>
-        <CtlBtn label="Retry" ariaLabel={`Retry ${title}`} tone="accent" onClick={() => void q.refetch()} />
-      </div>
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load {title}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel={`Retry ${title}`} tone="accent" onClick={() => void q.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
   const data = q.data;
-  if (!data) return <div className="forensics-empty-note">no data.</div>;
+  if (!data) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>no data.</EmptyTitle></EmptyHeader>
+    </Empty>
+  );
   const rows = data.sections[active] ?? [];
   const stats = data.stats;
 
   return (
-    <Panel
-      title={title}
-      tag={`${sections.length} sections`}
-      right={
-        <div className="forensics-section-switcher">
-          {sections.map(([k, label]) => {
-            const n = data.sections[k]?.length ?? 0;
-            return (
-              <button
-                key={k}
-                type="button"
-                className={`forensics-section-button${active === k ? " is-active" : ""}`}
-                aria-pressed={active === k}
-                onClick={() => setActive(k)}
-              >
-                {label} {n ? `\u00b7 ${n}` : ""}
-              </button>
-            );
-          })}
-        </div>
-      }
-    >
-      <div className="forensics-structured-body">
-        {stats && Object.keys(stats).length ? (
-          <div>
-            <div className={detailCaption}>stats</div>
-            <DictPanel data={stats} initialOpen />
+    <Tabs value={active} onValueChange={setActive} className="contents">
+      <Panel
+        title={title}
+        tag={`${sections.length} sections`}
+        right={
+          <TabsList variant="line" aria-label={`${title} sections`} className="forensics-section-switcher h-auto min-h-8">
+            {sections.map(([key, label]) => {
+              const count = data.sections[key]?.length ?? 0;
+              return (
+                <TabsTrigger key={key} value={key} className="forensics-section-button min-h-8 flex-none">
+                  {label} {count ? `· ${count}` : ""}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        }
+      >
+        <TabsContent value={active} className="contents">
+          <div className="forensics-structured-body">
+            {stats && Object.keys(stats).length ? (
+              <div>
+                <div className={detailCaption}>stats</div>
+                <DictPanel data={stats} initialOpen />
+              </div>
+            ) : null}
+            <div>
+              <div className={detailCaption}>{sections.find(([key]) => key === active)?.[1] ?? active}</div>
+              {rows.length === 0 ? (
+                <Empty className="forensics-inline-note min-h-16 border-0 p-3">
+                  <EmptyHeader><EmptyTitle>no rows in this section.</EmptyTitle></EmptyHeader>
+                </Empty>
+              ) : <SectionAutoTable rows={rows} />}
+            </div>
           </div>
-        ) : null}
-        <div>
-          <div className={detailCaption}>{sections.find(([k]) => k === active)?.[1] ?? active}</div>
-          {rows.length === 0 ? <div className="forensics-inline-note">no rows in this section.</div> : <SectionAutoTable rows={rows} />}
-        </div>
-      </div>
-    </Panel>
+        </TabsContent>
+      </Panel>
+    </Tabs>
   );
 }
 

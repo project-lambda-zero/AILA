@@ -1,11 +1,24 @@
 import { useState, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { Branch } from "../../../api/types";
 import { css } from "../../css";
 import "./xray.css";
 
-// Shared operator-action controls for the X-Ray panes: 32px desktop controls,
-// coarse-pointer targets, a two-step confirm, and matching input styling.
+// Shared operator-action controls for the X-Ray panes: compact desktop controls,
+// coarse-pointer targets, modal confirmation, and matching field styling.
 
 export type ActTone = "neutral" | "accent" | "ok" | "warn" | "err";
 
@@ -32,25 +45,32 @@ export function ActButton({
   title?: string;
 }): JSX.Element {
   const enabled = !disabled && !pending;
+  const variant = tone === "accent" ? "default" : tone === "err" ? "destructive" : tone === "ok" ? "secondary" : "outline";
 
   return (
-    <button
+    <Button
       type="button"
       title={title}
+      variant={variant}
+      size="sm"
+      data-tone={tone}
       disabled={!enabled}
       onClick={(e) => {
         stopClick(e);
-
         if (enabled) onClick();
       }}
-      className={`xray-action xray-action--${tone}`}
+      className={cn(
+        "h-8 min-h-8 rounded-sm px-2 font-mono text-xs font-normal uppercase tracking-[0.06em]",
+        tone === "ok" && "border border-[color-mix(in_srgb,var(--status-ok)_40%,var(--border))] text-[var(--status-ok)]",
+        tone === "warn" && "text-[var(--status-warn)]",
+      )}
     >
       {pending ? (pendingLabel ?? `${label}…`) : label}
-    </button>
+    </Button>
   );
 }
 
-// Destructive op: the first click arms, the second commits, cancel disarms.
+// Confirmation uses the stock modal dialog while preserving the callback API.
 export function ConfirmButton({
   label,
   confirmLabel,
@@ -67,34 +87,60 @@ export function ConfirmButton({
   tone?: ActTone;
 }): JSX.Element {
   const [armed, setArmed] = useState(false);
-
-  if (!armed || pending) {
-    return <ActButton label={label} onClick={() => setArmed(true)} disabled={disabled} pending={pending} tone={tone} />;
-  }
+  const variant = tone === "accent" ? "default" : tone === "err" ? "destructive" : tone === "ok" ? "secondary" : "outline";
 
   return (
-    <span style={css("display:inline-flex;gap:4px;")}>
-      <ActButton
-        label={confirmLabel}
-        tone={tone}
-        disabled={disabled}
-        onClick={() => {
-          setArmed(false);
-          onConfirm();
+    <AlertDialog open={armed && !pending} onOpenChange={setArmed}>
+      <AlertDialogTrigger
+        render={<Button
+          type="button"
+          variant={variant}
+          size="sm"
+          data-tone={tone}
+          disabled={disabled || pending}
+          className={cn(
+            "h-8 min-h-8 rounded-sm px-2 font-mono text-xs font-normal uppercase tracking-[0.06em]",
+            tone === "ok" && "border border-[color-mix(in_srgb,var(--status-ok)_40%,var(--border))] text-[var(--status-ok)]",
+            tone === "warn" && "text-[var(--status-warn)]",
+          )}
+        />}
+        onClick={(e) => {
+          stopClick(e);
+          if (!disabled && !pending) setArmed(true);
         }}
-      />
-      <ActButton label="cancel" onClick={() => setArmed(false)} />
-    </span>
+      >
+        {pending ? `${label}…` : label}
+      </AlertDialogTrigger>
+      <AlertDialogContent data-xray-confirm onClick={stopClick}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{confirmLabel}</AlertDialogTitle>
+          <AlertDialogDescription>Review this {label} operation before continuing.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={stopClick}>cancel</AlertDialogCancel>
+          <AlertDialogAction
+            variant={tone === "err" ? "destructive" : "default"}
+            onClick={(e) => {
+              stopClick(e);
+              setArmed(false);
+              onConfirm();
+            }}
+          >
+            {confirmLabel}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
 export const fieldStyle = css(
-  "box-sizing:border-box;min-height:var(--control-h);min-width:0;padding:0 8px;font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);",
+  "box-sizing:border-box;min-height:var(--control-h);min-width:0;padding:0 var(--space-2);font-family:var(--font-mono);font-size:13px;line-height:1.4;color:var(--foreground);background:var(--input);border:1px solid var(--border);border-radius:var(--radius-sm);",
 );
 
-export const actionRow = css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;");
+export const actionRow = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;");
 
-export const formLabel = css("font-size:12px;line-height:1.35;letter-spacing:0.06em;color:var(--text-muted);");
+export const formLabel = css("font-size:12px;line-height:1.35;letter-spacing:0.06em;color:var(--muted-foreground);");
 
 // Operator-selectable branch voices (the synthetic merge/fork voices are
 // written by the engine only).

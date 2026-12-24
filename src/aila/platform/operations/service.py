@@ -108,29 +108,42 @@ class OperationService:
         module_id: str | None = None,
         origin: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> OperationSearchResult:
         if not 1 <= limit <= 100:
             raise ValueError("Operation search limit must be between 1 and 100")
+        if offset < 0:
+            raise ValueError("Operation search offset must be non-negative")
         if origin is not None and origin not in _ORIGINS:
             raise ValueError(f"Unknown operation origin: {origin}")
         descriptors = await self._all_operations(
             context, include_mcp=origin is None or origin == "mcp"
         )
-        matches = [
+        searchable = [
             descriptor
             for descriptor in descriptors
-            if self._visible(descriptor, context)
-            and (module_id is None or descriptor.module_id == module_id)
-            and (origin is None or descriptor.origin == origin)
-            and self._matches(descriptor, query)
+            if self._visible(descriptor, context) and self._matches(descriptor, query)
+        ]
+        # Module facets ignore only the module selection, so one response keeps
+        # every module switch reachable. The selected page and origin facets
+        # still honor every active filter.
+        origin_matches = [
+            descriptor
+            for descriptor in searchable
+            if origin is None or descriptor.origin == origin
+        ]
+        module_counts = Counter(
+            item.module_id or item.server_id or "platform" for item in origin_matches
+        )
+        matches = [
+            descriptor
+            for descriptor in origin_matches
+            if module_id is None or descriptor.module_id == module_id
         ]
         matches.sort(key=lambda item: (-self._score(item, query), item.operation_id))
-        module_counts = Counter(
-            item.module_id or item.server_id or "platform" for item in matches
-        )
         origin_counts = Counter(item.origin for item in matches)
         return OperationSearchResult(
-            items=matches[:limit],
+            items=matches[offset : offset + limit],
             total=len(matches),
             module_counts=dict(sorted(module_counts.items())),
             origin_counts=dict(sorted(origin_counts.items())),

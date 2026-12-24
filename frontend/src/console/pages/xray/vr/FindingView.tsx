@@ -1,12 +1,14 @@
 import type { JSX } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { readStr } from "../../../../api/parse";
 import type { Branch, Hypothesis, Investigation, Message } from "../../../../api/types";
 import { css } from "../../../css";
 import { grid2, type PaneView } from "../layout";
 import { Panel } from "../Panel";
 import { turnProse } from "../parsers";
-import { H, emptyNote } from "../theme";
+import { H } from "../theme";
 import { PocPanelBody } from "./DraftPoc";
 import { OutcomeReviews } from "./OutcomeReviews";
 
@@ -62,13 +64,13 @@ export function FindingView({
     <div style={grid2}>
       <Panel {...pv("finding")} title="finding" tag="F" signature="the artifact">
         {hasFinding ? (
-          <div style={css("padding:13px;display:flex;flex-direction:column;gap:9px;")}>
-            <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-              <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.acc};border:1px solid color-mix(in srgb,${H.acc} 40%,transparent);padding:1px 6px;border-radius:2px;`)}>{(d?.primary_outcome_kind ?? "direct_finding").replace(/_/g, " ")}</span>
+          <div style={css("padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
+            <div style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}>
+              <Badge variant="outline" className="h-5 rounded-sm font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-primary">{(d?.primary_outcome_kind ?? "direct_finding").replace(/_/g, " ")}</Badge>
               {d?.primary_outcome_confidence ? (
-                <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{d.primary_outcome_confidence}</span>
+                <Badge variant="ghost" className="h-5 px-0 font-mono text-[10px] font-normal uppercase text-[var(--status-warn)]">{d.primary_outcome_confidence}</Badge>
               ) : (
-                <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};`)}>{sev}</span>
+                <Badge variant="ghost" className="h-5 px-0 font-mono text-[10px] font-normal uppercase text-muted-foreground">{sev}</Badge>
               )}
               {d?.primary_outcome_polarity ? (
                 <span style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>{d.primary_outcome_polarity}</span>
@@ -83,25 +85,25 @@ export function FindingView({
               <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);")}>{topHyp.why_plausible}</div>
             ) : null}
             {reasoning ? (
-              <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:8px;")}>{reasoning}</div>
+              <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-2);")}>{reasoning}</div>
             ) : null}
-            <div style={css("margin-top:4px;font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "draft \u00b7 awaiting quorum"}</div>
+            <div style={css("margin-top:var(--space-1);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "draft \u00b7 awaiting quorum"}</div>
           </div>
         ) : (
-          <div style={emptyNote}>no finding drafted yet.</div>
+          <Empty className="gap-0 border-0 p-4"><EmptyDescription>no finding drafted yet.</EmptyDescription></Empty>
         )}
-        <div style={css("padding:0 13px 13px;")}>
+        <div style={css("padding:0 var(--space-3) var(--space-3);")}>
           <OutcomeReviews invId={invId} branches={branchList} />
         </div>
       </Panel>
       <Panel {...pv("reach")} title="reachability" tag="E" signature="source to sink">
         {taintMsgs.length === 0 ? (
-          <div style={emptyNote}>no reachability chain recorded.</div>
+          <Empty className="gap-0 border-0 p-4"><EmptyDescription>no reachability chain recorded.</EmptyDescription></Empty>
         ) : (
           taintMsgs.map((m) => {
             const p = m.payload ?? {};
             return (
-              <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:9px;")}>
+              <div key={m.id} className="xray-record-row" style={css("display:flex;align-items:center;gap:var(--space-2);")}>
                 <span style={css(`width:7px;height:7px;border-radius:50%;background:${H.amber};`)} />
                 <span style={css("font-size:13px;color:var(--text-primary);")}>{readStr(p, "source") ?? "?"}</span>
                 <span style={css("color:var(--text-faint);")}>{"\u2192"}</span>
@@ -116,11 +118,11 @@ export function FindingView({
       </Panel>
       <Panel {...pv("crash")} title="crash" tag="C" signature="sanitizer output">
         {crashMsg ? (
-          <pre style={css("margin:0;padding:12px;font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
+          <pre style={css("margin:0;padding:var(--space-3);font-family:var(--font-mono);font-size:13px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;")}>
             {turnProse(crashMsg)}
           </pre>
         ) : (
-          <div style={emptyNote}>no crash artifact captured.</div>
+          <Empty className="gap-0 border-0 p-4"><EmptyDescription>no crash artifact captured.</EmptyDescription></Empty>
         )}
       </Panel>
     </div>

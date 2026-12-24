@@ -155,6 +155,8 @@ POST /sessions/{session_id}/messages
 
 Send `Accept: text/event-stream` to receive streaming tokens. Without this header, the endpoint returns a single JSON response.
 
+The console generates one `Idempotency-Key` per user message and reuses it when retrying a lost or incomplete stream. Completed streams are replayed with their original token and `done` events; the replay response carries `X-Idempotency-Replayed: true` and does not insert another user message or rerun the model.
+
 ### Request Body
 
 ```json

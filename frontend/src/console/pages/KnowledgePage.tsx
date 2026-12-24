@@ -17,13 +17,16 @@
 import { useState } from "react";
 import type { JSX } from "react";
 
+import { Plus } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 import { EntriesPanel } from "./knowledge/EntriesPanel";
 import { IngestModal } from "./knowledge/IngestModal";
 import { SearchPanel } from "./knowledge/SearchPanel";
 import { StatsPanel } from "./knowledge/StatsPanel";
-import { headerBtn, twoUp } from "./knowledge/styles";
 
 export default function KnowledgePage(props: WindowChromeProps): JSX.Element {
   const {
@@ -40,32 +43,11 @@ export default function KnowledgePage(props: WindowChromeProps): JSX.Element {
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        admin &middot; knowledge
+      <Badge className="h-full rounded-none px-3 tracking-[0.14em]">admin · knowledge</Badge>
+      <span className="flex items-center px-3 text-muted-foreground">
+        KnowledgeEntryRecord · KnowledgeEntryEdge · retrieve_routed
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        KnowledgeEntryRecord &middot; KnowledgeEntryEdge &middot; retrieve_routed
-      </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -83,53 +65,23 @@ export default function KnowledgePage(props: WindowChromeProps): JSX.Element {
       footerExtras={statusStrip}
     >
       {ingestOpen ? <IngestModal onClose={() => setIngestOpen(false)} /> : null}
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 13,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)", fontWeight: 400, letterSpacing: "0.16em" }}>
-          admin &middot; knowledge
+      <header className="flex flex-none flex-wrap items-center gap-2.5 border-b border-border bg-muted/50 px-3.5 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
+        <span className="font-medium tracking-[0.16em] text-foreground">
+          admin · knowledge
         </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          platform RAG corpus &mdash; entries, retrieval, edges
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">
+          platform RAG corpus — entries, retrieval, edges
         </span>
-        <span style={{ flex: 1 }} />
-        <button type="button" style={headerBtn} onClick={() => setIngestOpen(true)}>
-          + operator note
-        </button>
+        <span className="flex-1" />
+        <Button size="sm" onClick={() => setIngestOpen(true)}>
+          <Plus aria-hidden="true" />
+          operator note
+        </Button>
       </header>
 
-      <main
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: "grid",
-          gridTemplateRows: "minmax(260px,42%) minmax(260px,58%)",
-          gap: 10,
-          padding: 12,
-        }}
-      >
-        <div style={twoUp}>
+      <main className="grid min-h-0 flex-1 grid-rows-[minmax(260px,42%)_minmax(260px,58%)] gap-2.5 p-3">
+        <div className="grid min-h-0 min-w-0 grid-cols-2 gap-3">
           <SearchPanel />
           <StatsPanel />
         </div>
