@@ -210,7 +210,7 @@ class IcuHubLinkService:
         self,
         user: UserRecord,
         *,
-        authorization_mode: IcuHubAuthorizationMode = "bootstrap",
+        authorization_mode: IcuHubAuthorizationMode = "full",
     ) -> IcuHubLinkStart:
         settings = await self.settings()
         transaction_id = secrets.token_urlsafe(24)

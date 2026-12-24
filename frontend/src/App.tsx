@@ -17,6 +17,7 @@ import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
+import { useSessions } from "./api/sessions";
 import type { BoundInvestigation, ModulePageProps, UserSettingsSection } from "./console/contract";
 import type { WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
@@ -149,6 +150,10 @@ function Console() {
     () => typeof window !== "undefined" && window.matchMedia("(max-width: 900px)").matches,
   );
   const navigation = useNavigationGeometry({ userId, compact: compactNav });
+  const sessionInventory = useSessions();
+  const sessionTurnStatuses = useMemo(() => new Map(
+    (sessionInventory.data?.items ?? []).map((session) => [session.session_id, session.active_turn_status ?? null] as const),
+  ), [sessionInventory.data]);
   const [railDialog, setRailDialog] = useState<HTMLDivElement | null>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const userSettingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -663,6 +668,7 @@ function Console() {
           <div className="shell-brand"><span>AILA</span></div>
           <WorkstreamTabs
             workstreams={workstreams.workstreams}
+            sessionTurnStatuses={sessionTurnStatuses}
             activeWorkstreamId={workstreams.activeWorkstreamId}
             onSelect={selectWorkstreamTab}
             onNew={createWorkstreamTab}

@@ -197,12 +197,12 @@ async def test_link_transaction_binds_user_state_pkce_and_reauthorization_genera
 
     unregister = await register_icuhub_invalidation_listener(invalidate)
     try:
-        first = await service.start_link(user)
+        first = await service.start_link(user, authorization_mode="bootstrap")
         assert client.started["authorization_mode"] == "bootstrap"
         await service.complete_link(
             user, state=client.started["state"], code="first", cookie_value=first.cookie_value
         )
-        second = await service.start_link(user, authorization_mode="full")
+        second = await service.start_link(user)
         assert client.started["authorization_mode"] == "full"
         with pytest.raises(IcuHubRequestError):
             await service.complete_link(
@@ -522,10 +522,32 @@ async def test_execution_team_does_not_change_grant_owner_or_allow_explicit_subs
     assert own.team_id == "authorized-execution-team"
 
 
+@pytest.mark.asyncio
+async def test_start_link_route_defaults_to_full_and_retains_explicit_bootstrap(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+
+    await icuhub_router.start_link(
+        response=Response(), body=None, user=user, service=service
+    )
+    assert client.started["authorization_mode"] == "full"
+
+    await icuhub_router.start_link(
+        response=Response(),
+        body=IcuHubLinkStartRequest(authorization_mode="bootstrap"),
+        user=user,
+        service=service,
+    )
+    assert client.started["authorization_mode"] == "bootstrap"
+
+
 def test_link_api_requests_have_no_vendor_secret_or_callback_override_fields() -> None:
     assert set(IcuHubBrowserTokenRequest.model_fields) == {"scope"}
     assert set(IcuHubLinkStartRequest.model_fields) == {"authorization_mode"}
-    assert IcuHubLinkStartRequest().authorization_mode == "bootstrap"
+    assert IcuHubLinkStartRequest().authorization_mode == "full"
+    assert IcuHubLinkStartRequest(authorization_mode="bootstrap").authorization_mode == "bootstrap"
     assert set(IcuHubLinkStartResponse.model_fields) == {"authorization_url", "expires_at"}
 
 

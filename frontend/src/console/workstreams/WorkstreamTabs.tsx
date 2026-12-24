@@ -3,6 +3,7 @@ import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent } from "react"
 import { Plus, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import type { SessionTurnStatus } from "../../api/sessions";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -11,6 +12,7 @@ import "./WorkstreamTabs.css";
 
 export interface WorkstreamTabsProps {
   workstreams: Workstream[];
+  sessionTurnStatuses?: ReadonlyMap<string, SessionTurnStatus | null>;
   activeWorkstreamId: string | null;
   onSelect: (workstreamId: string) => void;
   onNew: () => void;
@@ -23,6 +25,7 @@ export interface WorkstreamTabsProps {
 /** Stock tabs retain roving focus, automatic selection, and Delete to close. */
 export function WorkstreamTabs({
   workstreams,
+  sessionTurnStatuses,
   activeWorkstreamId,
   onSelect,
   onNew,
@@ -141,6 +144,14 @@ export function WorkstreamTabs({
                       ? workstream.specialist?.title ?? workstream.title
                       : workstream.title;
                   const hasActivity = Boolean(workstream.sessionId || workstream.bound);
+                  const turnStatus = !active && workstream.sessionId
+                    ? sessionTurnStatuses?.get(workstream.sessionId) ?? null
+                    : null;
+                  const turnLabel = turnStatus === "waiting_for_user"
+                    ? "Waiting for your answer"
+                    : turnStatus === "cancelling"
+                      ? "Cancelling"
+                      : turnStatus === "queued" ? "Queued" : turnStatus === "running" ? "Running" : null;
                   return (
                     <div
                       key={workstream.id}
@@ -152,6 +163,7 @@ export function WorkstreamTabs({
                         value={workstream.id}
                         aria-controls={`workstream-panel-${workstream.id}`}
                         aria-describedby={active && onRename ? renameInstructionsId : undefined}
+                        aria-label={turnLabel ? `${viewTitle}, ${turnLabel}` : undefined}
                         aria-keyshortcuts={active && onRename ? "F2 Delete" : "Delete"}
                         className="workstream-tab__select shadow-none"
                         title={active && onRename
@@ -161,7 +173,15 @@ export function WorkstreamTabs({
                         onKeyDown={(event) => onTabKeyDown(event, index)}
                       >
                         <span className="workstream-tab__label">{viewTitle}</span>
-                        {hasActivity ? <span className="workstream-tab__activity" aria-hidden="true" /> : null}
+                        {turnLabel ? (
+                          <span
+                            className="workstream-tab__activity"
+                            data-turn-state={turnStatus}
+                            style={turnStatus === "waiting_for_user" ? { background: "var(--status-warn, var(--primary))" } : undefined}
+                            title={turnLabel}
+                            aria-hidden="true"
+                          />
+                        ) : null}
                       </TabsTrigger>
                       <Button
                         type="button"

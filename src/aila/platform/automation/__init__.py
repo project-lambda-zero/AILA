@@ -2,7 +2,15 @@
 
 from croniter import croniter
 
-__all__ = ["is_valid_cron_expression"]
+from .context import AutomationContext
+from .registry import AutomationAction, AutomationScheduleValidationError
+
+__all__ = [
+    "AutomationAction",
+    "AutomationContext",
+    "AutomationScheduleValidationError",
+    "is_valid_cron_expression",
+]
 
 
 def is_valid_cron_expression(expression: str) -> bool:

@@ -39,6 +39,7 @@ from ..services.icuhub import (
     resolve_icuhub_principal,
 )
 from ..services.team_scope import team_context_scope
+from ..sessions.contracts import ChatExecutionHooks, ChatTurnResume
 from ..tasks.template import _direct_dispatch_scope, _DirectDispatchIdentity
 from .builder import build_platform_runtime
 from .platform import PlatformRuntime
@@ -201,6 +202,9 @@ class AILAPlatform:
         bound_module_id: str | None = None,
         bound_investigation_id: str | None = None,
         on_delta: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        resume: ChatTurnResume | None = None,
+        run_id: str | None = None,
     ) -> DanteReply:
         """Run Dante against the caller-authorized live operation catalog."""
         await self._ensure_initialized()
@@ -224,6 +228,9 @@ class AILAPlatform:
                 bound_module_id=bound_module_id,
                 bound_investigation_id=bound_investigation_id,
                 on_delta=on_delta,
+                execution_hooks=execution_hooks,
+                resume=resume,
+                run_id=run_id,
             )
 
     async def execute_action(

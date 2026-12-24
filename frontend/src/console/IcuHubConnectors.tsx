@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,15 +12,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from "@/components/ui/field";
+import { Field, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
 import {
@@ -34,7 +25,6 @@ import {
   getPublicConnectorManifest,
   isIcuHubIdentityCurrent,
   listConnections,
-  listCredentials,
   listPublicConnectors,
   resyncIcuHubAccount,
   revokeIcuHubAccount,
@@ -42,6 +32,7 @@ import {
   setConnectionPaused,
   startIcuHubLink,
   startVendorOauth,
+  updateConnectionOperations,
 } from "../api/icuhub";
 import type {
   ConnectorManifest,
@@ -51,12 +42,16 @@ import type {
 } from "../api/icuhub";
 import { currentApiSession } from "../api/client";
 import { resetIcuHubSourceIntake } from "../api/sourceIntake";
-import IcuHubSchemaForm, { initialConfig, isSecretFieldRequired, secretFieldLabel, secretFieldNames, validateConfig, validateConfigIssues } from "./IcuHubSchemaForm";
-import type { ConfigIssue, SecretInputMap } from "./IcuHubSchemaForm";
+import IcuHubSimpleConnectionForm, {
+  buildSimpleConnectionPayload,
+  createSimpleConnectionDraft,
+  simpleSecretFields,
+  simpleSecretLabel,
+  validateSimpleConnection,
+} from "./IcuHubSimpleConnectionForm";
+import type { SimpleConnectionDraft } from "./IcuHubSimpleConnectionForm";
 import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
 import type { IcuHubEmailCapability } from "./IcuHubAccountFlow";
-import { WizardShell } from "./wizards/WizardShell";
-import type { WizardFieldIssue, WizardStepDef } from "./wizards/WizardShell";
 
 export function icuHubKeys(
   userId: string,
@@ -71,14 +66,13 @@ export function icuHubKeys(
     manifestRoot: [...root, "manifest"] as const,
     manifest: (kind: string) => [...root, "manifest", kind] as const,
     connections: [...root, "connections"] as const,
-    credentials: [...root, "credentials"] as const,
   };
 }
 
 type Operation =
   | { kind: "idle" }
   | { kind: "linking" | "revoking" | "resyncing" | "creating" | "awaiting_oauth" }
-  | { kind: "validating" | "rotating" | "pausing" | "resuming" | "deleting"; connectionId: string };
+  | { kind: "validating" | "rotating" | "pausing" | "resuming" | "updating" | "deleting"; connectionId: string };
 
 function operationMessage(error: unknown): string {
   if (error instanceof IcuHubDirectError) return error.message;
@@ -86,37 +80,15 @@ function operationMessage(error: unknown): string {
 }
 
 function allowedByDefault(manifest: ConnectorManifest): string[] {
-  return manifest.operations.filter((item) => item.classification === "read").map((item) => item.name);
-}
-
-interface ConnectorDraft {
-  step: number;
-  furthestStep: number;
-  slug: string;
-  displayName: string;
-  config: Record<string, unknown>;
-  secretSelections: Record<string, string>;
-  secretValuePresence: Record<string, boolean>;
-  secretNamePresence: Record<string, boolean>;
-  allowedOperations: string[];
-}
-
-function emptyDraft(): ConnectorDraft {
-  return {
-    step: 0,
-    furthestStep: 0,
-    slug: "",
-    displayName: "",
-    config: {},
-    secretSelections: {},
-    secretValuePresence: {},
-    secretNamePresence: {},
-    allowedOperations: [],
-  };
+  return [...new Set(
+    [...manifest.operations, ...manifest.actions]
+      .filter((item) => item.classification.trim().toLowerCase() !== "destructive")
+      .map((item) => item.name),
+  )];
 }
 
 function productDisplayName(kind: string, displayName: string | null): string {
-  if (displayName?.trim()) return displayName;
+  if (displayName?.trim()) return displayName.trim();
   return kind.split(/[/_-]+/).filter(Boolean).map((part) => {
     const lower = part.toLowerCase();
     if (lower === "api") return "API";
@@ -128,11 +100,21 @@ function productDisplayName(kind: string, displayName: string | null): string {
   }).join(" ");
 }
 
-const CREATION_STEPS: WizardStepDef[] = [
-  { id: "identity", title: "Name the connection", purpose: "Give this personal connection a unique slug and a recognizable name." },
-  { id: "configuration", title: "Configure the product", purpose: "Enter product-specific settings and choose how credentials are supplied." },
-  { id: "permissions", title: "Choose operations", purpose: "Review the connection and explicitly choose the operations it may perform." },
-];
+function connectionIdentity(manifest: ConnectorManifest, connections: IcuHubConnection[]) {
+  const baseName = productDisplayName(manifest.kind, manifest.displayName);
+  const baseSlug = manifest.kind.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "connection";
+  const slugs = new Set(connections.map((connection) => connection.slug.trim().toLowerCase()));
+  const names = new Set(connections.map((connection) => connection.displayName.trim().toLowerCase()));
+  for (let index = 1; ; index += 1) {
+    const nameSuffix = index === 1 ? "" : ` ${index}`;
+    const slugSuffix = index === 1 ? "" : `-${index}`;
+    const displayName = `${baseName.slice(0, 200 - nameSuffix.length)}${nameSuffix}`;
+    const slug = `${baseSlug.slice(0, 64 - slugSuffix.length)}${slugSuffix}`;
+    if (!names.has(displayName.toLowerCase()) && !slugs.has(slug.toLowerCase())) {
+      return { displayName, slug };
+    }
+  }
+}
 
 export default function IcuHubConnectors({ userId, teamId = null }: { userId: string; teamId?: string | null }) {
   const queryClient = useQueryClient();
@@ -148,22 +130,13 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const operationControllers = useRef<Set<AbortController>>(new Set());
   const [selectedKind, setSelectedKind] = useState("");
   const [selectedConnectionId, setSelectedConnectionId] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, ConnectorDraft>>({});
-  const draft = drafts[selectedKind] ?? emptyDraft();
-  const creationStep = draft.step;
-  const slug = draft.slug;
-  const displayName = draft.displayName;
-  const config = draft.config;
-  const secretSelections = draft.secretSelections;
-  const allowedOperations = draft.allowedOperations;
+  const [drafts, setDrafts] = useState<Record<string, SimpleConnectionDraft>>({});
   const [operation, setOperation] = useState<Operation>({ kind: "idle" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [health, setHealth] = useState<Record<string, { status: string; vendorVersion: string | null }>>({});
   const [confirmDelete, setConfirmDelete] = useState("");
-  const secretInputs = useRef<SecretInputMap>(new Map());
-  const secretNameInputs = useRef<SecretInputMap>(new Map());
-  const rotationInputs = useRef<SecretInputMap>(new Map());
+  const rotationInputs = useRef<Map<string, HTMLInputElement | null>>(new Map());
   const accountFlowCounter = useRef(0);
   const emailCapability = useRef<IcuHubEmailCapability | null>(null);
   const emailCapabilityRead = useRef(false);
@@ -178,26 +151,9 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     setAccountFlow(null);
   }
 
-  function updateDraft(update: (current: ConnectorDraft) => ConnectorDraft): void {
+  function updateDraft(value: SimpleConnectionDraft): void {
     if (!selectedKind) return;
-    setDrafts((current) => ({
-      ...current,
-      [selectedKind]: update(current[selectedKind] ?? emptyDraft()),
-    }));
-  }
-
-  function setAllowedOperations(update: string[] | ((current: string[]) => string[])): void {
-    updateDraft((current) => ({
-      ...current,
-      allowedOperations: typeof update === "function" ? update(current.allowedOperations) : update,
-    }));
-  }
-
-  function setCreationStep(update: number | ((current: number) => number)): void {
-    updateDraft((current) => {
-      const step = Math.max(0, Math.min(CREATION_STEPS.length - 1, typeof update === "function" ? update(current.step) : update));
-      return { ...current, step, furthestStep: Math.max(current.furthestStep, step) };
-    });
+    setDrafts((current) => ({ ...current, [selectedKind]: value }));
   }
 
   const accountQuery = useQuery({
@@ -224,12 +180,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     enabled: active,
     retry: false,
   });
-  const credentialsQuery = useQuery({
-    queryKey: keys.credentials,
-    queryFn: ({ signal }) => listCredentials({ identity, signal }),
-    enabled: active,
-    retry: false,
-  });
   const manifestQuery = useQuery({
     queryKey: [...keys.manifest(selectedKind), serviceUrl],
     queryFn: ({ signal }) => {
@@ -240,6 +190,30 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     retry: false,
   });
   const manifest = manifestQuery.data;
+  const simpleSetup = useMemo<{ draft: SimpleConnectionDraft | null; secretFields: string[]; error: string }>(() => {
+    if (!manifest) return { draft: null, secretFields: [], error: "" };
+    try {
+      return {
+        draft: createSimpleConnectionDraft(manifest),
+        secretFields: simpleSecretFields(manifest),
+        error: "",
+      };
+    } catch (cause) {
+      return {
+        draft: null,
+        secretFields: [],
+        error: cause instanceof Error && cause.message
+          ? cause.message
+          : "This connector requires settings that simple setup does not support.",
+      };
+    }
+  }, [manifest]);
+  const draft = drafts[selectedKind] ?? simpleSetup.draft;
+  const connectionIssues = useMemo(() => {
+    if (!manifest || !draft || simpleSetup.error) return [];
+    return validateSimpleConnection(manifest, draft);
+  }, [manifest, draft, simpleSetup.error]);
+  const manifestSecretFields = simpleSetup.secretFields;
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -275,23 +249,13 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     if (!manifest) return;
     setError("");
     clearSecrets();
-    let initial: Record<string, unknown> = {};
-    let operations: string[] = [];
-    try {
-      initial = initialConfig(manifest.configSchema);
-      operations = allowedByDefault(manifest);
-    } catch {
-      // The schema support message is rendered by the creation step.
-    }
-    setDrafts((current) => ({
-      ...current,
-      [manifest.kind]: { ...emptyDraft(), config: initial, allowedOperations: operations },
-    }));
-  }, [manifest]);
-
-  useEffect(() => {
-    if (manifest) document.getElementById("icuhub-creation-step")?.focus();
-  }, [manifest, creationStep, selectedKind]);
+    setDrafts((current) => {
+      const next = { ...current };
+      if (simpleSetup.draft) next[manifest.kind] = simpleSetup.draft;
+      else delete next[manifest.kind];
+      return next;
+    });
+  }, [manifest, simpleSetup]);
 
   useEffect(() => {
     setSelectedKind("");
@@ -307,8 +271,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       for (const controller of operationControllers.current) controller.abort();
       operationControllers.current.clear();
       clearSecrets();
-      secretInputs.current.clear();
-      secretNameInputs.current.clear();
       rotationInputs.current.clear();
       void queryClient.cancelQueries({ queryKey: keys.root });
       queryClient.removeQueries({ queryKey: keys.root });
@@ -344,29 +306,19 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }, [identityKey, account]);
 
   function clearSecrets() {
-    for (const input of secretInputs.current.values()) if (input) input.value = "";
-    for (const input of secretNameInputs.current.values()) if (input) input.value = "";
     for (const input of rotationInputs.current.values()) if (input) input.value = "";
   }
 
-  function changeSecretSelection(field: string, credentialId: string) {
-    const key = `${selectedKind}\u0000${field}`;
-    const valueInput = secretInputs.current.get(key);
-    if (valueInput) valueInput.value = "";
-    const nameInput = secretNameInputs.current.get(key);
-    if (nameInput) nameInput.value = "";
-    updateDraft((current) => ({
-      ...current,
-      secretSelections: { ...current.secretSelections, [field]: credentialId },
-      secretValuePresence: { ...current.secretValuePresence, [field]: false },
-      secretNamePresence: { ...current.secretNamePresence, [field]: false },
-    }));
+  function clearDraftSecrets(): void {
+    setDrafts((current) => Object.fromEntries(
+      Object.entries(current).map(([kind, value]) => [kind, { ...value, secrets: {} }]),
+    ));
   }
 
   function selectProduct(kind: string): void {
     setSelectedKind(kind);
     setSelectedConnectionId("");
-    setDrafts((current) => ({ ...current, [kind]: emptyDraft() }));
+    setDrafts({});
     setError("");
     clearSecrets();
   }
@@ -406,14 +358,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       queryClient.setQueryData<IcuHubAccount>(keys.account, synced);
       clearSecrets();
       if (synced.status !== "active") {
-        updateDraft((current) => ({ ...current, config: {} }));
+        setDrafts({});
+        setSelectedKind("");
         setSelectedConnectionId("");
         setConfirmDelete("");
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connectors }),
         queryClient.invalidateQueries({ queryKey: keys.connections }),
-        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
         resetIcuHubSourceIntake(queryClient),
       ]);
@@ -426,7 +378,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   async function accountAction(
     kind: "linking" | "revoking" | "resyncing",
-    authorizationMode: "bootstrap" | "full" = "bootstrap",
+    authorizationMode: "bootstrap" | "full" = "full",
   ) {
     const { options, release } = operationOptions();
     setOperation({ kind });
@@ -452,8 +404,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: keys.connectors }),
           queryClient.invalidateQueries({ queryKey: keys.connections }),
-          queryClient.invalidateQueries({ queryKey: keys.credentials }),
-          queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
+            queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
           resetIcuHubSourceIntake(queryClient),
         ]);
         setNotice("ICUHUB account and connection metadata resynchronized.");
@@ -474,53 +425,24 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     }
   }
 
-  async function submitConnection(event?: React.FormEvent<HTMLFormElement>) {
+  async function submitConnection(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (creationStep < CREATION_STEPS.length - 1) {
-      if (creationStepIssues.length === 0) setCreationStep((current) => current + 1);
+    if (!active || !manifest || !draft || simpleSetup.error || operation.kind !== "idle") return;
+    const issues = validateSimpleConnection(manifest, draft);
+    if (issues.length) {
+      setNotice("");
+      setError(issues.join(" "));
       return;
     }
-    if (!active || !manifest || schemaSupport.error || operation.kind !== "idle") return;
-    const configErrors = validateConfig(manifest.configSchema, config);
-    if (configErrors.length) {
-      setError(configErrors.join(" "));
-      return;
-    }
-    const secrets: Record<string, string> = {};
-    const secretNames: Record<string, string> = {};
-    const credentialIds: Record<string, string> = {};
-    const secretErrors: string[] = [];
-    for (const name of secretFieldNames(manifest.configSchema)) {
-      const label = secretFieldLabel(manifest.configSchema, name);
-      const credentialId = secretSelections[name] ?? "";
-      if (credentialId) {
-        credentialIds[name] = credentialId;
-        continue;
-      }
-      const key = `${manifest.kind}\u0000${name}`;
-      const value = secretInputs.current.get(key)?.value ?? "";
-      const secretName = secretNameInputs.current.get(key)?.value.trim() ?? "";
-      if (!value) {
-        if (isSecretFieldRequired(manifest.configSchema, name, config)) {
-          secretErrors.push(`${label}: choose a saved credential or enter a new secret.`);
-        } else if (secretName) {
-          secretErrors.push(`${label}: enter a secret value for the new secret.`);
-        }
-        continue;
-      }
-      if (!secretName) {
-        secretErrors.push(`${label}: enter a name for the new secret.`);
-        continue;
-      }
-      secrets[name] = value;
-      secretNames[name] = secretName;
-    }
-    if (secretErrors.length) {
-      setError(secretErrors.join(" "));
-      return;
-    }
+    const { config, secrets } = buildSimpleConnectionPayload(manifest, draft);
+    const { slug, displayName } = connectionIdentity(manifest, [
+      ...(account?.connections ?? []),
+      ...(connectionsQuery.data ?? []),
+    ]);
+    const allowedOperations = allowedByDefault(manifest);
     const { options, release } = operationOptions();
     clearSecrets();
+    clearDraftSecrets();
     setOperation({ kind: "creating" });
     setError("");
     setNotice("Creating personal connection…");
@@ -533,8 +455,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         displayName,
         config,
         secrets,
-        credentialIds,
-        secretNames,
         allowedOperations,
       }, options);
       created = newConnection;
@@ -543,7 +463,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       stage = "validating";
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
-        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         resetIcuHubSourceIntake(queryClient),
       ]);
       setNotice(`Connection ${newConnection.displayName} created. Validating connectivity…`);
@@ -556,10 +475,9 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         return;
       }
       setNotice(`Connection ${newConnection.displayName} created and connectivity validated (${report.status}). Select the exact connections to authorize in the ICUHUB authorization panel.`);
-      updateDraft((current) => ({
-        ...emptyDraft(),
-        config: initialConfig(manifest.configSchema),
-        allowedOperations: current.allowedOperations,
+      setDrafts((current) => ({
+        ...current,
+        [manifest.kind]: createSimpleConnectionDraft(manifest),
       }));
       stage = "authorizing";
       const started = await startIcuHubLink("full", options);
@@ -603,7 +521,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       if (!isIcuHubIdentityCurrent(identity)) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
-        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         resetIcuHubSourceIntake(queryClient),
       ]);
       setNotice("Credential rotated. The value was not retained.");
@@ -619,10 +536,11 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }
 
   async function connectionAction(
-    kind: "validating" | "pausing" | "resuming" | "deleting",
+    kind: "validating" | "pausing" | "resuming" | "updating" | "deleting",
     connection: IcuHubConnection,
   ) {
-    if (operation.kind !== "idle") return;
+    const currentManifest = manifest;
+    if (operation.kind !== "idle" || (kind === "updating" && currentManifest?.kind !== connection.kind)) return;
     const { options, release } = operationOptions();
     setOperation({ kind, connectionId: connection.id });
     setError("");
@@ -639,6 +557,15 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         setConfirmDelete("");
         setSelectedConnectionId("");
         setNotice("Connection deleted.");
+      } else if (kind === "updating" && currentManifest) {
+        const capabilities = allowedByDefault(currentManifest);
+        const writeEnabled = Object.prototype.hasOwnProperty.call(
+          currentManifest.configSchema.properties ?? {},
+          "write_enabled",
+        );
+        await updateConnectionOperations(connection.id, capabilities, writeEnabled, options);
+        if (!isIcuHubIdentityCurrent(identity)) return;
+        setNotice(`Enabled ${capabilities.length} non-destructive capabilities.`);
       } else {
         await setConnectionPaused(connection.id, kind === "pausing", options);
         if (!isIcuHubIdentityCurrent(identity)) return;
@@ -674,66 +601,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   const busy = operation.kind !== "idle" || accountFlow !== null;
   const selectedConnection = connectionsQuery.data?.find((item) => item.id === selectedConnectionId);
-  const schemaSupport = useMemo(() => {
-    if (!manifest) return { secretFields: [] as string[], error: "" };
-    try {
-      initialConfig(manifest.configSchema);
-      return { secretFields: secretFieldNames(manifest.configSchema), error: "" };
-    } catch (cause) {
-      return {
-        secretFields: [] as string[],
-        error: cause instanceof Error ? cause.message : "unsupported-schema",
-      };
-    }
-  }, [manifest]);
-  const manifestSecretFields = schemaSupport.secretFields;
-  const configIssues = useMemo<ConfigIssue[]>(() => {
-    if (!manifest || schemaSupport.error) return [];
-    return validateConfigIssues(manifest.configSchema, config);
-  }, [manifest, schemaSupport.error, config]);
-  const secretIssues = useMemo<WizardFieldIssue[]>(() => {
-    if (!manifest || schemaSupport.error) return [];
-    const issues: WizardFieldIssue[] = [];
-    for (const name of manifestSecretFields) {
-      if (secretSelections[name]) continue;
-      const label = secretFieldLabel(manifest.configSchema, name);
-      const hasValue = draft.secretValuePresence[name] === true;
-      const hasName = draft.secretNamePresence[name] === true;
-      if (!hasValue && isSecretFieldRequired(manifest.configSchema, name, config)) {
-        issues.push({ label, reason: "choose a saved credential or enter a new secret." });
-      } else if (!hasValue && hasName) {
-        issues.push({ label, reason: "enter a secret value for the new secret." });
-      } else if (hasValue && !hasName) {
-        issues.push({ label, reason: "enter a name for the new secret." });
-      }
-    }
-    return issues;
-  }, [manifest, schemaSupport.error, manifestSecretFields, secretSelections, draft.secretValuePresence, draft.secretNamePresence, config]);
-  const identityIssues: WizardFieldIssue[] = [];
-  if (!slug.trim()) identityIssues.push({ label: "Slug", reason: "is required." });
-  else if (slug.length > 64) identityIssues.push({ label: "Slug", reason: "must be no more than 64 characters." });
-  if (!displayName.trim()) identityIssues.push({ label: "Display name", reason: "is required." });
-  else if (displayName.length > 200) identityIssues.push({ label: "Display name", reason: "must be no more than 200 characters." });
-  const accountIssues: WizardFieldIssue[] = active ? [] : [{
-    label: "ICUHUB account",
-    reason: "connect or reauthorize the account before creating a connection.",
-  }];
-  const supportIssues: WizardFieldIssue[] = schemaSupport.error ? [{
-    label: productDisplayName(manifest?.kind ?? selectedKind, manifest?.displayName ?? null),
-    reason: "has configuration this form cannot display.",
-  }] : [];
-  const configurationIssues: WizardFieldIssue[] = [
-    ...supportIssues,
-    ...configIssues.map((issue) => ({ label: issue.label, reason: issue.reason })),
-    ...secretIssues,
-  ];
-  const creationStepIssues: WizardFieldIssue[] = !active && creationStep < CREATION_STEPS.length - 1
-    ? []
-    : creationStep === 0
-      ? [...accountIssues, ...identityIssues]
-      : creationStep === 1
-        ? [...accountIssues, ...configurationIssues]
-        : [...accountIssues, ...identityIssues, ...configurationIssues];
+
 
   return (
     <section className="flex flex-col gap-6" aria-label="ICUHUB connectors">
@@ -774,7 +642,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         <Alert role="note"><AlertDescription>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</AlertDescription></Alert>
       ) : null}
       {account && ["unlinked", "revoked"].includes(account.status) ? (
-        <Button type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking", "bootstrap")}>
+        <Button type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking")}>
           {operation.kind === "linking" ? "Preparing authorization…" : "Connect ICUHUB account"}
         </Button>
       ) : null}
@@ -813,7 +681,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                 <Card size="sm" key={connection.id}>
                   <CardHeader>
                     <CardTitle>{connection.displayName}</CardTitle>
-                    <CardDescription>{connection.kind} · {connection.slug}</CardDescription>
                     <CardAction>
                       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
                         selectProduct(connection.kind);
@@ -822,17 +689,27 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                       }}>Manage</Button>
                     </CardAction>
                   </CardHeader>
-                  <CardContent className="grid gap-4">
-                    <div className="flex flex-wrap gap-2">
+                  <CardContent className="grid min-w-0 gap-4">
+                    <div className="flex min-w-0 flex-wrap gap-2">
                       <Badge variant="outline">status: {connection.status}</Badge>
                       {connection.healthStatus || healthReport ? <Badge variant="outline">health: {healthReport?.status ?? connection.healthStatus}</Badge> : null}
                       {connection.enrollmentStatus ? <Badge variant="outline">enrollment: {connection.enrollmentStatus}</Badge> : null}
                     </div>
                     {selectedConnection?.id === connection.id && manifest?.kind === connection.kind ? (
-                      <div className="grid gap-4 rounded-lg border border-border p-3">
-                        <div className="flex flex-wrap gap-2">
+                      <div className="grid min-w-0 gap-4 rounded-lg border border-border p-3">
+                        <div className="flex min-w-0 flex-wrap gap-2">
                           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void connectionAction("validating", connection)}>
                             {connectionBusy && operation.kind === "validating" ? "Checking…" : "Check health"}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-auto min-h-7 w-full max-w-full whitespace-normal break-words text-center sm:w-auto"
+                            disabled={busy}
+                            onClick={() => void connectionAction("updating", connection)}
+                          >
+                            {connectionBusy && operation.kind === "updating" ? "Enabling capabilities…" : "Enable all non-destructive capabilities"}
                           </Button>
                           {connection.status === "paused" ? (
                             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void connectionAction("resuming", connection)}>Resume</Button>
@@ -858,21 +735,28 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                           </Alert>
                         ) : null}
                         {manifestSecretFields.length ? (
-                          <FieldSet className="rounded-lg border border-border p-3">
+                          <FieldSet className="min-w-0 rounded-lg border border-border p-3">
                             <FieldLegend>Rotate credentials</FieldLegend>
                             {manifestSecretFields.map((field) => (
-                              <Field key={field}>
-                                <FieldLabel htmlFor={`rotate-${connection.id}-${field}`}>New {secretFieldLabel(manifest.configSchema, field)} value</FieldLabel>
-                                <div className="flex flex-col gap-2 sm:flex-row">
+                              <Field className="min-w-0" key={field}>
+                                <FieldLabel htmlFor={`rotate-${connection.id}-${field}`}>New {simpleSecretLabel(manifest, field)} value</FieldLabel>
+                                <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
                                   <Input
                                     id={`rotate-${connection.id}-${field}`}
+                                    className="min-w-0 max-w-full flex-1"
                                     type="password"
                                     autoComplete="new-password"
                                     ref={(element) => {
                                       rotationInputs.current.set(field, element);
                                     }}
                                   />
-                                  <Button type="button" variant="outline" disabled={busy} onClick={() => void rotate(connection.id, field)}>Rotate {secretFieldLabel(manifest.configSchema, field)}</Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="h-auto min-h-8 w-full max-w-full whitespace-normal break-words text-center sm:w-auto"
+                                    disabled={busy}
+                                    onClick={() => void rotate(connection.id, field)}
+                                  >Rotate {simpleSecretLabel(manifest, field)}</Button>
                                 </div>
                               </Field>
                             ))}
@@ -891,7 +775,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       <section className="grid gap-4" aria-label="ICUHUB connector catalog">
         <div className="grid gap-1">
           <h3 className="text-base font-medium">Connector catalog</h3>
-          <p className="text-sm text-muted-foreground">Browse connector capabilities and configuration schemas without linking an ICUHUB account.</p>
+          <p className="text-sm text-muted-foreground">Choose a product to set up a personal connection. You can browse before linking an ICUHUB account.</p>
         </div>
         {account && !serviceUrl ? <Alert role="note"><AlertDescription>The connector catalog is unavailable because the ICUHUB service URL is not configured.</AlertDescription></Alert> : null}
         {connectorsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connector catalog…</AlertDescription></Alert> : null}
@@ -900,17 +784,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         {connectorsQuery.data?.length ? (
           <div className="grid gap-4 md:grid-cols-2">
             {connectorsQuery.data.map((connector) => {
-              const operations = Object.keys(connector.operations);
-              const actions = Object.keys(connector.actions);
               const productName = productDisplayName(connector.kind, connector.displayName);
               return (
                 <Card size="sm" key={connector.kind}>
                   <CardHeader>
                     <CardTitle>{productName}</CardTitle>
                     {connector.description ? <CardDescription>{connector.description}</CardDescription> : null}
-                    {connector.capabilities.length ? <CardDescription>Capabilities: {connector.capabilities.join(", ")}</CardDescription> : null}
-                    {operations.length ? <CardDescription>Operations: {operations.join(", ")}</CardDescription> : null}
-                    {actions.length ? <CardDescription>Actions: {actions.join(", ")}</CardDescription> : null}
                     <CardAction>
                       <Button
                         type="button"
@@ -929,180 +808,41 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
             })}
           </div>
         ) : null}
-        {selectedKind && manifestQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading full manifest…</AlertDescription></Alert> : null}
-        {manifestQuery.isError ? <Alert variant="destructive"><AlertDescription>The connector manifest could not be loaded.</AlertDescription></Alert> : null}
-        {manifest ? (
-          <Card size="sm">
-            <CardHeader>
-              <CardTitle>{productDisplayName(manifest.kind, manifest.displayName)}</CardTitle>
-              {manifest.description ? <CardDescription>{manifest.description}</CardDescription> : null}
-            </CardHeader>
-            <CardContent className="grid gap-3">
-              <div className="flex flex-wrap gap-2">
-                <Badge variant="outline">Version {manifest.version}</Badge>
-                <Badge variant="outline">Authentication: {manifest.auth.join(", ")}</Badge>
-              </div>
-              {manifest.scopes.length ? (
-                <Accordion>
-                  <AccordionItem value="vendor-scopes">
-                    <AccordionTrigger>Required vendor scopes and probes</AccordionTrigger>
-                    <AccordionContent>
-                      <ul className="ml-5 list-disc space-y-1">
-                        {manifest.scopes.map((scope) => <li key={scope.name}><strong>{scope.name}</strong>: {scope.probe}</li>)}
-                      </ul>
-                    </AccordionContent>
-                  </AccordionItem>
-                </Accordion>
-              ) : null}
-            </CardContent>
-          </Card>
-        ) : null}
+        {selectedKind && manifestQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connector setup…</AlertDescription></Alert> : null}
+        {manifestQuery.isError ? <Alert variant="destructive"><AlertDescription>Connector setup could not be loaded.</AlertDescription></Alert> : null}
         {manifest && !active ? (
-          <Alert role="note"><AlertDescription>Connect or reauthorize your ICUHUB account to create or manage personal connections. This manifest remains read-only.</AlertDescription></Alert>
+          <Alert role="note"><AlertDescription>Connect or reauthorize your ICUHUB account to create or manage personal connections. You can review the required connection settings first.</AlertDescription></Alert>
         ) : null}
         {manifest ? (
           <form aria-label={`Create ${productDisplayName(manifest.kind, manifest.displayName)} connection`} onSubmit={(event) => void submitConnection(event)}>
-            <WizardShell
-              heading={`Create ${productDisplayName(manifest.kind, manifest.displayName)} connection`}
-              steps={CREATION_STEPS}
-              current={creationStep}
-              issues={creationStepIssues}
-              busy={busy}
-              nextLabel="Next"
-              backLabel="Back"
-              cancelLabel="Cancel"
-              finishLabel="Create personal connection"
-              onBack={() => setCreationStep((current) => current - 1)}
-              onNext={() => setCreationStep((current) => current + 1)}
-              onCancel={cancelCreation}
-              onFinish={() => void submitConnection()}
-            >
-              <div
-                id="icuhub-creation-step"
-                key={manifest.kind}
-                role="group"
-                aria-label={CREATION_STEPS[creationStep]?.title}
-                tabIndex={-1}
-                className="outline-none"
-              >
-                <FieldSet disabled={!active || busy} className="gap-4">
-                  <FieldLegend className="sr-only">{CREATION_STEPS[creationStep]?.title}</FieldLegend>
-                  {creationStep === 0 ? (
-                    <FieldGroup>
-                      <Field>
-                        <FieldLabel htmlFor="icuhub-connection-slug">Slug<span aria-hidden="true" className="ml-1 font-normal text-destructive">(required)</span></FieldLabel>
-                        <Input
-                          id="icuhub-connection-slug"
-                          aria-label="Slug"
-                          required
-                          minLength={1}
-                          maxLength={64}
-                          value={slug}
-                          aria-invalid={identityIssues.some((issue) => issue.label === "Slug")}
-                          aria-describedby={identityIssues.some((issue) => issue.label === "Slug") ? "icuhub-connection-slug-error" : undefined}
-                          onChange={(event) => updateDraft((current) => ({ ...current, slug: event.target.value }))}
-                        />
-                        {identityIssues.filter((issue) => issue.label === "Slug").map((issue) => (
-                          <FieldDescription id="icuhub-connection-slug-error" className="text-destructive" key={issue.reason}>Slug: {issue.reason}</FieldDescription>
-                        ))}
-                      </Field>
-                      <Field>
-                        <FieldLabel htmlFor="icuhub-connection-name">Display name<span aria-hidden="true" className="ml-1 font-normal text-destructive">(required)</span></FieldLabel>
-                        <Input
-                          id="icuhub-connection-name"
-                          aria-label="Display name"
-                          required
-                          minLength={1}
-                          maxLength={200}
-                          value={displayName}
-                          aria-invalid={identityIssues.some((issue) => issue.label === "Display name")}
-                          aria-describedby={identityIssues.some((issue) => issue.label === "Display name") ? "icuhub-connection-name-error" : undefined}
-                          onChange={(event) => updateDraft((current) => ({ ...current, displayName: event.target.value }))}
-                        />
-                        {identityIssues.filter((issue) => issue.label === "Display name").map((issue) => (
-                          <FieldDescription id="icuhub-connection-name-error" className="text-destructive" key={issue.reason}>Display name: {issue.reason}</FieldDescription>
-                        ))}
-                      </Field>
-                    </FieldGroup>
-                  ) : null}
-
-                  {draft.furthestStep >= 1 ? (
-                    <div hidden={creationStep !== 1}>
-                      <FieldSet disabled={!active || busy || creationStep !== 1}>
-                        <FieldGroup>
-                      {active && credentialsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading saved secrets…</AlertDescription></Alert> : null}
-                      {active && credentialsQuery.isError ? (
-                        <Alert variant="destructive">
-                          <AlertDescription>
-                            <p>Saved secrets could not be loaded. You can still create new secrets.</p>
-                            <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void credentialsQuery.refetch()}>Retry saved secrets</Button>
-                          </AlertDescription>
-                        </Alert>
-                      ) : null}
-                      {active && credentialsQuery.isSuccess && credentialsQuery.data.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">No saved secrets are available. You can create new secrets below.</p>
-                      ) : null}
-                      <IcuHubSchemaForm
-                        key={manifest.kind}
-                        root={manifest.configSchema}
-                        value={config}
-                        onChange={(value) => updateDraft((current) => ({ ...current, config: value }))}
-                        secretInputs={secretInputs}
-                        secretNameInputs={secretNameInputs}
-                        secretKeyPrefix={`${manifest.kind}\u0000`}
-                        secretValuePresence={draft.secretValuePresence}
-                        secretNamePresence={draft.secretNamePresence}
-                        onSecretValuePresenceChange={(field, present) => updateDraft((current) => ({
-                          ...current,
-                          secretValuePresence: { ...current.secretValuePresence, [field]: present },
-                        }))}
-                        onSecretNamePresenceChange={(field, present) => updateDraft((current) => ({
-                          ...current,
-                          secretNamePresence: { ...current.secretNamePresence, [field]: present },
-                        }))}
-                        credentials={credentialsQuery.data ?? []}
-                        secretSelections={secretSelections}
-                        onSecretSelectionChange={changeSecretSelection}
-                        disabled={!active || busy || creationStep !== 1}
-                      />
-                        </FieldGroup>
-                      </FieldSet>
-                    </div>
-                  ) : null}
-
-                  {creationStep === 2 ? (
-                    <FieldGroup>
-                      <div className="rounded-lg border border-border p-3 text-sm">
-                        <p><strong>Product:</strong> {productDisplayName(manifest.kind, manifest.displayName)}</p>
-                        <p><strong>Connection:</strong> {displayName} ({slug})</p>
-                        <p className="mt-1 text-muted-foreground">Secret values remain write-only and are not shown in this review.</p>
-                      </div>
-                      <FieldSet className="rounded-lg border border-border p-3">
-                        <FieldLegend>Allowed operations</FieldLegend>
-                        <FieldDescription>Read operations are selected by default. Writes and destructive actions require explicit opt-in.</FieldDescription>
-                        {[...manifest.operations, ...manifest.actions].map((item) => {
-                          const checkboxId = `icuhub-operation-${item.name}`;
-                          return (
-                            <Field orientation="horizontal" className="min-h-6" key={item.name}>
-                              <Checkbox
-                                id={checkboxId}
-                                className="size-6 min-h-6 min-w-6"
-                                disabled={!active || busy}
-                                checked={allowedOperations.includes(item.name)}
-                                onCheckedChange={(checked) => setAllowedOperations((current) => checked
-                                  ? [...current, item.name]
-                                  : current.filter((name) => name !== item.name))}
-                              />
-                              <FieldLabel htmlFor={checkboxId} className="min-h-6 py-1">{item.name} ({item.classification})</FieldLabel>
-                            </Field>
-                          );
-                        })}
-                      </FieldSet>
-                    </FieldGroup>
-                  ) : null}
-                </FieldSet>
-              </div>
-            </WizardShell>
+            <Card size="sm">
+              <CardHeader>
+                <CardTitle>Create {productDisplayName(manifest.kind, manifest.displayName)} connection</CardTitle>
+                {manifest.description ? <CardDescription>{manifest.description}</CardDescription> : null}
+              </CardHeader>
+              <CardContent className="grid gap-4">
+                {simpleSetup.error ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>Setup is unavailable for this connector. {simpleSetup.error}</AlertDescription>
+                  </Alert>
+                ) : null}
+                {draft && !simpleSetup.error ? (
+                  <IcuHubSimpleConnectionForm
+                    key={manifest.kind}
+                    manifest={manifest}
+                    value={draft}
+                    onChange={updateDraft}
+                    disabled={!active || busy}
+                  />
+                ) : null}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={!active || busy || !draft || Boolean(simpleSetup.error) || connectionIssues.length > 0}>
+                    {operation.kind === "creating" ? "Creating connection…" : "Create personal connection"}
+                  </Button>
+                  <Button type="button" variant="outline" disabled={busy} onClick={cancelCreation}>Cancel</Button>
+                </div>
+              </CardContent>
+            </Card>
           </form>
         ) : null}
       </section>

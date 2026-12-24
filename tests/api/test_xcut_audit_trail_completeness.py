@@ -20,6 +20,8 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from tests.api.session_chat_contract import InlineChatSubmissions
+
 from aila.api.constants import (
     AUDIT_ACTION_CONFIG_UPDATE,
     AUDIT_ACTION_CREATE_API_KEY,
@@ -221,8 +223,9 @@ async def test_session_create_produces_audit(audit_client, admin_token, admin_ke
 
 
 @pytest.mark.asyncio
-async def test_session_message_produces_audit(audit_client, admin_token, admin_key_record):
+async def test_session_message_produces_audit(audit_client, admin_token, admin_key_record, monkeypatch):
     """POST /sessions/{id}/messages records a session_message audit event."""
+    InlineChatSubmissions().install(monkeypatch)
     # Create session first
     create_resp = await audit_client.post(
         "/sessions",
@@ -236,13 +239,19 @@ async def test_session_message_produces_audit(audit_client, admin_token, admin_k
         json={"content": "test message for audit"},
         headers=_auth_header(admin_token),
     )
-    assert resp.status_code == 200
+    assert resp.status_code == 202
 
     events = _get_audit_events(AUDIT_ACTION_SESSION_MESSAGE)
     assert len(events) >= 1
-    event = events[-1]
+    turn_id = resp.json()["data"]["turn"]["turn_id"]
+    matching = [event for event in events if event["target"] == turn_id]
+    assert matching
+    event = matching[-1]
     assert event["user_id"] == admin_key_record.id
-    assert event["target"] == session_id
+    assert event["target"] == turn_id
+    details = json.loads(event["details_json"])
+    assert details["turn_id"] == turn_id
+    assert details["async"] is True
     assert event["stage"] == "session"
 
 

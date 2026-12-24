@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from ...storage.registry import ConfigRegistry, SchemaRegistry
     from ...storage.report_store import ReportArtifactStore
     from ..agents.persona_router import PersonaRouter
+    from ..automation.registry import AutomationAction
     from ..contracts.reasoning import (
         ReasoningDomainProfile,
         ReasoningStrategyDeclaration,
@@ -455,6 +456,10 @@ class ModuleProtocol(Protocol):
         Default implementation returns [].
         """
         return []
+
+    def automation_actions(self) -> tuple[AutomationAction, ...]:
+        """Declare schedulable actions and their module-owned validators."""
+        return ()
 
     async def system_summary(self, system_id: int, session: Any) -> dict[str, Any]:
         """Return module-contributed dashboard data for a system (optional).

@@ -290,3 +290,71 @@ async def test_module_icuhub_identities_fail_closed_before_catalog_or_transport(
         )
     else:
         resolver.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        "ready",
+        "completed",
+        "no_op",
+        "accepted",
+        "pending",
+        "pending_approval",
+        "failed",
+        "cancelled",
+        "outcome_unknown",
+        "error",
+    ],
+)
+async def test_shared_executor_distinguishes_completion_progress_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+) -> None:
+    executor = _reasoning_executor("template", monkeypatch)
+    is_error = status in {"failed", "cancelled", "outcome_unknown", "error"}
+    raw = {
+        "status": status,
+        "state": status,
+        "is_error": is_error,
+        "pending_approval": status == "pending_approval",
+        "action_id": "action-1",
+        "result": {"public": "bounded"},
+    }
+    if is_error:
+        raw["error"] = f"ICUHUB {status}"
+    if status == "outcome_unknown":
+        raw.update({
+            "outcome": "unknown",
+            "recovery": "reconcile",
+            "automatic_replay": False,
+        })
+    dispatch = AsyncMock(return_value=raw)
+    monkeypatch.setattr(executor, "_dispatch_via_router", dispatch)
+
+    result = await executor.execute(
+        "investigation-1",
+        "branch-1",
+        json.dumps({"tool": f"icuhub.{_TOOL_NAME}", "args": _ARGUMENTS}),
+        at_turn=3,
+    )
+
+    assert result.success is (status in {"ready", "completed", "no_op"})
+    assert result.pending_approval is (status == "pending_approval")
+    assert result.approval_id == ("action-1" if status == "pending_approval" else None)
+    if status in {"accepted", "pending", "pending_approval"}:
+        assert result.error == ""
+        executor._write_error_message.assert_not_called()
+        executor._persist_result_and_observables.assert_awaited_once()
+        payload = executor._persist_result_and_observables.await_args.kwargs["payload"]
+        assert payload["status"] == status
+        assert payload["is_error"] is False
+        assert "not completed" in payload["text"]
+    elif result.success:
+        assert result.error == ""
+        executor._write_error_message.assert_not_called()
+    else:
+        assert result.error
+        executor._write_error_message.assert_awaited_once()
+        if status == "outcome_unknown":
+            assert "outcome_unknown" in result.error

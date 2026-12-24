@@ -25,6 +25,7 @@ from aila.platform.operations.models import (
 from aila.platform.operations.policy import seal_secure_inputs
 from aila.storage.database import session_scope
 from aila.storage.db_models import SessionMessageRecord, SessionOperationRecord, SessionRecord
+from tests.api.session_chat_contract import session_events
 
 
 class _OperationService:
@@ -278,6 +279,64 @@ async def test_concurrent_confirm_claims_once_after_claim_transaction_closes(
         assert first_response.status_code == 200
         assert first_response.json()["data"]["action"]["status"] == "completed"
     assert len([call for call in service.calls if call["kwargs"]["confirmed"]]) == 1
+
+
+@pytest.mark.asyncio
+async def test_operation_events_carry_complete_actions_through_confirmation_replay(
+    operation_app: tuple[FastAPI, _OperationService],
+    reader_key_record: Any,
+    team_scoped_reader_token: str,
+) -> None:
+    app, _service = operation_app
+    _seed_session(reader_key_record.id, "operation-session", reader_key_record.team_id)
+    required = {
+        "id", "action_id", "kind", "operation_id", "label", "summary", "arguments",
+        "risk", "delivery", "fingerprint", "idempotency_key", "status", "result",
+        "error", "created_at", "updated_at", "confirmed_at", "completed_at",
+        "turn_id", "message_id", "sequence", "type",
+    }
+    async with _client(app) as client:
+        action = (await _create_proposal(client, team_scoped_reader_token))["action"]
+        initial = await session_events(client, "operation-session", team_scoped_reader_token)
+        proposed = next(event for event in initial if event["type"] == "operation.updated")
+        assert required <= set(proposed)
+        assert proposed["id"] == proposed["action_id"] == action["id"]
+        assert proposed["status"] == "pending"
+        assert proposed["idempotency_key"] == action["idempotency_key"]
+        assert proposed["arguments"] == {"body": {"name": "canonical"}}
+        assert proposed["created_at"] and proposed["updated_at"]
+        assert await session_events(client, "operation-session", team_scoped_reader_token) == initial
+
+        confirmed = await client.post(
+            f"/sessions/operation-session/actions/{action['id']}/confirm",
+            json={},
+            headers=_headers(team_scoped_reader_token),
+        )
+        assert confirmed.status_code == 200
+        updates = await session_events(
+            client,
+            "operation-session",
+            team_scoped_reader_token,
+            after=proposed["sequence"],
+        )
+        completed = [event for event in updates if event["type"] == "operation.updated"][-1]
+        assert required <= set(completed)
+        assert completed["id"] == action["id"]
+        assert completed["status"] == "completed"
+        assert completed["result"]["data"] == {"durable": True}
+        assert completed["confirmed_at"] and completed["completed_at"]
+        replay = await client.post(
+            f"/sessions/operation-session/actions/{action['id']}/confirm",
+            json={},
+            headers=_headers(team_scoped_reader_token),
+        )
+        assert replay.status_code == 200
+        assert await session_events(
+            client,
+            "operation-session",
+            team_scoped_reader_token,
+            after=proposed["sequence"],
+        ) == updates
 
 
 @pytest.mark.asyncio

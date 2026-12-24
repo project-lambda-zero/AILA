@@ -9,6 +9,13 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from tests.api.session_chat_contract import InlineChatSubmissions
+
+
+@pytest.fixture(autouse=True)
+def _accept_chat_submissions(monkeypatch):
+    InlineChatSubmissions().install(monkeypatch)
+
 # ─── Pagination edge cases ────────────────────────────────────────────────────
 # FastAPI Query(ge=1) and Query(le=250) constraints produce automatic 422.
 
@@ -219,15 +226,14 @@ async def test_session_unicode_message(
     assert resp_create.status_code == 201
     session_id = resp_create.json()["data"]["session_id"]
 
-    # platform=None means 503 after session check, but the point is:
-    # unicode content reaches the server without causing 500
+    # Durable submission accepts Unicode without request-owned generation.
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
         json={"content": "\u4f60\u597d\u4e16\u754c \U0001f600 \u00e9\u00e8\u00ea"},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     # 503 (no platform) is acceptable -- NOT 500
-    assert resp.status_code in (200, 503)
+    assert resp.status_code == 202
     assert resp.status_code != 500
 
 
@@ -282,7 +288,7 @@ async def test_session_sqli_content(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     # 503 (no platform) or 200 -- but never 500
-    assert resp.status_code in (200, 503)
+    assert resp.status_code == 202
     assert resp.status_code != 500
 
 

@@ -25,7 +25,7 @@ import json
 import logging
 import re
 import time as _time_mod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -47,6 +47,14 @@ from ..mcp.icuhub_safety import (
     redact_icuhub_sensitive,
 )
 from ..observability import GEN_AI_OPERATION_CHAT, gen_ai_span
+from ..sessions.contracts import (
+    ChatAttachmentRange,
+    ChatExecutionHooks,
+    ChatProviderCheckpoint,
+    ChatQuestion,
+    ChatToolEvent,
+    ChatTurnSuspended,
+)
 from .cancellation import LLMCancelledError, is_run_cancelled
 from .config import LLMConfigProvider, LLMRouting
 from .correlation import current_module_id, resolve_run_id
@@ -467,6 +475,122 @@ def _summarize_tool_result(raw_result: Any, *, tool_name: str, max_bytes: int) -
         return encoded
     # Pathological field-name/tool-name volumes still obey the byte ceiling.
     return _clip_utf8(encoded, max_bytes)
+
+
+def _redact_chat_value(value: Any, *, _key: str | None = None) -> Any:
+    """Recursively redact every business value without protocol exemptions."""
+    from ..services.log_redact import redact_secrets
+
+    redacted = redact_icuhub_sensitive(value, _key=_key)
+    if isinstance(value, Mapping):
+        if not isinstance(redacted, Mapping):
+            return redacted
+        return {
+            key: _redact_chat_value(item, _key=str(key))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_chat_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_chat_value(item) for item in value]
+    if isinstance(redacted, str):
+        return redact_secrets(redacted)
+    return redacted
+
+
+def _redact_provider_tool_call(call: Any) -> Any:
+    if not isinstance(call, Mapping):
+        return _redact_chat_value(call)
+    result: dict[Any, Any] = {}
+    for key, value in call.items():
+        if key in {"id", "type"}:
+            result[key] = value
+        elif key == "function" and isinstance(value, Mapping):
+            function: dict[Any, Any] = {}
+            for function_key, function_value in value.items():
+                if function_key == "name":
+                    function[function_key] = function_value
+                elif function_key == "arguments" and isinstance(function_value, str):
+                    try:
+                        decoded = json.loads(function_value)
+                    except json.JSONDecodeError:
+                        function[function_key] = _redact_chat_value(
+                            function_value,
+                            _key="arguments",
+                        )
+                    else:
+                        function[function_key] = json.dumps(
+                            _redact_chat_value(decoded),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            default=str,
+                        )
+                else:
+                    function[function_key] = _redact_chat_value(
+                        function_value,
+                        _key=str(function_key),
+                    )
+            result[key] = function
+        else:
+            result[key] = _redact_chat_value(value, _key=str(key))
+    return result
+
+
+def _redact_provider_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for message in messages:
+        redacted_message: dict[str, Any] = {}
+        for key, value in message.items():
+            if key in {"role", "tool_call_id"}:
+                redacted_message[key] = value
+            elif key == "tool_calls" and isinstance(value, list):
+                redacted_message[key] = [
+                    _redact_provider_tool_call(call) for call in value
+                ]
+            else:
+                redacted_message[key] = _redact_chat_value(value, _key=key)
+        result.append(redacted_message)
+    return result
+
+
+def _provider_checkpoint(
+    messages: list[dict[str, Any]],
+    *,
+    tool_steps: int,
+    metadata: Mapping[str, Any] | None,
+    pending_tool_call_id: str | None = None,
+) -> ChatProviderCheckpoint:
+    """Take an isolated, redacted provider conversation snapshot."""
+    return ChatProviderCheckpoint(
+        messages=_redact_provider_messages(messages),
+        tool_steps=tool_steps,
+        pending_tool_call_id=pending_tool_call_id,
+        metadata=_redact_chat_value(metadata or {}),
+    )
+
+
+def _redacted_tool_arguments(
+    arguments: Any,
+    *,
+    max_bytes: int | None = _DEFAULT_TOOL_RESULT_MAX_BYTES,
+) -> str:
+    """Apply the existing secret boundaries and an optional size bound."""
+    encoded = json.dumps(
+        _redact_chat_value(arguments),
+        ensure_ascii=False,
+        default=str,
+        separators=(",", ":"),
+    )
+    return _clip_utf8(encoded, max_bytes) if max_bytes is not None else encoded
+
+
+def _redacted_tool_error(exc: BaseException) -> str:
+    from ..services.log_redact import redact_secrets
+
+    return _clip_utf8(
+        redact_icuhub_sensitive(redact_secrets(str(exc))),
+        2048,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -941,6 +1065,9 @@ class AilaLLMClient:
         max_output_tokens: int | None = None,
         max_tool_steps: int | None = None,
         on_content: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        initial_tool_steps: int = 0,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return text response.
 
@@ -978,16 +1105,22 @@ class AilaLLMClient:
             if effective_max != routing.max_tokens:
                 routing = _dc_replace(routing, max_tokens=effective_max)
 
+        if initial_tool_steps < 0:
+            raise ValueError("initial_tool_steps must be non-negative")
+        if max_tool_steps is not None and initial_tool_steps > max_tool_steps:
+            raise ValueError("initial_tool_steps exceeds the total tool-step budget")
         if max_tool_steps is not None:
             from dataclasses import replace as _dc_replace
-            requested_steps = max(0, min(int(max_tool_steps), 16))
-            effective_steps = (
-                min(routing.max_tool_steps, requested_steps)
-                if routing.max_tool_steps > 0
-                else requested_steps
-            )
+            requested_steps = max(0, min(int(max_tool_steps) - initial_tool_steps, 16))
+            effective_steps = min(routing.max_tool_steps, requested_steps)
             if effective_steps != routing.max_tool_steps:
                 routing = _dc_replace(routing, max_tool_steps=effective_steps)
+        elif initial_tool_steps:
+            from dataclasses import replace as _dc_replace
+            routing = _dc_replace(
+                routing,
+                max_tool_steps=max(0, routing.max_tool_steps - initial_tool_steps),
+            )
 
         with gen_ai_span(
             GEN_AI_OPERATION_CHAT,
@@ -1005,6 +1138,9 @@ class AilaLLMClient:
                 run_id=run_id,
                 team_id=team_id,
                 on_content=on_content,
+                execution_hooks=execution_hooks,
+                initial_tool_steps=initial_tool_steps,
+                checkpoint_metadata=checkpoint_metadata,
             )
             _annotate_llm_span(_span, response, routing.model_id)
             return response
@@ -1022,6 +1158,9 @@ class AilaLLMClient:
         max_output_tokens: int | None = None,
         max_tool_steps: int | None = None,
         on_content: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        initial_tool_steps: int = 0,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> LLMResponse:
         """Send a chat request with JSON schema enforcement.
 
@@ -1070,16 +1209,22 @@ class AilaLLMClient:
             if effective_max != routing.max_tokens:
                 routing = _dc_replace(routing, max_tokens=effective_max)
 
+        if initial_tool_steps < 0:
+            raise ValueError("initial_tool_steps must be non-negative")
+        if max_tool_steps is not None and initial_tool_steps > max_tool_steps:
+            raise ValueError("initial_tool_steps exceeds the total tool-step budget")
         if max_tool_steps is not None:
             from dataclasses import replace as _dc_replace
-            requested_steps = max(0, min(int(max_tool_steps), 16))
-            effective_steps = (
-                min(routing.max_tool_steps, requested_steps)
-                if routing.max_tool_steps > 0
-                else requested_steps
-            )
+            requested_steps = max(0, min(int(max_tool_steps) - initial_tool_steps, 16))
+            effective_steps = min(routing.max_tool_steps, requested_steps)
             if effective_steps != routing.max_tool_steps:
                 routing = _dc_replace(routing, max_tool_steps=effective_steps)
+        elif initial_tool_steps:
+            from dataclasses import replace as _dc_replace
+            routing = _dc_replace(
+                routing,
+                max_tool_steps=max(0, routing.max_tool_steps - initial_tool_steps),
+            )
 
         # Try strict json_schema first. Lenient providers accept and enforce it
         # even for schemas with free-form dict fields (observables / payload /
@@ -1115,6 +1260,9 @@ class AilaLLMClient:
                     run_id=run_id,
                     team_id=team_id,
                     on_content=on_content,
+                    execution_hooks=execution_hooks,
+                    initial_tool_steps=initial_tool_steps,
+                    checkpoint_metadata=checkpoint_metadata,
                 )
             except LLMError as exc:
                 if exc.tools_attempted > 0 or getattr(exc, "content_started", False):
@@ -1150,6 +1298,9 @@ class AilaLLMClient:
                     run_id=run_id,
                     team_id=team_id,
                     on_content=on_content,
+                    execution_hooks=execution_hooks,
+                    initial_tool_steps=initial_tool_steps,
+                    checkpoint_metadata=checkpoint_metadata,
                 )
             # Some upstream routers (OmniRoute via Anthropic Claude) wrap structured
             # output in Markdown code fences despite response_format=json_schema.
@@ -1433,6 +1584,9 @@ class AilaLLMClient:
         run_id: str | None = None,
         team_id: str | None = None,
         on_content: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        initial_tool_steps: int = 0,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> LLMResponse:
         """Execute API call with retry for transient errors.
 
@@ -1517,6 +1671,9 @@ class AilaLLMClient:
                         "run_id": run_id,
                         "call_state": call_state,
                         "on_content": on_content,
+                        "execution_hooks": execution_hooks,
+                        "initial_tool_steps": initial_tool_steps,
+                        "checkpoint_metadata": checkpoint_metadata,
                     },
                     run_id=run_id or "",
                     team_id=team_id or "",
@@ -1533,6 +1690,10 @@ class AilaLLMClient:
                 )
                 _record_llm_ok(routing.base_url)
                 return _enrich_response(response, ctx)
+            except ChatTurnSuspended:
+                # Durable operator input is a control-flow outcome, never an
+                # infrastructure failure and never a reason to replay tools.
+                raise
             except LLMCancelledError:
                 # Cancellation surfaces from the tool loop (turn-boundary
                 # cancel between tool steps). Propagate as-is: the engine's
@@ -2086,6 +2247,9 @@ class AilaLLMClient:
         run_id: str | None = None,
         call_state: _CallState | None = None,
         on_content: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        initial_tool_steps: int = 0,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> LLMResponse:
         """Execute a single API call, with optional tool loop.
 
@@ -2099,6 +2263,12 @@ class AilaLLMClient:
         for nested callers (``_inner_call``), where no outer-loop retry
         exists and side-effect replay is not a concern.
         """
+        if execution_hooks is not None:
+            await execution_hooks.on_checkpoint(_provider_checkpoint(
+                messages,
+                tool_steps=initial_tool_steps,
+                metadata=checkpoint_metadata,
+            ))
         kwargs: dict[str, Any] = {
             "model": routing.model_id,
             "messages": annotate_stable_prefix(
@@ -2176,6 +2346,9 @@ class AilaLLMClient:
                 run_id=run_id,
                 call_state=call_state,
                 on_content=on_content,
+                execution_hooks=execution_hooks,
+                initial_tool_steps=initial_tool_steps,
+                checkpoint_metadata=checkpoint_metadata,
             )
 
         content = choice.message.content or ""
@@ -2191,6 +2364,8 @@ class AilaLLMClient:
             content = self._validate_json_or_fallback(content)
 
         if on_content is not None and tools and tool_executor and content:
+            if call_state is not None:
+                call_state.content_started = True
             on_content(content)
 
         return LLMResponse(
@@ -2215,6 +2390,9 @@ class AilaLLMClient:
         run_id: str | None = None,
         call_state: _CallState | None = None,
         on_content: Callable[[str], None] | None = None,
+        execution_hooks: ChatExecutionHooks | None = None,
+        initial_tool_steps: int = 0,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> LLMResponse:
         """Run the tool-calling loop until the model stops calling tools.
 
@@ -2251,6 +2429,12 @@ class AilaLLMClient:
         max_tool_result_bytes = await _resolve_tool_result_max_bytes(
             self._config, routing.task_type,
         )
+        known_tool_call_ids = {
+            tool_call.get("id")
+            for message in messages
+            for tool_call in message.get("tool_calls") or []
+            if isinstance(tool_call, Mapping) and tool_call.get("id")
+        }
 
         for step in range(max_steps):
             # #44: cancellation check between tool-loop steps. The retry-loop
@@ -2272,15 +2456,31 @@ class AilaLLMClient:
             prepared_calls: list[tuple[Any, Any, bool]] = []
             assistant_tool_calls: list[dict[str, Any]] = []
             for tc in choice.message.tool_calls:
+                if (
+                    not isinstance(tc.id, str)
+                    or not tc.id
+                    or tc.id in known_tool_call_ids
+                ):
+                    raise LLMError(
+                        "Provider returned a missing or duplicate tool_call_id",
+                        retryable=False,
+                        **call_state.error_kwargs(),
+                    )
+                known_tool_call_ids.add(tc.id)
+                native_hook_call = (
+                    execution_hooks is not None
+                    and tc.function.name in {"ask_user", "attachment_read"}
+                )
+                is_personal = personal_tools and not native_hook_call
                 try:
                     args = json.loads(tc.function.arguments)
                 except json.JSONDecodeError as exc:
-                    if personal_tools:
+                    if is_personal:
                         raise IcuHubSecretArgumentError(
                             "Personal ICUHUB tool arguments must be valid JSON"
                         ) from exc
                     args = {}
-                if personal_tools:
+                if is_personal:
                     if not isinstance(args, dict):
                         raise IcuHubSecretArgumentError(
                             "Personal ICUHUB tool arguments must be a JSON object"
@@ -2292,9 +2492,11 @@ class AilaLLMClient:
                         default=str,
                         separators=(",", ":"),
                     )
+                elif execution_hooks is not None:
+                    projected_arguments = _redacted_tool_arguments(args, max_bytes=None)
                 else:
                     projected_arguments = tc.function.arguments
-                prepared_calls.append((tc, args, personal_tools))
+                prepared_calls.append((tc, args, is_personal))
                 assistant_tool_calls.append({
                     "id": tc.id,
                     "type": "function",
@@ -2314,16 +2516,40 @@ class AilaLLMClient:
             if assistant_tool_calls:
                 assistant_msg["tool_calls"] = assistant_tool_calls
             messages.append(assistant_msg)
+            consumed_steps = initial_tool_steps + step + 1
+            if execution_hooks is not None:
+                await execution_hooks.on_checkpoint(_provider_checkpoint(
+                    messages,
+                    tool_steps=consumed_steps,
+                    metadata=checkpoint_metadata,
+                ))
+                if (
+                    any(tc.function.name == "ask_user" for tc, _args, _p in prepared_calls)
+                    and len(prepared_calls) != 1
+                ):
+                    raise LLMError(
+                        "ask_user must be the sole tool call in a provider response",
+                        retryable=False,
+                        **call_state.error_kwargs(),
+                    )
 
             # Execute each tool call only after every call in this model
             # response passed the personal-argument boundary.
             for tc, args, is_personal in prepared_calls:
-                logged_args = redact_icuhub_sensitive(args) if is_personal else args
+                event_arguments = _redacted_tool_arguments(args)
+                if execution_hooks is not None:
+                    await execution_hooks.on_tool_event(ChatToolEvent(
+                        phase="started",
+                        tool_call_id=tc.id,
+                        name=tc.function.name,
+                        arguments=event_arguments,
+                        step=consumed_steps,
+                    ))
                 logger.info(
                     "Tool call step %d: %s(%s)",
-                    step + 1,
+                    consumed_steps,
                     tc.function.name,
-                    json.dumps(logged_args, default=str)[:200],
+                    event_arguments[:200],
                 )
                 # #44: bound each tool execution so one hung tool cannot
                 # block the whole LLM turn. Mark the attempt before dispatch:
@@ -2332,10 +2558,59 @@ class AilaLLMClient:
                 tool_timeout_s = getattr(routing, "tool_timeout_s", None) or 300.0
                 call_state.start_tool()
                 try:
-                    raw_result = await asyncio.wait_for(
-                        tool_executor(tc.function.name, args),
-                        timeout=tool_timeout_s,
-                    )
+                    if execution_hooks is not None and tc.function.name == "ask_user":
+                        question = ChatQuestion.model_validate(args)
+                        pending_checkpoint = _provider_checkpoint(
+                            messages,
+                            tool_steps=consumed_steps,
+                            metadata=checkpoint_metadata,
+                            pending_tool_call_id=tc.id,
+                        )
+                        await execution_hooks.ask_user(
+                            question=question,
+                            tool_call_id=tc.id,
+                            checkpoint=pending_checkpoint,
+                        )
+                        raise ChatTurnSuspended(
+                            question=question,
+                            tool_call_id=tc.id,
+                            checkpoint=pending_checkpoint,
+                        )
+                    if execution_hooks is not None and tc.function.name == "attachment_read":
+                        if not isinstance(args, dict):
+                            raise ValueError("attachment_read arguments must be an object")
+                        if set(args).difference({"attachment_id", "chunk", "range"}):
+                            raise ValueError(
+                                "attachment_read accepts only attachment_id, chunk, and range"
+                            )
+                        attachment_id = args.get("attachment_id")
+                        if not isinstance(attachment_id, str) or not attachment_id.strip():
+                            raise ValueError("attachment_read requires an opaque attachment_id")
+                        chunk = args.get("chunk")
+                        if chunk is not None and (
+                            not isinstance(chunk, int) or isinstance(chunk, bool) or chunk < 0
+                        ):
+                            raise ValueError("attachment chunk must be a non-negative integer")
+                        raw_range = args.get("range")
+                        attachment_range = (
+                            ChatAttachmentRange.model_validate(raw_range)
+                            if raw_range is not None else None
+                        )
+                        raw_result = await asyncio.wait_for(
+                            execution_hooks.read_attachment(
+                                attachment_id=attachment_id,
+                                chunk=chunk,
+                                range=attachment_range,
+                            ),
+                            timeout=tool_timeout_s,
+                        )
+                        if not isinstance(raw_result, str):
+                            raise TypeError("attachment_read hook must return text")
+                    else:
+                        raw_result = await asyncio.wait_for(
+                            tool_executor(tc.function.name, args),
+                            timeout=tool_timeout_s,
+                        )
                 except TimeoutError:
                     call_state.record_unknown()
                     logger.warning(
@@ -2343,11 +2618,34 @@ class AilaLLMClient:
                         tc.function.name,
                         tool_timeout_s,
                     )
+                    if execution_hooks is not None:
+                        await execution_hooks.on_tool_event(ChatToolEvent(
+                            phase="failed",
+                            tool_call_id=tc.id,
+                            name=tc.function.name,
+                            arguments=event_arguments,
+                            step=consumed_steps,
+                            error="tool_timeout",
+                        ))
                     tool_content = json.dumps({
                         "error": "tool_timeout",
                         "tool": tc.function.name,
                         "timeout_s": tool_timeout_s,
                     })
+                except ChatTurnSuspended:
+                    raise
+                except Exception as exc:
+                    call_state.record_unknown()
+                    if execution_hooks is not None:
+                        await execution_hooks.on_tool_event(ChatToolEvent(
+                            phase="failed",
+                            tool_call_id=tc.id,
+                            name=tc.function.name,
+                            arguments=event_arguments,
+                            step=consumed_steps,
+                            error=_redacted_tool_error(exc),
+                        ))
+                    raise
                 except BaseException:
                     call_state.record_unknown()
                     raise
@@ -2357,11 +2655,25 @@ class AilaLLMClient:
                         redact_icuhub_sensitive(raw_result)
                         if is_personal else raw_result
                     )
+                    if execution_hooks is not None:
+                        from ..services.log_redact import redact_secrets
+                        result_for_prompt = redact_secrets(str(
+                            redact_icuhub_sensitive(result_for_prompt)
+                        ))
                     bounded_result = _summarize_tool_result(
                         result_for_prompt,
                         tool_name=tc.function.name,
                         max_bytes=max_tool_result_bytes,
                     )
+                    if execution_hooks is not None:
+                        await execution_hooks.on_tool_event(ChatToolEvent(
+                            phase="completed",
+                            tool_call_id=tc.id,
+                            name=tc.function.name,
+                            arguments=event_arguments,
+                            step=consumed_steps,
+                            result=bounded_result,
+                        ))
                     # Tool output is third-party content. Fence-wrap it so
                     # injected instructions cannot steer the next model turn.
                     tool_content = sanitize_untrusted(
@@ -2373,6 +2685,12 @@ class AilaLLMClient:
                     "tool_call_id": tc.id,
                     "content": tool_content,
                 })
+                if execution_hooks is not None:
+                    await execution_hooks.on_checkpoint(_provider_checkpoint(
+                        messages,
+                        tool_steps=consumed_steps,
+                        metadata=checkpoint_metadata,
+                    ))
 
             # Call the model again
             kwargs: dict[str, Any] = {
@@ -2439,6 +2757,7 @@ class AilaLLMClient:
             content = self._validate_json_or_fallback(content)
 
         if on_content is not None and content and finish_reason != "tool_calls":
+            call_state.content_started = True
             on_content(content)
 
         return LLMResponse(

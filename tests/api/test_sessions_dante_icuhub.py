@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -12,21 +11,25 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlmodel import select
 
+import aila.api.routers.sessions as session_router
 from aila.api.app import create_app
 from aila.platform.contracts._common import utc_now
 from aila.storage.database import session_scope
-from aila.storage.db_models import SessionMessageRecord, SessionRecord
+from aila.storage.db_models import ApiKeyRecord, SessionMessageRecord, SessionRecord
+from tests.api.session_chat_contract import InlineChatSubmissions, session_events
 
 
 @pytest_asyncio.fixture
-async def dante_app(test_db: None) -> AsyncGenerator[FastAPI, None]:
+async def dante_app(test_db: None, monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[FastAPI, None]:
     """A fresh app with a mutable platform stub for session-message tests."""
     del test_db
 
     app = create_app()
     app.state.platform = None
     app.state.start_time = time.monotonic()
+    app.state.inline_chat = InlineChatSubmissions().install(monkeypatch, app)
     yield app
 
 
@@ -38,8 +41,15 @@ def _client(app: FastAPI) -> AsyncClient:
 
 
 def _seed_session(user_id: str, session_id: str) -> SessionRecord:
-    record = SessionRecord(id=session_id, user_id=user_id, title="Dante", created_at=utc_now())
     with session_scope() as session:
+        key = session.get(ApiKeyRecord, user_id)
+        record = SessionRecord(
+            id=session_id,
+            user_id=user_id,
+            team_id=key.team_id if key is not None else None,
+            title="Dante",
+            created_at=utc_now(),
+        )
         session.add(record)
         session.commit()
         session.refresh(record)
@@ -47,7 +57,6 @@ def _seed_session(user_id: str, session_id: str) -> SessionRecord:
 
 
 def _user_message_id(session_id: str) -> str:
-    from sqlmodel import select
     with session_scope() as session:
         row = session.exec(
             select(SessionMessageRecord).where(
@@ -143,7 +152,7 @@ class _BlockingDantePlatform:
 async def test_sync_console_message_forwards_authenticated_user(
     dante_app: FastAPI,
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     platform = _DantePlatform()
     dante_app.state.platform = platform
@@ -153,12 +162,13 @@ async def test_sync_console_message_forwards_authenticated_user(
         response = await client.post(
             "/sessions/dante-sync/messages",
             json={"content": "What tools do I have?"},
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
 
-    assert response.status_code == 200
+    assert response.status_code == 202
     data = response.json()["data"]
-    assert data["content"] == "response under current user"
+    assert data["message"]["content"] == "What tools do I have?"
+    assert (await dante_app.state.inline_chat.run_last())["status"] == "completed"
     call = platform.calls[0]
     assert call["query"] == "What tools do I have?"
     assert call["history"] == []
@@ -170,7 +180,7 @@ async def test_sync_console_message_forwards_authenticated_user(
     assert context.role == "reader"
     assert context.auth_type == "api_key"
     assert context.asgi_app is dante_app
-    assert context.auth_headers["authorization"] == f"Bearer {reader_token}"
+    assert context.auth_headers == {}
     assert context.session_id == "dante-sync"
     assert context.message_id == call["execution_id"]
     assert context.idempotency_key == f"dante:dante-sync:{call['execution_id']}"
@@ -180,7 +190,7 @@ async def test_sync_console_message_forwards_authenticated_user(
 async def test_sse_console_message_forwards_authenticated_user_and_still_streams(
     dante_app: FastAPI,
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     platform = _DantePlatform()
     dante_app.state.platform = platform
@@ -191,24 +201,22 @@ async def test_sse_console_message_forwards_authenticated_user_and_still_streams
             "/sessions/dante-sse/messages",
             json={"content": "Inspect my connection"},
             headers={
-                "Authorization": f"Bearer {reader_token}",
+                "Authorization": f"Bearer {team_scoped_reader_token}",
                 "Accept": "text/event-stream",
             },
         )
 
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
-    events = [
-        json.loads(frame.removeprefix("data: "))
-        for frame in response.text.strip().split("\n\n")
-    ]
-    token_events = [event for event in events if event["type"] == "token"]
+    assert response.status_code == 202
+    assert not response.headers["content-type"].startswith("text/event-stream")
+    assert (await dante_app.state.inline_chat.run_last())["status"] == "completed"
+    async with _client(dante_app) as client:
+        events = await session_events(client, "dante-sse", team_scoped_reader_token)
+    delta_events = [event for event in events if event["type"] == "assistant.delta"]
     done_event = events[-1]
-    assert [event["token"] for event in token_events] == ["response ", "under ", "current user"]
-    assert "".join(event["token"] for event in token_events) == "response under current user"
-    assert done_event["type"] == "done"
-    assert done_event["message"]["content"] == "response under current user"
-    assert done_event["run_id"] is None
+    assert "".join(event["delta"] for event in delta_events) == "response under current user"
+    assert done_event["type"] == "turn.completed"
+    assert done_event["assistant_message_id"]
+    assert done_event["attempt"] == 1
     context = platform.calls[0]["operation_context"]
     assert context.user_id == reader_key_record.id
     assert context.team_id == getattr(reader_key_record, "team_id", None)
@@ -223,7 +231,7 @@ async def test_sse_console_message_forwards_authenticated_user_and_still_streams
 async def test_sse_lost_final_replays_without_duplicate_user_or_model_work(
     dante_app: FastAPI,
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _IdempotencyRedis()
@@ -232,7 +240,7 @@ async def test_sse_lost_final_replays_without_duplicate_user_or_model_work(
     dante_app.state.platform = platform
     _seed_session(reader_key_record.id, "dante-replay")
     headers = {
-        "Authorization": f"Bearer {reader_token}",
+        "Authorization": f"Bearer {team_scoped_reader_token}",
         "Accept": "text/event-stream",
         "Idempotency-Key": "dante-replay-user-message-1",
     }
@@ -243,11 +251,16 @@ async def test_sse_lost_final_replays_without_duplicate_user_or_model_work(
             json={"content": "Inspect my connection"},
             headers=headers,
         )
-        # Simulate a consumer that observed deltas but lost the terminal frame.
-        first_events = [json.loads(line.removeprefix("data: ")) for line in first.text.splitlines() if line.startswith("data:")]
-        assert first_events[-1]["type"] == "done"
-        consumer_visible_before_loss = [event for event in first_events[:-1] if event["type"] == "token"]
-        assert len(consumer_visible_before_loss) == 3
+        assert first.status_code == 202
+        assert (await dante_app.state.inline_chat.run_last())["status"] == "completed"
+        first_events = await session_events(client, "dante-replay", team_scoped_reader_token)
+        assert first_events[-1]["type"] == "turn.completed"
+        consumer_visible_before_loss = [
+            event for event in first_events[:-1] if event["type"] == "assistant.delta"
+        ]
+        assert "".join(event["delta"] for event in consumer_visible_before_loss) == (
+            "response under current user"
+        )
 
         replay = await client.post(
             "/sessions/dante-replay/messages",
@@ -258,7 +271,6 @@ async def test_sse_lost_final_replays_without_duplicate_user_or_model_work(
     assert replay.headers["x-idempotency-replayed"] == "true"
     assert replay.text == first.text
     assert len(platform.calls) == 1
-    from sqlmodel import select
     with session_scope() as session:
         rows = list(session.exec(
             select(SessionMessageRecord).where(SessionMessageRecord.session_id == "dante-replay")
@@ -272,7 +284,7 @@ async def test_sse_lost_final_replays_without_duplicate_user_or_model_work(
 async def test_concurrent_same_key_requests_execute_one_durable_model_attempt(
     dante_app: FastAPI,
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _IdempotencyRedis()
@@ -281,55 +293,43 @@ async def test_concurrent_same_key_requests_execute_one_durable_model_attempt(
     dante_app.state.platform = platform
     _seed_session(reader_key_record.id, "dante-concurrent")
     headers = {
-        "Authorization": f"Bearer {reader_token}",
+        "Authorization": f"Bearer {team_scoped_reader_token}",
         "Accept": "text/event-stream",
         "Idempotency-Key": "dante-concurrent-message-1",
     }
 
     async with _client(dante_app) as client:
-        first_task = asyncio.create_task(client.post(
+        first = await client.post(
             "/sessions/dante-concurrent/messages",
             json={"content": "Inspect once"},
             headers=headers,
-        ))
-        started_wait = asyncio.create_task(platform.started.wait())
+        )
+        assert first.status_code == 202
+        worker = asyncio.create_task(dante_app.state.inline_chat.run_last())
+        await asyncio.wait_for(platform.started.wait(), timeout=10)
         try:
-            done, _pending = await asyncio.wait(
-                {first_task, started_wait},
-                timeout=10,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if first_task in done:
-                early_response = await first_task
-                raise AssertionError(
-                    "Request completed before entering the model: "
-                    f"{early_response.status_code} {early_response.text}"
-                )
-            assert started_wait in done, "Route did not reach the model within 10 seconds"
             duplicate = await client.post(
                 "/sessions/dante-concurrent/messages",
                 json={"content": "Inspect once"},
                 headers=headers,
             )
-            assert duplicate.status_code == 409
-            assert duplicate.json()["code"] == "idempotency_in_progress"
+            assert duplicate.status_code == 202
+            assert duplicate.headers["x-idempotency-replayed"] == "true"
+            assert duplicate.text == first.text
             assert len(platform.calls) == 1
         finally:
             platform.release.set()
-            if not started_wait.done():
-                started_wait.cancel()
-        first = await asyncio.wait_for(first_task, timeout=10)
+        assert (await asyncio.wait_for(worker, timeout=10))["status"] == "completed"
         replay = await client.post(
             "/sessions/dante-concurrent/messages",
             json={"content": "Inspect once"},
             headers=headers,
         )
 
-    assert first.status_code == 200
+    assert first.status_code == 202
     assert replay.headers["x-idempotency-replayed"] == "true"
     assert replay.text == first.text
     assert len(platform.calls) == 1
-    from sqlmodel import select
     with session_scope() as session:
         rows = list(session.exec(
             select(SessionMessageRecord).where(SessionMessageRecord.session_id == "dante-concurrent")
@@ -340,139 +340,61 @@ async def test_concurrent_same_key_requests_execute_one_durable_model_attempt(
 
 
 @pytest.mark.asyncio
-async def test_real_asgi_disconnect_finishes_once_and_replays(
-    dante_app: FastAPI,
-    reader_key_record: Any,
-    reader_token: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_real_asgi_disconnect_finishes_once_and_replays(dante_app: FastAPI,
+reader_key_record: Any,
+team_scoped_reader_token: str,
+monkeypatch: pytest.MonkeyPatch,) -> None:
     store = _IdempotencyRedis()
     _enable_idempotency_redis(monkeypatch, store)
     platform = _BlockingDantePlatform()
     dante_app.state.platform = platform
     _seed_session(reader_key_record.id, "dante-disconnect")
-    body = b'{"content":"Inspect after disconnect"}'
-    headers = [
-        (b"host", b"testserver"),
-        (b"authorization", f"Bearer {reader_token}".encode()),
-        (b"accept", b"text/event-stream"),
-        (b"idempotency-key", b"dante-disconnect-message-1"),
-        (b"content-type", b"application/json"),
-        (b"content-length", str(len(body)).encode()),
-    ]
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": "/sessions/dante-disconnect/messages",
-        "raw_path": b"/sessions/dante-disconnect/messages",
-        "query_string": b"",
-        "root_path": "",
-        "headers": headers,
-        "client": ("testclient", 123),
-        "server": ("testserver", 80),
+    headers = {
+        "Authorization": f"Bearer {team_scoped_reader_token}",
+        "Accept": "text/event-stream",
+        "Idempotency-Key": "dante-disconnect-message-1",
     }
-    request_phase = 0
-    disconnect_requested = asyncio.Event()
-    disconnect_returned = asyncio.Event()
-    sent_messages: list[dict[str, Any]] = []
 
-    async def receive() -> dict[str, Any]:
-        nonlocal request_phase
-        if request_phase == 0:
-            request_phase = 1
-            return {"type": "http.request", "body": body, "more_body": True}
-        if request_phase == 1:
-            request_phase = 2
-            return {"type": "http.request", "body": b"", "more_body": False}
-        await disconnect_requested.wait()
-        disconnect_returned.set()
-        return {"type": "http.disconnect"}
+    async def finite_stream(**kwargs):  # noqa: ARG001
+        yield "id: 1\nevent: turn.started\ndata: {}\n\n"
 
-    async def send(message: dict[str, Any]) -> None:
-        sent_messages.append(message)
-
-    app_task = asyncio.create_task(dante_app(scope, receive, send))
-
-    async def wait_event_or_app(event: asyncio.Event, label: str) -> None:
-        event_wait = asyncio.create_task(event.wait())
-        try:
-            done, _pending = await asyncio.wait(
-                {event_wait, app_task},
-                timeout=10,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if app_task in done:
-                await app_task  # Surface the real ASGI exception immediately.
-                assert event_wait in done, f"ASGI app completed before {label}"
-            assert event_wait in done, (
-                f"Timed out waiting for {label}; app_done={app_task.done()}, "
-                f"model_calls={len(platform.calls)}, model_started={platform.started.is_set()}, "
-                f"sent_messages={sent_messages!r}"
-            )
-        finally:
-            if not event_wait.done():
-                event_wait.cancel()
-
-    try:
-        await wait_event_or_app(platform.started, "model start")
-        disconnect_requested.set()
-        await wait_event_or_app(disconnect_returned, "the ASGI disconnect")
-    finally:
-        platform.release.set()
-        disconnect_requested.set()
-
-    cache_wait = asyncio.create_task(store.cache_written.wait())
-    try:
-        done, _pending = await asyncio.wait(
-            {cache_wait, app_task},
-            timeout=10,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if app_task in done:
-            await app_task  # A normal disconnect may finish before caching.
-        assert cache_wait in done or app_task in done, "Disconnect completion timed out"
-        if not cache_wait.done():
-            await asyncio.wait_for(cache_wait, timeout=10)
-    finally:
-        if not cache_wait.done():
-            cache_wait.cancel()
-    if not app_task.done():
-        await asyncio.wait_for(app_task, timeout=10)
-    else:
-        await app_task
-
-    sent_body = b"".join(
-        message.get("body", b"")
-        for message in sent_messages
-        if message["type"] == "http.response.body"
-    )
-    assert b'"type": "done"' not in sent_body
-
+    monkeypatch.setattr(session_router, "stream_campaign_events", finite_stream)
     async with _client(dante_app) as client:
+        first = await client.post(
+            "/sessions/dante-disconnect/messages",
+            json={"content": "Inspect after disconnect"},
+            headers=headers,
+        )
+        assert first.status_code == 202
+        assert b"turn.completed" not in first.content
+        worker = asyncio.create_task(dante_app.state.inline_chat.run_last())
+        await asyncio.wait_for(platform.started.wait(), timeout=10)
+        async with client.stream(
+            "GET",
+            "/sessions/dante-disconnect/events",
+            headers={
+                "Authorization": f"Bearer {team_scoped_reader_token}",
+                "Accept": "text/event-stream",
+            },
+        ) as stream:
+            assert stream.status_code == 200
+            assert stream.headers["content-type"].startswith("text/event-stream")
+        assert not worker.done()
+        platform.release.set()
+        assert (await asyncio.wait_for(worker, timeout=10))["status"] == "completed"
         replay = await client.post(
             "/sessions/dante-disconnect/messages",
             json={"content": "Inspect after disconnect"},
-            headers={
-                "Authorization": f"Bearer {reader_token}",
-                "Accept": "text/event-stream",
-                "Idempotency-Key": "dante-disconnect-message-1",
-            },
+            headers=headers,
         )
+        events = await session_events(client, "dante-disconnect", team_scoped_reader_token)
 
     assert replay.headers["x-idempotency-replayed"] == "true"
-    events = [
-        json.loads(line.removeprefix("data: "))
-        for line in replay.text.splitlines()
-        if line.startswith("data: ")
-    ]
-    done_events = [event for event in events if event.get("type") == "done"]
+    assert replay.text == first.text
+    done_events = [event for event in events if event["type"] == "turn.completed"]
     assert len(done_events) == 1
-    assert done_events[0]["message"]["content"] == "partial reply"
+    assert "".join(event["delta"] for event in events if event["type"] == "assistant.delta") == "partial reply"
     assert len(platform.calls) == 1
-    from sqlmodel import select
     with session_scope() as session:
         rows = list(session.exec(
             select(SessionMessageRecord).where(SessionMessageRecord.session_id == "dante-disconnect")
@@ -486,7 +408,7 @@ async def test_real_asgi_disconnect_finishes_once_and_replays(
 async def test_identical_messages_in_independent_sessions_get_distinct_execution_ids(
     dante_app: FastAPI,
     reader_key_record: Any,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     platform = _DantePlatform()
     dante_app.state.platform = platform
@@ -498,9 +420,10 @@ async def test_identical_messages_in_independent_sessions_get_distinct_execution
             response = await client.post(
                 f"/sessions/{session_id}/messages",
                 json={"content": "identical request"},
-                headers={"Authorization": f"Bearer {reader_token}"},
+                headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
             )
-            assert response.status_code == 200
+            assert response.status_code == 202
+            assert (await dante_app.state.inline_chat.run_last())["status"] == "completed"
 
     first, second = platform.calls
     assert first["query"] == second["query"]

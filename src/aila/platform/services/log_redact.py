@@ -53,6 +53,19 @@ _PROVIDER_ERROR_MARKERS: tuple[str, ...] = (
 # floor avoids matching short identifiers like ``sk-abc``.
 _BARE_KEY_PATTERN = re.compile(r"sk-[A-Za-z0-9_\-]{6,}")
 
+# Structured tool results commonly serialize credentials as JSON rather than
+# command-line ``token=value`` pairs. Consume the quoted value as one field so
+# its closing quote and subsequent JSON fields remain intact.
+_QUOTED_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?P<prefix>(?<![A-Za-z0-9_-])"
+    r"(?:authorization|access[_-]?token|refresh[_-]?token|id[_-]?token|"
+    r"api[_-]?(?:key|token)|client[_-]?secret|private[_-]?key|password|passwd|"
+    r"passphrase|cookie|credentials?|secret|token)"
+    r"\s*[\"']?\s*[:=]\s*)"
+    r"(?P<quote>[\"'])(?P<secret>[^\"']*)(?P=quote)",
+    re.IGNORECASE,
+)
+
 
 def _mask_after_markers(text: str, markers: tuple[str, ...]) -> str:
     """Mask non-whitespace runs following any of the given markers.
@@ -92,6 +105,8 @@ def redact_secrets(text: str) -> str:
 
     Superset of :func:`redact_command_line`:
 
+    * Masks quoted JSON or mapping-style credential assignments while
+      preserving valid surrounding structure.
     * Sweeps every command-line marker (``password=``, ``token=``,
       ``authorization: bearer ``, etc.).
     * Adds a bare ``bearer `` marker for provider errors that echo the
@@ -104,7 +119,14 @@ def redact_secrets(text: str) -> str:
     """
     if not text:
         return text
+    out = _QUOTED_SECRET_ASSIGNMENT_RE.sub(
+        lambda match: (
+            f"{match.group('prefix')}{match.group('quote')}"
+            f"{_REDACTED}{match.group('quote')}"
+        ),
+        text,
+    )
     out = _mask_after_markers(
-        text, _INLINE_SECRET_MARKERS + _PROVIDER_ERROR_MARKERS,
+        out, _INLINE_SECRET_MARKERS + _PROVIDER_ERROR_MARKERS,
     )
     return _BARE_KEY_PATTERN.sub(_REDACTED, out)

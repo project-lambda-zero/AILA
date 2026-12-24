@@ -33,7 +33,7 @@
 #   BACKEND_PORT          default 8000
 #   FRONTEND_PORT         default 3000
 #   AUDIT_MCP_PORT        default 18822
-#   WORKERS               default "default vr vulnerability forensics malware pentest pentest_runtime forensics_readiness reporting"
+#   WORKERS               default "default vr vulnerability forensics malware pentest pentest_runtime forensics_readiness reporting sessions"
 #   AUDIT_MCP_DIR         default ../audit-mcp (relative to repo root)
 #   AUDIT_MCP_WORKERS     default 1
 #   AILA_START_FRONTEND   1/0 (default 1)
@@ -54,7 +54,7 @@ COMMAND="${1:-start}"
 : "${FRONTEND_PORT:=3000}"
 : "${AUDIT_MCP_PORT:=18822}"
 # Live admission and actions share the unified pentest queue pair.
-: "${WORKERS:=default vr vulnerability forensics malware pentest pentest_runtime forensics_readiness reporting}"
+: "${WORKERS:=default vr vulnerability forensics malware pentest pentest_runtime forensics_readiness reporting sessions}"
 # with multi-minute LLM retries; one worker per queue serializes them
 # behind whichever investigation is mid-call. Default vr=5 so the queue
 # drains in parallel. Override via WORKER_COUNT_<QUEUE> env vars (queue

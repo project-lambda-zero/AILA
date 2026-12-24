@@ -43,18 +43,21 @@ export function cronFromSchedule(st: ScheduleState): string {
 export function SchedulePicker({
   st,
   onChange,
+  occurrencePolicy,
 }: {
   st: ScheduleState;
   onChange: (patch: Partial<ScheduleState>) => void;
+  occurrencePolicy?: string;
 }): JSX.Element {
   const preset = CRON_PRESETS.find((p) => p.id === st.presetId) ?? null;
   const expr = cronFromSchedule(st);
   const preview = nextRuns(expr, 3);
   return (
-    <FieldGroup>
+    <FieldGroup className="automation-schedule-picker">
       <FieldDescription>
         pick a preset or supply a raw cron string. the preview below shows the next three fire times computed by the same 5-field parser the backend uses (croniter). schedules run in utc.
       </FieldDescription>
+      {occurrencePolicy ? <FieldDescription>{occurrencePolicy}</FieldDescription> : null}
       <Field>
         <FieldLabel htmlFor="schedule-preset">preset</FieldLabel>
         <Select value={st.presetId} onValueChange={(value) => {
@@ -148,7 +151,7 @@ export function SchedulePicker({
           <CardTitle className="text-xs uppercase tracking-[0.14em] text-muted-foreground">resolved schedule</CardTitle>
         </CardHeader>
         <CardContent>
-          <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
+          <dl className="automation-schedule-preview grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
             <dt className="text-muted-foreground">cron</dt>
             <dd className="min-w-0 break-all font-mono text-foreground">{expr || "—"}</dd>
             <dt className="text-muted-foreground">in plain english</dt>

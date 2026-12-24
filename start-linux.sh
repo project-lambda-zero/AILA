@@ -67,7 +67,7 @@ fi
 
 load_env
 # Health probe tracks must match the queues started below; set after load_env so .env cannot override it.
-export AILA_PLATFORM_WORKER_HEALTH_TRACKS="default,vulnerability,forensics,pentest,pentest_runtime,forensics_readiness,reporting"
+export AILA_PLATFORM_WORKER_HEALTH_TRACKS="default,vulnerability,forensics,pentest,pentest_runtime,forensics_readiness,reporting,sessions"
 kill_aila_processes
 rm -f "$PID_FILE"
 
@@ -119,6 +119,11 @@ python -m aila worker -q reporting \
 record_pid "$!"
 echo "[aila]   worker:reporting PID=$!"
 
+python -m aila worker -q sessions \
+  > "$LOG_DIR/aila_worker_sessions.log" 2>&1 &
+record_pid "$!"
+echo "[aila]   worker:sessions PID=$!"
+
 # -- Frontend (Vite dev server on :3000) -----------------------------------
 echo "[aila] Starting frontend..."
 if [[ -d frontend ]]; then
@@ -156,6 +161,7 @@ echo "  worker:pentest:   $LOG_DIR/aila_worker_pentest.log"
 echo "  worker:pentest_runtime: $LOG_DIR/aila_worker_pentest_runtime.log"
 echo "  worker:forensics_readiness: $LOG_DIR/aila_worker_forensics_readiness.log"
 echo "  worker:reporting:   $LOG_DIR/aila_worker_reporting.log"
+echo "  worker:sessions:    $LOG_DIR/aila_worker_sessions.log"
 echo "  frontend:         $LOG_DIR/aila_frontend.log"
 echo ""
 echo "  Stop all: ./start-linux.sh stop"

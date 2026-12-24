@@ -12,13 +12,14 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { Loader2Icon, MoreHorizontalIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { Loader2Icon, MoreHorizontalIcon, PlusIcon, SearchIcon, Trash2Icon } from "lucide-react";
 import {
   createContext,
   forwardRef,
   Fragment,
   useContext,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ComponentPropsWithoutRef,
@@ -27,9 +28,11 @@ import {
 } from "react";
 
 type ExportThread = (threadId: string, title: string) => void;
+type DeleteThreadRequest = (threadId: string, title: string, invoker: HTMLElement | null) => void;
 const ThreadExportContext = createContext<ExportThread | null>(null);
+const ThreadDeleteContext = createContext<DeleteThreadRequest | null>(null);
 
-export const ThreadList: FC<{ onExport?: ExportThread }> = ({ onExport }) => {
+export const ThreadList: FC<{ onExport?: ExportThread; onDeleteRequest: DeleteThreadRequest }> = ({ onExport, onDeleteRequest }) => {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
@@ -37,27 +40,29 @@ export const ThreadList: FC<{ onExport?: ExportThread }> = ({ onExport }) => {
 
   return (
     <ThreadExportContext.Provider value={onExport ?? null}>
-      <ThreadListRoot>
-        <ThreadListNew />
-        {hasThreads && (
-          <ThreadListSearch value={search} onValueChange={setSearch} />
-        )}
-        <ThreadListItems searchQuery={hasThreads ? search : ""} />
-        {archivedCount > 0 && (
-          <>
-            <Button
-              type="button"
-              variant="ghost"
-              className="mt-2 h-8 justify-start px-2.5 text-xs"
-              aria-expanded={showArchived}
-              onClick={() => setShowArchived((value) => !value)}
-            >
-              Archived ({archivedCount})
-            </Button>
-            {showArchived && <ThreadListPrimitive.Items archived components={{ ThreadListItem }} />}
-          </>
-        )}
-      </ThreadListRoot>
+      <ThreadDeleteContext.Provider value={onDeleteRequest}>
+        <ThreadListRoot>
+          <ThreadListNew />
+          {hasThreads && (
+            <ThreadListSearch value={search} onValueChange={setSearch} />
+          )}
+          <ThreadListItems searchQuery={hasThreads ? search : ""} />
+          {archivedCount > 0 && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                className="mt-2 h-8 justify-start px-2.5 text-xs"
+                aria-expanded={showArchived}
+                onClick={() => setShowArchived((value) => !value)}
+              >
+                Archived ({archivedCount})
+              </Button>
+              {showArchived && <ThreadListPrimitive.Items archived components={{ ThreadListItem }} />}
+            </>
+          )}
+        </ThreadListRoot>
+      </ThreadDeleteContext.Provider>
     </ThreadExportContext.Provider>
   );
 };
@@ -327,6 +332,8 @@ const ThreadListSkeleton: FC = () => {
 export const ThreadListItem: FC = () => {
   const aui = useAui();
   const onExport = useContext(ThreadExportContext);
+  const onDeleteRequest = useContext(ThreadDeleteContext);
+  const moreOptionsRef = useRef<HTMLButtonElement>(null);
   const isRunning = useAuiState((s) => s.threadListItem.isRunning);
   const id = useAuiState((s) => s.threadListItem.id);
   const archived = useAuiState((s) => s.threadListItem.status === "archived");
@@ -397,10 +404,27 @@ export const ThreadListItem: FC = () => {
         </span>
         {isRunning && <span className="sr-only">Running</span>}
       </ThreadListItemPrimitive.Trigger>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`Delete conversation ${title}`}
+        title="Delete conversation"
+        className="size-7 shrink-0 text-destructive opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-data-active:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onDeleteRequest?.(id, title, event.currentTarget);
+        }}
+      >
+        <Trash2Icon aria-hidden="true" />
+      </Button>
       <ThreadListItemMorePrimitive.Root sharedFocusGroup>
         <ThreadListItemMorePrimitive.Trigger
           render={(
             <Button
+              ref={moreOptionsRef}
               type="button"
               variant="ghost"
               size="icon-sm"
@@ -430,10 +454,9 @@ export const ThreadListItem: FC = () => {
           <ThreadListItemMorePrimitive.Separator />
           <ThreadListItemMorePrimitive.Item
             className="text-destructive"
-            onSelect={async () => {
-              if (window.confirm(`Delete “${title}” and its messages?`)) {
-                await aui.optional.threadListItem?.delete();
-              }
+            onSelect={() => {
+              const invoker = moreOptionsRef.current;
+              window.setTimeout(() => onDeleteRequest?.(id, title, invoker), 0);
             }}
           >
             Delete

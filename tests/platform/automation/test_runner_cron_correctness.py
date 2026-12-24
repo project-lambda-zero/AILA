@@ -272,6 +272,7 @@ class _RecordingQueue:
         kwargs: dict[str, Any],
         user_id: str,
         team_id: str | None,
+        **identity: Any,
     ) -> TaskHandle:
         self.calls.append(
             {
@@ -280,9 +281,10 @@ class _RecordingQueue:
                 "kwargs": dict(kwargs),
                 "user_id": user_id,
                 "team_id": team_id,
+                **identity,
             }
         )
-        return TaskHandle(task_id=f"task-{len(self.calls):04d}")
+        return TaskHandle(task_id=identity.get("task_id", f"task-{len(self.calls):04d}"))
 
 
 @dataclass
@@ -290,6 +292,8 @@ class _StubAction:
     action_id: str
     module_id: str
     requires_icuhub_grant: bool = False
+    target_kind: str = "managed_system"
+    validate_schedule: Any = None
 
     @staticmethod
     def handler_fn(**_kwargs: Any) -> None:

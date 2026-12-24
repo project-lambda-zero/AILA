@@ -38,7 +38,11 @@ from aila.platform.agents.tool_execution import ToolExecutionResult, parse_comma
 from aila.platform.contracts.enums import SenderKind
 from aila.platform.contracts.mcp_payload import PayloadKind
 from aila.platform.contracts.reasoning import ReasoningTurnDecision
-from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
+from aila.platform.mcp.icuhub_gateway import (
+    ICUHUB_NONTERMINAL_STATES,
+    ICUHUB_TERMINAL_SUCCESS_STATES,
+    IcuHubMcpGateway,
+)
 from aila.platform.uow import UnitOfWork
 from aila.storage.db_models import ManagedSystemRecord
 
@@ -137,7 +141,9 @@ async def _run_action(
                     f"forensics:{investigation_id}:{branch_id}:{at_turn}"
                 ),
             )
-            status = raw.get("state")
+            status = raw.get("status")
+            terminal_success = status in ICUHUB_TERMINAL_SUCCESS_STATES
+            nonterminal = status in ICUHUB_NONTERMINAL_STATES
             outcome = {
                 "mcp_server_id": "icuhub",
                 "tool_name": tool_name,
@@ -145,9 +151,12 @@ async def _run_action(
                 "result": raw.get("result"),
                 "action_id": raw.get("action_id"),
                 "correlation_id": raw.get("correlation_id"),
-                "exit_code": 0 if status == "ready" else (None if status == "pending_approval" else 1),
+                "outcome": raw.get("outcome"),
+                "recovery": raw.get("recovery"),
+                "automatic_replay": raw.get("automatic_replay"),
+                "exit_code": 0 if terminal_success else (None if nonterminal else 1),
                 "stdout": "",
-                "stderr": str(raw.get("error") or "") if status == "error" else "",
+                "stderr": str(raw.get("error") or "") if raw.get("is_error") is True else "",
             }
             return "icuhub", tool_name, outcome
         try:
@@ -196,9 +205,11 @@ class PanelActionDispatcher:
             at_turn=at_turn,
         )
         exit_code = outcome.get("exit_code")
-        pending_approval = outcome.get("status") == "pending_approval"
+        result_status = outcome.get("status")
+        nonterminal = outcome.get("mcp_server_id") == "icuhub" and result_status in ICUHUB_NONTERMINAL_STATES
+        pending_approval = result_status == "pending_approval"
         success = exit_code == 0
-        error = "" if success or pending_approval else str(
+        error = "" if success or nonterminal else str(
             outcome.get("stderr") or f"exit code {exit_code}"
         )
         message_id = await self._record(
@@ -227,7 +238,7 @@ class PanelActionDispatcher:
             pending_approval=pending_approval,
             approval_id=(
                 outcome.get("action_id")
-                if isinstance(outcome.get("action_id"), str)
+                if pending_approval and isinstance(outcome.get("action_id"), str)
                 else None
             ),
         )
@@ -289,17 +300,24 @@ class PanelActionDispatcher:
             exit_code = outcome.get("exit_code")
             is_icuhub = outcome.get("mcp_server_id") == "icuhub"
             result_status = outcome.get("status")
+            nonterminal = is_icuhub and result_status in ICUHUB_NONTERMINAL_STATES
+            if is_icuhub:
+                result_text = {
+                    "ready": "operation ready",
+                    "completed": "write completed successfully",
+                    "no_op": "completed without applying a change",
+                    "accepted": "asynchronous execution accepted; the action has not completed",
+                    "pending": "submitted or executing; the action has not completed",
+                    "pending_approval": "operator approval is required; the action has not completed",
+                }.get(
+                    result_status,
+                    str(outcome.get("stderr") or f"operation ended in {result_status}"),
+                )
+                result_text = f"icuhub {result_status}: {result_text}"
+            else:
+                result_text = f"{decision.action} exit={exit_code}"
             payload = {
-                "text": (
-                    f"icuhub {result_status}: "
-                    + (
-                        "operator approval is required; the action has not completed"
-                        if result_status == "pending_approval"
-                        else str(outcome.get("stderr") or "operation ready")
-                    )
-                    if is_icuhub
-                    else f"{decision.action} exit={exit_code}"
-                ),
+                "text": result_text,
                 "action": decision.action,
                 "reasoning": bound_text(decision.reasoning, 2000),
                 "step_number": step_number,
@@ -310,7 +328,7 @@ class PanelActionDispatcher:
                 "stdout": analyzer_actions.sanitize_for_postgres_text(outcome.get("stdout")),
                 "stderr": analyzer_actions.sanitize_for_postgres_text(outcome.get("stderr")),
                 "exit_code": exit_code,
-                "is_error": result_status == "error" if is_icuhub else exit_code != 0,
+                "is_error": (not nonterminal and exit_code != 0) if is_icuhub else exit_code != 0,
                 "pending_approval": result_status == "pending_approval",
             }
             if is_icuhub:
@@ -320,6 +338,9 @@ class PanelActionDispatcher:
                     "data": outcome.get("result"),
                     "action_id": outcome.get("action_id"),
                     "correlation_id": outcome.get("correlation_id"),
+                    "outcome": outcome.get("outcome"),
+                    "recovery": outcome.get("recovery"),
+                    "automatic_replay": outcome.get("automatic_replay"),
                 })
             message = ForensicsInvestigationMessageRecord(
                 investigation_id=investigation_id,

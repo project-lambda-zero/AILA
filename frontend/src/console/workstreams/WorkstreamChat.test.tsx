@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../../api/client";
 import type { SessionOperationAction } from "../../api/operations";
-import type { SessionMessage } from "../../api/sessions";
+import type { SessionMessage, SessionQuestion, SessionTurn, SessionTurnSubmission } from "../../api/sessions";
+import type { SessionEventEnvelope } from "../../api/sessionEvents";
 import type { Message } from "../../api/types";
 import { createWorkstream, type Workstream } from "./model";
 import WorkstreamChat, { type WorkstreamChatProps } from "./WorkstreamChat";
@@ -16,12 +17,22 @@ const api = vi.hoisted(() => ({
   deleteSession: vi.fn(),
   exportSession: vi.fn(),
   postSessionMessage: vi.fn(),
+  cancelSessionTurn: vi.fn(),
+  getSessionTurn: vi.fn(),
+  respondToSessionQuestion: vi.fn(),
+  stageSessionAttachment: vi.fn(),
+  removeSessionAttachment: vi.fn(),
+  awaitReadySessionAttachment: vi.fn(),
+  useSessionTurns: vi.fn(),
+  useSessionTurn: vi.fn(),
+  useSessionEvents: vi.fn(),
   postSpecialistMessage: vi.fn(),
   useBranches: vi.fn(),
   useMessages: vi.fn(),
   useSessionMessages: vi.fn(),
   useSession: vi.fn(),
   useSessions: vi.fn(),
+  toastFail: vi.fn(),
 }));
 
 vi.mock("../../api/sessions", () => ({
@@ -29,12 +40,22 @@ vi.mock("../../api/sessions", () => ({
   useUpdateSession: () => ({ mutateAsync: api.updateSession }),
   useDeleteSession: () => ({ mutateAsync: api.deleteSession }),
   exportSession: api.exportSession,
-  useStreamSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
+  useSubmitSessionMessage: () => ({ mutateAsync: api.postSessionMessage }),
   useSessionMessages: api.useSessionMessages,
   useSessionMessageHistory: api.useSessionMessages,
+  useSessionTurns: api.useSessionTurns,
+  useSessionTurn: api.useSessionTurn,
   useSession: api.useSession,
   useSessions: api.useSessions,
+  cancelSessionTurn: api.cancelSessionTurn,
+  getSessionTurn: api.getSessionTurn,
+  respondToSessionQuestion: api.respondToSessionQuestion,
+  stageSessionAttachment: api.stageSessionAttachment,
+  removeSessionAttachment: api.removeSessionAttachment,
+  awaitReadySessionAttachment: api.awaitReadySessionAttachment,
 }));
+
+vi.mock("../../api/sessionEvents", () => ({ useSessionEvents: api.useSessionEvents }));
 
 vi.mock("../../api/hooks", () => ({
   useBranches: api.useBranches,
@@ -54,7 +75,7 @@ vi.mock("../chat/OperationActionDialog", () => ({
   ),
 }));
 
-vi.mock("../toast", () => ({ toast: { fail: vi.fn() } }));
+vi.mock("../toast", () => ({ toast: { fail: api.toastFail } }));
 
 const NOW = "2026-12-15T12:00:00.000Z";
 const defaultMatchMedia = globalThis.matchMedia;
@@ -131,6 +152,84 @@ function specialistChatProps(): WorkstreamChatProps {
   };
 }
 
+function turn(status: SessionTurn["status"] = "queued"): SessionTurn {
+  return {
+    turn_id: "turn-1",
+    session_id: "session-1",
+    idempotency_key: "turn-request-key",
+    user_message_id: "user-1",
+    assistant_message_id: null,
+    status,
+    attempt: 1,
+    task_id: "task-1",
+    error: status === "failed" ? "Provider unavailable" : null,
+    created_at: NOW,
+    updated_at: NOW,
+    started_at: status === "queued" ? null : NOW,
+    completed_at: ["completed", "failed", "cancelled"].includes(status) ? NOW : null,
+  };
+}
+
+function submission(status: SessionTurn["status"] = "queued"): SessionTurnSubmission {
+  return {
+    turn: turn(status),
+    message: { message_id: "user-1", turn_id: "turn-1", role: "user", content: "Research variants now.", created_at: NOW },
+    cursor: 1,
+    created: true,
+  };
+}
+
+function question(status: SessionQuestion["status"] = "pending"): SessionQuestion {
+  return {
+    question_id: "question-1",
+    turn_id: "turn-1",
+    provider_tool_call_id: "provider-question-1",
+    prompt: "Which variant should I inspect?",
+    options: [
+      { id: "A", label: "A", description: "First variant" },
+      { id: "B", label: "B", description: "Second variant" },
+    ],
+    allow_freeform: false,
+    multi_select: false,
+    dismissible: true,
+    status,
+    response: status === "answered" ? {
+      selected_option_ids: ["B"],
+      freeform_text: null,
+      decline: false,
+      cancel: false,
+    } : status === "declined" ? {
+      selected_option_ids: [],
+      freeform_text: null,
+      decline: true,
+      cancel: false,
+    } : null,
+    created_at: NOW,
+    updated_at: NOW,
+    settled_at: status === "pending" ? null : NOW,
+  };
+}
+
+function sessionEvent(sequence: number, eventType: string, payload: Record<string, unknown>): SessionEventEnvelope {
+  return {
+    event_id: `event-${sequence}`,
+    stream_id: "session:session-1",
+    sequence,
+    event_type: eventType,
+    payload: { turn_id: "turn-1", attempt: 1, ...payload } as SessionEventEnvelope["payload"],
+    created_at: NOW,
+  };
+}
+
+async function dropDocument(file: File): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Add Attachment" }));
+  const fileInput = document.querySelector("input[type='file']") as HTMLInputElement | null;
+  if (!fileInput) throw new Error("Attachment file input is required");
+  expect(fileInput.accept).not.toContain("image");
+  fireEvent.change(fileInput, { target: { files: [file] } });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.useBranches.mockReturnValue({
@@ -184,12 +283,30 @@ beforeEach(() => {
   api.updateSession.mockResolvedValue({});
   api.deleteSession.mockResolvedValue({ deleted: "session-2" });
   api.exportSession.mockResolvedValue({ session: {}, messages: [] });
-  api.postSessionMessage.mockResolvedValue({
-    message_id: "assistant-1",
-    role: "assistant",
-    content: "Variant hunt running.",
-    actions: [operation()],
-  } satisfies SessionMessage);
+  api.useSessionTurns.mockReturnValue({
+    data: { active: null, latest: null },
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  });
+  api.useSessionTurn.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
+  api.useSessionEvents.mockReturnValue({ events: [], cursor: 0, state: "open", error: null });
+  api.postSessionMessage.mockResolvedValue(submission());
+  api.cancelSessionTurn.mockResolvedValue({ turn: turn("cancelling"), pending_question: null, cursor: 3 });
+  api.getSessionTurn.mockResolvedValue({ turn: turn("cancelled"), pending_question: null, cursor: 4 });
+  api.respondToSessionQuestion.mockResolvedValue({ question: question("answered"), turn: turn("queued") });
+  api.stageSessionAttachment.mockResolvedValue({
+    attachment_id: "attachment-1",
+    filename: "notes.txt",
+    media_type: "text/plain",
+    size_bytes: 5,
+    sha256: "a".repeat(64),
+    status: "ready",
+    chunk_count: 1,
+    error: null,
+  });
+  api.awaitReadySessionAttachment.mockImplementation(async (attachment) => attachment);
+  api.removeSessionAttachment.mockResolvedValue({ attachment_id: "attachment-1", removed: true });
 });
 
 afterEach(() => {
@@ -252,73 +369,98 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getByRole("dialog", { name: "Operation CVE-2023-4863" })).toBeTruthy();
   });
 
-  it("shows the sent message and Working state immediately, then renders the returned action", async () => {
-    let resolvePost!: (message: SessionMessage) => void;
-    const pendingPost = new Promise<SessionMessage>((resolve) => {
+  it("keeps one user echo while submission is pending and derives working state from the accepted turn", async () => {
+    let resolvePost!: (value: SessionTurnSubmission) => void;
+    const pendingPost = new Promise<SessionTurnSubmission>((resolve) => {
       resolvePost = resolve;
     });
     api.postSessionMessage.mockReturnValue(pendingPost);
     const workstream = { ...activeWorkstream(), draft: "Research variants now." };
     const chatProps = props(workstream);
-    render(<WorkstreamChat {...chatProps} />);
+    const view = render(<WorkstreamChat {...chatProps} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
     expect(screen.getByText("Research variants now.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
-    expect(screen.getByRole("status", { name: "AILA is working" }).textContent).toContain("Working…");
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("submitting");
     expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "");
 
-    await act(async () => {
-      resolvePost({
-        message_id: "assistant-live",
-        role: "assistant",
-        content: "Variant hunt running.",
-        actions: [operation()],
-      });
+    await act(async () => resolvePost(submission()));
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued");
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeTruthy();
+    expect(screen.getAllByText("Research variants now.", { selector: "[data-message-id] *" })).toHaveLength(1);
+
+    const durableAssistant: SessionMessage = {
+      message_id: "assistant-live",
+      turn_id: "turn-1",
+      role: "assistant",
+      content: "Variant hunt running.",
+      actions: [operation()],
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: [submission().message as SessionMessage, durableAssistant] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
     });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn() });
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
     expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
     expect(screen.getByText("CVE-2023-4863")).toBeTruthy();
-    expect(screen.queryByRole("status", { name: "AILA is working" })).toBeNull();
+    expect(screen.getAllByText("Research variants now.", { selector: "[data-message-id] *" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
   });
 
-  it("renders each streamed token before the final durable message arrives", async () => {
-    // The ES2022 test lib predates Promise.withResolvers.
-    let resolvePost!: (message: SessionMessage) => void;
-    const pendingPost = new Promise<SessionMessage>((resolve) => {
-      resolvePost = resolve;
+  it("renders live assistant deltas before the durable final message arrives", async () => {
+    const workstream = activeWorkstream();
+    const chatProps = props(workstream);
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
     });
-    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
-      onToken("Variant ");
-      onToken("hunt running.");
-      return pendingPost;
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("running"), latest: turn("running") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({
+      events: [sessionEvent(2, "assistant.delta", { delta: "Variant " }), sessionEvent(3, "assistant.delta", { delta: "hunt running." })],
+      cursor: 3,
+      state: "open",
+      error: null,
     });
-    const workstream = { ...activeWorkstream(), draft: "Research variants now." };
-    render(<WorkstreamChat {...props(workstream)} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    const view = render(<WorkstreamChat {...chatProps} />);
 
     expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
-    expect(screen.getByRole("status", { name: "AILA is working" })).toBeTruthy();
-    await act(async () => {
-      resolvePost({
-        message_id: "assistant-live",
-        role: "assistant",
-        content: "Variant hunt running.",
-        actions: [operation()],
-      });
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("running");
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeTruthy();
+
+    api.useSessionMessages.mockReturnValue({
+      data: {
+        total: 2,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [submission().message, {
+          message_id: "assistant-live",
+          turn_id: "turn-1",
+          role: "assistant",
+          content: "Variant hunt running.",
+          actions: [operation()],
+        }],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
     });
-    expect(screen.queryByRole("status", { name: "AILA is working" })).toBeNull();
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn() });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.getAllByText("Variant hunt running.")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
     expect(screen.getByText("CVE-2023-4863")).toBeTruthy();
   });
 
-  it("keeps the echo on a streaming failure and retries the same real request", async () => {
+  it("keeps the echo on a submission failure and retries the same durable request", async () => {
     api.postSessionMessage
-      .mockRejectedValueOnce(new Error("stream disconnected"))
-      .mockResolvedValueOnce({
-        message_id: "assistant-retry",
-        role: "assistant",
-        content: "Recovered reply.",
-        actions: [],
-      } satisfies SessionMessage);
+      .mockRejectedValueOnce(new Error("submission disconnected"))
+      .mockResolvedValueOnce(submission());
     const workstream = { ...activeWorkstream(), draft: "Research variants now." };
     render(<WorkstreamChat {...props(workstream)} />);
 
@@ -328,7 +470,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
 
-    expect(await screen.findByText("Recovered reply.")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued"));
     expect(api.postSessionMessage).toHaveBeenCalledTimes(2);
     const firstRequestKey = api.postSessionMessage.mock.calls[0][0].idempotencyKey;
     expect(typeof firstRequestKey).toBe("string");
@@ -351,8 +493,269 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Named objective" }));
 
-    await screen.findByText("Variant hunt running.");
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
     expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-1", undefined);
+  });
+
+  it("renders live provider tool start and result in the existing tool card", async () => {
+    const workstream = activeWorkstream();
+    const chatProps = props(workstream);
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("running"), latest: turn("running") }, isLoading: false, refetch: vi.fn() });
+    const started = sessionEvent(2, "tool.started", {
+      tool_call_id: "provider-call-1",
+      name: "rea.lookup",
+      arguments: { symbol: "parse" },
+    });
+    api.useSessionEvents.mockReturnValue({ events: [started], cursor: 2, state: "open", error: null });
+    const view = render(<WorkstreamChat {...chatProps} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 tool call.*running/ }));
+    const trigger = await screen.findByRole("button", { name: /Running tool:.*rea.lookup/ });
+    fireEvent.click(trigger);
+    expect(screen.getByText(/"symbol":"parse"/)).toBeTruthy();
+
+    api.useSessionEvents.mockReturnValue({
+      events: [started, sessionEvent(3, "tool.completed", {
+        tool_call_id: "provider-call-1",
+        name: "rea.lookup",
+        result: { address: "0x40" },
+      })],
+      cursor: 3,
+      state: "open",
+      error: null,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(await screen.findByRole("button", { name: /Used tool:.*rea.lookup/ })).toBeTruthy();
+    expect(screen.getByText(/"address": "0x40"/)).toBeTruthy();
+  });
+
+  it("answers a pending question through the real endpoint and reloads the settled receipt", async () => {
+    const workstream = activeWorkstream();
+    const chatProps = props(workstream);
+    const asked = sessionEvent(2, "question.asked", {
+      question_id: "question-1",
+      provider_tool_call_id: "provider-question-1",
+      prompt: question().prompt,
+      options: question().options,
+      allow_freeform: false,
+      multi_select: false,
+      dismissible: true,
+    });
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("waiting_for_user"), latest: turn("waiting_for_user") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({ events: [asked], cursor: 2, state: "open", error: null });
+    api.useSessionTurn.mockReturnValue({ data: { turn: turn("waiting_for_user"), pending_question: question(), cursor: 2 }, isLoading: false, refetch: vi.fn() });
+    const view = render(<WorkstreamChat {...chatProps} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    await waitFor(() => expect(api.respondToSessionQuestion).toHaveBeenCalledWith("session-1", "turn-1", "question-1", {
+      selected_option_ids: ["B"],
+      freeform_text: null,
+    }));
+    await waitFor(() => expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued"));
+    expect(screen.getByRole("button", { name: /^1 tool call(?!.*waiting)/ })).toBeTruthy();
+
+    view.unmount();
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("running"), latest: turn("running") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionTurn.mockReturnValue({ data: undefined, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({
+      events: [asked, sessionEvent(3, "question.settled", {
+        question_id: "question-1",
+        provider_tool_call_id: "provider-question-1",
+        status: "answered",
+        response: { selected_option_ids: ["B"], freeform_text: null, decline: false, cancel: false },
+      })],
+      cursor: 3,
+      state: "open",
+      error: null,
+    });
+    render(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByRole("button", { name: /^1 tool call(?!.*waiting)/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "B" })).toBeNull();
+  });
+
+  it("reopens a pending question with a double-answer conflict and recovers on retry", async () => {
+    const workstream = activeWorkstream();
+    const asked = sessionEvent(2, "question.asked", {
+      question_id: "question-1",
+      provider_tool_call_id: "provider-question-1",
+      prompt: question().prompt,
+      options: question().options,
+      allow_freeform: false,
+      multi_select: false,
+      dismissible: true,
+    });
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("waiting_for_user"), latest: turn("waiting_for_user") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({ events: [asked], cursor: 2, state: "open", error: null });
+    api.respondToSessionQuestion
+      .mockRejectedValueOnce(new ApiError(409, JSON.stringify({ detail: "Question already answered" })))
+      .mockResolvedValueOnce({ question: question("answered"), turn: turn("queued") });
+    render(<WorkstreamChat {...props(workstream)} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Question already answered");
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    await waitFor(() => expect(api.respondToSessionQuestion).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued"));
+    expect(screen.getByRole("button", { name: /^1 tool call(?!.*waiting)/ })).toBeTruthy();
+  });
+
+  it("submits multi-select option IDs and freeform text through the stock question control", async () => {
+    const pending: SessionQuestion = {
+      ...question(),
+      options: question().options.map((option) => ({ ...option, description: "" })),
+      allow_freeform: true,
+      multi_select: true,
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("waiting_for_user"), latest: turn("waiting_for_user") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({
+      events: [sessionEvent(2, "question.asked", {
+        question_id: pending.question_id,
+        provider_tool_call_id: pending.provider_tool_call_id,
+        prompt: pending.prompt,
+        options: pending.options,
+        allow_freeform: true,
+        multi_select: true,
+        dismissible: true,
+      })],
+      cursor: 2,
+      state: "open",
+      error: null,
+    });
+    api.respondToSessionQuestion.mockResolvedValue({
+      question: {
+        ...pending,
+        status: "answered",
+        response: {
+          selected_option_ids: ["A", "B"],
+          freeform_text: "Compare both parser paths",
+          decline: false,
+          cancel: false,
+        },
+        settled_at: NOW,
+      },
+      turn: turn("queued"),
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "A" }));
+    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    fireEvent.input(screen.getByRole("textbox", { name: pending.prompt }), { target: { value: "Compare both parser paths" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(api.respondToSessionQuestion).toHaveBeenCalledWith("session-1", "turn-1", "question-1", {
+      selected_option_ids: ["A", "B"],
+      freeform_text: "Compare both parser paths",
+    }));
+    await waitFor(() => expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued"));
+  });
+
+  it("uploads a ready document, sends only its server id, and renders durable history", async () => {
+    const workstream = { ...activeWorkstream(), draft: "Review the attached notes." };
+    const chatProps = props(workstream);
+    const view = render(<WorkstreamChat {...chatProps} />);
+    await dropDocument(new File(["notes"], "notes.txt", { type: "text/plain" }));
+
+    expect(await screen.findByText("Ready to send")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    expect(api.postSessionMessage.mock.calls[0][0]).toMatchObject({
+      content: "Review the attached notes.",
+      attachmentIds: ["attachment-1"],
+    });
+
+    const durableUser: SessionMessage = {
+      message_id: "user-1",
+      turn_id: "turn-1",
+      role: "user",
+      content: "Review the attached notes.",
+      parts: [{ type: "text", text: "Review the attached notes." }, { type: "attachment", attachment_id: "attachment-1" }],
+      attachments: [{
+        attachment_id: "attachment-1",
+        filename: "notes.txt",
+        media_type: "text/plain",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        status: "ready",
+        chunk_count: 1,
+        error: null,
+      }],
+      created_at: NOW,
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [durableUser] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn() });
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
+    expect(screen.getByText("Review the attached notes.", { selector: "[data-message-id] *" })).toBeTruthy();
+    expect(screen.getByText("notes.txt", { selector: "[data-message-id] *" })).toBeTruthy();
+  });
+
+  it("surfaces upload failure, retries staging, and removes the uploaded remote document", async () => {
+    api.stageSessionAttachment.mockRejectedValueOnce(new Error("Network offline"));
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+    const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+    await dropDocument(file);
+
+    expect(await screen.findByText("Upload failed")).toBeTruthy();
+    expect(screen.getByText("Network offline")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry upload notes.txt" }));
+    expect(await screen.findByText("Ready to send")).toBeTruthy();
+    expect(api.stageSessionAttachment).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
+    await waitFor(() => expect(api.removeSessionAttachment).toHaveBeenCalledWith("attachment-1"));
+    expect(screen.queryByText("Ready to send")).toBeNull();
+  });
+
+  it("refreshes durable messages, turn state, and summaries after a server resync", async () => {
+    let options: { onResync?: () => void; onEvent?: (event: SessionEventEnvelope) => void } | undefined;
+    api.useSessionEvents.mockImplementation((value) => {
+      options = value;
+      return { events: [], cursor: 0, state: "reconnecting", error: null };
+    });
+    const messagesRefetch = vi.fn();
+    const turnsRefetch = vi.fn();
+    const sessionsRefetch = vi.fn();
+    api.useSessionMessages.mockReturnValue({ data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] }, isLoading: false, isError: false, refetch: messagesRefetch });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: null }, isLoading: false, refetch: turnsRefetch });
+    api.useSessions.mockImplementation((archived = false) => ({ data: { total: 0, items: [] }, isLoading: false, isError: false, refetch: archived ? vi.fn() : sessionsRefetch }));
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    await act(async () => options?.onResync?.());
+    expect(messagesRefetch).toHaveBeenCalledOnce();
+    expect(turnsRefetch).toHaveBeenCalledOnce();
+    expect(sessionsRefetch).toHaveBeenCalledOnce();
+    await act(async () => options?.onEvent?.(sessionEvent(4, "turn.started", {})));
+    expect(turnsRefetch).toHaveBeenCalledTimes(2);
+    expect(sessionsRefetch).toHaveBeenCalledTimes(2);
+    await act(async () => options?.onEvent?.(sessionEvent(5, "operation.updated", { action_id: "action-1", operation_id: "operation-1" })));
+    expect(messagesRefetch).toHaveBeenCalledTimes(2);
   });
 
   it("distinguishes loading, query failure, and a successful empty transcript", async () => {
@@ -496,6 +899,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send to Halvar" }));
     expect(screen.getByText("Focus on the heap corruption path.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
     expect(screen.getByRole("status", { name: "Halvar is working" }).textContent).toContain("Working…");
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
     expect(chatProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "");
     expect(api.postSpecialistMessage).toHaveBeenCalledWith({
       text: "Focus on the heap corruption path.",
@@ -637,10 +1041,127 @@ describe("WorkstreamChat stock shell behaviors", () => {
     await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
     await waitFor(() => expect(api.updateSession).toHaveBeenCalledWith({ sessionId: "session-2", input: { archived: true } }));
 
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     await user.click(screen.getByRole("button", { name: "More options for Earlier research" }));
     await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete conversation?" });
+    expect(dialog.textContent).toContain("Earlier research");
+    expect(dialog.textContent).toContain("permanently deletes");
+    expect(dialog.textContent).toContain("cannot be undone");
+    const keep = within(dialog).getByRole("button", { name: "Keep conversation" });
+    await waitFor(() => expect(document.activeElement).toBe(keep));
+    await user.click(within(dialog).getByRole("button", { name: "Delete conversation" }));
     await waitFor(() => expect(api.deleteSession).toHaveBeenCalledWith("session-2"));
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+  });
+
+  it("cancels row-level deletion with Keep or Escape and restores focus", async () => {
+    const user = userEvent.setup();
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const rowDelete = screen.getByRole("button", { name: "Delete conversation Earlier research" });
+
+    await user.click(rowDelete);
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete conversation?" });
+    await user.click(within(dialog).getByRole("button", { name: "Keep conversation" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(api.deleteSession).not.toHaveBeenCalled();
+    expect(chatProps.onSessionChange).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(rowDelete));
+
+    await user.click(rowDelete);
+    await screen.findByRole("alertdialog", { name: "Delete conversation?" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(api.deleteSession).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(rowDelete));
+  });
+
+  it("keeps an active conversation selected and listed when deletion fails", async () => {
+    const user = userEvent.setup();
+    api.deleteSession.mockRejectedValue(new ApiError(503, "delete store offline"));
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    const rowDelete = screen.getByRole("button", { name: "Delete conversation Heap overflow variants" });
+
+    await user.click(rowDelete);
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete conversation?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete conversation" }));
+
+    const error = await within(dialog).findByRole("alert");
+    expect(error.textContent).toContain("Could not delete \"Heap overflow variants\"");
+    expect(error.textContent).toContain("delete store offline");
+    expect(api.deleteSession).toHaveBeenCalledOnce();
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+    expect(screen.getByRole("button", { name: "Heap overflow variants", hidden: true })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Heap overflow variants", hidden: true })).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(rowDelete));
+  });
+
+  it("focuses a surviving conversation after deleting an inactive row", async () => {
+    const user = userEvent.setup();
+    api.deleteSession.mockImplementation(async () => {
+      api.useSessions.mockImplementation((archived: boolean = false) => ({
+        data: archived ? { total: 0, items: [] } : {
+          total: 1,
+          items: [{
+            session_id: "session-1",
+            user_id: "user-1",
+            title: "Heap overflow variants",
+            created_at: NOW,
+            last_message_at: NOW,
+            message_count: 2,
+          }],
+        },
+        isLoading: false,
+        isError: false,
+        refetch: vi.fn(),
+      }));
+      return { deleted: "session-2" };
+    });
+    const chatProps = props(activeWorkstream());
+    render(<WorkstreamChat {...chatProps} />);
+    await user.click(screen.getByRole("button", { name: "Delete conversation Earlier research" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Delete conversation" }));
+
+    const history = screen.getByRole("complementary", { name: "Conversation history" });
+    const surviving = within(history).getByRole("button", { name: "Heap overflow variants" });
+    await waitFor(() => expect(document.activeElement).toBe(surviving));
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+  });
+
+  it("prevents duplicate confirms and never treats thread deletion as worker cancellation", async () => {
+    const user = userEvent.setup();
+    let resolveDelete!: (value: { deleted: string }) => void;
+    api.deleteSession.mockReturnValue(new Promise((resolve) => {
+      resolveDelete = resolve;
+    }));
+    api.postSessionMessage.mockResolvedValue(submission("running"));
+    const workstream = { ...activeWorkstream(), draft: "Generate before deletion." };
+    const chatProps = props(workstream);
+    render(<WorkstreamChat {...chatProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+
+    await user.click(screen.getByRole("button", { name: "Delete conversation Heap overflow variants" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete conversation?" });
+    const confirm = within(dialog).getByRole("button", { name: "Delete conversation" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(api.deleteSession).toHaveBeenCalledOnce();
+    expect(within(dialog).getByRole("status").textContent).toBe("Deleting conversation…");
+    expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
+
+    await act(async () => {
+      resolveDelete({ deleted: "session-1" });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", null));
+    expect(api.cancelSessionTurn).not.toHaveBeenCalled();
+    expect(api.deleteSession).toHaveBeenCalledOnce();
+    expect(api.toastFail).not.toHaveBeenCalled();
   });
 
   it("keeps history query failure explicit and retries the real session list", () => {
@@ -668,8 +1189,12 @@ describe("WorkstreamChat stock shell behaviors", () => {
     render(<WorkstreamChat {...chatProps} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send to New · vulnerability research" }));
-    expect(await screen.findByText("Variant hunt running.")).toBeTruthy();
-    expect(api.createSession).toHaveBeenCalledWith({ title: "Research variants now." });
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      title: "Research variants now.",
+      idempotencyKey: expect.stringMatching(/^session-create:/),
+      signal: expect.any(AbortSignal),
+    }));
     expect(chatProps.onSessionChange).toHaveBeenCalledWith("workstream-1", "session-1", "Operations");
   });
 
@@ -691,6 +1216,19 @@ describe("WorkstreamChat stock shell behaviors", () => {
     expect((specialistInput as HTMLTextAreaElement).value).toBe("Persisted steering draft");
     fireEvent.input(specialistInput, { target: { value: "Updated steering draft" } });
     expect(specialistProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "Updated steering draft");
+  });
+
+  it("sends on Enter without sending newline or IME composition keystrokes", async () => {
+    const workstream = { ...activeWorkstream(), draft: "Keyboard research" };
+    render(<WorkstreamChat {...props(workstream)} />);
+    const input = screen.getByRole("textbox", { name: "Message Heap overflow variants" });
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
   });
 
   it("copies assistant text and keeps adjacent assistant messages and unsupported actions truthful", async () => {
@@ -731,38 +1269,26 @@ describe("WorkstreamChat stock shell behaviors", () => {
 
     expect(screen.queryByRole("button", { name: /Edit|Refresh|Reload|Stop generating|Cancel sending/ })).toBeNull();
     const transcript = screen.getByRole("log", { name: "Heap overflow variants transcript" });
-    expect(within(transcript).queryByRole("button", { name: /Helpful|Not helpful|More|Attach|Add attachment/ })).toBeNull();
-    expect(document.querySelector("input[type='file']")).toBeNull();
+    expect(within(transcript).queryByRole("button", { name: /Helpful|Not helpful|More/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Attachment" })).toBeTruthy();
   });
 
   it("sends repeated identical text as distinct requests with distinct idempotency keys", async () => {
-    api.postSessionMessage
-      .mockResolvedValueOnce({
-        message_id: "assistant-repeat-1",
-        role: "assistant",
-        content: "First reply.",
-        actions: [],
-      } satisfies SessionMessage)
-      .mockResolvedValueOnce({
-        message_id: "assistant-repeat-2",
-        role: "assistant",
-        content: "Second reply.",
-        actions: [],
-      } satisfies SessionMessage);
+    api.postSessionMessage.mockResolvedValue(submission());
     const workstream = { ...activeWorkstream(), draft: "Repeat this exactly." };
     const chatProps = props(workstream);
     const view = render(<WorkstreamChat {...chatProps} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
-    expect(await screen.findByText("First reply.")).toBeTruthy();
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn() });
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
     const input = screen.getByRole("textbox", { name: "Message Heap overflow variants" });
     fireEvent.input(input, { target: { value: "Repeat this exactly." } });
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "Repeat this exactly." }} />);
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
-    expect(await screen.findByText("Second reply.")).toBeTruthy();
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(2));
 
-    expect(api.postSessionMessage).toHaveBeenCalledTimes(2);
     expect(api.postSessionMessage.mock.calls[0][0].content).toBe("Repeat this exactly.");
     expect(api.postSessionMessage.mock.calls[1][0].content).toBe("Repeat this exactly.");
     expect(api.postSessionMessage.mock.calls[0][0].idempotencyKey).not.toBe(
@@ -770,16 +1296,270 @@ describe("WorkstreamChat stock shell behaviors", () => {
     );
   });
 
-  it("does not render late tokens or final text in a newly selected session", async () => {
-    let emitToken: ((token: string) => void) | undefined;
-    let resolvePost!: (message: SessionMessage) => void;
-    const pendingPost = new Promise<SessionMessage>((resolve) => {
+  it("requests real cancellation, waits for acknowledgement, and retries with the same idempotency key", async () => {
+    const user = userEvent.setup();
+    api.postSessionMessage.mockResolvedValue(submission("running"));
+    const workstream = { ...activeWorkstream(), draft: "Research with a cancellable turn." };
+    const chatProps = props(workstream);
+    const view = render(<WorkstreamChat {...chatProps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    api.useSessionEvents.mockReturnValue({
+      events: [sessionEvent(2, "assistant.delta", { delta: "Partial reply." })],
+      cursor: 2,
+      state: "open",
+      error: null,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(await screen.findByText("Partial reply.")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(api.cancelSessionTurn).toHaveBeenCalledWith("session-1", "turn-1", 1));
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("cancelling");
+    expect(screen.getByText("Cancellation requested. Waiting for the worker to acknowledge it.")).toBeTruthy();
+    expect(api.toastFail).not.toHaveBeenCalled();
+
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("cancelled") }, isLoading: false, refetch: vi.fn() });
+    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
+    expect(screen.getByText("Generation stopped. The sent text and any partial reply remain above.")).toBeTruthy();
+    expect(screen.getByText("Partial reply.")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Retry message" }));
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(2));
+    expect(api.postSessionMessage.mock.calls[1][0].idempotencyKey).toBe(
+      api.postSessionMessage.mock.calls[0][0].idempotencyKey,
+    );
+    expect(api.toastFail).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "cancelled"] as const)("derives %s retry state and its original key after reload", async (status) => {
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn(status) }, isLoading: false, refetch: vi.fn() });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    const retry = await screen.findByRole("button", { name: "Retry message" });
+    if (status === "failed") expect(screen.getByRole("alert").textContent).toContain("Provider unavailable");
+    else expect(screen.getByText("Generation stopped. The sent text and any partial reply remain above.")).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    expect(api.postSessionMessage.mock.calls[0][0].idempotencyKey).toBe("turn-request-key");
+  });
+
+  it("disables durable Retry without fabricating a key when a new tab lacks the original key", async () => {
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({
+      data: { active: null, latest: { ...turn("failed"), idempotency_key: "" } },
+      isLoading: false,
+      refetch: vi.fn(),
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    const retry = await screen.findByRole("button", { name: "Retry message" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    expect(screen.getByText(/Retry unavailable: the server did not provide the original request idempotency key/)).toBeTruthy();
+    fireEvent.click(retry);
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it("replays an aborted retry before cancelling the incremented accepted attempt", async () => {
+    const user = userEvent.setup();
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({
+      data: { active: null, latest: { ...turn("failed"), attempt: 1 } },
+      isLoading: false,
+      refetch: vi.fn(),
+    });
+    api.postSessionMessage
+      .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<SessionTurnSubmission>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }))
+      .mockResolvedValueOnce({
+        ...submission("running"),
+        turn: { ...turn("running"), attempt: 2 },
+      });
+    api.cancelSessionTurn.mockResolvedValue({
+      turn: { ...turn("cancelling"), attempt: 2 },
+      pending_question: null,
+      cursor: 4,
+    });
+    api.getSessionTurn.mockResolvedValue({
+      turn: { ...turn("cancelled"), attempt: 2 },
+      pending_question: null,
+      cursor: 5,
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry message" }));
+    await user.click(await screen.findByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.cancelSessionTurn).toHaveBeenCalledWith("session-1", "turn-1", 2));
+    await waitFor(() => expect(api.getSessionTurn).toHaveBeenCalledOnce());
+    expect(api.cancelSessionTurn).toHaveBeenCalledOnce();
+    expect(api.postSessionMessage.mock.calls[1][0].idempotencyKey).toBe("turn-request-key");
+    expect(api.getSessionTurn.mock.invocationCallOrder[0]).toBeGreaterThan(api.postSessionMessage.mock.invocationCallOrder[1]);
+    expect(await screen.findByRole("button", { name: "Retry message" })).toBeTruthy();
+  });
+
+  it("uses replayed active turns to disable conflicting sends and expose Stop while snapshots are empty", async () => {
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: null }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({
+      events: [sessionEvent(2, "turn.started", {}), sessionEvent(3, "assistant.delta", { delta: "Replayed live output" })],
+      cursor: 3,
+      state: "open",
+      error: null,
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    expect(await screen.findByText("Replayed live output")).toBeTruthy();
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("running");
+    expect(screen.queryByRole("button", { name: "Send to Heap overflow variants" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    await waitFor(() => expect(api.cancelSessionTurn).toHaveBeenCalledWith("session-1", "turn-1", 1));
+  });
+
+  it("aborts a pending 202, reuses its idempotency key, and cancels the reconciled server turn", async () => {
+    const user = userEvent.setup();
+    let firstSignal: AbortSignal | undefined;
+    api.postSessionMessage
+      .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+        firstSignal = signal;
+        return new Promise<SessionTurnSubmission>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      })
+      .mockResolvedValueOnce(submission("running"));
+    render(<WorkstreamChat {...props({ ...activeWorkstream(), draft: "Cancel while submitting" })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+
+    const stop = await screen.findByRole("button", { name: "Stop generating" });
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("submitting");
+    await user.click(stop);
+    expect(firstSignal?.aborted).toBe(true);
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.cancelSessionTurn).toHaveBeenCalledWith("session-1", "turn-1", 1));
+    expect(api.postSessionMessage.mock.calls[1][0].idempotencyKey).toBe(api.postSessionMessage.mock.calls[0][0].idempotencyKey);
+    expect(api.postSessionMessage.mock.calls[1][0].signal).toBeInstanceOf(AbortSignal);
+    expect(await screen.findByRole("button", { name: "Retry message" })).toBeTruthy();
+    expect(api.toastFail).not.toHaveBeenCalled();
+  });
+
+  it("keeps cancelling through recovery failure and offers Retry only after terminal acknowledgement", async () => {
+    const user = userEvent.setup();
+    api.postSessionMessage
+      .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<SessionTurnSubmission>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }))
+      .mockRejectedValueOnce(new Error("Recovery network offline"))
+      .mockRejectedValueOnce(new ApiError(409, "Turn transition in flight"))
+      .mockResolvedValueOnce(submission("running"));
+    render(<WorkstreamChat {...props({ ...activeWorkstream(), draft: "Recover cancellation" })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await user.click(await screen.findByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("cancelling");
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to Heap overflow variants" })).toBeNull();
+    expect(await screen.findByText(/Cancellation recovery will retry automatically.*Recovery network offline/)).toBeTruthy();
+
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText(/Cancellation recovery will retry automatically.*Turn transition in flight/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(api.getSessionTurn).toHaveBeenCalled());
+    expect(await screen.findByRole("button", { name: "Retry message" })).toBeTruthy();
+    expect(api.postSessionMessage.mock.calls.map((call) => call[0].idempotencyKey)).toEqual([
+      api.postSessionMessage.mock.calls[0][0].idempotencyKey,
+      api.postSessionMessage.mock.calls[0][0].idempotencyKey,
+      api.postSessionMessage.mock.calls[0][0].idempotencyKey,
+      api.postSessionMessage.mock.calls[0][0].idempotencyKey,
+    ]);
+    expect(api.toastFail).not.toHaveBeenCalled();
+  });
+
+  it("offers Retry after reconciliation proves the submitted turn is not found", async () => {
+    const user = userEvent.setup();
+    api.postSessionMessage
+      .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<SessionTurnSubmission>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }))
+      .mockRejectedValueOnce(new ApiError(404, "Turn not found"));
+    render(<WorkstreamChat {...props({ ...activeWorkstream(), draft: "Reconcile missing turn" })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await user.click(await screen.findByRole("button", { name: "Stop generating" }));
+
+    expect(await screen.findByRole("button", { name: "Retry message" })).toBeTruthy();
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("cancelled");
+    expect(api.cancelSessionTurn).not.toHaveBeenCalled();
+    expect(api.toastFail).not.toHaveBeenCalled();
+  });
+
+  it("does not let older reconciliation cancel a newly resumed attempt", async () => {
+    const user = userEvent.setup();
+    api.postSessionMessage
+      .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<SessionTurnSubmission>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }))
+      .mockResolvedValueOnce(submission("running"));
+    api.cancelSessionTurn.mockRejectedValueOnce(new Error("Cancel response lost"));
+    api.getSessionTurn.mockResolvedValue({ turn: { ...turn("running"), attempt: 2 }, pending_question: null, cursor: 5 });
+    render(<WorkstreamChat {...props({ ...activeWorkstream(), draft: "Fence cancellation" })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
+    await user.click(await screen.findByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(api.getSessionTurn).toHaveBeenCalled());
+    expect(api.cancelSessionTurn).toHaveBeenCalledOnce();
+    expect(api.cancelSessionTurn).toHaveBeenCalledWith("session-1", "turn-1", 1);
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("running");
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+  });
+
+  it("reuses the stable creation idempotency key after a lost create response", async () => {
+    api.createSession
+      .mockRejectedValueOnce(new Error("Lost create response"))
+      .mockResolvedValueOnce({ session_id: "session-1", title: "Operations" });
+    const workstream = {
+      ...createWorkstream("workstream-1", "vr", "New · vulnerability research", NOW),
+      draft: "Create exactly one session.",
+    };
+    render(<WorkstreamChat {...props(workstream)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Send to New · vulnerability research" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry message" }));
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    expect(api.createSession).toHaveBeenCalledTimes(2);
+    expect(api.createSession.mock.calls[0][0].idempotencyKey).toBe(api.createSession.mock.calls[1][0].idempotencyKey);
+    expect(api.createSession.mock.calls[0][0].idempotencyKey).toMatch(/^session-create:/);
+  });
+
+  it("detaches the old session consumer without cancelling its submitted worker", async () => {
+    let resolvePost!: (value: SessionTurnSubmission) => void;
+    const pendingPost = new Promise<SessionTurnSubmission>((resolve) => {
       resolvePost = resolve;
     });
-    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
-      emitToken = onToken;
-      return pendingPost;
-    });
+    api.postSessionMessage.mockReturnValue(pendingPost);
+    let replayOldSession = false;
+    api.useSessionEvents.mockImplementation(({ sessionId }: { sessionId: string }) => ({
+      events: sessionId === "session-1" && replayOldSession ? [sessionEvent(2, "assistant.delta", { delta: "Old session output" })] : [],
+      cursor: sessionId === "session-1" ? 2 : 0,
+      state: "open",
+      error: null,
+    }));
     api.useSessionMessages.mockImplementation((id: string | null) => ({
       data: id === "session-2" ? {
         total: 1,
@@ -801,43 +1581,27 @@ describe("WorkstreamChat stock shell behaviors", () => {
     const chatProps = props(workstream);
     const view = render(<WorkstreamChat {...chatProps} />);
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
-    expect(emitToken).toBeTypeOf("function");
-    await act(async () => emitToken?.("Old session token"));
-    expect(await screen.findByText("Old session token")).toBeTruthy();
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
+    replayOldSession = true;
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(await screen.findByText("Old session output")).toBeTruthy();
 
     const history = screen.getByRole("complementary", { name: "Conversation history" });
     fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-2", draft: "" }} />);
-    await act(async () => {
-      emitToken?.("Late crossing token");
-      resolvePost({
-        message_id: "assistant-old-final",
-        role: "assistant",
-        content: "Late final reply.",
-        actions: [],
-      });
-      await Promise.resolve();
-    });
+    await act(async () => resolvePost(submission("running")));
 
     expect(screen.getByText("Second session history.")).toBeTruthy();
-    expect(screen.queryByText("Old session token")).toBeNull();
-    expect(screen.queryByText("Late crossing token")).toBeNull();
-    expect(screen.queryByText("Late final reply.")).toBeNull();
+    expect(screen.queryByText("Old session output")).toBeNull();
+    expect(api.cancelSessionTurn).not.toHaveBeenCalled();
+    expect(api.toastFail).not.toHaveBeenCalled();
   });
 
-  it("does not rebind or publish a late-created session attempt over a later history selection", async () => {
+  it("does not rebind or start streaming for a late-created session after a history selection", async () => {
     let resolveCreate!: (session: { session_id: string; title: string }) => void;
     api.createSession.mockReturnValue(new Promise((resolve) => {
       resolveCreate = resolve;
     }));
-    let emitToken: ((token: string) => void) | undefined;
-    let resolvePost!: (message: SessionMessage) => void;
-    api.postSessionMessage.mockImplementation(({ onToken }: { onToken: (token: string) => void }) => {
-      emitToken = onToken;
-      return new Promise<SessionMessage>((resolve) => {
-        resolvePost = resolve;
-      });
-    });
     const workstream = {
       ...createWorkstream("workstream-1", "vr", "New · vulnerability research", NOW),
       draft: "Create the original session.",
@@ -854,26 +1618,10 @@ describe("WorkstreamChat stock shell behaviors", () => {
       resolveCreate({ session_id: "session-created-late", title: "Created late" });
       await Promise.resolve();
     });
-    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
-    expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2", "Earlier research"]]);
-    expect(api.postSessionMessage.mock.calls[0][0].sessionId).toBe("session-created-late");
 
-    await act(async () => {
-      emitToken?.("Original session token");
-      resolvePost({
-        message_id: "assistant-original-only",
-        role: "assistant",
-        content: "Original session final.",
-        actions: [],
-      });
-      await Promise.resolve();
-    });
-    expect(screen.queryByText("Original session token")).toBeNull();
-    expect(screen.queryByText("Original session final.")).toBeNull();
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
     expect(vi.mocked(chatProps.onSessionChange).mock.calls).toEqual([["workstream-1", "session-2", "Earlier research"]]);
-
-    view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, sessionId: "session-created-late", draft: "" }} />);
-    expect(await screen.findByText("Original session final.")).toBeTruthy();
+    expect(api.toastFail).not.toHaveBeenCalled();
   });
 
   it("discloses real structured specialist payloads without assistant-ui branch controls", () => {
@@ -972,10 +1720,6 @@ describe("WorkstreamChat stock shell behaviors", () => {
       isError: false,
       refetch: vi.fn(),
     });
-    let resolvePost!: (message: SessionMessage) => void;
-    api.postSessionMessage.mockReturnValue(new Promise<SessionMessage>((resolve) => {
-      resolvePost = resolve;
-    }));
     const view = render(<WorkstreamChat {...chatProps} />);
     const send = screen.getByRole("button", { name: "Send to Heap overflow variants" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
@@ -1000,10 +1744,6 @@ describe("WorkstreamChat stock shell behaviors", () => {
     fireEvent.click(enabledSend);
     expect(await screen.findAllByText(repeated, { selector: "[data-message-id] *" })).toHaveLength(2);
     expect(api.postSessionMessage).toHaveBeenCalledOnce();
-    await act(async () => {
-      resolvePost({ message_id: "assistant-repeated", role: "assistant", content: "Done.", actions: [] });
-      await Promise.resolve();
-    });
   });
 
   it("suppresses the empty success notice when a cached-empty transcript refetch fails", () => {
@@ -1169,31 +1909,37 @@ describe("WorkstreamChat stock shell behaviors", () => {
     expect(screen.queryByRole("region", { name: "Heap overflow variants" })).toBeNull();
   });
 
-  it("does not abort an in-flight request when the chat surface unmounts", async () => {
-    let resolvePost!: (message: SessionMessage) => void;
-    const pendingPost = new Promise<SessionMessage>((resolve) => {
+  it("does not cancel an in-flight submission on unmount and reconstructs its durable result on remount", async () => {
+    let resolvePost!: (value: SessionTurnSubmission) => void;
+    const pendingPost = new Promise<SessionTurnSubmission>((resolve) => {
       resolvePost = resolve;
     });
-    let requestSignal: AbortSignal | undefined;
-    api.postSessionMessage.mockImplementation(({ signal }: { signal?: AbortSignal }) => {
-      requestSignal = signal;
-      return pendingPost;
-    });
+    api.postSessionMessage.mockReturnValue(pendingPost);
     const workstream = { ...activeWorkstream(), draft: "Keep this request running." };
     const view = render(<WorkstreamChat {...props(workstream)} />);
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
-    expect(requestSignal).toBeUndefined();
+    await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledOnce());
 
     view.unmount();
-    await act(async () => {
-      resolvePost({
-        message_id: "assistant-after-unmount",
-        role: "assistant",
-        content: "Completed after unmount.",
-        actions: [],
-      });
-      await Promise.resolve();
+    await act(async () => resolvePost(submission("running")));
+    expect(api.cancelSessionTurn).not.toHaveBeenCalled();
+
+    const final: SessionMessage = {
+      message_id: "assistant-after-unmount",
+      turn_id: "turn-1",
+      role: "assistant",
+      content: "Completed after unmount.",
+      actions: [],
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: [submission().message, final] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
     });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn() });
+    render(<WorkstreamChat {...props({ ...workstream, draft: "" })} />);
+    expect(await screen.findByText("Completed after unmount.")).toBeTruthy();
     expect(api.postSessionMessage).toHaveBeenCalledOnce();
   });
 

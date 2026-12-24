@@ -66,6 +66,7 @@ from aila.platform.workflows.types import (
 from aila.storage.database import async_session_scope
 
 __all__ = [
+    "AmbiguousTaskSubmissionError",
     "TaskQueue",
     "requeue_same_job_id",
     "resolve_root_icuhub_grant",
@@ -73,6 +74,16 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
+
+
+class AmbiguousTaskSubmissionError(WorkerUnreachableError):
+    """Redis may have accepted the deterministic job; never blindly resubmit it."""
+
+    def __init__(self, task_id: str) -> None:
+        self.task_id = task_id
+        super().__init__(
+            f"Task {task_id} enqueue outcome is ambiguous; reconcile the exact job before retrying."
+        )
 
 # #53: team_id of the currently-running task. The @platform_task wrapper sets
 # this from the running TaskRecord before invoking the body; submit() reads it
@@ -232,38 +243,22 @@ def qualified_task_name(fn: Callable[..., object]) -> str:
     return f"{module.__name__}.{qualname}"
 
 
-async def _enqueue_arq_job(
+async def _enqueue_arq_job_detailed(
     track: str,
     task_id: str,
     fn_name: str,
     kwargs: dict[str, object],
     redis_url: str,
     defer_seconds: float = 0.0,
-) -> bool:
-    """Enqueue an ARQ job using the same conventions as ``TaskQueue.submit``.
+) -> str:
+    """Return ``enqueued`` or ``ambiguous`` without discarding broker state.
 
-    ``fn_name`` is the fully-qualified registry name
-    ``{fn.__module__}.{fn.__qualname__}`` -- the same value stored in
-    ``TaskRecord.fn_path`` and used as the ARQ ``Function.name`` key by
-    :meth:`aila.platform.tasks.template._Registry.all_functions` (#40-5).
-    Passing the bare ``__qualname__`` here would inherit the cross-module
-    collision documented in CLAUDE.md #19: two modules registering the same
-    bare name would silently overwrite one another in ARQ's function map,
-    so the queue would dispatch the right job id but run the wrong body.
-    ``kwargs`` are forwarded verbatim; ``defer_seconds`` mirrors the
-    ``_defer_by`` scheduling argument. Returns True on success, False when
-    Redis is unreachable or the enqueue raises.
-
-    Shared by:
-    - :meth:`TaskQueue._arq_enqueue_async` (initial submit path).
-    - :meth:`TaskQueue.requeue_failed` (post-failure re-enqueue).
-    - :meth:`aila.platform.tasks.storage.TaskRepository.set_queued_from_paused`
-      (resume-from-pause re-enqueue).
-    All three must go through one code path so future changes to the
-    enqueue convention (queue key template, defer semantics, job-id shape)
-    only need one edit.
+    ARQ ``None`` means the deterministic id already has a job/result. A lost
+    response after ZADD is indistinguishable from a pre-write transport fault;
+    both are therefore ambiguous and callers must reconcile, never replay.
     """
     pool = None
+    job = None
     try:
         settings = RedisSettings.from_dsn(redis_url)
         pool = await create_pool(settings)
@@ -276,28 +271,41 @@ async def _enqueue_arq_job(
         if defer_seconds > 0:
             enqueue_kwargs["_defer_by"] = timedelta(seconds=defer_seconds)
         job = await pool.enqueue_job(fn_name, **enqueue_kwargs)
-        # RFC-07 reconcile wave: ARQ returns ``None`` when a job or its
-        # retained result for ``_job_id`` still lives in Redis (dedup with
-        # keep_result=3600s). A None return means the enqueue was REFUSED,
-        # not performed -- callers treat a False return as leave-status /
-        # retry, so reporting refused-as-success here would let a stale
-        # ``arq:job:<id>`` / ``arq:result:<id>`` fake a live queue. This
-        # is the single enqueue-verification chokepoint every resubmission
-        # path (submit, requeue_failed, set_queued_from_paused, the
-        # same-job-id resume helper) funnels through.
-        return job is not None
+        return "enqueued" if job is not None else "ambiguous"
     except Exception as exc:
-        # Redis / arq errors surface heterogeneously (RedisError, OSError,
-        # ValueError from DSN parsing, TimeoutError). Callers translate a
-        # False return into WorkerUnreachableError / a leave-status action.
         _log.error(
-            "Redis unavailable (endpoint=%s): %s -- async enqueue rejected.",
+            "Redis enqueue outcome ambiguous (endpoint=%s): %s",
             _redis_endpoint(redis_url), type(exc).__name__,
         )
-        return False
+        return "ambiguous"
     finally:
         if pool is not None:
-            await pool.aclose()
+            try:
+                await pool.aclose()
+            except Exception as exc:
+                if job is None:
+                    _log.error("Redis close failed after ambiguous enqueue: %s", type(exc).__name__)
+                else:
+                    _log.warning("Redis close failed after accepted enqueue: %s", type(exc).__name__)
+
+
+async def _enqueue_arq_job(
+    track: str,
+    task_id: str,
+    fn_name: str,
+    kwargs: dict[str, object],
+    redis_url: str,
+    defer_seconds: float = 0.0,
+) -> bool:
+    """Preserve the legacy boolean boundary for unrelated task submissions."""
+    return await _enqueue_arq_job_detailed(
+        track=track,
+        task_id=task_id,
+        fn_name=fn_name,
+        kwargs=kwargs,
+        redis_url=redis_url,
+        defer_seconds=defer_seconds,
+    ) == "enqueued"
 
 
 async def _compensate_arq_enqueue(
@@ -742,6 +750,8 @@ class TaskQueue:
         recover_identity: bool = False,
         bypass_dedup: bool = False,
         defer_seconds: float = 0.0,
+        task_id: str | None = None,
+        preserve_on_ambiguous: bool = False,
     ) -> TaskHandle:
         """Submit a background task. Returns a TaskHandle for status polling.
 
@@ -776,6 +786,11 @@ class TaskQueue:
                 personal owner/execution/grant for the same function and
                 investigation/target (and branch when supplied). Without a
                 historical personal row the submission remains system work.
+            task_id: Optional deterministic TaskRecord/ARQ job identity. An
+                existing identical submission returns its handle regardless of
+                terminal state; a conflicting reuse is rejected.
+            preserve_on_ambiguous: Preserve the committed QUEUED row and raise
+                AmbiguousTaskSubmissionError when Redis acceptance is unknown.
 
         Returns:
             TaskHandle with task_id for polling GET /tasks/{task_id}.
@@ -786,6 +801,13 @@ class TaskQueue:
             WorkerUnreachableError: When Redis/ARQ broker is unreachable.
                 The envelope pipeline (176a) returns HTTP 503 with a hint.
         """
+        if task_id is not None and (not task_id.strip() or len(task_id) > 200):
+            raise ValueError("task_id must be a non-empty bounded string")
+        if preserve_on_ambiguous and task_id is None:
+            raise ValueError("preserve_on_ambiguous requires a deterministic task_id")
+        if bypass_dedup and task_id is not None:
+            raise ValueError("bypass_dedup cannot be combined with deterministic task_id")
+
         # #434: the drain flag lives in Redis, so a drain issued through any
         # TaskQueue instance or process stops every caller's submissions.
         redis_url = self._get_redis_url()
@@ -875,6 +897,23 @@ class TaskQueue:
                 "TaskQueue.submit kwargs must be JSON-serializable "
                 f"(strict mode -- §73): {exc}",
             ) from exc
+
+        if task_id is not None:
+            async with async_session_scope() as identity_session:
+                existing_by_id = (
+                    await identity_session.exec(
+                        select(TaskRecord).where(TaskRecord.id == task_id)
+                    )
+                ).first()
+            if existing_by_id is not None:
+                if (
+                    existing_by_id.fn_path == fn_path
+                    and existing_by_id.input_hash == input_hash
+                    and existing_by_id.track == track
+                    and _record_matches_identity(existing_by_id, identity)
+                ):
+                    return TaskHandle(task_id=task_id)
+                raise ValueError(f"Deterministic task id {task_id!r} is already in use")
 
         if not bypass_dedup:
             async with async_session_scope() as dedup_session:
@@ -966,6 +1005,7 @@ class TaskQueue:
         initial_status = TaskStatus.WAITING if depends_on else TaskStatus.QUEUED
 
         record = TaskRecord(
+            id=task_id or str(uuid.uuid4()),
             track=track,
             fn_path=fn_path,
             fn_module=fn_module,
@@ -998,6 +1038,24 @@ class TaskQueue:
                 # the winner's task_id, so the operator never sees two
                 # ARQ jobs for the same hash.
                 await session.rollback()
+                if task_id is not None:
+                    async with async_session_scope() as id_session:
+                        same_id = (
+                            await id_session.exec(
+                                select(TaskRecord).where(TaskRecord.id == task_id)
+                            )
+                        ).first()
+                    if same_id is not None:
+                        if (
+                            same_id.fn_path == fn_path
+                            and same_id.input_hash == input_hash
+                            and same_id.track == track
+                            and _record_matches_identity(same_id, identity)
+                        ):
+                            return TaskHandle(task_id=task_id)
+                        raise ValueError(
+                            f"Deterministic task id {task_id!r} is already in use"
+                        )
                 async with async_session_scope() as dedup_session:
                     winner = (await dedup_session.exec(
                         select(TaskRecord)
@@ -1043,17 +1101,32 @@ class TaskQueue:
             # Per-investigation backpressure was resolved BEFORE the record
             # commit (L2.3); ``defer_seconds`` is already computed above.
             try:
-                enqueued = await self._arq_enqueue_async(
-                    track=track,
-                    task_id=task_id,
-                    fn_path=fn_path,
-                    fn_module=fn_module,
-                    kwargs=kwargs,
-                    user_id=user_id,
-                    redis_url=redis_url,
-                    defer_seconds=defer_seconds,
-                )
-            except (OSError, TimeoutError, RuntimeError) as exc:
+                if preserve_on_ambiguous:
+                    enqueue_outcome = await self._arq_enqueue_async_detailed(
+                        track=track,
+                        task_id=task_id,
+                        fn_path=fn_path,
+                        fn_module=fn_module,
+                        kwargs=kwargs,
+                        user_id=user_id,
+                        redis_url=redis_url,
+                        defer_seconds=defer_seconds,
+                    )
+                    enqueued = enqueue_outcome == "enqueued"
+                else:
+                    enqueued = await self._arq_enqueue_async(
+                        track=track,
+                        task_id=task_id,
+                        fn_path=fn_path,
+                        fn_module=fn_module,
+                        kwargs=kwargs,
+                        user_id=user_id,
+                        redis_url=redis_url,
+                        defer_seconds=defer_seconds,
+                    )
+            except (OSError, TimeoutError, RuntimeError, RedisError) as exc:
+                if preserve_on_ambiguous:
+                    raise AmbiguousTaskSubmissionError(task_id) from exc
                 # L2.3 exception arm: the enqueue path normally swallows
                 # broker errors into a False return, but a transport
                 # exception that escapes it (a close() failure on the
@@ -1073,6 +1146,8 @@ class TaskQueue:
                     f"Task queue Redis is unreachable (endpoint={_redis_endpoint(redis_url)}) -- submission rejected."
                 ) from exc
             if not enqueued:
+                if preserve_on_ambiguous:
+                    raise AmbiguousTaskSubmissionError(task_id)
                 # Roll back the DB record so a failed enqueue does not leave
                 # a ghost "queued" task sitting in the DB forever. fix §74 --
                 # also clean up any workflow_state_cursor that was created
@@ -1618,6 +1693,28 @@ class TaskQueue:
                 type(exc).__name__,
             )
             return False
+
+    async def _arq_enqueue_async_detailed(
+        self,
+        track: str,
+        task_id: str,
+        fn_path: str,
+        fn_module: str,
+        kwargs: dict[str, object],
+        user_id: str,
+        redis_url: str,
+        defer_seconds: float = 0.0,
+    ) -> str:
+        """Expose broker ambiguity only to deterministic idempotent callers."""
+        _ = fn_module, user_id
+        return await _enqueue_arq_job_detailed(
+            track=track,
+            task_id=task_id,
+            fn_name=fn_path,
+            kwargs=kwargs,
+            redis_url=redis_url,
+            defer_seconds=defer_seconds,
+        )
 
     async def _arq_enqueue_async(
         self,

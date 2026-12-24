@@ -1,13 +1,20 @@
-"""Negative tests for sessions endpoints: 404, 503 error paths.
+"""Negative session tests: 404 ownership and platform-independent 202 submission.
 
 Covers:
   GET  /sessions/{id}/messages  - 404 nonexistent, 404 wrong user
-  POST /sessions/{id}/messages  - 404 nonexistent, 503 no platform
+  POST /sessions/{id}/messages  - 404 nonexistent, 202 without request platform
 """
 from __future__ import annotations
 
 import pytest
 from httpx import AsyncClient
+
+from tests.api.session_chat_contract import InlineChatSubmissions
+
+
+@pytest.fixture(autouse=True)
+def _accept_chat_submissions(monkeypatch):
+    InlineChatSubmissions().install(monkeypatch)
 
 # -- GET /sessions/{id}/messages -----------------------------------------------
 
@@ -28,14 +35,16 @@ async def test_get_messages_nonexistent_session(
 
 @pytest.mark.asyncio
 async def test_get_messages_wrong_user(
-    async_client: AsyncClient, admin_token: str, reader_token: str
+    async_client: AsyncClient,
+    team_scoped_admin_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Session created by admin is not visible to reader (user scoping -> 404)."""
     # Admin creates a session
     resp_create = await async_client.post(
         "/sessions",
         json={"title": "admin-only-session"},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp_create.status_code == 201
     session_id = resp_create.json()["data"]["session_id"]
@@ -43,7 +52,7 @@ async def test_get_messages_wrong_user(
     # Reader tries to read messages from admin's session -> 404
     resp = await async_client.get(
         f"/sessions/{session_id}/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 404
     detail = resp.json()["detail"]
@@ -72,11 +81,7 @@ async def test_post_message_nonexistent(
 async def test_post_message_no_platform(
     async_client: AsyncClient, admin_token: str
 ) -> None:
-    """POST message to a valid session with platform=None returns 503.
-
-    The async_client fixture sets app.state.platform = None.
-    A valid session must exist first, then the 503 fires.
-    """
+    """POST durably accepts an owned message even without a request platform."""
     # Create a session so the session exists
     resp_create = await async_client.post(
         "/sessions",
@@ -91,6 +96,6 @@ async def test_post_message_no_platform(
         json={"content": "hello"},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
-    assert resp.status_code == 503
-    detail = resp.json()["detail"]
-    assert "platform" in detail.lower()
+    assert resp.status_code == 202
+    assert resp.json()["data"]["turn"]["status"] == "queued"
+    assert resp.json()["data"]["message"]["role"] == "user"

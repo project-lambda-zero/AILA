@@ -17,8 +17,11 @@ import {
   useExternalMessageConverter,
   useExternalStoreRuntime,
   type AppendMessage,
+  type AttachmentAdapter,
   type ExternalStoreThreadData,
   type ExternalStoreThreadListAdapter,
+  type MessageStatus,
+  type RespondToToolApprovalOptions,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import { ArrowLeft, Menu, X } from "lucide-react";
@@ -32,6 +35,16 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,16 +74,28 @@ import { useMalwareBranches, useMalwareMessages, usePostMalwareMessage } from ".
 import { apiErrDetail } from "../../api/parse";
 import type { SessionOperationAction } from "../../api/operations";
 import {
+  awaitReadySessionAttachment,
+  cancelSessionTurn,
+  removeSessionAttachment,
+  respondToSessionQuestion,
+  stageSessionAttachment,
   useCreateSession,
   useDeleteSession,
   useSession,
   useSessions,
-  useStreamSessionMessage,
+  useSubmitSessionMessage,
   useSessionMessageHistory,
+  useSessionTurn,
+  useSessionTurns,
   useUpdateSession,
   exportSession,
+  getSessionTurn,
+  type SessionAttachmentMetadata,
   type SessionMessage,
+  type SessionQuestion,
+  type SessionTurn,
 } from "../../api/sessions";
+import { useSessionEvents } from "../../api/sessionEvents";
 import type { Message } from "../../api/types";
 import OperationActionDialog from "../chat/OperationActionDialog";
 import type { OperationBinaryFileMap } from "../chat/operationBinary";
@@ -79,8 +104,10 @@ import StructuredValue from "../pages/StructuredValue";
 import { moduleLabel } from "../nav";
 import { turnProse } from "../pages/xray/parsers";
 import { toast } from "../toast";
+import { useInertDialogPortal } from "../useDialogFocus";
 import type { Workstream, WorkstreamSpecialist } from "./model";
 import type { BoundInvestigation } from "../contract";
+import { isActiveSessionTurn, projectSessionConversation } from "./sessionTurnProjection";
 import "../ChatConsole.css";
 import "./WorkstreamChat.css";
 
@@ -96,19 +123,24 @@ export interface WorkstreamChatProps {
   onOpenXRay: (investigation: BoundInvestigation) => void;
 }
 
+interface SendOperation {
+  controller: AbortController;
+}
+
 interface SendLock {
-  inFlight: boolean;
+  operation: SendOperation | null;
   listeners: Set<() => void>;
 }
 
-// Sending survives a tab switch; no abort signal is tied to this component's lifetime.
+// Sending and its controller survive a component tab switch. Only an explicit
+// Stop, a thread change, or active-thread deletion aborts the request.
 const sendLocks = new Map<string, SendLock>();
 const activeSpecialistContexts = new Map<string, string>();
 
 function lockFor(key: string): SendLock {
   let lock = sendLocks.get(key);
   if (!lock) {
-    lock = { inFlight: false, listeners: new Set() };
+    lock = { operation: null, listeners: new Set() };
     sendLocks.set(key, lock);
   }
   return lock;
@@ -120,27 +152,40 @@ function useSending(key: string): boolean {
     lock.listeners.add(listener);
     return () => {
       lock.listeners.delete(listener);
-      if (!lock.inFlight && lock.listeners.size === 0) sendLocks.delete(key);
+      if (!lock.operation && lock.listeners.size === 0) sendLocks.delete(key);
     };
   }, [key]);
-  const getSnapshot = useCallback(() => sendLocks.get(key)?.inFlight ?? false, [key]);
+  const getSnapshot = useCallback(() => Boolean(sendLocks.get(key)?.operation), [key]);
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
-function acquireSend(key: string): boolean {
+function acquireSend(key: string): SendOperation | null {
   const lock = lockFor(key);
-  if (lock.inFlight) return false;
-  lock.inFlight = true;
+  if (lock.operation) return null;
+  const operation = { controller: new AbortController() };
+  lock.operation = operation;
   for (const listener of lock.listeners) listener();
-  return true;
+  return operation;
 }
 
-function releaseSend(key: string): void {
+function isCurrentSend(key: string, operation: SendOperation): boolean {
+  return sendLocks.get(key)?.operation === operation;
+}
+
+function releaseSend(key: string, operation: SendOperation): void {
   const lock = sendLocks.get(key);
-  if (!lock) return;
-  lock.inFlight = false;
+  if (!lock || lock.operation !== operation) return;
+  lock.operation = null;
   for (const listener of lock.listeners) listener();
   if (lock.listeners.size === 0) sendLocks.delete(key);
+}
+
+function abortSend(key: string): SendOperation | null {
+  const operation = sendLocks.get(key)?.operation;
+  if (!operation) return null;
+  operation.controller.abort();
+  releaseSend(key, operation);
+  return operation;
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -285,10 +330,11 @@ function WorkstreamMessageExtras(): JSX.Element | null {
 interface WorkstreamMessage {
   id: string;
   role: "user" | "assistant" | "system";
-  content: string;
+  content: ThreadMessageLike["content"];
   createdAt?: Date;
   pending?: boolean;
   optimistic?: boolean;
+  status?: MessageStatus;
   actions?: SessionOperationAction[];
   payloadKind?: string;
   payload?: Record<string, unknown>;
@@ -299,16 +345,6 @@ function optionalDate(value: string | null | undefined): Date | undefined {
   if (!value) return undefined;
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? undefined : date;
-}
-
-function sessionMessage(message: SessionMessage): WorkstreamMessage {
-  return {
-    id: message.message_id,
-    role: message.role,
-    content: message.content,
-    createdAt: optionalDate(message.created_at),
-    actions: message.role === "assistant" ? message.actions : undefined,
-  };
 }
 
 function specialistMessage(message: Message, title: string): WorkstreamMessage {
@@ -328,12 +364,15 @@ function specialistMessage(message: Message, title: string): WorkstreamMessage {
 }
 
 function convertWorkstreamMessage(message: WorkstreamMessage): ThreadMessageLike {
+  const hasText = typeof message.content === "string"
+    ? Boolean(message.content)
+    : message.content.some((part) => part.type === "text" && Boolean(part.text));
   return {
     id: message.id,
     role: message.role,
-    content: message.content ? [{ type: "text", text: message.content }] : [],
+    content: message.content,
     createdAt: message.createdAt,
-    status: message.pending ? { type: "running" } : undefined,
+    status: message.status ?? (message.pending ? { type: "running" } : undefined),
     metadata: {
       isOptimistic: message.optimistic,
       custom: {
@@ -341,9 +380,95 @@ function convertWorkstreamMessage(message: WorkstreamMessage): ThreadMessageLike
         specialistPayloadKind: message.payloadKind,
         specialistPayload: message.payload,
         workstreamPending: message.pending,
-        workstreamHasText: Boolean(message.content),
+        workstreamHasText: hasText,
         workstreamWorkingLabel: message.workingLabel,
       },
+    },
+  };
+}
+
+interface SessionComposerInput {
+  content: string;
+  attachmentIds: string[];
+  attachmentParts: Extract<Exclude<ThreadMessageLike["content"], string>[number], { type: "file" }>[];
+}
+
+function sessionComposerInput(message: AppendMessage): SessionComposerInput {
+  let text = "";
+  const attachmentIds: string[] = [];
+  const attachmentParts: SessionComposerInput["attachmentParts"] = [];
+  for (const part of message.content) {
+    if (part.type === "text") text += part.text;
+    else throw new Error("Only text and staged document attachments are supported.");
+  }
+  for (const attachment of message.attachments ?? []) {
+    for (const part of attachment.content) {
+      if (part.type !== "file" || part.sourceType !== "id" || !part.data) {
+        throw new Error("Only staged document attachments are supported.");
+      }
+      attachmentIds.push(part.data);
+      attachmentParts.push(part);
+    }
+  }
+  const content = text.trim();
+  if (!content) throw new Error("A message is required.");
+  if (new Set(attachmentIds).size !== attachmentIds.length) throw new Error("Each document can be attached only once.");
+  return { content, attachmentIds, attachmentParts };
+}
+
+const SESSION_ATTACHMENT_ACCEPT = [
+  ".txt", ".md", ".markdown", ".log", ".csv", ".json", ".yaml", ".yml", ".pdf", ".docx", ".xlsx",
+  ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".rs", ".c", ".h", ".cc", ".cpp", ".hpp",
+  ".cs", ".sh", ".bash", ".ps1", ".sql", ".rb", ".php", ".toml", ".ini", ".cfg",
+].join(",");
+
+function stagedSessionAttachmentAdapter(): AttachmentAdapter {
+  const staged = new Map<string, SessionAttachmentMetadata>();
+  const uploads = new Map<string, AbortController>();
+  return {
+    accept: SESSION_ATTACHMENT_ACCEPT,
+    async *add({ file }) {
+      const id = crypto.randomUUID();
+      const controller = new AbortController();
+      uploads.set(id, controller);
+      const local = { id, type: "document" as const, name: file.name, contentType: file.type, file };
+      try {
+        yield { ...local, status: { type: "running" as const, reason: "uploading" as const, progress: 0 } };
+        const uploaded = await stageSessionAttachment(file, controller.signal);
+        staged.set(id, uploaded);
+        const ready = await awaitReadySessionAttachment(uploaded, (attachment) => {
+          staged.set(id, attachment);
+        }, controller.signal);
+        yield { ...local, contentType: ready.media_type, status: { type: "requires-action" as const, reason: "composer-send" as const } };
+      } finally {
+        uploads.delete(id);
+      }
+    },
+    async remove(attachment) {
+      uploads.get(attachment.id)?.abort();
+      const uploaded = staged.get(attachment.id);
+      if (uploaded) await removeSessionAttachment(uploaded.attachment_id);
+      staged.delete(attachment.id);
+    },
+    async send(attachment) {
+      const uploaded = staged.get(attachment.id);
+      if (!uploaded || uploaded.status !== "ready") {
+        throw new Error("The document is not ready. Wait for parsing or remove the failed attachment.");
+      }
+      return {
+        ...attachment,
+        name: uploaded.filename,
+        contentType: uploaded.media_type,
+        status: { type: "complete" },
+        content: [{
+          type: "file",
+          id: uploaded.attachment_id,
+          data: uploaded.attachment_id,
+          sourceType: "id",
+          filename: uploaded.filename,
+          mimeType: uploaded.media_type,
+        }],
+      };
     },
   };
 }
@@ -510,18 +635,29 @@ interface ObjectiveAttempt {
   selectionRevision: number;
   startedWithoutSession: boolean;
   content: string;
+  attachmentIds: string[];
+  attachmentParts: SessionComposerInput["attachmentParts"];
   idempotencyKey: string;
+  createIdempotencyKey: string;
   createdAt: string;
   knownMessageIds: Set<string>;
-  streamedText: string;
-  response: SessionMessage | null;
+  userMessageId: string | null;
+  turnId: string | null;
+  turnAttempt: number | null;
   failed: boolean;
+  cancelRequested: boolean;
+}
+
+interface DeleteTarget {
+  threadId: string;
+  title: string;
 }
 
 type SessionThread = ExternalStoreThreadData<"regular"> & { lastMessageAt?: Date };
 
 const EMPTY_SESSION_MESSAGES: SessionMessage[] = [];
 const EMPTY_SPECIALIST_MESSAGES: Message[] = [];
+const TERMINAL_TURN_STATUSES = new Set<SessionTurn["status"]>(["completed", "failed", "cancelled"]);
 
 function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const { workstream, onSessionChange, onDraftChange, onOpenWizard, onOpenXRay } = props;
@@ -536,6 +672,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const [actionSecrets, setActionSecrets] = useState<Record<string, OperationSecretMap>>({});
   const [attempts, setAttempts] = useState<ReadonlyMap<string, ObjectiveAttempt>>(() => new Map());
   const attemptsRef = useRef<ReadonlyMap<string, ObjectiveAttempt>>(attempts);
+  const submissionControllersRef = useRef(new Map<string, AbortController>());
   const [selectionRevision, setSelectionRevision] = useState(0);
   const selectionRevisionRef = useRef(0);
   const sessionIdRef = useRef(sessionId);
@@ -578,10 +715,52 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const updateSession = useUpdateSession();
   const deleteSession = useDeleteSession();
   const createSession = useCreateSession();
-  const streamSessionMessage = useStreamSessionMessage(sessionId);
+  const submitMessage = useSubmitSessionMessage(sessionId);
+  const turnsQuery = useSessionTurns(sessionId);
   const messages = messagesQuery.data?.items ?? EMPTY_SESSION_MESSAGES;
+  const [turnOverride, setTurnOverride] = useState<SessionTurn | null>(null);
+  const [turnOverrideCursor, setTurnOverrideCursor] = useState(0);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [answeredQuestions, setAnsweredQuestions] = useState<ReadonlyMap<string, SessionQuestion>>(() => new Map());
+  const attachmentAdapter = useMemo(stagedSessionAttachmentAdapter, [workstream.id]);
+  const events = useSessionEvents({
+    sessionId,
+    onEvent: (event) => {
+      if (event.event_type === "turn.queued" || event.event_type === "turn.requeued" || event.event_type === "turn.completed") {
+        void messagesQuery.refetch();
+      }
+      if (event.event_type.startsWith("turn.") || event.event_type.startsWith("question.")) {
+        void turnsQuery.refetch();
+        void sessionsQuery.refetch();
+      }
+      if (event.event_type === "operation.updated") {
+        void messagesQuery.refetch();
+      }
+    },
+    onResync: () => {
+      void messagesQuery.refetch();
+      void turnsQuery.refetch();
+      void sessionsQuery.refetch();
+    },
+  });
+  const waitingTurnId = turnOverride?.session_id === sessionId && turnOverride.status === "waiting_for_user"
+    ? turnOverride.turn_id
+    : turnsQuery.data?.active?.status === "waiting_for_user" ? turnsQuery.data.active.turn_id : null;
+  const turnDetailQuery = useSessionTurn(sessionId, waitingTurnId);
   const compact = useCompactHistory();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const deletePendingRef = useRef(false);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteInvokerRef = useRef<HTMLElement | null>(null);
+  const deleteDialogRef = useInertDialogPortal<HTMLDivElement>(deleteInvokerRef);
+  useEffect(() => {
+    if (!deleteTarget) return;
+    const frame = window.requestAnimationFrame(() => deleteCancelRef.current?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [deleteTarget]);
   draftRef.current = draft;
   sessionIdRef.current = sessionId;
   workstreamIdRef.current = workstream.id;
@@ -628,10 +807,15 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     if (!compact) setHistoryOpen(false);
   }, [compact]);
 
-  const createBoundSession = async (title: string, attempt: ObjectiveAttempt): Promise<string> => {
-    const session = await createSession.mutateAsync({ title });
+  const createBoundSession = async (title: string, attempt: ObjectiveAttempt, operation: SendOperation, signal: AbortSignal): Promise<string> => {
+    const session = await createSession.mutateAsync({
+      title,
+      idempotencyKey: attempt.createIdempotencyKey,
+      signal,
+    });
     const currentAttempt = attemptsRef.current.get(attempt.id);
-    const selectionIsCurrent = currentAttempt !== undefined
+    const selectionIsCurrent = isCurrentSend(sendKey, operation)
+      && currentAttempt !== undefined
       && selectionRevisionRef.current === attempt.selectionRevision
       && workstreamIdRef.current === attempt.workstreamId
       && sessionIdRef.current === null;
@@ -646,72 +830,207 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     return session.session_id;
   };
 
+  const reconcileCancelledSubmission = async (
+    current: ObjectiveAttempt,
+    targetSessionId: string,
+    operation: SendOperation,
+  ): Promise<void> => {
+    let knownTurnId = current.turnId;
+    let targetAttempt = current.turnAttempt;
+    let replayRequired = true;
+    let backoff = 100;
+    while (isCurrentSend(sendKey, operation) && attemptsRef.current.get(current.id)?.cancelRequested) {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 15_000);
+      try {
+        let snapshot: SessionTurn;
+        if (!replayRequired && knownTurnId && targetAttempt !== null) {
+          const detail = await getSessionTurn(targetSessionId, knownTurnId, controller.signal);
+          snapshot = detail.turn;
+          setTurnOverrideCursor(detail.cursor);
+        } else {
+          const submission = await submitMessage.mutateAsync({
+            content: current.content,
+            attachmentIds: current.attachmentIds,
+            idempotencyKey: current.idempotencyKey,
+            sessionId: targetSessionId,
+            signal: controller.signal,
+          });
+          snapshot = submission.turn;
+          replayRequired = false;
+          setTurnOverrideCursor(submission.cursor);
+          knownTurnId = snapshot.turn_id;
+          targetAttempt = snapshot.attempt;
+          patchAttempt(current.id, {
+            sessionId: targetSessionId,
+            turnId: snapshot.turn_id,
+            turnAttempt: snapshot.attempt,
+            userMessageId: snapshot.user_message_id,
+          });
+        }
+
+        if (snapshot.attempt !== targetAttempt) {
+          setTurnOverride(snapshot);
+          patchAttempt(current.id, {
+            turnId: snapshot.turn_id,
+            turnAttempt: snapshot.attempt,
+            failed: false,
+            cancelRequested: false,
+          });
+          setCancelError(null);
+          return;
+        }
+        if (TERMINAL_TURN_STATUSES.has(snapshot.status)) {
+          setTurnOverride(snapshot);
+          patchAttempt(current.id, { failed: false, cancelRequested: false });
+          setCancelError(null);
+          return;
+        }
+        if (snapshot.status !== "cancelling") {
+          const detail = await cancelSessionTurn(targetSessionId, snapshot.turn_id, targetAttempt);
+          snapshot = detail.turn;
+          setTurnOverrideCursor(detail.cursor);
+          setTurnOverride(snapshot);
+          if (snapshot.attempt !== targetAttempt) {
+            patchAttempt(current.id, {
+              turnAttempt: snapshot.attempt,
+              failed: false,
+              cancelRequested: false,
+            });
+            setCancelError(null);
+            return;
+          }
+          if (TERMINAL_TURN_STATUSES.has(snapshot.status)) {
+            patchAttempt(current.id, { failed: false, cancelRequested: false });
+            setCancelError(null);
+            return;
+          }
+        }
+        setCancelError(null);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+          setTurnOverrideCursor(0);
+          setTurnOverride(null);
+          patchAttempt(current.id, {
+            turnId: knownTurnId,
+            turnAttempt: targetAttempt,
+            failed: false,
+            cancelRequested: true,
+          });
+          setCancelError(null);
+          return;
+        }
+        patchAttempt(current.id, { failed: false, cancelRequested: true });
+        setCancelError(`Cancellation recovery will retry automatically. ${apiErrDetail(error)}`);
+      } finally {
+        window.clearTimeout(timeout);
+        void turnsQuery.refetch();
+        void messagesQuery.refetch();
+        void sessionsQuery.refetch();
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, backoff));
+      backoff = Math.min(backoff * 2, 2_000);
+    }
+  };
+
   const initialHistoryLoading = (sessionsQuery.isLoading && !sessionsQuery.data)
     || Boolean(sessionId && messagesQuery.isLoading && !messagesQuery.data);
 
   const runSend = async (
-    content: string,
+    input: SessionComposerInput,
     requestedSessionId: string | null,
     previousAttempt?: ObjectiveAttempt,
   ): Promise<void> => {
-    if (!content || createSession.isPending || initialHistoryLoading || !acquireSend(sendKey)) return;
+    if (!input.content || (previousAttempt && !previousAttempt.idempotencyKey) || createSession.isPending || initialHistoryLoading) return;
+    const operation = acquireSend(sendKey);
+    if (!operation) return;
     const current: ObjectiveAttempt = previousAttempt ? {
       ...previousAttempt,
       sessionId: requestedSessionId,
       selectionRevision: selectionRevisionRef.current,
       knownMessageIds: new Set(messages.map((message) => message.message_id)),
-      streamedText: "",
-      response: null,
       failed: false,
+      cancelRequested: false,
     } : {
       id: crypto.randomUUID(),
       workstreamId: workstream.id,
       sessionId: requestedSessionId,
       selectionRevision: selectionRevisionRef.current,
       startedWithoutSession: requestedSessionId === null,
-      content,
+      content: input.content,
+      attachmentIds: input.attachmentIds,
+      attachmentParts: input.attachmentParts,
       idempotencyKey: crypto.randomUUID(),
+      createIdempotencyKey: "",
       createdAt: new Date().toISOString(),
       knownMessageIds: new Set(messages.map((message) => message.message_id)),
-      streamedText: "",
-      response: null,
+      userMessageId: null,
+      turnId: null,
+      turnAttempt: null,
       failed: false,
+      cancelRequested: false,
     };
+    if (!previousAttempt) current.createIdempotencyKey = `session-create:${current.id}`;
     publishAttempt(current);
-    if (draftRef.current.trim() === content) changeDraft("");
+    if (draftRef.current.trim() === input.content) changeDraft("");
+    const controller = new AbortController();
+    submissionControllersRef.current.set(current.id, controller);
     let targetSessionId = requestedSessionId;
     try {
-      targetSessionId = targetSessionId ?? await createBoundSession(content.slice(0, 40), current);
+      targetSessionId = targetSessionId ?? await createBoundSession(input.content.slice(0, 40), current, operation, controller.signal);
+      if (!isCurrentSend(sendKey, operation)
+        || (current.startedWithoutSession && selectionRevisionRef.current !== current.selectionRevision)) return;
       patchAttempt(current.id, { sessionId: targetSessionId });
-      const returned = await streamSessionMessage.mutateAsync({
-        content,
+      const submission = await submitMessage.mutateAsync({
+        content: input.content,
+        attachmentIds: current.attachmentIds,
         idempotencyKey: current.idempotencyKey,
         sessionId: targetSessionId,
-        onToken: (token) => {
-          const latest = attemptsRef.current.get(current.id);
-          if (!latest) return;
-          patchAttempt(current.id, { streamedText: latest.streamedText + token });
-        },
+        signal: controller.signal,
       });
-      if (returned.role === "assistant" || returned.role === "system") {
-        patchAttempt(current.id, { response: returned, streamedText: "" });
+      if (controller.signal.aborted) {
+        patchAttempt(current.id, { cancelRequested: true, failed: false });
+        await reconcileCancelledSubmission(current, targetSessionId, operation);
+        return;
       }
+      if (!isCurrentSend(sendKey, operation)) return;
+      setTurnOverrideCursor(submission.cursor);
+      setTurnOverride(submission.turn);
+      setCancelError(null);
+      patchAttempt(current.id, {
+        sessionId: targetSessionId,
+        turnId: submission.turn.turn_id,
+        turnAttempt: submission.turn.attempt,
+        userMessageId: submission.turn.user_message_id,
+        failed: false,
+      });
     } catch (error) {
-      patchAttempt(current.id, { failed: true, response: null });
+      if (controller.signal.aborted) {
+        patchAttempt(current.id, { failed: false, cancelRequested: true });
+        if (targetSessionId) await reconcileCancelledSubmission(current, targetSessionId, operation);
+        return;
+      }
+      if (!isCurrentSend(sendKey, operation)) return;
+      patchAttempt(current.id, { failed: true });
       toast.fail("send message", error);
     } finally {
-      releaseSend(sendKey);
+      submissionControllersRef.current.delete(current.id);
+      releaseSend(sendKey, operation);
     }
   };
 
   const onNew = async (message: AppendMessage): Promise<void> => {
-    await runSend(appendText(message), sessionId);
+    await runSend(sessionComposerInput(message), sessionId);
   };
 
   const switchToThread = (nextSessionId: string): void => {
     closeMobileHistory();
     if (nextSessionId === sessionId) return;
     invalidateSelection();
+    setTurnOverrideCursor(0);
+    setTurnOverride(null);
+    setAnsweredQuestions(new Map());
+    setCancelError(null);
     syncedSessionRef.current = nextSessionId;
     onSessionChange(
       workstream.id,
@@ -724,6 +1043,10 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const switchToNewThread = (): void => {
     closeMobileHistory();
     invalidateSelection();
+    setTurnOverrideCursor(0);
+    setTurnOverride(null);
+    setAnsweredQuestions(new Map());
+    setCancelError(null);
     syncedSessionRef.current = null;
     onSessionChange(workstream.id, null);
   };
@@ -742,6 +1065,15 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     title: session.title,
     lastMessageAt: optionalDate(session.last_message_at ?? session.created_at),
   })), [archivedSessionsQuery.data]);
+  const deleteThread = async (threadId: string): Promise<void> => {
+    try {
+      await deleteSession.mutateAsync(threadId);
+      if (threadId === sessionId) switchToNewThread();
+    } catch (error) {
+      toast.fail("delete conversation", error);
+      throw error;
+    }
+  };
   const threadList: ExternalStoreThreadListAdapter = {
     threadId: sessionId ?? `new-${workstream.id}`,
     isLoading: sessionsQuery.isLoading,
@@ -775,15 +1107,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         throw error;
       }
     },
-    onDelete: async (threadId) => {
-      try {
-        await deleteSession.mutateAsync(threadId);
-        if (threadId === sessionId) switchToNewThread();
-      } catch (error) {
-        toast.fail("delete conversation", error);
-        throw error;
-      }
-    },
+    onDelete: deleteThread,
   };
 
   const downloadThread = async (threadId: string, title: string): Promise<void> => {
@@ -801,64 +1125,178 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     }
   };
 
-  const visibleAttempt = Array.from(attempts.values()).reverse().find((candidate) => (
+  const localAttempt = Array.from(attempts.values()).reverse().find((candidate) => (
     candidate.workstreamId === workstream.id
     && (sessionId !== null
       ? candidate.sessionId === sessionId
       : candidate.startedWithoutSession
         && candidate.selectionRevision === selectionRevision)
   )) ?? null;
-  const attemptRunning = Boolean(visibleAttempt && sending && !visibleAttempt.response && !visibleAttempt.failed);
-  const durableMessages = useMemo(() => messages.map(sessionMessage), [messages]);
+  const queriedOverride = turnOverride
+    ? [turnsQuery.data?.active, turnsQuery.data?.latest].find((candidate) => candidate?.turn_id === turnOverride.turn_id)
+    : undefined;
+  const overrideIsCurrent = turnOverride?.session_id === sessionId
+    && !(queriedOverride && queriedOverride.updated_at >= turnOverride.updated_at);
+  const latestTurn = overrideIsCurrent ? turnOverride : turnsQuery.data?.latest ?? null;
+  const activeTurn = overrideIsCurrent
+    ? (isActiveSessionTurn(turnOverride.status) ? turnOverride : null)
+    : turnsQuery.data?.active ?? null;
+  const snapshotCursor = overrideIsCurrent
+    ? turnOverrideCursor
+    : turnDetailQuery.data?.cursor ?? turnsQuery.data?.cursor ?? 0;
+  const projection = useMemo(() => projectSessionConversation({
+    messages,
+    events: events.events,
+    active: activeTurn,
+    latest: latestTurn,
+    snapshotCursor,
+    pendingQuestion: turnDetailQuery.data?.pending_question,
+    answeredQuestions,
+  }), [messages, events.events, activeTurn, latestTurn, snapshotCursor, turnDetailQuery.data, answeredQuestions]);
+  const currentTurn = projection.turn;
+  const durableTerminalAttempt = useMemo<ObjectiveAttempt | null>(() => {
+    if (!sessionId || !currentTurn || (currentTurn.status !== "failed" && currentTurn.status !== "cancelled")) return null;
+    const user = messages.find((message) => message.role === "user" && (
+      message.message_id === currentTurn.user_message_id
+      || (currentTurn.user_message_id === "" && message.turn_id === currentTurn.turn_id)
+    ));
+    if (!user) return null;
+    return {
+      id: `durable-${currentTurn.turn_id}`,
+      workstreamId: workstream.id,
+      sessionId,
+      selectionRevision,
+      startedWithoutSession: false,
+      content: user.content,
+      attachmentIds: (user.attachments ?? []).map((attachment) => attachment.attachment_id),
+      attachmentParts: (user.attachments ?? []).map((attachment) => ({
+        type: "file",
+        sourceType: "id",
+        data: attachment.attachment_id,
+        filename: attachment.filename,
+        mimeType: attachment.media_type,
+      })),
+      idempotencyKey: currentTurn.idempotency_key,
+      createIdempotencyKey: `session-create:durable-${currentTurn.turn_id}`,
+      createdAt: user.created_at ?? currentTurn.created_at,
+      knownMessageIds: new Set([user.message_id]),
+      userMessageId: user.message_id,
+      turnId: currentTurn.turn_id,
+      turnAttempt: currentTurn.attempt,
+      failed: false,
+      cancelRequested: false,
+    };
+  }, [sessionId, currentTurn, messages, workstream.id, selectionRevision]);
+  const visibleAttempt = localAttempt ?? durableTerminalAttempt;
+  const serverRunning = isActiveSessionTurn(currentTurn?.status);
+  const submitting = Boolean(visibleAttempt && sending && !visibleAttempt.failed);
   const localMessages = useMemo<WorkstreamMessage[]>(() => {
     if (!visibleAttempt) return [];
-    const local: WorkstreamMessage[] = [];
     const durableEcho = messages.some((message) => (
-      !visibleAttempt.knownMessageIds.has(message.message_id)
-      && message.role === "user"
-      && message.content === visibleAttempt.content
+      message.role === "user" && (
+        (visibleAttempt.userMessageId !== null && message.message_id === visibleAttempt.userMessageId)
+        || (visibleAttempt.userMessageId === null
+          && !visibleAttempt.knownMessageIds.has(message.message_id)
+          && message.content === visibleAttempt.content)
+      )
     ));
-    if (!durableEcho) {
-      local.push({
-        id: `pending-${visibleAttempt.id}`,
-        role: "user",
-        content: visibleAttempt.content,
-        createdAt: optionalDate(visibleAttempt.createdAt),
-        optimistic: true,
-      });
-    }
-    if (visibleAttempt.response && !messages.some((message) => message.message_id === visibleAttempt.response?.message_id)) {
-      local.push(sessionMessage(visibleAttempt.response));
-    } else if (!visibleAttempt.response && (attemptRunning || (visibleAttempt.failed && visibleAttempt.streamedText))) {
-      local.push({
-        id: `streaming-${visibleAttempt.id}`,
-        role: "assistant",
-        content: visibleAttempt.streamedText,
-        pending: attemptRunning,
-        optimistic: true,
-        workingLabel: "AILA is working",
-      });
-    }
-    return local;
-  }, [visibleAttempt, messages, attemptRunning]);
+    return durableEcho ? [] : [{
+      id: `pending-${visibleAttempt.id}`,
+      role: "user",
+      content: [{ type: "text", text: visibleAttempt.content }, ...visibleAttempt.attachmentParts],
+      createdAt: optionalDate(visibleAttempt.createdAt),
+      optimistic: true,
+    }];
+  }, [visibleAttempt, messages]);
+  const durableMessages = useMemo<WorkstreamMessage[]>(() => projection.messages.map((message) => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    createdAt: message.createdAt,
+    status: message.status,
+    pending: message.status?.type === "running" || message.status?.type === "requires-action",
+    actions: message.role === "assistant" ? message.actions : undefined,
+    workingLabel: "AILA is working",
+  })), [projection.messages]);
   const displayMessages = useMemo(() => [...durableMessages, ...localMessages], [durableMessages, localMessages]);
   const convertedMessages = useExternalMessageConverter({
     callback: convertWorkstreamMessage,
     messages: displayMessages,
-    isRunning: attemptRunning,
+    isRunning: serverRunning || submitting,
     joinStrategy: "none",
   });
   const runtime = useExternalStoreRuntime({
     messages: convertedMessages,
-    isRunning: attemptRunning,
+    isRunning: serverRunning || submitting,
+    activeRunId: currentTurn?.turn_id,
     isLoading: Boolean(sessionId && messagesQuery.isLoading && !messagesQuery.data),
-    isSendDisabled: sending || createSession.isPending || initialHistoryLoading,
+    isSendDisabled: serverRunning || sending || createSession.isPending || initialHistoryLoading,
     hasEarlier: messagesQuery.hasNextPage,
     onLoadEarlier: async () => {
       await messagesQuery.fetchNextPage();
     },
     onNew,
-    adapters: { threadList },
+    onCancel: async () => {
+      const targetSessionId = sessionId ?? visibleAttempt?.sessionId ?? null;
+      const turnId = currentTurn?.turn_id ?? visibleAttempt?.turnId ?? null;
+      if (!submitting && !serverRunning) return;
+      setCancelError(null);
+      if (submitting && visibleAttempt) {
+        patchAttempt(visibleAttempt.id, { cancelRequested: true, failed: false });
+        submissionControllersRef.current.get(visibleAttempt.id)?.abort();
+        return;
+      }
+      if (!targetSessionId || !turnId) return;
+      try {
+        const detail = await cancelSessionTurn(
+          targetSessionId,
+          turnId,
+          currentTurn?.attempt ?? visibleAttempt?.turnAttempt ?? undefined,
+        );
+        setTurnOverrideCursor(detail.cursor);
+        setTurnOverride(detail.turn);
+        if (visibleAttempt) patchAttempt(visibleAttempt.id, {
+          turnId,
+          turnAttempt: detail.turn.attempt,
+          cancelRequested: false,
+        });
+        void turnsQuery.refetch();
+      } catch (error) {
+        setCancelError(apiErrDetail(error));
+      }
+    },
+    onRespondToToolApproval: async (response: RespondToToolApprovalOptions) => {
+      const owner = projection.messages.find((message) => message.content.some((part) => (
+        part.type === "tool-call" && part.approval?.id === response.approvalId
+      )));
+      if (!sessionId || !owner?.turnId) throw new Error("This question is no longer available in the selected conversation.");
+      const groupedAnswers = response.answers ? Object.values(response.answers) : [];
+      const selectedOptionIds = [
+        ...(response.optionId !== undefined ? [response.optionId] : []),
+        ...groupedAnswers.flatMap((answer) => answer.optionIds ?? []),
+      ];
+      const freeformText = response.text ?? groupedAnswers.find((answer) => answer.text !== undefined)?.text ?? null;
+      const hasAnswer = selectedOptionIds.length > 0 || freeformText !== null || groupedAnswers.length > 0;
+      const declined = response.approved === false && !hasAnswer;
+      if (!declined && selectedOptionIds.length === 0 && freeformText === null) {
+        throw new Error("Choose an option or enter an answer.");
+      }
+      if (declined && hasAnswer) throw new Error("A dismissed question cannot include an answer.");
+      try {
+        const settled = await respondToSessionQuestion(
+          sessionId,
+          owner.turnId,
+          response.approvalId,
+          declined ? null : { selected_option_ids: selectedOptionIds, freeform_text: freeformText },
+        );
+        setAnsweredQuestions((existing) => new Map(existing).set(response.approvalId, settled.question));
+        setTurnOverride(settled.turn);
+        void turnsQuery.refetch();
+      } catch (error) {
+        throw new Error(apiErrDetail(error));
+      }
+    },
+    adapters: { threadList, attachments: attachmentAdapter },
   });
 
   const openAction = useCallback((action: SessionOperationAction, files?: OperationBinaryFileMap, secrets?: OperationSecretMap): void => {
@@ -874,11 +1312,20 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     setActionSessionId(null);
   };
 
-  const successfulEmpty = Boolean(sessionId && messagesQuery.data && !messagesQuery.isError && displayMessages.length === 0 && !sending);
-  const empty = !sessionId && displayMessages.length === 0;
-  const chatState = visibleAttempt?.failed || messagesQuery.isError
+  const attemptFailed = Boolean(visibleAttempt && (
+    visibleAttempt.failed
+    || (visibleAttempt.turnId === currentTurn?.turn_id && currentTurn.status === "failed")
+  ));
+  const attemptCancelled = Boolean(visibleAttempt && (
+    (visibleAttempt.turnId === currentTurn?.turn_id && currentTurn.status === "cancelled")
+    || (visibleAttempt.cancelRequested && !sending && !visibleAttempt.failed)
+  ));
+  const retryKeyUnavailable = Boolean(visibleAttempt && !visibleAttempt.idempotencyKey);
+  const successfulEmpty = Boolean(sessionId && messagesQuery.data && !messagesQuery.isError && displayMessages.length === 0 && !submitting && !serverRunning);
+  const empty = !sessionId && displayMessages.length === 0 && !submitting;
+  const chatState = attemptFailed || messagesQuery.isError || cancelError
     ? "error"
-    : (sessionId && messagesQuery.isLoading && !messagesQuery.data) || (sending && !messagesQuery.data)
+    : (sessionId && messagesQuery.isLoading && !messagesQuery.data) || (submitting && !messagesQuery.data)
       ? "loading"
       : empty || successfulEmpty ? "empty" : "success";
   const bound = workstream.bound;
@@ -886,6 +1333,47 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     MessageExtras: WorkstreamMessageExtras,
     ...(sessionId ? { Welcome: NullWelcome } : {}),
   }), [sessionId]);
+
+  const requestDelete = (threadId: string, title: string, invoker: HTMLElement | null): void => {
+    deleteInvokerRef.current = invoker;
+    setDeleteError(null);
+    setDeleteTarget({ threadId, title });
+  };
+
+  const closeDelete = (): void => {
+    if (deletePendingRef.current) return;
+    const invoker = deleteInvokerRef.current;
+    setDeleteTarget(null);
+    setDeleteError(null);
+    window.requestAnimationFrame(() => {
+      if (invoker?.isConnected) invoker.focus({ preventScroll: true });
+    });
+  };
+
+  const confirmDelete = async (): Promise<void> => {
+    const target = deleteTarget;
+    if (!target || deletePendingRef.current) return;
+    const focusRoot = deleteInvokerRef.current?.closest("[data-testid='workstream-chat']") ?? null;
+    deletePendingRef.current = true;
+    setDeletePending(true);
+    setDeleteError(null);
+    try {
+      await deleteThread(target.threadId);
+      setDeleteTarget(null);
+      window.setTimeout(() => {
+        const fallback = focusRoot?.querySelector<HTMLElement>("[data-slot='aui_thread-list-item-trigger']")
+          ?? focusRoot?.querySelector<HTMLElement>("[data-slot='aui_thread-list-new']")
+          ?? focusRoot?.querySelector<HTMLElement>("[data-testid='workstream-composer'] textarea");
+        fallback?.focus({ preventScroll: true });
+      }, 0);
+    } catch (error) {
+      setDeleteError(`Could not delete "${target.title}". The conversation was not removed and your selection is unchanged. ${apiErrDetail(error)}`);
+    } finally {
+      deletePendingRef.current = false;
+      setDeletePending(false);
+    }
+  };
+
   const historyContent = (
     <>
       <div className="workstream-chat__history-header">
@@ -913,7 +1401,10 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         </ChatNotice>
       ) : null}
       <div className="workstream-chat__history-list">
-        <ThreadList onExport={(threadId, title) => void downloadThread(threadId, title)} />
+        <ThreadList
+          onExport={(threadId, title) => void downloadThread(threadId, title)}
+          onDeleteRequest={requestDelete}
+        />
       </div>
     </>
   );
@@ -926,6 +1417,10 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
             className="workstream-chat"
             data-testid="workstream-chat"
             data-state={chatState}
+            data-turn-state={visibleAttempt?.cancelRequested && !sending ? "cancelled" : currentTurn?.status ?? (
+              visibleAttempt?.cancelRequested ? "cancelling" : submitting ? "submitting" : "idle"
+            )}
+            data-live-state={events.state}
           >
             {compact ? (
               <DialogContent
@@ -964,18 +1459,48 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
                   </ChatNotice>
                 ) : null}
                 {successfulEmpty ? <ChatNotice>No messages yet.</ChatNotice> : null}
-                {visibleAttempt?.failed ? (
-                  <ChatNotice error>
-                    <span>The message could not be completed. The sent text remains above.</span>
+                {currentTurn?.status === "cancelling" || (visibleAttempt?.cancelRequested && sending) ? (
+                  <ChatNotice><span>Cancellation requested. Waiting for the worker to acknowledge it.</span></ChatNotice>
+                ) : null}
+                {cancelError ? <ChatNotice error><span>Could not stop generation: {cancelError}</span></ChatNotice> : null}
+                {attemptCancelled && visibleAttempt ? (
+                  <ChatNotice>
+                    <span>Generation stopped. The sent text and any partial reply remain above.</span>
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => void runSend(visibleAttempt.content, visibleAttempt.sessionId, visibleAttempt)}
+                      disabled={retryKeyUnavailable}
+                      onClick={() => void runSend({
+                        content: visibleAttempt.content,
+                        attachmentIds: visibleAttempt.attachmentIds,
+                        attachmentParts: visibleAttempt.attachmentParts,
+                      }, visibleAttempt.sessionId, visibleAttempt)}
                     >
                       Retry message
                     </Button>
                   </ChatNotice>
+                ) : null}
+                {attemptFailed && visibleAttempt ? (
+                  <ChatNotice error>
+                    <span>The message could not be completed. {currentTurn?.turn_id === visibleAttempt.turnId ? currentTurn.error : null} The sent text remains above.</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={retryKeyUnavailable}
+                      onClick={() => void runSend({
+                        content: visibleAttempt.content,
+                        attachmentIds: visibleAttempt.attachmentIds,
+                        attachmentParts: visibleAttempt.attachmentParts,
+                      }, visibleAttempt.sessionId, visibleAttempt)}
+                    >
+                      Retry message
+                    </Button>
+                  </ChatNotice>
+                ) : null}
+                {retryKeyUnavailable && (attemptCancelled || attemptFailed) ? (
+                  <ChatNotice error><span>Retry unavailable: the server did not provide the original request idempotency key.</span></ChatNotice>
                 ) : null}
               </div>
               <div className="workstream-chat__thread">
@@ -1030,6 +1555,60 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
           }}
         />
       ) : null}
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(nextOpen, eventDetails) => {
+          if (nextOpen) return;
+          if (deletePendingRef.current) {
+            eventDetails.cancel();
+            return;
+          }
+          closeDelete();
+        }}
+      >
+        {deleteTarget ? (
+          <AlertDialogContent
+            ref={deleteDialogRef}
+            initialFocus={deleteCancelRef}
+            finalFocus={false}
+            aria-modal="true"
+            aria-busy={deletePending}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && deletePendingRef.current) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete conversation?</AlertDialogTitle>
+              <AlertDialogDescription className="break-words">
+                This permanently deletes <strong className="text-foreground">{deleteTarget.title}</strong> and all of its messages. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {deleteError ? (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{deleteError}</AlertDescription>
+              </Alert>
+            ) : null}
+            {deletePending ? <div role="status" className="text-sm text-muted-foreground">Deleting conversation…</div> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={deleteCancelRef} disabled={deletePending}>
+                Keep conversation
+              </AlertDialogCancel>
+              <AlertDialogAction
+                type="button"
+                variant="destructive"
+                disabled={deletePending}
+                onClick={() => void confirmDelete()}
+              >
+                {deletePending ? "Deleting…" : "Delete conversation"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
     </>
   );
 }
@@ -1098,7 +1677,9 @@ function SpecialistChat({
   };
 
   const send = async (text: string): Promise<void> => {
-    if (!text || !branchKnown || !acquireSend(sendKey)) return;
+    if (!text || !branchKnown) return;
+    const operation = acquireSend(sendKey);
+    if (!operation) return;
     const current: SpecialistAttempt = {
       id: crypto.randomUUID(),
       workstreamId: workstream.id,
@@ -1126,7 +1707,7 @@ function SpecialistChat({
       }
       toast.fail("steer specialist", error);
     } finally {
-      releaseSend(sendKey);
+      releaseSend(sendKey, operation);
     }
   };
 
@@ -1152,28 +1733,17 @@ function SpecialistChat({
         content: visibleAttempt.content,
         optimistic: true,
       });
-      if (sending) {
-        local.push({
-          id: `streaming-${visibleAttempt.id}`,
-          role: "assistant",
-          content: "",
-          pending: true,
-          optimistic: true,
-          workingLabel: `${specialist.title} is working`,
-        });
-      }
     }
     return [...durableMessages, ...local];
-  }, [durableMessages, visibleAttempt, sending, specialist.title]);
+  }, [durableMessages, visibleAttempt]);
   const convertedMessages = useExternalMessageConverter({
     callback: convertWorkstreamMessage,
     messages: displayMessages,
-    isRunning: sending,
+    isRunning: false,
     joinStrategy: "none",
   });
   const runtime = useExternalStoreRuntime({
     messages: convertedMessages,
-    isRunning: sending,
     isLoading: (branchesQuery.isLoading && !branchesQuery.data) || (branchKnown && messagesQuery.isLoading && !messagesQuery.data),
     isDisabled: !branchKnown,
     isSendDisabled: sending,
@@ -1209,6 +1779,9 @@ function SpecialistChat({
             )}
           />
           <div className="workstream-chat__notices">
+            {sending ? (
+              <ChatNotice><span role="status" aria-label={`${specialist.title} is working`}>Working…</span></ChatNotice>
+            ) : null}
             {branchesQuery.isLoading && !branchesQuery.data ? <ChatNotice>Validating branch…</ChatNotice> : null}
             {branchesQuery.isError ? (
               <ChatNotice error>

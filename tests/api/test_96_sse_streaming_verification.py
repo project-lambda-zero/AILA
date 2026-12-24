@@ -10,6 +10,7 @@ no real Redis or LLM required.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,12 +18,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlmodel import select
 
+from aila.api.app import create_app
 from aila.api.auth import issue_jwt_token
 from aila.platform.contracts._common import utc_now
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
 from aila.storage.db_models import SessionMessageRecord, SessionRecord
+from tests.api.session_chat_contract import InlineChatSubmissions, session_events
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -127,8 +131,6 @@ def _make_platform_stub_with_console_reply(tokens: list[str]) -> MagicMock:
 @pytest_asyncio.fixture
 async def scan_sse_client(test_db, admin_key_record):
     """AsyncClient with stub platform for scan SSE tests."""
-    from aila.api.app import create_app
-
     app = create_app()
     app.state.platform = _make_platform_stub_with_redis()
     app.state.start_time = time.monotonic()
@@ -138,17 +140,16 @@ async def scan_sse_client(test_db, admin_key_record):
 
 
 @pytest_asyncio.fixture
-async def chat_sse_client(test_db, admin_key_record):
+async def chat_sse_client(test_db, admin_key_record, monkeypatch):
     """AsyncClient with stub platform for chat SSE tests."""
-    from aila.api.app import create_app
-
     tokens = ["Hello", " there", ", how", " can", " I", " help?"]
     app = create_app()
     app.state.platform = _make_platform_stub_with_console_reply(tokens)
     app.state.start_time = time.monotonic()
+    inline = InlineChatSubmissions().install(monkeypatch, app)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
-        yield c, admin_key_record
+        yield c, admin_key_record, inline
 
 
 # ===========================================================================
@@ -414,7 +415,7 @@ class TestChatSSEDeltaStreaming:
     @pytest.mark.asyncio
     async def test_provider_deltas_stream_without_duplication(self, chat_sse_client) -> None:
         """POST with Accept: text/event-stream preserves every model delta."""
-        client, key = chat_sse_client
+        client, key, inline = chat_sse_client
         token, _ = issue_jwt_token(key)
         _seed_session(key.id, "sess-tokens-001")
 
@@ -428,16 +429,27 @@ class TestChatSSEDeltaStreaming:
             },
         )
 
-        assert resp.status_code == 200
-        assert "text/event-stream" in resp.headers.get("content-type", "")
-        events = _parse_sse_data_lines(resp.text)
+        assert resp.status_code == 202
+        assert "text/event-stream" not in resp.headers.get("content-type", "")
+        assert (await inline.run_last())["status"] == "completed"
+        events = await session_events(client, "sess-tokens-001", token)
 
         expected = ["Hello", " there", ", how", " can", " I", " help?"]
-        token_events = [e for e in events if e.get("type") == "token"]
-        assert [event["token"] for event in token_events] == expected
-        assert "".join(event["token"] for event in token_events) == "Hello there, how can I help?"
-        assert events[-1]["type"] == "done"
-        assert events[-1]["message"]["content"] == "Hello there, how can I help?"
+        delta_events = [event for event in events if event["type"] == "assistant.delta"]
+        assert len(delta_events) >= 1
+        assert "".join(event["delta"] for event in delta_events) == "".join(expected)
+        assert "Hello there, how can I help?" == "".join(expected)
+        assert events[-1]["type"] == "turn.completed"
+        assistant_id = events[-1]["assistant_message_id"]
+        messages = await client.get(
+            "/sessions/sess-tokens-001/messages",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assistant = next(
+            item for item in messages.json()["data"]["items"]
+            if item["message_id"] == assistant_id
+        )
+        assert assistant["content"] == "Hello there, how can I help?"
 
 
 class TestChatSSEDoneSentinel:
@@ -445,8 +457,8 @@ class TestChatSSEDoneSentinel:
 
     @pytest.mark.asyncio
     async def test_done_sentinel_emitted_at_end(self, chat_sse_client) -> None:
-        """The last SSE event has type='done' with optional run_id."""
-        client, key = chat_sse_client
+        """The last replayed event is the worker's turn.completed transition."""
+        client, key, inline = chat_sse_client
         token, _ = issue_jwt_token(key)
         _seed_session(key.id, "sess-done-001")
 
@@ -459,16 +471,16 @@ class TestChatSSEDoneSentinel:
             },
         )
 
-        events = _parse_sse_data_lines(resp.text)
-        done_events = [e for e in events if e.get("type") == "done"]
-        assert len(done_events) == 1, f"Expected exactly 1 done sentinel, got {len(done_events)}"
+        assert resp.status_code == 202
+        assert (await inline.run_last())["status"] == "completed"
+        events = await session_events(client, "sess-done-001", token)
+        done_events = [event for event in events if event["type"] == "turn.completed"]
+        assert len(done_events) == 1, f"Expected exactly 1 terminal event, got {len(done_events)}"
 
         done = done_events[0]
-        assert done["type"] == "done"
-        assert "run_id" in done
-        assert done["run_id"] is None
-
-        # Done must be the last event
+        assert done["turn_id"] == resp.json()["data"]["turn"]["turn_id"]
+        assert done["attempt"] == 1
+        assert done["assistant_message_id"]
         assert events[-1] == done
 
 
@@ -478,7 +490,7 @@ class TestChatSSEDBPersistence:
     @pytest.mark.asyncio
     async def test_assistant_message_persisted_after_stream(self, chat_sse_client) -> None:
         """After SSE stream ends, the complete message is in SessionMessageRecord."""
-        client, key = chat_sse_client
+        client, key, inline = chat_sse_client
         token, _ = issue_jwt_token(key)
         _seed_session(key.id, "sess-persist-001")
 
@@ -490,11 +502,8 @@ class TestChatSSEDBPersistence:
                 "Accept": "text/event-stream",
             },
         )
-        assert resp.status_code == 200
-
-        # Verify DB persistence
-        from sqlmodel import select
-
+        assert resp.status_code == 202
+        assert (await inline.run_last())["status"] == "completed"
         def _check_messages():
             with session_scope() as db:
                 stmt = (
@@ -504,7 +513,6 @@ class TestChatSSEDBPersistence:
                 )
                 return list(db.exec(stmt).all())
 
-        import asyncio
         messages = await asyncio.to_thread(_check_messages)
 
         # Should have user message + assistant message
@@ -517,7 +525,8 @@ class TestChatSSEDBPersistence:
 
         assert asst_msg.role == "assistant"
         assert asst_msg.content == "Hello there, how can I help?"
-        assert asst_msg.run_id is None
+        turn_id = resp.json()["data"]["turn"]["turn_id"]
+        assert asst_msg.run_id == f"inline-{turn_id}-1"
 
 
 class TestChatSSEContentNegotiation:
@@ -526,7 +535,7 @@ class TestChatSSEContentNegotiation:
     @pytest.mark.asyncio
     async def test_json_response_without_sse_accept(self, chat_sse_client) -> None:
         """POST without Accept: text/event-stream returns JSON SessionMessageResponse."""
-        client, key = chat_sse_client
+        client, key, inline = chat_sse_client
         token, _ = issue_jwt_token(key)
         _seed_session(key.id, "sess-json-001")
 
@@ -539,12 +548,11 @@ class TestChatSSEContentNegotiation:
             },
         )
 
-        assert resp.status_code == 200
+        assert resp.status_code == 202
         data = resp.json()["data"]
-        # JSON response has SessionMessageResponse shape
-        assert "message_id" in data
-        assert data["role"] == "assistant"
-        assert "content" in data
-        assert "created_at" in data
-        # Content type should NOT be text/event-stream
+        assert data["created"] is True
+        assert data["turn"]["status"] == "queued"
+        assert data["message"]["role"] == "user"
+        assert data["message"]["content"] == "No streaming please"
+        assert data["cursor"] >= 1
         assert "text/event-stream" not in resp.headers.get("content-type", "")

@@ -263,32 +263,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # runtime surfaces, not platform API startup. Keep startup truthful and module-agnostic.
     _log.info("Startup check: provider credentials checked")
 
-    # AUTO-03/AUTO-06: Initialize automation registry and runner.
-    # Registry holds action descriptors; runner evaluates cron schedules via tick().
-    # Platform maintenance actions (health check etc.) run with team_id=None.
-    try:
-        from aila.api.constants import MODULE_ID_PLATFORM
-        from aila.platform.automation.maintenance import register_maintenance_actions
-        from aila.platform.automation.registry import AutomationRegistry
-        from aila.platform.automation.runner import AutomationRunner
-        from aila.platform.tasks.queue import TaskQueue
+    # AUTO-03/AUTO-06: one discovery path for API and workers. Invalid or
+    # duplicate module descriptors fail startup rather than silently dropping
+    # security schedules from the API registry.
+    from aila.api.constants import MODULE_ID_PLATFORM
+    from aila.platform.automation.registration import build_automation_registry
+    from aila.platform.automation.runner import AutomationRunner
+    from aila.platform.tasks.queue import TaskQueue
 
-        automation_registry = AutomationRegistry()
-        register_maintenance_actions(automation_registry)
-        app.state.automation_registry = automation_registry
-
-        # Platform-level TaskQueue for automation submissions (no module boundary)
-        platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
-        automation_runner = AutomationRunner(
-            registry=automation_registry,
-            task_queue=platform_task_queue,
-        )
-        app.state.automation_runner = automation_runner
-        _log.info("Automation registry and runner initialized")
-    except Exception:
-        _log.warning("Automation subsystem init failed -- scheduling unavailable", exc_info=True)
-        app.state.automation_registry = None
-        app.state.automation_runner = None
+    automation_registry = build_automation_registry()
+    app.state.automation_registry = automation_registry
+    platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
+    automation_runner = AutomationRunner(
+        registry=automation_registry,
+        task_queue=platform_task_queue,
+    )
+    app.state.automation_runner = automation_runner
+    _log.info("Automation registry and runner initialized")
 
     # RFC-08 Tier D activation: seed the platform-scoped calibration
     # sweep schedules if the operator has not already inserted them.

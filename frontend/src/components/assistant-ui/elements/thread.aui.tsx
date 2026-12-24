@@ -13,6 +13,11 @@ import {
 } from "@/components/assistant-ui/elements/reasoning.aui";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import {
+  ComposerAddAttachment,
+  ComposerAttachments,
+  UserMessageAttachments,
+} from "@/components/assistant-ui/elements/attachment.aui";
+import {
   ToolGroupContent,
   ToolGroupRoot,
   ToolGroupTrigger,
@@ -49,12 +54,14 @@ import {
   CopyIcon,
   MicIcon,
   PhoneIcon,
+  SquareIcon,
   TriangleAlertIcon,
   Loader2Icon,
 } from "lucide-react";
 import {
   createContext,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -70,6 +77,16 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
   children,
 }) => {
   const [open, setOpen] = useState(false);
+  const count = group.indices.length;
+  const noun = `${count} tool ${count === 1 ? "call" : "calls"}`;
+  const label =
+    group.counts.requiresAction > 0
+      ? `${noun} · ${group.counts.requiresAction} waiting for input`
+      : group.counts.running > 0
+        ? `${noun} · ${group.counts.running} running`
+        : group.counts.incomplete > 0
+          ? `${noun} · ${group.counts.incomplete} incomplete`
+          : noun;
 
   return (
     <ToolGroupRoot
@@ -78,8 +95,9 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
       onOpenChange={setOpen}
     >
       <ToolGroupTrigger
-        count={group.indices.length}
-        active={group.status.type === "running"}
+        count={count}
+        active={group.counts.running > 0}
+        label={label}
       />
       <ToolGroupContent>{children}</ToolGroupContent>
     </ToolGroupRoot>
@@ -239,7 +257,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
       style={{
-        ["--thread-max-width" as string]: "100%",
+        ["--thread-max-width" as string]: "44rem",
         ["--composer-bg" as string]:
           "color-mix(in oklab, var(--color-muted) 30%, transparent)",
         ["--composer-radius" as string]: "1rem",
@@ -257,7 +275,7 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
       >
         <div
           className={cn(
-            "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
+            "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-3 pt-4 sm:px-4",
             isEmpty && "justify-center",
           )}
         >
@@ -513,6 +531,7 @@ const ThreadSuggestionItem: FC = () => {
 };
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
+  const keyboardHintId = useId();
   const {
     draft,
     onDraftChange,
@@ -528,51 +547,97 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
       aria-label={composerLabel}
       data-testid={composerTestId}
     >
-      <div
-        data-slot="aui_composer-shell"
-        className="border-foreground/10 focus-within:border-foreground/25 flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color]"
+      <ComposerPrimitive.AttachmentDropzone
+        data-slot="aui_composer-attachment-dropzone"
+        className="rounded-(--composer-radius) outline-none data-dragging:ring-2 data-dragging:ring-primary data-dragging:ring-offset-2 data-dragging:ring-offset-background"
       >
-        <ComposerPrimitive.Input
-          {...(draft !== undefined ? { value: draft } : {})}
-          placeholder={composerPlaceholder}
-          className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
-          rows={1}
-          autoFocus={autoFocus}
-          enterKeyHint="send"
-          aria-label={messageLabel}
-          addAttachmentOnPaste={false}
-          onChange={(event) => onDraftChange?.(event.target.value)}
-        />
-        <ComposerAction />
-      </div>
+        <div
+          data-slot="aui_composer-shell"
+          className="border-foreground/10 focus-within:border-foreground/25 flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color]"
+        >
+          <ComposerAttachments />
+          <ComposerPrimitive.Input
+            {...(draft !== undefined ? { value: draft } : {})}
+            placeholder={composerPlaceholder}
+            className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 min-w-0 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
+            rows={1}
+            autoFocus={autoFocus}
+            enterKeyHint="enter"
+            unstable_insertNewlineOnTouchEnter
+            wrap="soft"
+            aria-label={messageLabel}
+            aria-describedby={keyboardHintId}
+            addAttachmentOnPaste
+            onChange={(event) => onDraftChange?.(event.target.value)}
+          />
+          <ComposerAction keyboardHintId={keyboardHintId} />
+        </div>
+      </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC = () => {
+const ComposerAction: FC<{ keyboardHintId: string }> = ({
+  keyboardHintId,
+}) => {
   const { ComposerExtra } = useContext(ThreadComponentsContext);
   const { sendLabel = "Send message" } = useContext(ThreadOptionsContext);
+  const stopLabel = "Stop generating";
 
   return (
-    <div className="aui-composer-action-wrapper relative flex items-center justify-between">
-      <div className="aui-composer-action-start flex items-center gap-1.5">
+    <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
+      <div className="aui-composer-action-start flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        <ComposerAddAttachment />
         {ComposerExtra ? <ComposerExtra /> : null}
+        <span
+          id={keyboardHintId}
+          className="aui-composer-keyboard-hint text-muted-foreground/70 text-xs leading-5"
+        >
+          <span className="aui-composer-keyboard-hint-desktop">
+            Enter to send · Shift + Enter for a new line
+          </span>
+          <span className="aui-composer-keyboard-hint-touch">
+            Enter for a new line
+          </span>
+        </span>
       </div>
-      <ComposerPrimitive.Send
-        render={
-          <TooltipIconButton
-            tooltip="Send message"
-            side="bottom"
-            type="button"
-            variant="default"
-            size="icon"
-            className="aui-composer-send size-8 rounded-full"
-            aria-label={sendLabel}
+      <AuiIf condition={(s) => s.thread.isRunning}>
+        <ComposerPrimitive.Cancel
+          render={
+            <TooltipIconButton
+              tooltip={stopLabel}
+              side="bottom"
+              type="button"
+              variant="default"
+              size="icon"
+              className="aui-composer-cancel size-8 shrink-0 rounded-full"
+              aria-label={stopLabel}
+            />
+          }
+        >
+          <SquareIcon
+            className="aui-composer-cancel-icon size-3"
+            fill="currentColor"
           />
-        }
-      >
-        <ArrowUpIcon className="aui-composer-send-icon size-4" />
-      </ComposerPrimitive.Send>
+        </ComposerPrimitive.Cancel>
+      </AuiIf>
+      <AuiIf condition={(s) => !s.thread.isRunning}>
+        <ComposerPrimitive.Send
+          render={
+            <TooltipIconButton
+              tooltip="Send message"
+              side="bottom"
+              type="button"
+              variant="default"
+              size="icon"
+              className="aui-composer-send size-8 shrink-0 rounded-full"
+              aria-label={sendLabel}
+            />
+          }
+        >
+          <ArrowUpIcon className="aui-composer-send-icon size-4" />
+        </ComposerPrimitive.Send>
+      </AuiIf>
     </div>
   );
 };
@@ -676,11 +741,19 @@ const AssistantMessage: FC = () => {
                   );
                 }
                 const running = part.status.type === "running";
+                const reasoningLabel = running
+                  ? "Reasoning in progress"
+                  : part.status.type === "incomplete"
+                    ? part.status.reason === "cancelled"
+                      ? "Reasoning cancelled"
+                      : "Reasoning incomplete"
+                    : "Reasoning";
                 return (
                   <ReasoningRoot streaming={running}>
                     <ReasoningTrigger
                       active={running}
                       duration={reasoningDuration(part.timing)}
+                      label={reasoningLabel}
                     />
                     <ReasoningContent aria-busy={running}>
                       <ReasoningText>{children}</ReasoningText>
@@ -800,6 +873,7 @@ const UserMessage: FC = () => {
       data-role="user"
       data-message-id={messageId}
     >
+      <UserMessageAttachments />
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
           <MessagePrimitive.Parts

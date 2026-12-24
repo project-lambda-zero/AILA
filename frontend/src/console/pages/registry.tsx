@@ -45,6 +45,7 @@ const WidgetLayoutPage = lazy(() => import("./WidgetLayoutPage"));
 const PersonaModelRoutingPage = lazy(() => import("./PersonaModelRoutingPage"));
 const AutomationWizard = lazy(() => import("./AutomationWizard"));
 const AutomationActionDetail = lazy(() => import("./automation/AutomationActionDetail").then((m) => ({ default: m.AutomationActionDetail })));
+const AutomationScheduleDetail = lazy(() => import("./automation/AutomationScheduleDetail").then((m) => ({ default: m.AutomationScheduleDetail })));
 const ScheduledReportWizard = lazy(() => import("./ScheduledReportWizard"));
 const ScheduledReportDetail = lazy(() => import("./scheduledReport/ScheduledReportDetail").then((m) => ({ default: m.ScheduledReportDetail })));
 const McpInstanceToolsDetail = lazy(() => import("./McpInstanceToolsDetail").then((m) => ({ default: m.McpInstanceToolsDetail })));
@@ -193,6 +194,7 @@ const BESPOKE = {
         configKey="admin:automation"
         {...p}
         onNewClick={() => p.onOpenPage?.("admin", "new-automation", "new automation schedule")}
+        detailBody={(row) => <AutomationScheduleDetail row={row} onOpenPage={p.onOpenPage} />}
       />
     ),
   },

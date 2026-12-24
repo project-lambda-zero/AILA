@@ -260,33 +260,63 @@
 }
 
 .workstream-chat .aui-thread-viewport-footer {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
   background: transparent;
 }
 
 .workstream-chat [data-slot="aui_composer-shell"] {
+  min-width: 0;
+  max-width: 100%;
   border-color: var(--border);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
   background: color-mix(in srgb, var(--card) 88%, transparent);
   box-shadow: 0 8px 30px rgb(0 0 0 / 18%);
 }
 
 .workstream-chat [data-slot="aui_composer-shell"]:focus-within {
   border-color: var(--primary);
+  outline-color: var(--primary);
 }
 
 .workstream-chat .aui-composer-input {
+  max-height: 12rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--foreground);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-color: var(--border) transparent;
 }
 
-.workstream-chat .aui-composer-send {
+.workstream-chat .aui-composer-input:focus-visible {
+  outline: none;
+}
+
+.workstream-chat .aui-composer-keyboard-hint {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workstream-chat .aui-composer-keyboard-hint-touch {
+  display: none;
+}
+
+.workstream-chat .aui-composer-send,
+.workstream-chat .aui-composer-cancel {
   color: var(--primary-foreground);
   background: var(--primary);
 }
 
-.workstream-chat .aui-composer-send:hover {
+.workstream-chat .aui-composer-send:hover,
+.workstream-chat .aui-composer-cancel:hover {
   background: var(--primary);
 }
 
-.workstream-chat .aui-composer-send:disabled {
+.workstream-chat .aui-composer-send:disabled,
+.workstream-chat .aui-composer-cancel:disabled {
   color: var(--muted-foreground);
   background: var(--accent);
   opacity: 0.65;
@@ -370,6 +400,12 @@
   overflow: auto;
 }
 
+@media (min-width: 768px) {
+  .workstream-chat .aui-thread-viewport-footer {
+    padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
+  }
+}
+
 @media (max-width: 900px) {
   .workstream-chat__history {
     flex-basis: 224px;
@@ -427,13 +463,28 @@
   .workstream-chat__branch-select {
     min-height: 34px;
   }
+
+  .workstream-chat .aui-composer-keyboard-hint {
+    flex-basis: 100%;
+  }
 }
 
 @media (pointer: coarse) {
   .workstream-chat__icon-button,
-  .workstream-chat .aui-composer-send {
-    min-width: 40px;
-    min-height: 40px;
+  .workstream-chat .aui-composer-send,
+  .workstream-chat .aui-composer-cancel {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) and (not (any-pointer: fine)) {
+  .workstream-chat .aui-composer-keyboard-hint-desktop {
+    display: none;
+  }
+
+  .workstream-chat .aui-composer-keyboard-hint-touch {
+    display: inline;
   }
 }
 

@@ -61,7 +61,7 @@ class IcuHubLinkView(_ApiModel):
 
 
 class IcuHubLinkStartRequest(_ApiModel):
-    authorization_mode: Literal["bootstrap", "full"] = "bootstrap"
+    authorization_mode: Literal["bootstrap", "full"] = "full"
 
 
 class IcuHubLinkStartResponse(_ApiModel):

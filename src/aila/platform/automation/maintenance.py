@@ -294,6 +294,17 @@ def register_maintenance_actions(registry: AutomationRegistry) -> None:
         ),
         module_id="platform",
     )
+    from aila.platform.automation.retention import automation_retention
+
+    registry.register_action(
+        action_id="platform.automation_retention",
+        handler_fn=automation_retention,
+        description=(
+            "Delete 180-day expired occurrences and fully drained schedule "
+            "tombstones while preserving active work and non-purged assessments"
+        ),
+        module_id="platform",
+    )
     # RFC-08 step 2 wiring: aggregate recent per-outcome_kind accept/reject
     # review history into versioned CalibrationProposalRecord rows. Advisory
     # only -- proposals are persisted; the module's live threshold is never

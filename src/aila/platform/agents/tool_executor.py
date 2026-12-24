@@ -46,7 +46,9 @@ from aila.platform.mcp.client import ResolvedInstance
 from aila.platform.mcp.factory import make_bridge, middleware_family
 from aila.platform.mcp.icuhub_gateway import (
     _INTERNAL_IDEMPOTENCY_NAMESPACE,
+    ICUHUB_NONTERMINAL_STATES,
     ICUHUB_SERVER_ID,
+    ICUHUB_TERMINAL_SUCCESS_STATES,
     IcuHubMcpGateway,
 )
 from aila.platform.mcp.instance_catalog import (
@@ -1359,14 +1361,19 @@ class ToolExecutorHelpersBase:
                 message_id=msg_id, success=False, error=err,
             )
 
-        # fix §202 -- positive whitelist (writer contract closure for W1
-        # §214/§215). Treat anything outside _SUCCESS_STATUSES as an
-        # executor-visible error: includes legitimate `error` envelopes,
-        # the async in-progress values (pending/queued/running) that mean
-        # "no payload yet", and any unknown/malformed status string the
-        # bridge let slip through.
+        # Generic bridges retain the positive success whitelist. ICUHUB uses
+        # its canonical boundary: completed/no-op writes succeed; submitted,
+        # accepted-async, and approval-gated writes persist as nonterminal
+        # results instead of being misreported as transport failures.
         _status = raw.get("status")
-        if _status not in _SUCCESS_STATUSES and _status != "pending_approval":
+        _is_icuhub = server_id == ICUHUB_SERVER_ID
+        _success_statuses = ICUHUB_TERMINAL_SUCCESS_STATES if _is_icuhub else _SUCCESS_STATUSES
+        _is_nonterminal = (
+            _status in ICUHUB_NONTERMINAL_STATES
+            if _is_icuhub
+            else _status == "pending_approval"
+        )
+        if _status not in _success_statuses and not _is_nonterminal:
             # Error detail is not carried in a single canonical key across
             # servers: audit_mcp / build_call_tree use ``error``, while
             # reverser tools such as ``call_chain`` put the actionable
@@ -1381,7 +1388,7 @@ class ToolExecutorHelpersBase:
             if not raw_err and _status:
                 raw_err = (
                     f"unexpected status {_status!r} (success requires "
-                    f"one of {sorted(_SUCCESS_STATUSES)})"
+                    f"one of {sorted(_success_statuses)})"
                 )
             err = f"{server_id}.{tool_name} returned error: {raw_err!r}"
             # Module hook: augment the error with a domain-specific
@@ -1614,22 +1621,24 @@ class ToolExecutorHelpersBase:
             observables_delta=sanitized_delta,
             at_turn=at_turn,
         )
-        if _status == "pending_approval":
+        if _is_nonterminal:
             _log.info(
-                "tool_executor PENDING_APPROVAL server=%s tool=%s action=%s",
+                "tool_executor NONTERMINAL server=%s tool=%s status=%s action=%s",
                 server_id,
                 tool_name,
+                _status,
                 raw.get("action_id") or "-",
             )
+            pending_approval = _status == "pending_approval"
             return ToolExecutionResult(
                 server_id=server_id,
                 tool_name=tool_name,
                 message_id=msg_id,
                 success=False,
-                pending_approval=True,
+                pending_approval=pending_approval,
                 approval_id=(
                     raw.get("action_id")
-                    if isinstance(raw.get("action_id"), str)
+                    if pending_approval and isinstance(raw.get("action_id"), str)
                     else None
                 ),
             )

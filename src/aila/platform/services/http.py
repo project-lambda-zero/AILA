@@ -11,6 +11,7 @@ __all__ = [
     "AsyncHTTPClient",
     "HTTPConnectError",
     "HTTPError",
+    "HTTPTimeoutError",
     "build_async_http_client",
     "build_http_client",
 ]
@@ -18,6 +19,7 @@ __all__ = [
 AsyncHTTPClient = httpx.AsyncClient
 HTTPConnectError = httpx.ConnectError
 HTTPError = httpx.HTTPError
+HTTPTimeoutError = httpx.TimeoutException
 
 
 class HTTPClientSettings(Protocol):

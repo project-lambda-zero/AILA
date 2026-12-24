@@ -16,6 +16,7 @@ from aila.storage.db_models import (
     TeamRecord,
     UserRecord,
 )
+from tests.api.session_chat_contract import InlineChatSubmissions
 
 
 def _headers(token: str, team_id: str | None = None) -> dict[str, str]:
@@ -205,7 +206,9 @@ async def _operation_request(
 
 async def test_every_session_and_pending_action_operation_enforces_effective_team(
     async_client: AsyncClient,
+    monkeypatch,
 ) -> None:
+    InlineChatSubmissions().install(monkeypatch)
     team_a, team_b, admin, token, _regular, _regular_token = await _users()
     cases = {
         "get": 200,
@@ -213,8 +216,8 @@ async def test_every_session_and_pending_action_operation_enforces_effective_tea
         "export": 200,
         "delete": 200,
         "messages": 200,
-        "post_message": 503,
-        "stream_message": 503,
+        "post_message": 202,
+        "stream_message": 202,
         "invoke": 503,
         "get_action": 200,
         "reject_action": 200,

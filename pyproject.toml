@@ -41,6 +41,10 @@ dependencies = [
   "reportlab==4.5.1",
   "asn1crypto==1.5.1",  # APK v2/v3 signing block (CMS/PKCS7) parsing in platform.apk
   "PyYAML==6.0.3",      # YAML parsing in platform code (imported unguarded)
+  "pypdf>=6.0.0",       # bounded, digitally-born session PDF text extraction
+  "psutil>=6.1.0",      # cross-platform RSS enforcement for isolated PDF workers
+  "python-docx>=1.2.0", # read-only DOCX text extraction for session attachments
+  "openpyxl>=3.1.5",    # read_only/data_only XLSX extraction without external links
   "python-multipart==0.0.32",  # fastapi Form/File parsing (upload endpoints); querystring/Content-Length advisories fixed in 0.0.31
   'python-magic==0.4.27; platform_system != "Windows"',
   'python-magic-bin==0.4.14; platform_system == "Windows"',
@@ -71,7 +75,6 @@ dev = [
   "pytest-cov>=5.0.0",
   "pytest-randomly>=3.15.0",
   "pytest-timeout>=2.3.0",  # per-test wall-clock cap so a hang fails fast (with stack) instead of stalling CI
-  "pypdf>=4.0.0",  # test-only: parse generated MASVS report PDFs in assertions
   "ruff>=0.5.0",
   "types-paramiko>=3.4.0",
   "vulture>=2.11",

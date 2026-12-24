@@ -20,6 +20,7 @@ this suite exercises.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -30,6 +31,7 @@ from aila.api.auth import AuthContext
 from aila.api.routers.automation import delete_schedule, update_schedule
 from aila.api.schemas.automation import AutomationScheduleUpdate
 from aila.platform.automation.models import AutomationScheduleRecord
+from aila.platform.automation.registry import AutomationRegistry
 from aila.storage.database import async_session_scope
 
 
@@ -37,14 +39,21 @@ def _auth(team_id: str | None, role: str = "operator") -> AuthContext:
     return AuthContext(user_id=f"u-{team_id}", role=role, auth_type="user", team_id=team_id)
 
 
-def _fake_request() -> Request:
-    """A minimal ASGI scope for handlers that accept ``request: Request``.
+def _fake_request(*, security_action: bool = False) -> Request:
+    """Provide the app-owned registry used by update and delete guards."""
+    registry = AutomationRegistry()
 
-    The direct-invocation path never touches the slowapi limiter, so the
-    scope only needs the fields FastAPI's Request wrapper reads on
-    construction.
-    """
-    return Request(
+    async def handler() -> None:
+        return None
+
+    registry.register_action(
+        action_id="tests.action",
+        handler_fn=handler,
+        description="test action",
+        module_id="tests",
+        requires_icuhub_grant=security_action,
+    )
+    request = Request(
         {
             "type": "http",
             "method": "POST",
@@ -52,8 +61,12 @@ def _fake_request() -> Request:
             "headers": [],
             "query_string": b"",
             "client": ("127.0.0.1", 0),
+            "app": SimpleNamespace(
+                state=SimpleNamespace(automation_registry=registry)
+            ),
         }
     )
+    return request
 
 
 async def _insert_schedule(*, team_id: str) -> str:
@@ -68,7 +81,9 @@ async def _insert_schedule(*, team_id: str) -> str:
             cron_expression="* * * * *",
             action_kwargs_json="{}",
             enabled=True,
-            created_by="tests",
+            created_by=f"u-{team_id}",
+            owner_user_id=f"u-{team_id}",
+            execution_user_id=f"u-{team_id}",
         )
         rec.team_id = team_id  # type: ignore[attr-defined]
         session.add(rec)
@@ -155,7 +170,12 @@ async def test_delete_owning_team_succeeds() -> None:
         schedule_id=schedule_id,
         auth=_auth("team-a"),
     )
-    assert not await _row_exists(schedule_id)
+    assert await _row_exists(schedule_id)
+    async with async_session_scope() as session:
+        row = await session.get(AutomationScheduleRecord, schedule_id)
+        assert row is not None
+        assert row.deleted_at is not None
+        assert row.enabled is False
 
 
 @pytest.mark.usefixtures("test_db")
@@ -167,4 +187,33 @@ async def test_delete_admin_sees_every_team() -> None:
         schedule_id=schedule_id,
         auth=_auth(None, role="admin"),
     )
-    assert not await _row_exists(schedule_id)
+    assert await _row_exists(schedule_id)
+    async with async_session_scope() as session:
+        row = await session.get(AutomationScheduleRecord, schedule_id)
+        assert row is not None
+        assert row.deleted_at is not None
+        assert row.enabled is False
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_delete_security_schedule_rejects_admin_api_key_without_mutation() -> None:
+    schedule_id = await _insert_schedule(team_id="team-a")
+    auth = AuthContext(
+        user_id="automation-key",
+        role="admin",
+        auth_type="api_key",
+        team_id=None,
+    )
+    with pytest.raises(HTTPException) as exc_info:
+        await delete_schedule(
+            request=_fake_request(security_action=True),
+            schedule_id=schedule_id,
+            auth=auth,
+        )
+    assert exc_info.value.status_code == 403
+    async with async_session_scope() as session:
+        row = await session.get(AutomationScheduleRecord, schedule_id)
+        assert row is not None
+        assert row.deleted_at is None
+        assert row.enabled is True
+        assert row.revision == 1

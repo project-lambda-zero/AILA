@@ -26,6 +26,7 @@ Authorization is enforced upstream by the FastAPI route layer
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -52,6 +53,7 @@ from aila.platform.workflows import (
     WorkflowDefinition,
     default_backoff,
 )
+from aila.platform.workflows.engine import _heartbeat_while_running
 from aila.platform.workflows.run_lifecycle import finalize_run
 
 __all__ = [
@@ -139,10 +141,9 @@ class PlatformTask:
             when the wrapper observes it via ARQ's ``max_tries`` kwarg on
             ``enqueue_job``.
         timeout_s: Per-task job timeout applied by the wrapper.
-        retriable_on: Tuple of exception classes that should be converted
-            to ``arq.Retry`` instead of bubbling. Currently unused on
-            PlatformTask; retry policy is owned by StateSpec.retriable_on
-            in the workflow engine.
+        retriable_on: Tuple of typed transient handler exceptions converted by
+            this wrapper into ARQ Retry. Workflow states may additionally use
+            StateSpec.retriable_on inside the durable engine.
         definition: Frozen workflow definition. ``None`` means the wrapped
             body runs directly (D-06). Otherwise the wrapper invokes
             :meth:`DurableStateMachine.execute` (D-05).
@@ -529,6 +530,32 @@ async def _load_task_identity(
     )
 
 
+async def _load_required_task_identity(
+    task_id: str,
+) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """Load one exact queued/running row or refuse admission before user code."""
+    from aila.platform.tasks.models import TaskRecord, TaskStatus
+    from aila.storage.database import async_session_scope
+
+    async with async_session_scope() as session:
+        record = (
+            await session.exec(select(TaskRecord).where(TaskRecord.id == task_id))
+        ).first()
+    if record is None:
+        raise PermissionError(f"Task {task_id!r} has no persisted TaskRecord; admission refused")
+    if record.status not in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+        raise PermissionError(
+            f"Task {task_id!r} is terminal, paused, or tombstoned; admission refused"
+        )
+    return (
+        record.user_id,
+        record.team_id,
+        record.owner_user_id,
+        record.execution_user_id,
+        record.icuhub_grant_id,
+    )
+
+
 def platform_task(
     *,
     track: str,
@@ -537,6 +564,7 @@ def platform_task(
     timeout_s: float = 3600.0,
     retriable_on: tuple[type[BaseException], ...] = (),
     definition: WorkflowDefinition | None = None,
+    require_task_record: bool = False,
 ) -> Callable[[Callable[..., Awaitable[dict[str, Any]]]], _ArqJob]:
     """Register an async callable as an ARQ-callable platform task.
 
@@ -562,6 +590,9 @@ def platform_task(
         TypeError: If the decorated callable is not ``async def``.
         ValueError: If a task with the same qualified name is already
             registered (set via ``_REGISTRY.register``).
+
+        ``require_task_record=True`` refuses queued execution when the exact
+        expected TaskRecord is absent. Direct in-process dispatch is unchanged.
     """
 
     def _decorator(fn: Callable[..., Awaitable[dict[str, Any]]]) -> _ArqJob:
@@ -598,13 +629,18 @@ def platform_task(
             direct_dispatch = _DIRECT_DISPATCH_STATE.get()
 
             if direct_dispatch is None:
+                identity_loader = (
+                    _load_required_task_identity
+                    if require_task_record
+                    else _load_task_identity
+                )
                 (
                     user_id,
                     team_id,
                     owner_user_id,
                     execution_user_id,
                     icuhub_grant_id,
-                ) = await _load_task_identity(job_id)
+                ) = await identity_loader(job_id)
             else:
                 identity = direct_dispatch.identity
                 user_id = identity.user_id
@@ -665,6 +701,14 @@ def platform_task(
             # current link -- and binds it for token brokers and MCP/REST.
             _principal_cm = bind_icuhub_principal(None)
             await _principal_cm.__aenter__()
+            # Direct handlers need the generic refresher; workflow handlers
+            # already run inside the engine's equivalent heartbeat scope.
+            _heartbeat_cm = (
+                _heartbeat_while_running(job_id)
+                if definition is None
+                else contextlib.nullcontext()
+            )
+            await _heartbeat_cm.__aenter__()
 
             try:
                 if execution_user_id is not None and icuhub_grant_id is not None:
@@ -741,6 +785,20 @@ def platform_task(
                 _stash_outcome(job_id, job_try, outcome)
                 return result
 
+            except retriable_on as retryable:
+                # Direct handlers declare typed transient failures through the
+                # decorator; only this authority converts them to ARQ Retry.
+                _stash_outcome(
+                    job_id,
+                    job_try,
+                    _JobOutcome(
+                        kind="retry_signalled",
+                        exception=retryable,
+                        exception_class=type(retryable).__name__,
+                    ),
+                )
+                raise Retry(defer=default_backoff(job_try - 1)) from retryable
+
             except WorkflowConflictError as conflict:
                 # D-09/D-14 last row: engine optimistic-lock conflict -- let
                 # ARQ reschedule via its native Retry exception. The hook
@@ -816,6 +874,7 @@ def platform_task(
                 )
                 raise
             finally:
+                await _heartbeat_cm.__aexit__(None, None, None)
                 await _principal_cm.__aexit__(None, None, None)
                 _team_ctx_cm.__exit__(None, None, None)
                 _current_task_icuhub_grant_id.reset(_grant_token)

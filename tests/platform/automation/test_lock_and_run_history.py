@@ -128,6 +128,7 @@ class _RecordingQueue:
         kwargs: dict[str, Any],
         user_id: str,
         team_id: str | None,
+        **identity: Any,
     ) -> TaskHandle:
         self.calls.append(
             {
@@ -136,9 +137,10 @@ class _RecordingQueue:
                 "kwargs": dict(kwargs),
                 "user_id": user_id,
                 "team_id": team_id,
+                **identity,
             }
         )
-        return TaskHandle(task_id=f"task-{uuid.uuid4().hex[:8]}")
+        return TaskHandle(task_id=identity.get("task_id", f"task-{uuid.uuid4().hex[:8]}"))
 
 
 @dataclass
@@ -146,6 +148,8 @@ class _StubAction:
     action_id: str
     module_id: str
     requires_icuhub_grant: bool = False
+    target_kind: str = "managed_system"
+    validate_schedule: Any = None
 
     @staticmethod
     def handler_fn(**_kwargs: Any) -> None:
@@ -459,7 +463,7 @@ async def test_error_path_finalizes_run_history_with_error_outcome(
     rows = await _run_records(schedule_id)
     assert len(rows) == 1
     row = rows[0]
-    assert row.outcome == "error:RuntimeError", (
-        f"expected 'error:RuntimeError'; got {row.outcome!r}"
+    assert row.outcome == "dispatch_failed", (
+        f"expected 'dispatch_failed'; got {row.outcome!r}"
     )
     assert row.finished_at is not None

@@ -423,8 +423,8 @@ async def test_sse_is_yielded_before_completion_and_replayed_exactly(
     middleware = IdempotencyMiddleware(app=None)
     release_final = asyncio.Event()
     calls = 0
-    first_frame = b'data: {"type":"token","token":"Hel"}\n\n'
-    final_frame = b'data: {"type":"token","token":"lo"}\n\ndata: {"type":"done","message":{"content":"Hello"}}\n\n'
+    first_frame = b'data: {"stage":"working","percent":50}\n\n'
+    final_frame = b'data: {"stage":"done","percent":100}\n\n'
 
     async def handler(_request: Request) -> StreamingResponse:
         nonlocal calls
@@ -437,7 +437,7 @@ async def test_sse_is_yielded_before_completion_and_replayed_exactly(
 
         return StreamingResponse(chunks(), media_type="text/event-stream")
 
-    first = await middleware.dispatch(_request("/sessions/s1/messages", b'{"content":"Hi"}'), handler)
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
     iterator = first.body_iterator.__aiter__()
     assert await iterator.__anext__() == first_frame
     assert calls == 1
@@ -450,7 +450,7 @@ async def test_sse_is_yielded_before_completion_and_replayed_exactly(
     assert len(store.values) == 1
 
     replay = await middleware.dispatch(
-        _request("/sessions/s1/messages", b'{"content":"Hi"}', credential="alice-new"),
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
         handler,
     )
     assert replay.headers["x-idempotency-replayed"] == "true"
@@ -473,22 +473,22 @@ async def test_duplicate_in_flight_request_conflicts_without_executing(
         calls += 1
 
         async def chunks():
-            yield b'data: {"type":"token","token":"only"}\n\n'
+            yield b'data: {"stage":"working","percent":50}\n\n'
             await release_final.wait()
-            yield b'data: {"type":"done","message":{"content":"only"}}\n\n'
+            yield b'data: {"stage":"done","percent":100}\n\n'
 
         return StreamingResponse(chunks(), media_type="text/event-stream")
 
-    first = await middleware.dispatch(_request("/sessions/s1/messages", b'{"content":"Hi"}'), handler)
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
     iterator = first.body_iterator.__aiter__()
     await iterator.__anext__()
 
     duplicate = await middleware.dispatch(
-        _request("/sessions/s1/messages", b'{"content":"Hi"}', credential="alice-new"),
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
         handler,
     )
     changed = await middleware.dispatch(
-        _request("/sessions/s1/messages", b'{"content":"Different"}', credential="alice-new"),
+        _request("/scans/s1/events", b'{"content":"Different"}', credential="alice-new"),
         handler,
     )
 
@@ -501,7 +501,7 @@ async def test_duplicate_in_flight_request_conflicts_without_executing(
     release_final.set()
     async for _ in iterator:
         pass
-    replay = await middleware.dispatch(_request("/sessions/s1/messages", b'{"content":"Hi"}'), handler)
+    replay = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
     assert replay.headers["x-idempotency-replayed"] == "true"
     assert calls == 1
 
@@ -523,8 +523,8 @@ async def test_client_cancellation_still_caches_one_completed_attempt(
     middleware = IdempotencyMiddleware(app=None)
     release_final = asyncio.Event()
     calls = 0
-    first_frame = b'data: {"type":"token","token":"Hel"}\n\n'
-    final_frame = b'data: {"type":"done","message":{"content":"Hello"}}\n\n'
+    first_frame = b'data: {"stage":"working","percent":50}\n\n'
+    final_frame = b'data: {"stage":"done","percent":100}\n\n'
 
     async def handler(_request: Request) -> StreamingResponse:
         nonlocal calls
@@ -537,7 +537,7 @@ async def test_client_cancellation_still_caches_one_completed_attempt(
 
         return StreamingResponse(chunks(), media_type="text/event-stream")
 
-    first = await middleware.dispatch(_request("/sessions/s1/messages", b'{"content":"Hi"}'), handler)
+    first = await middleware.dispatch(_request("/scans/s1/events", b'{"content":"Hi"}'), handler)
     iterator = first.body_iterator.__aiter__()
     assert await iterator.__anext__() == first_frame
     await iterator.aclose()
@@ -545,7 +545,7 @@ async def test_client_cancellation_still_caches_one_completed_attempt(
     release_final.set()
     await asyncio.wait_for(cache_written.wait(), timeout=1)
     replay = await middleware.dispatch(
-        _request("/sessions/s1/messages", b'{"content":"Hi"}', credential="alice-new"),
+        _request("/scans/s1/events", b'{"content":"Hi"}', credential="alice-new"),
         handler,
     )
 
@@ -591,22 +591,26 @@ async def test_sse_error_is_not_cached_and_same_key_recovers(
     _redis_backend(monkeypatch, store)
     middleware = IdempotencyMiddleware(app=None)
     calls = 0
-    failure = b'data: {"type":"error","error":"temporary"}\n\n'
-    success = b'data: {"type":"token","token":"ok"}\n\ndata: {"type":"done","message":{"content":"ok"}}\n\n'
+    failure = b"temporary"
+    success = b'{"data":{"turn":{"status":"queued"},"created":true}}'
 
-    async def handler(_request: Request) -> StreamingResponse:
+    async def handler(_request: Request) -> Response:
         nonlocal calls
         calls += 1
-        return StreamingResponse(iter([failure if calls == 1 else success]), media_type="text/event-stream")
+        if calls == 1:
+            return Response(failure, status_code=500)
+        return Response(success, media_type="application/json", status_code=202)
 
     first = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
-    assert await _response_body(first) == failure
+    assert first.status_code == 500
+    assert first.body == failure
     recovered = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
-    assert await _response_body(recovered) == success
+    assert recovered.status_code == 202
+    assert recovered.body == success
     replay = await middleware.dispatch(_request("/sessions/s1/messages", b"{}"), handler)
 
     assert replay.headers["x-idempotency-replayed"] == "true"
-    assert await _response_body(replay) == success
+    assert replay.body == success
     assert calls == 2
     cached_records = [
         json.loads(value)

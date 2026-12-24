@@ -25,9 +25,9 @@ An authenticated ordinary AILA user can create or link an ICUHUB account from **
 ## Consumer authorization and first connection
 
 1. `/oauth/authorize` validates and persists the consumer client, exact redirect, scopes, state, nonce, and S256 challenge before local signup/login or configured enterprise OIDC. Only an opaque authorization-request id survives authentication.
-2. AILA's initial link sends `authorization_mode=bootstrap` and requests only `offline_access`, `connections:read`, and `connections:manage`. This named bootstrap mode permits zero selected connections and no execution scopes. Normal and reauthorization requests omit the field; upstream defaults to `full`. Conflicting mode/scope combinations are rejected and scopes alone never select the mode.
+2. AILA's normal, initial, and reauthorization links default to `full`, including execution scopes and connection selection; upstream full requests omit `authorization_mode`. Explicit `bootstrap` remains supported for compatibility, sends `authorization_mode=bootstrap`, requests only `offline_access`, `connections:read`, and `connections:manage`, and permits zero selected connections. Conflicting mode/scope combinations are rejected and scopes alone never select the mode.
 3. After callback, the existing AILA browser-direct connector UI creates the first personal connection. Vendor secrets continue directly to ICUHUB.
-4. Immediately after first creation, AILA starts a second explicit consent using the full scope set. The user selects the exact connection; only then does the grant gain `operations:execute` and `actions:execute`. Future connections are never added silently.
+4. Immediately after first creation, AILA starts another explicit full consent so the user can select the new connection. Future connections are never added silently.
 5. Existing grants and their selected connections remain unchanged. Empty selection is permitted only for the bootstrap scope/mode in application and database paths.
 
 ## Enterprise OIDC

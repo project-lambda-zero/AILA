@@ -229,6 +229,7 @@ class _RecordingQueue:
         kwargs: dict[str, Any],
         user_id: str,
         team_id: str | None,
+        **identity: Any,
     ) -> TaskHandle:
         target = kwargs["action_kwargs"].get("target_name", "")
         self.calls.append(
@@ -238,11 +239,12 @@ class _RecordingQueue:
                 "kwargs": dict(kwargs),
                 "user_id": user_id,
                 "team_id": team_id,
+                **identity,
             }
         )
         if target in self.raise_for_targets:
             raise self.raise_exc
-        return TaskHandle(task_id=f"task-{len(self.calls):04d}")
+        return TaskHandle(task_id=identity.get("task_id", f"task-{len(self.calls):04d}"))
 
 
 @dataclass
@@ -260,6 +262,8 @@ class _StubAction:
     action_id: str
     module_id: str
     requires_icuhub_grant: bool = False
+    target_kind: str = "managed_system"
+    validate_schedule: Any = None
 
     @staticmethod
     def handler_fn(**_kwargs: Any) -> None:
@@ -369,7 +373,7 @@ async def test_tick_isolates_per_schedule_exception_and_processes_later_schedule
     ok1_row = await _load_schedule(ok1_id)
     ok2_row = await _load_schedule(ok2_id)
 
-    assert boom_row.last_run_result == "error", (
+    assert boom_row.last_run_result == "dispatch_failed", (
         f"failing schedule should record 'error', got {boom_row.last_run_result!r}"
     )
     assert ok1_row.last_run_result is not None
@@ -467,7 +471,7 @@ async def test_tick_ordering_preserves_claim_when_submit_fails(
         "last_run_at must advance even when submit fails, otherwise the "
         "next tick re-fires this schedule (finding 46-3 ordering)."
     )
-    assert row.last_run_result == "error"
+    assert row.last_run_result == "dispatch_failed"
 
 
 async def test_tick_records_task_id_on_successful_submit(test_db: None) -> None:

@@ -2,7 +2,6 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteD
 
 import { ApiError, apiFetch, authorizedFetch } from "./client";
 import type { OperationResult, SessionOperationAction } from "./operations";
-import { SseParser } from "./sse";
 
 export interface OperationInvocationResponse {
   action: SessionOperationAction | null;
@@ -10,10 +9,104 @@ export interface OperationInvocationResponse {
   message: SessionMessage | null;
 }
 
+export type SessionTurnStatus =
+  | "queued"
+  | "running"
+  | "waiting_for_user"
+  | "cancelling"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface SessionTurn {
+  turn_id: string;
+  session_id: string;
+  idempotency_key: string;
+  user_message_id: string;
+  assistant_message_id: string | null;
+  status: SessionTurnStatus;
+  attempt: number;
+  task_id: string | null;
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface SessionTurnSubmission {
+  turn: SessionTurn;
+  message: SessionMessage;
+  cursor: number;
+  created: boolean;
+}
+
+export interface SessionTurnDetail {
+  turn: SessionTurn;
+  pending_question: SessionQuestion | null;
+  cursor: number;
+}
+
+export interface SessionTurnState {
+  active: SessionTurn | null;
+  latest: SessionTurn | null;
+  cursor?: number;
+}
+
+export interface SessionAttachmentMetadata {
+  attachment_id: string;
+  filename: string;
+  media_type: string;
+  size_bytes: number;
+  sha256: string;
+  status: "parsing" | "ready" | "failed";
+  chunk_count: number;
+  character_count?: number;
+  error: string | null;
+  session_id?: string | null;
+  message_id?: string | null;
+  created_at?: string | null;
+  expires_at?: string | null;
+}
+
+export interface SessionQuestionOption {
+  id: string;
+  label: string;
+  description: string;
+}
+
+export interface SessionQuestionAnswer {
+  selected_option_ids: string[];
+  freeform_text: string | null;
+  decline: boolean;
+  cancel: boolean;
+}
+
+export type SessionQuestionAnswerInput = Pick<SessionQuestionAnswer, "selected_option_ids" | "freeform_text">;
+
+export interface SessionQuestion {
+  question_id: string;
+  turn_id: string;
+  provider_tool_call_id: string;
+  prompt: string;
+  options: SessionQuestionOption[];
+  allow_freeform: boolean;
+  multi_select: boolean;
+  dismissible: boolean;
+  status: "pending" | "answered" | "declined" | "cancelled";
+  response: SessionQuestionAnswer | null;
+  created_at: string;
+  updated_at: string;
+  settled_at: string | null;
+}
+
 export interface SessionMessage {
   message_id: string;
+  turn_id?: string | null;
   role: "user" | "assistant" | "system";
   content: string;
+  parts?: Array<Record<string, unknown>>;
+  attachments?: SessionAttachmentMetadata[];
   run_id?: string | null;
   created_at?: string;
   actions?: SessionOperationAction[];
@@ -28,6 +121,10 @@ export interface SessionSummary {
   last_message_at?: string | null;
   last_message_preview?: string | null;
   message_count: number;
+  active_turn_id?: string | null;
+  active_turn_status?: SessionTurnStatus | null;
+  latest_turn_id?: string | null;
+  latest_turn_status?: SessionTurnStatus | null;
 }
 
 export interface SessionListResponse {
@@ -62,6 +159,12 @@ export function useSessions(archived = false) {
       `/sessions?page=1&page_size=${SESSION_PAGE_SIZE}&archived=${archived}`,
     ),
     staleTime: 10_000,
+    refetchInterval: (query) => query.state.data?.items.some((session) => (
+      session.active_turn_status === "queued"
+      || session.active_turn_status === "running"
+      || session.active_turn_status === "waiting_for_user"
+      || session.active_turn_status === "cancelling"
+    )) ? 2_000 : false,
   });
 }
 
@@ -179,11 +282,13 @@ export function useSessionMessageHistory(sessionId: string | null) {
 
 export function useCreateSession() {
   const qc = useQueryClient();
-  return useMutation<SessionResponse, Error, { title?: string }>({
-    mutationFn: (body) =>
+  return useMutation<SessionResponse, Error, { title?: string; idempotencyKey?: string; signal?: AbortSignal }>({
+    mutationFn: ({ idempotencyKey = crypto.randomUUID(), signal, ...body }) =>
       apiFetch<SessionResponse>("/sessions", {
         method: "POST",
+        headers: { "Idempotency-Key": idempotencyKey },
         body: JSON.stringify(body),
+        signal,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["sessions"] });
@@ -224,131 +329,161 @@ export async function exportSession(sessionId: string): Promise<SessionExport> {
   return apiFetch<SessionExport>(`/sessions/${sessionId}/export`);
 }
 
-export interface SessionStreamOptions {
+export function useSessionTurns(sessionId: string | null) {
+  return useQuery<SessionTurnState>({
+    queryKey: ["sessions", sessionId, "turns"],
+    queryFn: () => apiFetch<SessionTurnState>(`/sessions/${encodeURIComponent(sessionId ?? "")}/turns`),
+    enabled: Boolean(sessionId),
+    staleTime: 0,
+  });
+}
+
+export async function getSessionTurn(sessionId: string, turnId: string, signal?: AbortSignal): Promise<SessionTurnDetail> {
+  return apiFetch<SessionTurnDetail>(
+    `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}`,
+    { signal },
+  );
+}
+
+export function useSessionTurn(sessionId: string | null, turnId: string | null) {
+  return useQuery<SessionTurnDetail>({
+    queryKey: ["sessions", sessionId, "turn", turnId],
+    queryFn: ({ signal }) => getSessionTurn(sessionId ?? "", turnId ?? "", signal),
+    enabled: Boolean(sessionId && turnId),
+    staleTime: 0,
+  });
+}
+
+export interface SubmitSessionMessageInput {
+  content: string;
+  attachmentIds?: readonly string[];
   idempotencyKey: string;
+  sessionId?: string;
   signal?: AbortSignal;
-  onToken?: (token: string) => void;
 }
 
-function parsedSessionMessage(value: unknown): SessionMessage {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("AILA returned an invalid streaming message.");
-  }
-  const item = value as Record<string, unknown>;
-  if (
-    typeof item.message_id !== "string"
-    || !["user", "assistant", "system"].includes(String(item.role))
-    || typeof item.content !== "string"
-  ) {
-    throw new Error("AILA returned an invalid streaming message.");
-  }
-  return {
-    message_id: item.message_id,
-    role: item.role as SessionMessage["role"],
-    content: item.content,
-    run_id: typeof item.run_id === "string" || item.run_id === null ? item.run_id : undefined,
-    created_at: typeof item.created_at === "string" ? item.created_at : undefined,
-    actions: Array.isArray(item.actions) ? item.actions as SessionOperationAction[] : undefined,
-  };
-}
-
-export async function streamSessionMessage(
+/** Submit durable work. Completion is observed only through turn state/events. */
+export async function submitSessionMessage(
   sessionId: string,
-  content: string,
-  options: SessionStreamOptions,
-): Promise<SessionMessage> {
-  const response = await authorizedFetch(`/sessions/${sessionId}/messages`, {
+  input: SubmitSessionMessageInput,
+): Promise<SessionTurnSubmission> {
+  const response = await authorizedFetch(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
     method: "POST",
     headers: {
-      Accept: "text/event-stream",
+      Accept: "application/json",
       "Content-Type": "application/json",
-      "Idempotency-Key": options.idempotencyKey,
+      "Idempotency-Key": input.idempotencyKey,
     },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content: input.content, attachment_ids: input.attachmentIds ?? [] }),
     cache: "no-store",
-    signal: options.signal,
+    signal: input.signal,
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     throw new ApiError(response.status, detail || response.statusText);
   }
-  if (!response.body || !(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
-    throw new Error("AILA did not open the session reply stream.");
+  if (response.status !== 202) {
+    throw new Error(`AILA returned ${response.status} instead of accepting a durable session turn.`);
   }
-
-  const parser = new SseParser();
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let finalMessage: SessionMessage | null = null;
-  const streamedParts: string[] = [];
-  const consume = (chunk: string): void => {
-    for (const event of parser.feed(chunk)) {
-      let payload: unknown;
-      try {
-        payload = JSON.parse(event.data);
-      } catch {
-        throw new Error("AILA returned an invalid session stream event.");
-      }
-      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-        throw new Error("AILA returned an invalid session stream event.");
-      }
-      const data = payload as Record<string, unknown>;
-      if (data.type === "token") {
-        if (typeof data.token !== "string") throw new Error("AILA returned an invalid reply token.");
-        streamedParts.push(data.token);
-        options.onToken?.(data.token);
-      } else if (data.type === "done") {
-        const message = parsedSessionMessage(data.message);
-        if (message.role !== "assistant" && message.role !== "system") {
-          throw new Error("AILA returned an invalid final streaming message.");
-        }
-        finalMessage = message;
-      } else if (data.type === "error" || event.event === "error") {
-        throw new Error("AILA could not complete the streamed reply.");
-      }
-    }
-  };
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      consume(decoder.decode(value, { stream: true }));
-    }
-    consume(decoder.decode());
-    consume("\n\n");
-  } finally {
-    reader.releaseLock();
+  const body = await response.json() as { data?: SessionTurnSubmission } | SessionTurnSubmission;
+  const submission = "data" in body ? body.data : body;
+  if (!submission || !("turn" in submission) || !submission.turn || !submission.message || !Number.isSafeInteger(submission.cursor) || typeof submission.created !== "boolean") {
+    throw new Error("AILA returned an invalid session turn submission.");
   }
-  const streamedText = streamedParts.join("");
-  const durableMessage = finalMessage as SessionMessage | null;
-  if (!durableMessage) throw new Error("The session reply stream ended before completion.");
-  if (streamedText && streamedText !== durableMessage.content) {
-    throw new Error("The streamed reply did not match its durable final message.");
-  }
-  return durableMessage;
+  return submission;
 }
 
-export function useStreamSessionMessage(sessionId: string | null) {
+export function useSubmitSessionMessage(sessionId: string | null) {
   const qc = useQueryClient();
-  return useMutation<SessionMessage, Error, {
-    content: string;
-    idempotencyKey: string;
-    sessionId?: string;
-    onToken?: (token: string) => void;
-    signal?: AbortSignal;
-  }>({
-    // The override targets a session created in the same tick, before the
-    // workstream prop has re-rendered with its new durable session id.
-    mutationFn: ({ content, idempotencyKey, sessionId: override, onToken, signal }) => {
-      const target = override ?? sessionId;
+  return useMutation<SessionTurnSubmission, Error, SubmitSessionMessageInput>({
+    mutationFn: (input) => {
+      const target = input.sessionId ?? sessionId;
       if (!target) throw new Error("A session is required before sending a message.");
-      return streamSessionMessage(target, content, { idempotencyKey, onToken, signal });
+      return submitSessionMessage(target, input);
     },
-    onSuccess: (_data, vars) => {
-      const sid = vars.sessionId ?? sessionId;
-      qc.invalidateQueries({ queryKey: ["sessions", sid, "messages"] });
-      qc.invalidateQueries({ queryKey: ["sessions"] });
+    onSuccess: (_submission, input) => {
+      const target = input.sessionId ?? sessionId;
+      void qc.invalidateQueries({ queryKey: ["sessions", target, "messages"] });
+      void qc.invalidateQueries({ queryKey: ["sessions", target, "message-history"] });
+      void qc.invalidateQueries({ queryKey: ["sessions", target, "turns"] });
+      void qc.invalidateQueries({ queryKey: ["sessions", "active"] });
     },
   });
+}
+
+export async function cancelSessionTurn(sessionId: string, turnId: string, expectedAttempt?: number): Promise<SessionTurnDetail> {
+  return apiFetch<SessionTurnDetail>(
+    `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/cancel`,
+    { method: "POST", body: JSON.stringify(expectedAttempt === undefined ? {} : { expected_attempt: expectedAttempt }) },
+  );
+}
+
+/** A null answer is an explicit dismissal, never an empty answer. */
+export async function respondToSessionQuestion(
+  sessionId: string,
+  turnId: string,
+  questionId: string,
+  answer: SessionQuestionAnswerInput | null,
+): Promise<{ question: SessionQuestion; turn: SessionTurn }> {
+  const base = `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/questions/${encodeURIComponent(questionId)}`;
+  return apiFetch<{ question: SessionQuestion; turn: SessionTurn }>(
+    `${base}/${answer === null ? "decline" : "answer"}`,
+    { method: "POST", body: JSON.stringify(answer === null ? { declined: true } : answer) },
+  );
+}
+
+export async function stageSessionAttachment(file: File, signal?: AbortSignal): Promise<SessionAttachmentMetadata> {
+  const body = new FormData();
+  body.append("file", file, file.name);
+  return apiFetch<SessionAttachmentMetadata>("/sessions/attachments", {
+    method: "POST",
+    body,
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function getSessionAttachment(attachmentId: string, signal?: AbortSignal): Promise<SessionAttachmentMetadata> {
+  return apiFetch<SessionAttachmentMetadata>(
+    `/sessions/attachments/${encodeURIComponent(attachmentId)}`,
+    { cache: "no-store", signal },
+  );
+}
+
+export async function removeSessionAttachment(attachmentId: string): Promise<{ attachment_id: string; removed: boolean }> {
+  return apiFetch<{ attachment_id: string; removed: boolean }>(
+    `/sessions/attachments/${encodeURIComponent(attachmentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("Attachment upload was cancelled.");
+}
+
+/** Poll only a server-reported parsing state; upload completion is not parse completion. */
+export async function awaitReadySessionAttachment(
+  initial: SessionAttachmentMetadata,
+  onUpdate: (attachment: SessionAttachmentMetadata) => void,
+  signal?: AbortSignal,
+): Promise<SessionAttachmentMetadata> {
+  let current = initial;
+  onUpdate(current);
+  for (let attempt = 0; current.status === "parsing"; attempt += 1) {
+    if (attempt >= 120) throw new Error("Attachment parsing is still in progress. Remove it and try again later.");
+    if (signal?.aborted) throw abortError(signal);
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(resolve, 250);
+      signal?.addEventListener("abort", () => {
+        window.clearTimeout(timer);
+        reject(abortError(signal));
+      }, { once: true });
+    });
+    current = await getSessionAttachment(current.attachment_id, signal ?? undefined);
+    onUpdate(current);
+  }
+  if (current.status !== "ready") {
+    throw new Error(current.error || `Attachment ${current.filename} could not be parsed.`);
+  }
+  return current;
 }

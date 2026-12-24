@@ -73,6 +73,8 @@ async def _schedule(
             action_kwargs_json="{}",
             enabled=True,
             created_by="creator",
+            owner_user_id="creator" if integration else None,
+            execution_user_id="creator" if integration else None,
             icuhub_grant_id=grant_id,
         )
         schedule.team_id = "team-a"
@@ -220,9 +222,9 @@ async def test_unrelated_schedule_submission_is_unchanged(
     (call,) = queue.calls
     assert call["user_id"] == "creator"
     assert call["team_id"] == "team-a"
-    assert "owner_user_id" not in call
-    assert "execution_user_id" not in call
-    assert "icuhub_grant_id" not in call
+    assert call["owner_user_id"] is None
+    assert call["execution_user_id"] is None
+    assert call["icuhub_grant_id"] is None
     resolver.assert_not_awaited()
 
 

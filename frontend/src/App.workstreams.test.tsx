@@ -13,6 +13,9 @@ vi.mock("./api/auth", () => {
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
+vi.mock("./api/sessions", () => ({
+  useSessions: () => ({ data: { total: 0, items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+}));
 vi.mock("./api/liveEvents", () => ({ LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("./console/workstreams/WorkstreamChat", () => ({
   default: (props: WorkstreamChatProps) => (

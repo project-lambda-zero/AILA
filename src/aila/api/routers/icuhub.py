@@ -264,7 +264,7 @@ async def start_link(
     try:
         started = await service.start_link(
             user,
-            authorization_mode=body.authorization_mode if body is not None else "bootstrap",
+            authorization_mode=body.authorization_mode if body is not None else "full",
         )
     except IcuHubError as exc:
         _raise_safe(exc)

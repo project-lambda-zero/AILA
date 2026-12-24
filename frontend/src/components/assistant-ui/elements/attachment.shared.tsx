@@ -6,6 +6,8 @@ import {
   type ReactElement,
   type ReactNode,
   type KeyboardEventHandler,
+  useEffect,
+  useRef,
   useState,
 } from "react";
 import {
@@ -93,10 +95,67 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
     isImage,
     name,
     typeLabel,
+    uploadState,
+    progress,
+    progressMilestone,
+    statusText,
     isUploading,
     isError,
+    isPaused,
     errorMessage,
+    canRetry,
+    isRetrying,
+    retryError,
+    retry,
   } = useAttachmentState();
+  const [announcement, setAnnouncement] = useState("");
+  const previousUploadRef = useRef<{
+    state: typeof uploadState;
+    milestone: typeof progressMilestone;
+  }>({ state: undefined, milestone: undefined });
+
+  useEffect(() => {
+    if (!isComposer) return;
+    const previous = previousUploadRef.current;
+    let nextAnnouncement = "";
+    if (uploadState === "uploading") {
+      if (previous.state !== "uploading") {
+        nextAnnouncement = `${name} upload started${
+          progressMilestone ? `, ${progressMilestone}%` : ""
+        }`;
+      } else if (
+        progressMilestone !== undefined &&
+        progressMilestone > (previous.milestone ?? 0)
+      ) {
+        nextAnnouncement = `${name} upload ${progressMilestone}%`;
+      }
+    } else if (uploadState === "ready" && previous.state !== "ready") {
+      nextAnnouncement = `${name} attached, ready to send`;
+    } else if (uploadState === "error" && previous.state !== "error") {
+      nextAnnouncement = `${name} upload failed. ${errorMessage ?? ""}`;
+    } else if (uploadState === "paused" && previous.state !== "paused") {
+      nextAnnouncement = `${name} upload paused. ${errorMessage ?? ""}`;
+    } else if (
+      uploadState === "complete" &&
+      previous.state !== undefined &&
+      previous.state !== "complete"
+    ) {
+      nextAnnouncement = `${name} upload complete`;
+    }
+    previousUploadRef.current = {
+      state: uploadState,
+      milestone: progressMilestone,
+    };
+    setAnnouncement(nextAnnouncement);
+  }, [
+    errorMessage,
+    isComposer,
+    name,
+    progressMilestone,
+    uploadState,
+  ]);
+
+  const visibleError = retryError ?? errorMessage;
 
   const tile = primitives.renderTooltipTrigger(
     <div
@@ -106,10 +165,18 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
         isError && "after:ring-destructive/60 dark:after:ring-destructive/60",
       )}
       role={src ? "button" : "group"}
-      tabIndex={0}
+      tabIndex={src ? 0 : undefined}
       {...(src && primitives.previewKeys)}
       aria-label={`${src ? `Preview ${name}` : `${typeLabel} attachment ${name}`}${
-        isError ? ", upload failed" : isUploading ? ", uploading" : ""
+        isError
+          ? ", upload failed"
+          : isPaused
+            ? ", upload paused"
+            : isUploading
+              ? `, uploading${progress === undefined ? "" : ` ${Math.round(progress)}%`}`
+              : uploadState === "ready"
+                ? ", ready to send"
+                : ""
       }`}
     >
       <Avatar
@@ -135,12 +202,17 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
           <Loader2Icon className="text-muted-foreground size-4 animate-spin" />
         </div>
       )}
-      {isError && (
+      {(isError || isPaused) && (
         <div
           aria-hidden="true"
           className="aui-attachment-tile-error bg-background/70 animate-in fade-in-0 absolute inset-0 flex items-center justify-center backdrop-blur-[2px] motion-reduce:animate-none"
         >
-          <AlertCircleIcon className="text-destructive size-4" />
+          <AlertCircleIcon
+            className={cn(
+              "size-4",
+              isError ? "text-destructive" : "text-muted-foreground",
+            )}
+          />
         </div>
       )}
     </div>,
@@ -152,7 +224,7 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
           className={cn(
             "aui-attachment-root relative",
             isComposer &&
-              "animate-in fade-in-0 zoom-in-95 duration-200 motion-reduce:animate-none",
+              "aui-composer-attachment w-32 animate-in fade-in-0 zoom-in-95 duration-200 motion-reduce:animate-none",
             isImage &&
               !isComposer &&
               "aui-attachment-root-message only:*:first:size-24",
@@ -179,15 +251,77 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
                 tooltip={`Remove ${name}`}
                 className="aui-attachment-tile-remove absolute end-1 top-1 size-5 rounded-full bg-black/50! text-white after:absolute after:-inset-1.5 hover:bg-black/70! hover:text-white! active:scale-[0.96] motion-reduce:transition-none"
                 side="top"
+                disabled={isRetrying}
               >
                 <XIcon className="aui-attachment-remove-icon size-3 stroke-[2.5]" />
               </TooltipIconButton>,
             )}
+          {isComposer && statusText ? (
+            <div className="aui-attachment-status mt-1.5 flex w-full flex-col gap-1 text-xs">
+              <p className="aui-attachment-name text-muted-foreground truncate">
+                {name}
+              </p>
+              <p
+                className={cn(
+                  "aui-attachment-status-label font-medium",
+                  isError && "text-destructive",
+                )}
+              >
+                {isRetrying ? "Retrying…" : statusText}
+              </p>
+              {isUploading && progress !== undefined ? (
+                <div
+                  role="progressbar"
+                  aria-label={`Upload progress for ${name}`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(progress)}
+                  className="bg-muted-foreground/20 h-1 w-full overflow-hidden rounded-full"
+                >
+                  <div
+                    className="bg-primary h-full rounded-full transition-[width] motion-reduce:transition-none"
+                    style={{ width: `${progress}%` }}
+                  />
+                </div>
+              ) : null}
+              {visibleError ? (
+                <p
+                  className={cn(
+                    "aui-attachment-error-message line-clamp-3 wrap-anywhere",
+                    isError || retryError
+                      ? "text-destructive"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {visibleError}
+                </p>
+              ) : null}
+              {canRetry ? (
+                <button
+                  type="button"
+                  className="aui-attachment-retry focus-visible:ring-ring/50 hover:text-foreground text-muted-foreground w-fit rounded-sm px-1 py-0.5 text-left font-medium outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-label={`Retry upload ${name}`}
+                  onClick={() => void retry()}
+                  disabled={isRetrying}
+                >
+                  Retry
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="aui-attachment-announcement sr-only"
+          >
+            {announcement}
+          </span>
         </AttachmentPrimitive.Root>
         <TooltipContent side="top">
           <AttachmentPrimitive.Name />
-          {errorMessage && (
-            <p className="aui-attachment-error-message">{errorMessage}</p>
+          {visibleError && (
+            <p className="aui-attachment-error-message">{visibleError}</p>
           )}
         </TooltipContent>
       </Tooltip>

@@ -59,7 +59,11 @@ from aila.platform.services.icuhub import (
 
 __all__ = [
     "ICUHUB_MCP_SCOPE",
+    "ICUHUB_NONTERMINAL_STATES",
     "ICUHUB_SERVER_ID",
+    "ICUHUB_TERMINAL_FAILURE_STATES",
+    "ICUHUB_TERMINAL_SUCCESS_STATES",
+    "ICUHUB_UNKNOWN_OUTCOME_STATE",
     "IcuHubMcpGateway",
     "IcuHubSchemaError",
     "current_icuhub_call_principal",
@@ -723,6 +727,27 @@ def _error_payload(message: str, *, kind: str = "upstream_error") -> dict[str, A
     }
 
 
+# Canonical agent-facing action boundary. ``ready`` is a completed read;
+# ``completed`` and ``no_op`` are terminal writes. ``accepted`` means only that
+# asynchronous execution was accepted, while ``pending`` covers submitted or
+# executing work. Neither is completion. ``outcome_unknown`` is an attempted
+# write whose result must be reconciled, never replayed or reported as success.
+ICUHUB_TERMINAL_SUCCESS_STATES = frozenset({"ready", "completed", "no_op"})
+ICUHUB_NONTERMINAL_STATES = frozenset({"accepted", "pending", "pending_approval"})
+ICUHUB_TERMINAL_FAILURE_STATES = frozenset({"failed", "denied", "cancelled", "conflict"})
+ICUHUB_UNKNOWN_OUTCOME_STATE = "outcome_unknown"
+
+_ACTION_STATUS_OPERATIONS = frozenset({"get_action_status", "list_action_statuses"})
+
+
+def _is_action_status_read(spec: Mapping[str, Any]) -> bool:
+    name = spec.get("name")
+    return (
+        _is_read(spec)
+        and isinstance(name, str)
+        and name.rpartition(".")[2] in _ACTION_STATUS_OPERATIONS
+    )
+
 _ACTION_STATE_ALIASES = {
     "ready": "ready",
     "ok": "ready",
@@ -731,21 +756,36 @@ _ACTION_STATE_ALIASES = {
     "succeeded": "completed",
     "success": "completed",
     "accepted": "accepted",
+    "accepted_async": "accepted",
+    "submitted": "pending",
     "pending": "pending",
+    "queued": "pending",
+    "running": "pending",
+    "waiting": "pending",
+    "received": "pending",
+    "approved": "pending",
+    "executing": "pending",
+    "reconciling": "pending",
     "pending_approval": "pending_approval",
-    "queued": "queued",
-    "running": "running",
+    "no_op": "no_op",
+    "no-op": "no_op",
+    "noop": "no_op",
+    "previewed": "no_op",
     "failed": "failed",
-    "rejected": "failed",
+    "failure": "failed",
+    "rejected": "denied",
     "error": "failed",
     "cancelled": "cancelled",
     "canceled": "cancelled",
     "denied": "denied",
+    "expired": "denied",
+    "revoked": "denied",
     "conflict": "conflict",
+    "stale_plan": "conflict",
+    "outcome_unknown": ICUHUB_UNKNOWN_OUTCOME_STATE,
+    "unknown": ICUHUB_UNKNOWN_OUTCOME_STATE,
+    "unverified": ICUHUB_UNKNOWN_OUTCOME_STATE,
 }
-_TERMINAL_SUCCESS_STATES = frozenset({"ready", "completed", "accepted"})
-_PENDING_ACTION_STATES = frozenset({"pending", "pending_approval", "queued", "running"})
-_TERMINAL_FAILURE_STATES = frozenset({"failed", "denied", "cancelled", "conflict"})
 _SAFE_UPSTREAM_ERROR_KINDS = frozenset({
     "upstream_error",
     "grant_inactive",
@@ -769,12 +809,18 @@ def _action_state(value: Any) -> str | None:
     return _ACTION_STATE_ALIASES.get(normalized, normalized)
 
 
+def _action_result(
+    raw: Mapping[str, Any],
+    structured: Mapping[str, Any] | None,
+) -> Any:
+    return structured.get("result") if structured is not None else raw.get("result")
+
+
 def _terminal_error_payload(
     state: str,
     raw: Mapping[str, Any],
     structured: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    result = structured.get("result") if structured is not None else raw.get("result")
     return {
         "status": state,
         "state": state,
@@ -782,7 +828,25 @@ def _terminal_error_payload(
         "error_kind": "action_failed" if state == "failed" else state,
         "is_error": True,
         "pending_approval": False,
-        "result": _bounded_result(result),
+        "result": _bounded_result(_action_result(raw, structured)),
+    }
+
+
+def _unknown_outcome_payload(
+    raw: Mapping[str, Any],
+    structured: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    return {
+        "status": ICUHUB_UNKNOWN_OUTCOME_STATE,
+        "state": ICUHUB_UNKNOWN_OUTCOME_STATE,
+        "error": "ICUHUB action outcome is unknown; reconciliation is required and automatic replay is forbidden",
+        "error_kind": ICUHUB_UNKNOWN_OUTCOME_STATE,
+        "is_error": True,
+        "pending_approval": False,
+        "outcome": "unknown",
+        "recovery": "reconcile",
+        "automatic_replay": False,
+        "result": _bounded_result(_action_result(raw, structured)),
     }
 
 
@@ -804,9 +868,15 @@ async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]
         if isinstance(value, str):
             common[key] = value
 
+    read_only = _is_read(spec)
+    status_read = _is_action_status_read(spec)
+    # Structured fields on reads are domain data, not the current call's
+    # lifecycle. In particular, action-status history may be failed or pending
+    # without making the status read itself failed or nonterminal.
+    state_containers = (raw,) if read_only else (raw, structured_mapping)
     states = {
         state
-        for container in (raw, structured_mapping)
+        for container in state_containers
         if container is not None
         for key in ("state", "status")
         if (state := _action_state(container.get(key))) is not None
@@ -834,48 +904,64 @@ async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]
                 raw,
                 structured_mapping,
             ) | common
+        if ICUHUB_UNKNOWN_OUTCOME_STATE in states:
+            return _unknown_outcome_payload(raw, structured_mapping) | common
         # Never reflect upstream free text into prompts, observables, or SSE.
         return _error_payload(f"ICUHUB operation failed ({kind})", kind=kind) | common
 
-    unknown_states = states - _TERMINAL_SUCCESS_STATES - _PENDING_ACTION_STATES - _TERMINAL_FAILURE_STATES
+    known_states = (
+        ICUHUB_TERMINAL_SUCCESS_STATES
+        | ICUHUB_NONTERMINAL_STATES
+        | ICUHUB_TERMINAL_FAILURE_STATES
+        | {ICUHUB_UNKNOWN_OUTCOME_STATE}
+    )
+    unknown_states = states - known_states
     if unknown_states:
-        return _error_payload(
+        result = _error_payload(
             "ICUHUB operation returned an unknown action state",
             kind="invalid_response",
         ) | common
+        if not read_only:
+            result.update({
+                "outcome": "unknown",
+                "recovery": "reconcile",
+                "automatic_replay": False,
+            })
+        return result
     failed_state = next(
         (state for state in ("failed", "denied", "cancelled", "conflict") if state in states),
         None,
     )
     if failed_state is not None:
         return _terminal_error_payload(failed_state, raw, structured_mapping) | common
-    pending_states = states & _PENDING_ACTION_STATES
-    if pending_states:
-        state = (
-            "pending_approval"
-            if "pending_approval" in pending_states
-            else sorted(pending_states)[0]
-        )
-        pending_result = (
-            structured_mapping.get("result")
-            if structured_mapping is not None
-            else raw.get("result")
+    if ICUHUB_UNKNOWN_OUTCOME_STATE in states:
+        return _unknown_outcome_payload(raw, structured_mapping) | common
+    nonterminal_states = states & ICUHUB_NONTERMINAL_STATES
+    if nonterminal_states:
+        # Contradictory progress states resolve conservatively: approval first,
+        # then async acceptance, then submission. None can become completion.
+        state = next(
+            state for state in ("pending_approval", "accepted", "pending")
+            if state in nonterminal_states
         )
         return {
-            "status": "pending_approval" if state == "pending_approval" else "pending",
+            "status": state,
             "pending_approval": state == "pending_approval",
             "is_error": False,
             "state": state,
-            "result": _bounded_result(pending_result),
+            "result": _bounded_result(_action_result(raw, structured_mapping)),
             **common,
         }
 
-    read_only = _is_read(spec)
     if not states and not read_only:
         return _error_payload(
             "ICUHUB mutation omitted its terminal action state",
             kind="invalid_response",
-        ) | common
+        ) | common | {
+            "outcome": "unknown",
+            "recovery": "reconcile",
+            "automatic_replay": False,
+        }
 
     output_schema = spec.get("outputSchema")
     if output_schema is not None:
@@ -892,19 +978,25 @@ async def _normalize_tool_result(raw: Mapping[str, Any], spec: Mapping[str, Any]
                 kind="invalid_response",
             ) | common
     if structured_mapping is None:
-        if "result" in raw:
+        if "result" in raw and not status_read:
             structured_mapping = {"result": raw.get("result")}
         else:
-            transport_keys = {
-                "status", "state", "action_id", "correlation_id",
-                "idempotency_key", "_mcp_structured",
-            }
+            transport_keys = (
+                {"status", "idempotency_key", "_mcp_structured"}
+                if status_read
+                else {
+                    "status", "state", "action_id", "correlation_id",
+                    "idempotency_key", "_mcp_structured",
+                }
+            )
             structured_mapping = {
                 key: value for key, value in raw.items() if key not in transport_keys
             }
-    data = structured_mapping.get("result", structured_mapping)
+    # A status read returns the ActionStatus record itself. Its ``result``
+    # member is the historical action's result, not an envelope to unwrap.
+    data = structured_mapping if status_read else structured_mapping.get("result", structured_mapping)
     terminal_state = next(
-        (state for state in ("completed", "accepted", "ready") if state in states),
+        (state for state in ("no_op", "completed", "ready") if state in states),
         "ready",
     )
     return {

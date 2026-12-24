@@ -206,10 +206,11 @@ export WORKER_COUNT_VULNERABILITY=1
 export WORKER_COUNT_FORENSICS=1
 export WORKER_COUNT_FORENSICS_READINESS=1
 export WORKER_COUNT_REPORTING=1
+export WORKER_COUNT_SESSIONS=1
 
-# Expected worker heartbeats for health checks. The default covers all nine
+# Expected worker heartbeats for health checks. The default covers all ten
 # full-stack queues; partial deployments must list only the queues they run.
-export AILA_PLATFORM_WORKER_HEALTH_TRACKS=default,vr,vulnerability,forensics,malware,pentest,pentest_runtime,forensics_readiness,reporting
+export AILA_PLATFORM_WORKER_HEALTH_TRACKS=default,vr,vulnerability,forensics,malware,pentest,pentest_runtime,forensics_readiness,reporting,sessions
 
 # Structured JSON logs (ELK / Datadog / CloudWatch)
 export AILA_JSON_LOGS=1
@@ -387,6 +388,7 @@ python -m aila worker -q vulnerability
 python -m aila worker -q forensics
 python -m aila worker -q forensics_readiness
 python -m aila worker -q reporting
+python -m aila worker -q sessions
 python -m aila worker -q pentest
 python -m aila worker -q pentest_runtime
 ```
@@ -403,6 +405,7 @@ Workers process:
 - Analyzer-machine readiness checks and offline tool preparation on the `forensics_readiness` queue (202 with `task_id`)
 - AI pentest assessments and live campaign admission on `pentest`; assessment runtime and fenced live actions on `pentest_runtime`
 - Cross-cutting platform tasks on the `default` queue (cron automation, report explanations, etc.)
+- Durable conversation turns, operator-question continuations, and cancellation fencing on the `sessions` queue (message submission returns 202)
 
 Worker behavior:
 - Heartbeat every 30s (`AILA_PLATFORM_HEARTBEAT_INTERVAL_S`)

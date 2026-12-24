@@ -386,7 +386,7 @@ export function fetchIcuHubAccount(options: IcuHubRequestOptions = {}): Promise<
 }
 
 export async function startIcuHubLink(
-  authorizationMode: "bootstrap" | "full" = "bootstrap",
+  authorizationMode: "bootstrap" | "full" = "full",
   options: IcuHubRequestOptions = {},
 ): Promise<{ authorizationUrl: string; expiresAt: string }> {
   const value = record(await backendJson("/me/integrations/icuhub/link", options, {
@@ -963,8 +963,6 @@ export async function createConnection(input: {
   displayName: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;
-  credentialIds: Record<string, string>;
-  secretNames: Record<string, string>;
   allowedOperations: string[];
 }, options: IcuHubRequestOptions = {}): Promise<IcuHubConnection> {
   const value = await directJson({
@@ -977,8 +975,6 @@ export async function createConnection(input: {
       display_name: input.displayName,
       config: input.config,
       secrets: input.secrets,
-      credential_ids: input.credentialIds,
-      secret_names: input.secretNames,
       egress_class: "vendor_tenant",
       allowed_operations: input.allowedOperations,
     },
@@ -1022,6 +1018,24 @@ export async function setConnectionPaused(
     path: `/v1/connections/${encodeURIComponent(connectionId)}`,
     scope: "connections:manage",
     body: { status: paused ? "paused" : "active" },
+  }, options);
+  return parseConnection(value);
+}
+
+export async function updateConnectionOperations(
+  connectionId: string,
+  allowedOperations: string[],
+  writeEnabled = false,
+  options: IcuHubRequestOptions = {},
+): Promise<IcuHubConnection> {
+  const value = await directJson({
+    method: "PATCH",
+    path: `/v1/connections/${encodeURIComponent(connectionId)}`,
+    scope: "connections:manage",
+    body: {
+      allowed_operations: allowedOperations,
+      ...(writeEnabled ? { write_enabled: true } : {}),
+    },
   }, options);
   return parseConnection(value);
 }

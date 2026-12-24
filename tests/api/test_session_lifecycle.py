@@ -7,13 +7,13 @@ from aila.storage.database import session_scope
 from aila.storage.db_models import SessionMessageRecord, SessionOperationRecord, SessionRecord
 
 
-def _seed(user_id: str, session_id: str, title: str = "Owned") -> None:
+def _seed(user_id: str, session_id: str, title: str = "Owned", team_id: str | None = None) -> None:
     with session_scope() as session:
-        session.add(SessionRecord(id=session_id, user_id=user_id, title=title))
+        session.add(SessionRecord(id=session_id, user_id=user_id, team_id=team_id, title=title))
         session.add(SessionMessageRecord(id=f"{session_id}-message", session_id=session_id, role="user", content="hello"))
         session.add(SessionOperationRecord(
             id=f"{session_id}-operation", session_id=session_id, message_id=f"{session_id}-message",
-            user_id=user_id, role="reader", auth_type="user", operation_id="test.operation",
+            user_id=user_id, team_id=team_id, role="reader", auth_type="user", operation_id="test.operation",
             label="Test", arguments={}, risk="read", delivery="json", fingerprint="a" * 64,
             idempotency_key=f"{session_id}-request",
         ))
@@ -25,11 +25,11 @@ async def test_session_lifecycle_rename_archive_export_and_delete(
     async_client: AsyncClient,
     reader_key_record,
     admin_key_record,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
-    _seed(reader_key_record.id, "session-owned")
-    _seed(admin_key_record.id, "session-foreign")
-    headers = {"Authorization": f"Bearer {reader_token}"}
+    _seed(reader_key_record.id, "session-owned", team_id=reader_key_record.team_id)
+    _seed(admin_key_record.id, "session-foreign", team_id=reader_key_record.team_id)
+    headers = {"Authorization": f"Bearer {team_scoped_reader_token}"}
 
     renamed = await async_client.patch("/sessions/session-owned", headers=headers, json={"title": "  Renamed chat  "})
     assert renamed.status_code == 200
@@ -48,6 +48,11 @@ async def test_session_lifecycle_rename_archive_export_and_delete(
     transcript = exported.json()["data"]
     assert transcript["session"]["title"] == "Renamed chat"
     assert transcript["messages"][0]["content"] == "hello"
+    with session_scope() as session:
+        stored_operation = session.get(SessionOperationRecord, "session-owned-operation")
+        assert stored_operation is not None
+        assert stored_operation.message_id == "session-owned-message"
+    assert transcript["messages"][0]["actions"], transcript
     assert transcript["messages"][0]["actions"][0]["operation_id"] == "test.operation"
 
     for method, url, body in (

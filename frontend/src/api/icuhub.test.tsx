@@ -19,6 +19,7 @@ import {
   startIcuHubLink,
   startVendorOauth,
   submitIcuHubConsent,
+  updateConnectionOperations,
   verifyIcuHubEmail,
 } from "./icuhub";
 import { API_BASE, configureApi } from "./client";
@@ -54,23 +55,23 @@ afterEach(() => {
 });
 
 describe("ICUHUB direct transport", () => {
-  it("starts only named bootstrap or full authorization without credential fields", async () => {
+  it("supports explicit bootstrap and defaults to full authorization without credential fields", async () => {
     apiFetch.mockResolvedValue({
       authorization_url: "https://icuhub.example.test/oauth/authorize",
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
 
-    await startIcuHubLink("full");
+    await startIcuHubLink("bootstrap");
     await startIcuHubLink();
 
     expect(apiFetch.mock.calls[0][0]).toBe("/me/integrations/icuhub/link");
     expect(apiFetch.mock.calls[0][1]).toMatchObject({
       method: "POST",
-      body: JSON.stringify({ authorization_mode: "full" }),
+      body: JSON.stringify({ authorization_mode: "bootstrap" }),
     });
     expect(apiFetch.mock.calls[1][1]).toMatchObject({
       method: "POST",
-      body: JSON.stringify({ authorization_mode: "bootstrap" }),
+      body: JSON.stringify({ authorization_mode: "full" }),
     });
   });
 
@@ -184,6 +185,59 @@ describe("ICUHUB direct transport", () => {
     expect(init?.headers).toMatchObject({ Authorization: "Bearer icuhub-token" });
   });
 
+  it.each(["generic/git", "jira/cloud"])("omits write_enabled for %s connection configs", async (kind) => {
+    apiFetch.mockResolvedValue(token());
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      id: "connection/1",
+      kind,
+      slug: "one",
+      display_name: "One",
+      status: "active",
+      allowed_operations: ["read_items", "write_items", "newly_deployed_action"],
+      configured_secrets: [],
+    }), { status: 200 }));
+
+    await expect(updateConnectionOperations("connection/1", [
+      "read_items",
+      "write_items",
+      "newly_deployed_action",
+    ])).resolves.toMatchObject({
+      id: "connection/1",
+      allowedOperations: ["read_items", "write_items", "newly_deployed_action"],
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("https://icuhub.example.test/v1/connections/connection%2F1");
+    expect(init).toMatchObject({ method: "PATCH", credentials: "omit", redirect: "error" });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      allowed_operations: ["read_items", "write_items", "newly_deployed_action"],
+    });
+    expect(init?.headers).toMatchObject({ Authorization: "Bearer icuhub-token" });
+  });
+
+  it("includes write_enabled only for an explicitly enabled Fortify update", async () => {
+    apiFetch.mockResolvedValue(token());
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      id: "fortify-connection",
+      kind: "fortify_ssc",
+      slug: "fortify",
+      display_name: "Fortify SSC",
+      status: "active",
+      allowed_operations: ["read_items", "write_items"],
+      configured_secrets: [],
+    }), { status: 200 }));
+
+    await updateConnectionOperations("fortify-connection", ["read_items", "write_items"], true);
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      allowed_operations: ["read_items", "write_items"],
+      write_enabled: true,
+    });
+  });
+
   it("obtains a fresh token for every read and never retries a mutation", async () => {
     apiFetch
       .mockResolvedValueOnce({ ...token("first"), scope: "connections:read" })
@@ -206,8 +260,6 @@ describe("ICUHUB direct transport", () => {
       displayName: "One",
       config: {},
       secrets: { credential: "secret" },
-      credentialIds: {},
-      secretNames: { credential: "Friendly credential" },
       allowedOperations: [],
     })).rejects.toMatchObject({ code: "unavailable" });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -247,7 +299,7 @@ describe("ICUHUB direct transport", () => {
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "omit" });
   });
 
-  it("serializes named inline secrets and saved credential selections separately", async () => {
+  it("sends only supported ConnectionCreate fields with inline secrets", async () => {
     apiFetch.mockResolvedValue(token());
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
@@ -264,19 +316,23 @@ describe("ICUHUB direct transport", () => {
       kind: "generic",
       slug: "one",
       displayName: "One",
-      config: {},
+      config: { write_enabled: true },
       secrets: { credential: "inline-secret" },
-      secretNames: { credential: "Friendly vendor token" },
-      credentialIds: { secondary: "credential-id-2" },
       allowedOperations: [],
     });
 
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-    expect(body).toMatchObject({
+    expect(body).toEqual({
+      kind: "generic",
+      slug: "one",
+      display_name: "One",
+      config: { write_enabled: true },
       secrets: { credential: "inline-secret" },
-      secret_names: { credential: "Friendly vendor token" },
-      credential_ids: { secondary: "credential-id-2" },
+      egress_class: "vendor_tenant",
+      allowed_operations: [],
     });
+    expect(body).not.toHaveProperty("secret_names");
+    expect(body).not.toHaveProperty("credential_ids");
   });
 
   it("allowlists connection metadata and discards config or secret response fields", async () => {
@@ -310,7 +366,7 @@ describe("ICUHUB direct transport", () => {
     // A direct mutation with a 202 is not considered successful by the transport.
     const failure = await createConnection({
       kind: "generic", slug: "one", displayName: "One", config: {}, secrets: {},
-      credentialIds: {}, secretNames: {}, allowedOperations: [],
+      allowedOperations: [],
     }).catch((cause: unknown) => cause);
     expect(failure).toBeInstanceOf(IcuHubDirectError);
     if (!(failure instanceof IcuHubDirectError)) throw failure;

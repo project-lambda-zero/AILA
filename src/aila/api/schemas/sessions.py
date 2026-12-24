@@ -19,6 +19,21 @@ __all__ = [
     "OperationInvocationRequest",
     "OperationInvocationResponse",
     "SessionCreateRequest",
+    "SessionAttachmentChunkPageResponse",
+    "SessionAttachmentChunkResponse",
+    "SessionAttachmentExport",
+    "SessionAttachmentMetadata",
+    "SessionAttachmentRemoveResponse",
+    "SessionEventResponse",
+    "SessionQuestionAnswerRequest",
+    "SessionQuestionDeclineRequest",
+    "SessionQuestionState",
+    "SessionQuestionSettlementResponse",
+    "SessionTurnEventsResponse",
+    "SessionTurnCancelRequest",
+    "SessionTurnState",
+    "SessionTurnStatusResponse",
+    "SessionTurnSubmissionResponse",
     "SessionExportResponse",
     "SessionMessageRequest",
     "SessionResponse",
@@ -37,10 +52,62 @@ class SessionCreateRequest(APIModel):
     title: str = Field(default="Untitled", description="Human-readable session title")
 
 
+class SessionAttachmentMetadata(APIModel):
+    """Public, non-storage metadata for one staged conversation document."""
+
+    attachment_id: str
+    filename: str
+    media_type: str
+    size_bytes: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["parsing", "ready", "failed", "deleting"]
+    chunk_count: int = Field(default=0, ge=0)
+    character_count: int = Field(default=0, ge=0)
+    error: str | None = None
+    session_id: str | None = None
+    message_id: str | None = None
+    created_at: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class SessionAttachmentChunkResponse(APIModel):
+    sequence: int = Field(ge=1)
+    content: str
+    source_locator: dict[str, object]
+
+
+class SessionAttachmentChunkPageResponse(APIModel):
+    attachment_id: str
+    chunks: list[SessionAttachmentChunkResponse]
+    next_sequence: int = Field(ge=0)
+    has_more: bool
+
+
+class SessionAttachmentExport(APIModel):
+    attachment: SessionAttachmentMetadata
+    chunks: list[SessionAttachmentChunkResponse] = Field(default_factory=list)
+    content_base64: str
+
+
+class SessionAttachmentRemoveResponse(APIModel):
+    attachment_id: str
+    removed: bool
+
+
 class SessionMessageRequest(APIModel):
     """Request body for POST /sessions/{id}/messages (D-11, TASK-03)."""
 
     content: str = Field(..., min_length=1, description="Message text from the user")
+    attachment_ids: list[str] = Field(default_factory=list, max_length=16)
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def validate_attachment_ids(cls, values: list[str]) -> list[str]:
+        if any(not value or len(value) > 64 or value.strip() != value for value in values):
+            raise ValueError("attachment ids must be non-empty, trimmed, and at most 64 characters")
+        if len(set(values)) != len(values):
+            raise ValueError("attachment ids must be unique")
+        return values
 
 
 class SessionUpdateRequest(APIModel):
@@ -124,11 +191,115 @@ class SessionMessageResponse(APIModel):
     """A durable conversation message with generic operation actions."""
 
     message_id: str
+    turn_id: str | None = None
     role: Literal["user", "assistant"]
     content: str
+    parts: list[dict[str, object]] = Field(default_factory=list)
+    attachments: list[SessionAttachmentMetadata] = Field(default_factory=list)
     run_id: str | None = None
     created_at: datetime
     actions: list[SessionOperationAction] = Field(default_factory=list)
+
+
+class SessionTurnState(APIModel):
+    """Public execution snapshot; provider checkpoints remain server-private."""
+
+    turn_id: str
+    session_id: str
+    idempotency_key: str
+    user_message_id: str
+    assistant_message_id: str | None = None
+    task_id: str | None = None
+    status: Literal[
+        "queued",
+        "running",
+        "waiting_for_user",
+        "cancelling",
+        "completed",
+        "failed",
+        "cancelled",
+    ]
+    attempt: int = Field(ge=0)
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class SessionTurnCancelRequest(APIModel):
+    expected_attempt: int | None = Field(default=None, ge=1)
+
+
+class SessionTurnSubmissionResponse(APIModel):
+    turn: SessionTurnState
+    message: SessionMessageResponse
+    cursor: int = Field(ge=0)
+    created: bool
+
+
+class SessionTurnStatusResponse(APIModel):
+    turn: SessionTurnState
+    pending_question: SessionQuestionState | None = None
+    cursor: int = Field(ge=0)
+
+
+class SessionQuestionState(APIModel):
+    question_id: str
+    turn_id: str
+    provider_tool_call_id: str
+    prompt: str
+    options: list[dict[str, object]]
+    allow_freeform: bool
+    multi_select: bool = False
+    dismissible: bool
+    status: Literal["pending", "answered", "declined", "cancelled"]
+    response: dict[str, object] | None = None
+    created_at: datetime
+    updated_at: datetime
+    settled_at: datetime | None = None
+
+
+class SessionQuestionAnswerRequest(APIModel):
+    selected_option_ids: list[str] = Field(default_factory=list, max_length=32)
+    freeform_text: str | None = Field(default=None, max_length=4000)
+    decline: bool = False
+    cancel: bool = False
+
+    @field_validator("selected_option_ids")
+    @classmethod
+    def validate_selected_option_ids(cls, values: list[str]) -> list[str]:
+        if any(not value or len(value) > 128 for value in values):
+            raise ValueError("selected option IDs must be non-empty and bounded to 128 characters")
+        if len(set(values)) != len(values):
+            raise ValueError("selected option IDs must be unique")
+        return values
+
+
+class SessionQuestionDeclineRequest(APIModel):
+    """Explicit decline body for a dismissible question."""
+
+    declined: Literal[True] = True
+
+
+class SessionQuestionSettlementResponse(APIModel):
+    question: SessionQuestionState
+    turn: SessionTurnState
+
+
+class SessionEventResponse(APIModel):
+    event_id: str
+    sequence: int = Field(ge=1)
+    event_type: str
+    payload: dict[str, object]
+    created_at: datetime
+
+
+class SessionTurnEventsResponse(APIModel):
+    session_id: str
+    events: list[SessionEventResponse]
+    next_sequence: int = Field(ge=0)
+    has_more: bool
 
 
 class SessionExportResponse(APIModel):
@@ -136,6 +307,10 @@ class SessionExportResponse(APIModel):
 
     session: SessionResponse
     messages: list[SessionMessageResponse]
+    turns: list[SessionTurnState] = Field(default_factory=list)
+    questions: list[SessionQuestionState] = Field(default_factory=list)
+    attachments: list[SessionAttachmentExport] = Field(default_factory=list)
+    events: list[SessionEventResponse] = Field(default_factory=list)
 
 
 class OperationInvocationResponse(APIModel):
@@ -164,6 +339,14 @@ class SessionSummary(APIModel):
     last_message_at: datetime | None = None
     last_message_preview: str | None = None
     message_count: int = 0
+    active_turn_id: str | None = None
+    active_turn_status: Literal[
+        "queued", "running", "waiting_for_user", "cancelling", "completed", "failed", "cancelled"
+    ] | None = None
+    latest_turn_id: str | None = None
+    latest_turn_status: Literal[
+        "queued", "running", "waiting_for_user", "cancelling", "completed", "failed", "cancelled"
+    ] | None = None
 
 
 class SessionListResponse(APIModel):

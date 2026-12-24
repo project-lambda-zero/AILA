@@ -8,6 +8,7 @@ action's handler.
 """
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from pathlib import Path
@@ -19,7 +20,7 @@ from aila.platform.automation.maintenance import register_maintenance_actions
 from aila.platform.automation.models import AutomationScheduleRecord
 from aila.platform.automation.registry import AutomationRegistry
 from aila.platform.automation.runner import AutomationRunner
-from aila.platform.tasks.models import TaskHandle
+from aila.platform.tasks.models import TaskHandle, TaskRecord
 from aila.platform.tasks.queue import qualified_task_name
 from aila.platform.tasks.worker import WorkerSettings
 from aila.storage.database import async_session_scope
@@ -38,9 +39,9 @@ class _RecordingQueue:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    async def submit(self, *, track: str, fn: Any, kwargs: dict[str, Any], user_id: str, team_id: str | None) -> TaskHandle:
-        self.calls.append({"track": track, "fn": fn, "kwargs": kwargs, "user_id": user_id, "team_id": team_id})
-        return TaskHandle(task_id=f"task-{uuid.uuid4().hex[:12]}")
+    async def submit(self, *, track: str, fn: Any, kwargs: dict[str, Any], user_id: str, team_id: str | None, **identity: Any) -> TaskHandle:
+        self.calls.append({"track": track, "fn": fn, "kwargs": kwargs, "user_id": user_id, "team_id": team_id, **identity})
+        return TaskHandle(task_id=identity.get("task_id", f"task-{uuid.uuid4().hex[:12]}"))
 
 
 def _platform_registry() -> AutomationRegistry:
@@ -96,8 +97,22 @@ async def test_worker_function_runs_the_scheduled_handler() -> None:
     queue = _RecordingQueue()
     await AutomationRunner(registry, queue).tick()  # type: ignore[arg-type]
     (call,) = queue.calls
+    task_id = call["task_id"]
+    async with async_session_scope() as session:
+        session.add(TaskRecord(
+            id=task_id,
+            track=call["track"],
+            fn_path=qualified_task_name(call["fn"]),
+            fn_module="__platform__",
+            status="queued",
+            user_id="tests",
+            group_id="system",
+            team_id=None,
+            kwargs_json=json.dumps(call["kwargs"]),
+        ))
+        await session.commit()
 
-    result = await _worker_function(call["fn"]).coroutine({"job_id": f"job-{uuid.uuid4().hex[:12]}", "job_try": 1}, **call["kwargs"])
+    result = await _worker_function(call["fn"]).coroutine({"job_id": task_id, "job_try": 1}, **call["kwargs"])
 
     assert result["action_id"] == "platform.health_check"
     assert result["result"]["dependencies"]["database"] == {"status": "healthy", "error": None}
