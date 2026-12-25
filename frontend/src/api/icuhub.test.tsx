@@ -94,6 +94,7 @@ describe("ICUHUB direct transport", () => {
         version: "1.0.0",
         display_name: "Generic Git",
         config_schema: { type: "object", properties: {} },
+        enrollment: { secret_fields: ["username"] },
         auth: ["BearerToken"],
         scopes: [],
         operations: [],
@@ -111,7 +112,11 @@ describe("ICUHUB direct transport", () => {
     await expect(getPublicConnectorManifest(
       "generic/git",
       "https://icuhub.example.test/hub/",
-    )).resolves.toMatchObject({ kind: "generic/git", displayName: "Generic Git" });
+    )).resolves.toMatchObject({
+      kind: "generic/git",
+      displayName: "Generic Git",
+      enrollment: { oauth: { supported: false, scopes: [] }, secretFields: ["username"] },
+    });
 
     expect(apiFetch).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);

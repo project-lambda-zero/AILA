@@ -231,6 +231,36 @@ async def test_link_transaction_binds_user_state_pkce_and_reauthorization_genera
 
 
 @pytest.mark.asyncio
+async def test_first_full_link_accepts_empty_grant_for_first_connection_creation(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    user = await _user()
+    service, client = _service(monkeypatch, tmp_path)
+    client.completions["first"] = IcuHubLinkCompletion(
+        grant_id="grant-first",
+        icuhub_subject="icuhub-user",
+        tenant_id="tenant-1",
+        scopes=[
+            "offline_access",
+            "connections:read",
+            "connections:manage",
+            "operations:execute",
+            "actions:execute",
+        ],
+        connection_ids=[],
+    )
+
+    started = await service.start_link(user, authorization_mode="full")
+    link = await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+
+    assert link.status == "active"
+    assert link.grant_id == "grant-first"
+    assert link.grant_generation == 1
+
+
+@pytest.mark.asyncio
 async def test_full_reauthorization_rejects_and_revokes_a_different_subject(
     test_db, monkeypatch, tmp_path
 ) -> None:

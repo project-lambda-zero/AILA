@@ -34,11 +34,11 @@ Each browser-originated ICUHUB management request obtains a fresh single-use bea
    - For a local account, use the enabled sign-in, signup, email-verification, and recovery forms.
    - For enterprise authentication, follow the configured OIDC path.
 5. Review the requested full scopes: `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute`.
-6. Select the exact personal connections to authorize and approve or deny consent.
+6. Select the exact personal connections to authorize and approve or deny consent. When no personal connections exist, approving the empty selection grants no existing connection access and enables first-connection creation.
 
-AILA validates the callback's state, nonce, PKCE transaction, audience, scopes, grant, and selected connections. A completed full grant must contain at least one selected connection. AILA discards the initial access token and stores only the opaque grant and nonsecret identity metadata.
+AILA validates the callback's state, nonce, PKCE transaction, audience, scopes, grant, and exact selected connections. A full grant may contain an empty connection selection as a least-privilege starting point. AILA discards the initial access token and stores only the opaque grant and nonsecret identity metadata.
 
-**Current limitation:** an ICUHUB account with no existing personal connection cannot complete AILA's full Account Connect with an empty selection. The simple connection form becomes available after an active link. AILA does not silently switch Account Connect to bootstrap or create a shared fallback connection.
+**First connection:** an ICUHUB account with no existing personal connection can complete AILA's full Account Connect with an empty selection, then create a personal connection. The new connection is not included automatically: creation starts an explicit full reauthorization so the user can select it. AILA does not silently switch Account Connect to bootstrap or create a shared fallback connection.
 
 After linking, the available actions are **Reauthorize connections**, **Resync metadata**, and **Revoke ICUHUB grant**. Reauthorization opens a new explicit full consent; it does not silently add connections.
 
@@ -55,17 +55,18 @@ Supported simple fields include:
 | Token credentials | Human labels for token, API token, API key, access token, bearer token, authentication token, personal access token, and private token aliases |
 | Nested recognized fields | The same simple labels, while the client preserves the manifest's nested configuration and secret paths |
 
-The form hides fixed technical defaults and operation flags. It enables declared non-destructive capabilities and keeps destructive capabilities disabled. Conditional secret requirements follow the manifest, so only the token required by the selected authentication default is shown. Unknown required settings fail closed with **Simple setup is unavailable** rather than inventing values or exposing a misleading partial form.
+The form hides fixed technical defaults and operation flags. It enables declared non-destructive capabilities and keeps destructive capabilities disabled. Secret fields follow `writeOnly`, `SecretRef`, and enrollment declarations rather than property names, so credential values never enter ordinary configuration. Conditional and optional recognized credentials remain available for the connector's supported authentication choices. Required noncredential vendor settings use human-labeled text, numeric, boolean, choice, or list controls when a safe default is not declared; internal schema references and raw JSON are never exposed.
 
 To create the connection:
 
 1. Enter the base URL and required credential fields. URLs must use HTTP or HTTPS; production deployments should use HTTPS.
 2. Select **Create personal connection**.
 3. The browser submits nonsecret configuration and the secret values directly to ICUHUB. AILA generates a unique display identity and sends only manifest-declared non-destructive operations.
-4. AILA clears the entered secret values from the form state. The browser then asks ICUHUB to validate connectivity.
-5. If health validation succeeds, AILA starts another explicit `full` authorization. Select the new connection in the ICUHUB consent panel to add it to the grant.
+4. AILA clears the entered secret values from the form state. The browser does not health-check the new connection because it is not selected in the current grant.
+5. AILA starts another explicit `full` authorization immediately after creation. Select the new connection in the ICUHUB consent panel to add it to the grant.
+6. After authorization, open the connection's management controls and select **Check health** to validate connectivity.
 
-A connection that fails health validation remains created in ICUHUB but is not authorized by the new full flow. Review, rotate, or delete it before retrying authorization. An approval-required response is not reported as a successful mutation. New connections are never added to an existing grant silently.
+Creation does not gate authorization on a health check. A connection that is created but not selected remains outside the grant. Once authorized, an unhealthy connection remains available for review, rotation, health rechecks, or deletion. An approval-required response is not reported as a successful mutation. New connections are never added to an existing grant silently.
 
 ## 3. Manage connections
 
@@ -88,7 +89,7 @@ For a selected connection, the console supports:
 | `unlinked` or `revoked` | Start Account Connect and complete full authorization. |
 | `reauthorization_required` | Reauthorize the exact user/team/grant binding and reselect connections. |
 | `unavailable` | Verify ICUHUB health, network policy, TLS, CORS, and deployment-client configuration before retrying. |
-| Connection created but unhealthy | Review vendor URL, credentials, vendor authorization, and ICUHUB egress. No new authorization is started by the form. |
+| Connection created but unhealthy | Authorize the connection, review vendor URL, credentials, vendor authorization, and ICUHUB egress, then use **Check health** again. |
 | `approval_required` | Complete the ICUHUB approval process; do not treat the request as committed. |
 | Grant revoked, disabled, expired, or superseded during an operation | Resync metadata and reauthorize if appropriate. AILA does not fall back to another user's or team's grant. |
 
