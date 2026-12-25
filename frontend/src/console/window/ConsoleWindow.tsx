@@ -9,10 +9,10 @@
  * buttons. A `can*` flag set false HIDES its button rather than rendering an
  * inert one.
  *
- * Every window is a named dialog and receives DOM focus when raised. Overlay
- * and floater windows are modal, make outside branches inert, and contain Tab
- * focus; desktop page windows remain nonmodal. Closing or minimizing restores
- * the invoking control.
+ * Modal windows are named dialogs; ordinary page windows are named sections.
+ * Every window receives DOM focus when raised. Overlay and floater windows
+ * make outside branches inert and contain Tab focus. Closing or minimizing
+ * restores the invoking control.
  * Keyboard (focused window only, captured on `window` but gated so it never
  * fires while typing in a field or when a child already consumed the key):
  *   - `F` toggles fullscreen (when allowed),
@@ -126,7 +126,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
 
   const showFullscreen = canFullscreen && !!onToggleFullscreen;
   const isModal = kind === "overlay" || kind === "floater";
-  const windowRef = useRef<HTMLDivElement>(null);
+  const windowRef = useRef<HTMLElement>(null);
   const invokerRef = useRef<HTMLElement | null>(
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -300,9 +300,9 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
   );
 
   return (
-    <div
+    <section
       ref={windowRef}
-      role="dialog"
+      role={isModal ? "dialog" : undefined}
       className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""} ${surfaceClass}`}
       aria-label={title}
       aria-modal={isModal ? true : undefined}
@@ -372,6 +372,6 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
           style={{ zIndex: fixedZ + 1 }}
         />
       ) : null}
-    </div>
+    </section>
   );
 }

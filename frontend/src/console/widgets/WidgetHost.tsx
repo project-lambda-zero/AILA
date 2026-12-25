@@ -8,9 +8,10 @@
  * measured bounds. Resize observation updates each widget's React key so its
  * ConsoleWindow receives a fresh initialRect without preserving stale geometry. */
 
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { Component, useEffect, useMemo, useState, type JSX, type ReactNode } from "react";
 import { X } from "lucide-react";
 
+import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConsoleWindow, type WindowRect } from "../window";
@@ -30,6 +31,53 @@ const FALLBACK_CHROME_H = 48;
 const GAP_PAD = 12;
 const MIN_WIDGET_W = 160;
 const STACK_GAP = 10;
+
+interface WidgetBoundaryState {
+  error: Error | null;
+}
+
+/** Keep a broken widget inside its own window. The rest of the shell and the
+ * other widgets remain mounted, and the title tells the operator what failed. */
+class WidgetBodyBoundary extends Component<{ title: string; children: ReactNode }, WidgetBoundaryState> {
+  state: WidgetBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): WidgetBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error): void {
+    console.error(`${this.props.title} widget failed to render`, error);
+  }
+
+  render(): ReactNode {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <div className="flex flex-1 items-center justify-center p-4">
+        <Alert variant="destructive" className="w-auto max-w-full">
+          <AlertTitle className="font-mono text-xs font-normal">
+            {this.props.title} widget failed to render
+          </AlertTitle>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => this.setState({ error: null })}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
+      </div>
+    );
+  }
+}
+
+function WidgetContent({ entry, hostProps }: { entry: WidgetLayoutEntry; hostProps: WidgetHostProps }): JSX.Element | null {
+  const cat = WIDGET_CATALOG[entry.kind];
+  if (!cat) return null;
+  return <>{cat.render({
+    moduleId: hostProps.moduleId,
+    boundId: hostProps.boundId,
+    onOpenPage: hostProps.onOpenPage,
+    onUnbind: hostProps.onUnbind,
+  })}</>;
+}
 
 interface Region {
   x: number;
@@ -189,7 +237,7 @@ export function computeRects(
 }
 
 export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
-  const { moduleId, boundId, adv, onOpenPage } = props;
+  const { adv } = props;
   const { data: layout } = useWidgetLayout();
   const effective = layout ?? DEFAULT_LAYOUT;
 
@@ -305,7 +353,9 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
                 : undefined
             }
           >
-            {cat.render({ moduleId, boundId, onOpenPage, onUnbind: props.onUnbind })}
+            <WidgetBodyBoundary title={cat.title}>
+              <WidgetContent entry={entry} hostProps={props} />
+            </WidgetBodyBoundary>
           </ConsoleWindow>
         );
       })}

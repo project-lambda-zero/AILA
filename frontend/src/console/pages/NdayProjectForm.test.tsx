@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IcuHubConnection } from "../../api/icuhub";
 import NdayProjectForm from "./NdayProjectForm";
 
-const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), cvesError: null as Error | null }));
 
 vi.mock("../../api/client", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -18,7 +18,13 @@ vi.mock("../../api/client", async (importOriginal) => ({
 vi.mock("../../api/intake", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useWorkspaces: () => ({ data: [{ id: "ws-1", name: "Research" }], isLoading: false }),
-  useVrCves: () => ({ data: [], isLoading: false }),
+  useVrCves: () => ({
+    data: mocks.cvesError ? undefined : [],
+    isLoading: false,
+    isError: mocks.cvesError !== null,
+    error: mocks.cvesError,
+    refetch: vi.fn(),
+  }),
 }));
 
 vi.mock("../../api/systems", () => ({
@@ -106,11 +112,14 @@ function jsonTarget(call = 0): Record<string, unknown> {
 
 beforeEach(() => {
   mocks.apiFetch.mockReset();
+  mocks.cvesError = null;
   mocks.apiFetch.mockResolvedValue({
     id: "project-1",
     name: "Source reproduction",
     status: "created",
     target_id: "target-1",
+    finding_count: 0,
+    disclosure_submission_count: 0,
   });
 });
 
@@ -213,7 +222,7 @@ describe("NdayProjectForm source ingestion", () => {
   it("never falls back to Direct Git after ICUHUB failure and reports 503 before success", async () => {
     mocks.apiFetch
       .mockRejectedValueOnce(new Error("503: ICUHUB dispatch failed"))
-      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created" });
+      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created", finding_count: 0, disclosure_submission_count: 0 });
     renderForm();
     selectIcuHub("vulnerable");
     await chooseConnection("vulnerable", "github");
@@ -235,5 +244,15 @@ describe("NdayProjectForm source ingestion", () => {
       });
       expect(jsonTarget(index)).not.toHaveProperty("repo_url");
     }
+  });
+
+  it("keeps entered project data when the CVE registry response is malformed", async () => {
+    mocks.cvesError = new Error("Invalid CVE list response: expected an array.");
+    renderForm();
+
+    expect(await screen.findByText("Could not load CVEs")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry CVEs" })).toBeTruthy();
+    expect(screen.getByLabelText("name")).toHaveProperty("value", "Source reproduction");
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 });

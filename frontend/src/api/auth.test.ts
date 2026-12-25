@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { completeOidcSignIn, restoreSession, useAuth } from "./auth";
+import { completeOidcSignIn, restoreSession, startOidcSignIn, useAuth } from "./auth";
 import {
   ApiError,
   apiFetch,
@@ -209,6 +209,17 @@ describe("OIDC sign-in", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reports a failed provider start with an explicit retry path", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json(503, { detail: "Provider unavailable" })));
+
+    await startOidcSignIn("provider-1");
+
+    expect(useAuth.getState()).toMatchObject({
+      busy: false,
+      error: "Single sign-on could not be started. Try again or use your username and password. Provider unavailable",
+    });
+  });
+
   it("clears the address bar, exchanges the code, and signs in with the returned token", async () => {
     const fetchMock = vi.fn(async (_input: string | URL) => json(200, { data: { access_token: TEAM_JWT, token_type: "bearer" } }));
     vi.stubGlobal("fetch", fetchMock);
@@ -237,7 +248,25 @@ describe("OIDC sign-in", () => {
     await completeOidcSignIn("?error=access_denied&error_description=User%20cancelled");
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, error: "User cancelled", busy: false });
+    expect(useAuth.getState()).toMatchObject({
+      status: "anon",
+      token: null,
+      error: "Single sign-on was cancelled. No account was signed in. Try again or use your username and password.",
+      busy: false,
+    });
+  });
+
+  it("distinguishes an identity provider failure from cancellation", async () => {
+    const fetchMock = vi.fn(async () => json(200, { data: {} }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await completeOidcSignIn("?error=temporarily_unavailable&error_description=Provider%20offline");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(useAuth.getState()).toMatchObject({
+      status: "anon",
+      error: "Single sign-on failed: Provider offline. Try again or use your username and password.",
+    });
   });
 
   it("shows the server's team refusal and stays signed out", async () => {
@@ -246,7 +275,13 @@ describe("OIDC sign-in", () => {
 
     await completeOidcSignIn("?code=c&state=s");
 
-    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, user: null, error: detail, busy: false });
+    expect(useAuth.getState()).toMatchObject({
+      status: "anon",
+      token: null,
+      user: null,
+      error: `Single sign-on failed. Try again or use your username and password. ${detail}`,
+      busy: false,
+    });
   });
 
   it("does not call the backend when the callback has no state", async () => {

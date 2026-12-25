@@ -24,13 +24,13 @@ const COLS: TableColumn<InvestigationSummary>[] = [
   { field: "final_answer", label: "final answer" },
   {
     field: "needs_reap",
-    label: "reap",
-    width: 70,
+    label: "recovery",
+    width: 130,
     render: (r) =>
       r.needs_reap ? (
-        <StatusBadge value="needs reap" tone="warn" />
+        <StatusBadge value="recovery needed" tone="warn" />
       ) : (
-        "no"
+        "not needed"
       ),
   },
 ];

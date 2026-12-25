@@ -10,12 +10,17 @@ const states = vi.hoisted(() => ({
   task: { current: {} as Record<string, unknown> },
   mutation: { current: {} as Record<string, unknown> },
   client: { invalidateQueries: vi.fn() },
+  godTier: { current: true },
 }));
 
 vi.mock("@tanstack/react-query", () => ({
   useQuery: ({ queryKey }: { queryKey: string[] }) => queryKey[0] === "admin" ? states.corpus.current : states.task.current,
   useMutation: () => states.mutation.current,
   useQueryClient: () => states.client,
+}));
+
+vi.mock("../../api/admin", () => ({
+  useIsGodTierAdmin: () => states.godTier.current,
 }));
 
 const stats = {
@@ -38,6 +43,7 @@ const stats = {
 };
 
 beforeEach(() => {
+  states.godTier.current = true;
   states.corpus.current = { data: stats, isPending: false, isError: false, isFetching: false, error: null, refetch: vi.fn() };
   states.task.current = { data: undefined, isPending: false, isError: false, error: null, refetch: vi.fn() };
   states.mutation.current = { isPending: false, mutate: vi.fn(), error: null };
@@ -76,5 +82,37 @@ describe("AdminPlatformCorpusPage module table", () => {
     expect(screen.queryByRole("region", { name: "Corpus module breakdown" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("AdminPlatformCorpusPage build policy", () => {
+  it("keeps one build entry point and shows the resolved output path in review", () => {
+    states.corpus.current = {
+      data: { ...stats, has_corpus: false, sft_path: null, dpo_path: null, manifest_path: null },
+      isPending: false,
+      isError: false,
+      isFetching: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    renderPage();
+
+    const builds = screen.getAllByRole("button", { name: "build corpus" });
+    expect(builds).toHaveLength(1);
+    expect(screen.getAllByText(/resolved output path: .*\/tmp\/corpus/)).toHaveLength(1);
+    fireEvent.click(builds[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    expect(screen.getByText("resolved output path")).toBeTruthy();
+    expect(screen.getByText("resolved output path").parentElement?.textContent).toContain("/tmp/corpus");
+  });
+
+  it("applies the platform-admin export policy to every build control", () => {
+    states.godTier.current = false;
+    renderPage();
+
+    expect((screen.getByRole("button", { name: "build corpus" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Platform administrator access required")).toBeTruthy();
+    expect(screen.queryByText("Corpus module breakdown")).toBeNull();
   });
 });

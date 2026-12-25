@@ -5,7 +5,7 @@
 import type { JSX } from "react";
 import { Check, Plus } from "lucide-react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import type { TargetRow } from "../../api/intake";
+import { apiErrDetail } from "../../api/parse";
 import { FieldHelp } from "../wizards";
 import type { GenericCfg } from "./config";
 
@@ -43,6 +44,8 @@ export interface TargetStepsProps {
   targetsState: {
     isLoading: boolean;
     isError: boolean;
+    error?: unknown;
+    onRetry?: () => void;
     matches: TargetRow[];
   };
   onPickKind: (k: string) => void;
@@ -133,7 +136,9 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
           </div>
         ) : targetsState.isError ? (
           <Alert variant="destructive">
-            <AlertDescription>failed to load targets</AlertDescription>
+            <AlertTitle>Could not load targets</AlertTitle>
+            <AlertDescription>{apiErrDetail(targetsState.error)}</AlertDescription>
+            {targetsState.onRetry ? <Button type="button" variant="outline" size="sm" onClick={targetsState.onRetry}>Retry targets</Button> : null}
           </Alert>
         ) : targetsState.matches.length === 0 ? (
           <Card size="sm" className="p-6 text-center text-[13px] leading-relaxed text-muted-foreground">

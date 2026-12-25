@@ -10,6 +10,9 @@ vi.mock("./api/auth", () => {
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
+vi.mock("./api/sessions", () => ({
+  useSessions: () => ({ data: { total: 0, items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+}));
 vi.mock("./api/liveEvents", () => ({ LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock("./console/workstreams/WorkstreamChat", () => ({
   default: () => {
@@ -61,12 +64,11 @@ describe("App native reference shell", () => {
     expect(document.querySelector(".shell-statusbar")).toBeNull();
     expect(document.querySelector(".shell-clock")).toBeNull();
     expect(document.querySelector(".shell-brand img")).toBeNull();
-    expect(screen.queryByRole("button", { name: "docs" })).toBeNull();
+    expect(screen.getByRole("button", { name: "docs" })).toBeTruthy();
   });
 
   it("keeps docs functional through the real navigation drawer", async () => {
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(await screen.findByTestId("page-fixture")).toBeTruthy();
     expect(renders.page).toBeGreaterThan(0);

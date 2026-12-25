@@ -16,6 +16,8 @@
 }
 
 .shell-rail.navigation-drawer.is-open {
+  position: relative;
+  inset: auto;
   transform: translateX(0);
   visibility: visible;
   pointer-events: auto;

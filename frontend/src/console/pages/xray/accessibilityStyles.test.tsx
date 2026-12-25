@@ -69,7 +69,7 @@ describe("X-Ray operational visual semantics", () => {
     expect(window.getComputedStyle(screen.getByText(review.comment)).fontSize).toBe("13px");
 
     await user.click(screen.getByRole("combobox", { name: "reviewer branch" }));
-    await user.click(screen.getByRole("option", { name: /maddie/i }));
+    await user.click(await screen.findByRole("option", { name: /maddie/i }));
     const castVote = screen.getByRole("button", { name: "cast vote" });
     const fork = screen.getByRole("button", { name: "fork" });
     expect((castVote as HTMLButtonElement).disabled).toBe(false);

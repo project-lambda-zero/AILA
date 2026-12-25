@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useRef } from "react";
@@ -7,6 +9,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
+import type { ModulePageProps } from "./console/contract";
+import { ConsoleWindow } from "./console/window";
 
 vi.mock("./api/auth", () => {
   const state = {
@@ -16,6 +20,9 @@ vi.mock("./api/auth", () => {
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
+vi.mock("./api/sessions", () => ({
+  useSessions: () => ({ data: { total: 0, items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
+}));
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -24,7 +31,23 @@ vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/pages/registry", () => ({
   resolvePage: (key: string) => {
     if (key === "platform:docs") return { title: "docs", render: () => <div>docs fixture</div> };
-    if (key === "admin:global-search") return { title: "global search", render: () => <div>admin global search fixture</div> };
+    if (key === "admin:global-search") return {
+      title: "global search",
+      render: ({ windowId, title, isFullscreen, onBack, onMinimize, onToggleFullscreen }: ModulePageProps) => (
+        <ConsoleWindow
+          id={windowId}
+          title={title}
+          kind="page"
+          isFocused
+          isFullscreen={isFullscreen}
+          onClose={onBack}
+          onMinimize={onMinimize}
+          onToggleFullscreen={onToggleFullscreen}
+        >
+          <div>admin global search fixture</div>
+        </ConsoleWindow>
+      ),
+    };
     return null;
   },
 }));
@@ -67,7 +90,17 @@ vi.mock("./console/SettingsOverlay", () => ({
 vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
+const shellCss = [
+  "src/styles/globals.css",
+  "src/styles/workstream-shell.css",
+  "src/console/navigationGeometry.css",
+].map((path) => readFileSync(path, "utf8")).join("\n");
+let shellStyle: HTMLStyleElement;
+
 beforeEach(() => {
+  shellStyle = document.createElement("style");
+  shellStyle.textContent = shellCss;
+  document.head.append(shellStyle);
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.stubGlobal("innerWidth", 390);
@@ -85,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  shellStyle.remove();
   localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -116,11 +150,11 @@ describe("compact primary navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     const compactRail = screen.getByRole("dialog", { name: "Console navigation" });
     expect(compactRail.getAttribute("aria-modal")).toBe("true");
+    expect(window.getComputedStyle(compactRail).position).toBe("fixed");
 
     cleanup();
     vi.stubGlobal("innerWidth", 901);
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     const desktopRail = document.getElementById("console-navigation") as HTMLElement;
     expect(desktopRail.getAttribute("role")).toBeNull();
     expect(desktopRail.getAttribute("aria-modal")).toBeNull();
@@ -152,7 +186,6 @@ describe("navigation selection lifecycle", () => {
   it("keeps the expanded desktop rail open after module and admin page selection", () => {
     vi.stubGlobal("innerWidth", 901);
     render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     const rail = document.getElementById("console-navigation") as HTMLElement;
 
     fireEvent.click(screen.getByRole("button", { name: "select malware module" }));
@@ -181,6 +214,63 @@ describe("navigation selection lifecycle", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(menu));
     expect(screen.getByRole("tab", { name: "New · malware analysis" })).toBeTruthy();
+  });
+});
+
+describe("desktop window geometry", () => {
+  it("places page windows after the actual rail width without horizontal offscreen insets", () => {
+    vi.stubGlobal("innerWidth", 1440);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "admin global search" }));
+
+    const main = document.querySelector(".shell-main") as HTMLElement;
+    const rail = document.getElementById("console-navigation") as HTMLElement;
+    const pageWindow = screen.getByRole("region", { name: "admin · global search" });
+    const mainStyle = window.getComputedStyle(main);
+    expect(mainStyle.left).toBe("0px");
+    expect(mainStyle.right).toBe("0px");
+    expect(window.getComputedStyle(rail).position).toBe("relative");
+    expect(rail.style.getPropertyValue("--navigation-drawer-width")).toBe("320px");
+    expect(pageWindow.style.position).toBe("absolute");
+    expect(pageWindow.style.inset).toBe("0px");
+
+    fireEvent.keyDown(screen.getByRole("separator", { name: "Resize navigation" }), { key: "End" });
+    expect(rail.style.getPropertyValue("--navigation-drawer-width")).toBe("480px");
+
+    fireEvent.click(within(rail).getByRole("button", { name: "Enter fullscreen" }));
+    expect(pageWindow.style.position).toBe("fixed");
+    expect(pageWindow.style.inset).toBe("0px");
+    fireEvent.click(within(pageWindow).getByRole("button", { name: "Exit fullscreen" }));
+    expect(pageWindow.style.position).toBe("absolute");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
+    const minimizedRail = document.querySelector(".shell-rail-minimized") as HTMLElement;
+    expect(window.getComputedStyle(rail).position).toBe("absolute");
+    expect(window.getComputedStyle(minimizedRail).position).toBe("relative");
+    expect(window.getComputedStyle(minimizedRail).flexBasis).toBe("70px");
+    expect(pageWindow.style.position).toBe("absolute");
+    expect(pageWindow.style.inset).toBe("0px");
+  });
+});
+
+describe("shell keyboard and page semantics", () => {
+  it("starts keyboard navigation with a workspace skip link and one shell main", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const user = userEvent.setup();
+    render(<App />);
+
+    const skip = screen.getByRole("link", { name: "Skip to workspace" });
+    await user.tab();
+    expect(document.activeElement).toBe(skip);
+    expect(skip.getAttribute("href")).toBe("#console-workspace");
+    const workspace = document.getElementById("console-workspace");
+    expect(workspace?.tabIndex).toBe(-1);
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "admin global search" }));
+    expect(screen.getByRole("region", { name: "admin · global search" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "admin · global search" })).toBeNull();
+    expect(screen.getAllByRole("main")).toHaveLength(1);
   });
 });
 

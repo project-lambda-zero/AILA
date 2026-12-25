@@ -41,6 +41,7 @@ export const MODULES: ModuleDef[] = [
       // rail leads with Workspaces, then Targets, then Investigations.
       page("workspaces"),
       page("targets"),
+      page("projects"),
       page("investigations"),
       page("cves"),
       // artifacts
@@ -111,11 +112,11 @@ export function moduleLabel(moduleId: string): string {
 /** Collapsible ADMIN SETTINGS categories -- verbatim from the mock adminCats. */
 export const ADMIN_CATS: { cat: string; items: string[] }[] = [
   { cat: "access", items: ["users", "teams", "teams cross-view", "cross-team heatmap", "api keys", "oidc providers"] },
-  { cat: "operations", items: ["operations", "ops war room", "lifecycle", "eval benchmarks", "eval suites", "reconcile", "task queue", "queue depth", "dead letter", "health", "automation", "automation actions", "workflows", "scheduled reports", "mcp instances", "mcp servers", "mcp call log", "eval calibrators", "calibration proposals"] },
+  { cat: "operations", items: ["operations", "ops war room", "lifecycle", "eval benchmarks", "eval suites", "reconcile", "task queue", "queue depth", "dead letter", "health", "automation", "automation actions", "workflows", "scheduled reports", "mcp instances", "mcp servers", "mcp call log", "eval calibrators", "calibration proposals", "patch attempts", "retrieval evaluation"] },
   { cat: "platform", items: ["dashboard", "global search", "systems", "sessions", "specialist agents", "persona routing", "prompts", "prompt aliases", "platform corpus", "knowledge", "sandbox", "widget layout", "onboarding"] },
   { cat: "cost & reporting", items: ["cost"] },
   { cat: "data & config", items: ["config", "tools", "finding states"] },
-  { cat: "audit", items: ["audit logs", "audit seals", "llm log"] },
+  { cat: "audit", items: ["audit logs", "audit seals", "llm log", "journal replay"] },
 ];
 
 /** Admin rail entries restricted to god-tier admins (admin with no team, as
@@ -128,4 +129,8 @@ export const GOD_TIER_ADMIN_ITEMS: readonly string[] = [
   "dead letter",
   "reconcile",
   "cross-team heatmap",
+  "patch attempts",
+  "retrieval evaluation",
+  "journal replay",
+  "onboarding",
 ];

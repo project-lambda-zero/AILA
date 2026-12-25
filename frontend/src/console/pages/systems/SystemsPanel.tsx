@@ -75,6 +75,7 @@ import {
 import { toast } from "../../toast";
 import { SeverityBadge, StatusBadge } from "../badges";
 
+import SystemCSVImportDialog from "./SystemCSVImportDialog";
 import SystemForm from "./SystemForm";
 import TagVocabularyModal from "./TagVocabularyModal";
 import "./Systems.css";
@@ -104,6 +105,7 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   const [probe, setProbe] = useState<boolean>(false);
   const systemsQ = useSystems(1, 200, roleFilter.trim() || undefined, probe);
   const [formMode, setFormMode] = useState<"create" | { edit: SystemEnriched } | null>(null);
+  const [csvImportOpen, setCSVImportOpen] = useState<boolean>(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const role = useAuth((s) => s.user?.role);
   const isAdmin = roleRank(role) >= ROLE_RANK.admin;
@@ -140,6 +142,9 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
           manage tags
         </Button>
       ) : null}
+      <Button type="button" variant="outline" size="sm" onClick={() => setCSVImportOpen(true)}>
+        import CSV
+      </Button>
       <Button type="button" size="sm" onClick={() => setFormMode("create")}>
         {"+ register system"}
       </Button>
@@ -285,6 +290,8 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
           onDone={(row) => { if (!row) setSelectedId(null); else setSelectedId(row.id); }}
         />
       ) : null}
+
+      {csvImportOpen ? <SystemCSVImportDialog onClose={() => setCSVImportOpen(false)} /> : null}
 
       {vocabOpen ? <TagVocabularyModal onClose={() => setVocabOpen(false)} /> : null}
     </section>

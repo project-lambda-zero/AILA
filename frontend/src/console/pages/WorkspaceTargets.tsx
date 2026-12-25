@@ -13,21 +13,14 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { apiFetch } from "../../api/client";
+import { parseTargetRows } from "../../api/intake";
 import type { Investigation } from "../../api/types";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import TargetInvestigations from "./TargetInvestigations";
-
-interface WorkspaceTarget {
-  id: string;
-  display_name?: string | null;
-  kind?: string | null;
-  status?: string | null;
-  analysis_state?: string | null;
-}
 
 export interface WorkspaceTargetsProps {
   workspaceId: string;
@@ -37,13 +30,17 @@ export interface WorkspaceTargetsProps {
   investigationsEndpoint: string;
   /** Opens the X-Ray for one investigation. Caller wires the module key. */
   onOpenXray: (inv: Investigation) => void;
+  /** Opens target-prefilled investigation intake. */
+  onNewInvestigation?: (targetId: string) => void;
 }
 
-export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investigationsEndpoint, onOpenXray }: WorkspaceTargetsProps): JSX.Element {
+export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investigationsEndpoint, onOpenXray, onNewInvestigation }: WorkspaceTargetsProps): JSX.Element {
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   const q = useQuery({
     queryKey: ["workspace-targets", targetsEndpoint, workspaceId],
-    queryFn: () => apiFetch<WorkspaceTarget[]>(`${targetsEndpoint}?workspace_id=${encodeURIComponent(workspaceId)}&limit=100`),
+    queryFn: async () => parseTargetRows(await apiFetch<unknown>(
+      `${targetsEndpoint}?workspace_id=${encodeURIComponent(workspaceId)}&limit=100`,
+    )),
     enabled: Boolean(workspaceId),
     retry: false,
     refetchInterval: 15000,
@@ -60,8 +57,9 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
   if (q.isError) {
     return (
       <Alert variant="destructive" className="col-span-full">
-        <AlertTitle>could not load targets</AlertTitle>
+        <AlertTitle>Could not load workspace targets</AlertTitle>
         <AlertDescription>{q.error instanceof Error ? q.error.message : "request failed"}</AlertDescription>
+        <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry targets</Button></AlertAction>
       </Alert>
     );
   }
@@ -69,7 +67,7 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
   if (targets.length === 0) {
     return (
       <Empty className="col-span-full gap-0 border-0 p-3">
-        <EmptyDescription>no targets in this workspace.</EmptyDescription>
+        <EmptyDescription>No targets in this workspace yet. Use VR · Targets → + new to register one; its workspace provenance will follow every investigation and finding.</EmptyDescription>
       </Empty>
     );
   }
@@ -99,7 +97,7 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
             </Button>
             {active ? (
               <div className="grid pb-2 pl-4 pt-1">
-                <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
+                <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} onNewInvestigation={onNewInvestigation ? () => onNewInvestigation(t.id) : undefined} />
               </div>
             ) : null}
           </div>

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   IcuHubAccountError,
   IcuHubDirectError,
-  createConnection,
+  testIntegration,
   deleteConnection,
   fetchIcuHubAccount,
   fetchIcuHubLoginForm,
@@ -16,6 +16,7 @@ import {
   listPublicConnectors,
   rotateConnectionSecret,
   signInIcuHub,
+  signUpIcuHub,
   startIcuHubLink,
   startVendorOauth,
   submitIcuHubConsent,
@@ -259,7 +260,7 @@ describe("ICUHUB direct transport", () => {
 
     apiFetch.mockResolvedValue(token());
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ code: "unavailable" }), { status: 503 }));
-    await expect(createConnection({
+    await expect(testIntegration({
       kind: "generic",
       slug: "one",
       displayName: "One",
@@ -304,28 +305,44 @@ describe("ICUHUB direct transport", () => {
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: "GET", credentials: "omit" });
   });
 
-  it("sends only supported ConnectionCreate fields with inline secrets", async () => {
+  it("sends inline secrets to the universal test endpoint and parses only safe health metadata", async () => {
     apiFetch.mockResolvedValue(token());
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValue(new Response(JSON.stringify({
-      id: "c1",
-      kind: "generic",
-      slug: "one",
-      display_name: "One",
-      status: "active",
-      allowed_operations: [],
-      configured_secrets: ["credential"],
+      status: "healthy",
+      saved: true,
+      connection: {
+        id: "c1",
+        kind: "generic",
+        slug: "one",
+        display_name: "One",
+        status: "active",
+        allowed_operations: [],
+        configured_secrets: ["credential"],
+      },
+      health: {
+        status: "healthy",
+        vendor_version: "1.2.3",
+        capabilities: { FindingSource: { status: "healthy" } },
+      },
     }), { status: 200 }));
 
-    await createConnection({
+    await expect(testIntegration({
       kind: "generic",
       slug: "one",
       displayName: "One",
       config: { write_enabled: true },
       secrets: { credential: "inline-secret" },
       allowedOperations: [],
+    })).resolves.toEqual({
+      status: "healthy",
+      saved: true,
+      connection: expect.objectContaining({ id: "c1", configuredSecrets: ["credential"] }),
+      vendorVersion: "1.2.3",
+      reasons: [],
     });
 
+    expect(String(fetchMock.mock.calls[0][0])).toBe("https://icuhub.example.test/v1/connections/test");
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     expect(body).toEqual({
       kind: "generic",
@@ -338,6 +355,30 @@ describe("ICUHUB direct transport", () => {
     });
     expect(body).not.toHaveProperty("secret_names");
     expect(body).not.toHaveProperty("credential_ids");
+  });
+
+  it("returns a failed test with no saved connection or authorization claim", async () => {
+    apiFetch.mockResolvedValue(token());
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
+      status: "failing",
+      saved: false,
+      connection: null,
+      health: {
+        status: "failing",
+        capabilities: { FindingSource: { status: "failing", reason: "vendor rejected credentials" } },
+      },
+    }), { status: 200 }));
+
+    await expect(testIntegration({
+      kind: "fortify_fod", slug: "fod", displayName: "FoD", config: {}, secrets: {},
+      allowedOperations: [],
+    })).resolves.toEqual({
+      status: "failing",
+      saved: false,
+      connection: null,
+      vendorVersion: null,
+      reasons: ["vendor rejected credentials"],
+    });
   });
 
   it("allowlists connection metadata and discards config or secret response fields", async () => {
@@ -369,7 +410,7 @@ describe("ICUHUB direct transport", () => {
     ));
 
     // A direct mutation with a 202 is not considered successful by the transport.
-    const failure = await createConnection({
+    const failure = await testIntegration({
       kind: "generic", slug: "one", displayName: "One", config: {}, secrets: {},
       allowedOperations: [],
     }).catch((cause: unknown) => cause);
@@ -437,6 +478,7 @@ describe("ICUHUB manual account transport", () => {
     local_auth: true,
     signup: true,
     recovery: true,
+    email_delivery: true,
     enterprise_sso_url: null,
   };
 
@@ -533,6 +575,61 @@ describe("ICUHUB manual account transport", () => {
       });
       expect(init?.headers).not.toHaveProperty("Authorization");
     }
+  });
+
+  it("parses account_created without inventing verification delivery", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
+      status: "account_created",
+      request_id: requestId,
+    }), { status: 200 }));
+
+    await expect(signUpIcuHub(authorizationUrl, {
+      requestId,
+      email: "person@example.test",
+      displayName: "Local Person",
+      password: "account-password-15",
+      formCsrf: "form-csrf-capability",
+    })).resolves.toEqual({ status: "account_created", requestId });
+  });
+
+  it("accepts enterprise consent without CSRF and omits the JSON field on submission", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "consent_required",
+        request_id: requestId,
+        client_name: "AILA",
+        user_name: "Enterprise Person",
+        scopes: ["connections:read"],
+        authorization_mode: "full",
+        connections: [],
+        consent_token: "enterprise-consent-capability",
+        csrf_token: null,
+        expires_at: "2026-12-15T12:00:00Z",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "approved",
+        redirect_uri: `${window.location.origin}/me/integrations/icuhub/callback?code=opaque&state=opaque`,
+      }), { status: 200 }));
+
+    const consent = await getIcuHubAuthorization(authorizationUrl);
+    expect(consent).toMatchObject({ status: "consent_required", csrfToken: null });
+    await submitIcuHubConsent(authorizationUrl, {
+      requestId,
+      consentToken: "enterprise-consent-capability",
+      csrfToken: null,
+      decision: "approve",
+      connectionIds: [],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      request_id: requestId,
+      consent_token: "enterprise-consent-capability",
+      consent: "approve",
+      connection_id: [],
+    });
+    expect(body).not.toHaveProperty("csrf_token");
   });
 
   it("maps JSON errors without surfacing server messages or submitted secrets", async () => {

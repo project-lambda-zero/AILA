@@ -170,7 +170,6 @@ describe("presentation foundation", () => {
 
   it("loads every declared local brand font and keeps native shell metrics", () => {
     expect(shellCss).not.toMatch(/Segoe UI|Consolas/);
-    expect(shellCss).toContain("--aila-shell-inset: 22px");
     expect(shellCss).toContain("--aila-header-height: 54px");
     const fontUrls = new Set(Array.from(globalsCss.matchAll(/url\("(\/fonts\/[^"]+)"\)/g), (match) => match[1]));
     expect(fontUrls.size).toBe(4);

@@ -88,10 +88,19 @@ function invalidateSchedules(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ["datapage", "/automation/schedules"] });
 }
 
+function parseAutomationActionCatalog(value: unknown): AutomationActionInfo[] {
+  if (!Array.isArray(value)) {
+    throw new Error("Invalid automation action catalog: expected an array.");
+  }
+  // The shared JSON boundary validates transport and envelopes; the catalog
+  // contract additionally requires a list before callers can search it.
+  return value as AutomationActionInfo[];
+}
+
 export function useAutomationActions() {
   return useQuery({
     queryKey: automationKeys.actions,
-    queryFn: () => apiFetch<AutomationActionInfo[]>("/automation/actions"),
+    queryFn: async () => parseAutomationActionCatalog(await apiFetch<unknown>("/automation/actions")),
     staleTime: 60_000,
   });
 }

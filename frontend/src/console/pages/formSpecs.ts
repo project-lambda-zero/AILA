@@ -13,6 +13,7 @@
  *   src/aila/api/schemas/{users,systems,automation,config,endpoints}.py
  *   src/aila/api/routers/{admin_teams,oidc,mcp_instances}.py
  */
+import { OIDC_CALLBACK_PATH } from "../../api/auth";
 import type { FieldSpec, FormSpec } from "./FieldForm";
 
 // ---- enum option tables (copied from src/aila/**/enums) --------------------
@@ -93,25 +94,6 @@ const DISCLOSURE_STATUS: { value: string; label: string }[] = [
   opt("withdrawn"),
 ];
 
-const FUZZ_ENGINE: { value: string; label: string }[] = [
-  opt("afl++"),
-  opt("afl++_qemu"),
-  opt("libfuzzer"),
-  opt("honggfuzz"),
-  opt("fuzzilli_v8"),
-  opt("v8_d8_sbx"),
-  opt("jazzer"),
-  opt("cargo-fuzz"),
-  opt("go-fuzz"),
-  opt("atheris"),
-];
-const FUZZ_STRATEGY: { value: string; label: string }[] = [
-  opt("mutational"),
-  opt("coverage_guided", "coverage guided"),
-  opt("differential"),
-  opt("generative"),
-  opt("grammar"),
-];
 const CAMPAIGN_STATUS: { value: string; label: string }[] = [
   opt("created"),
   opt("running"),
@@ -170,6 +152,36 @@ const OBSERVATION_SOURCE: { value: string; label: string }[] = [
   opt("playbook"),
 ];
 
+// Illustrative key/value pairs only. MalwareObservationCreate declares payload
+// as dict[str, Any], so these examples deliberately do not become validators or
+// imply a required per-kind schema that the backend does not have.
+const OBSERVATION_PAYLOAD_EXAMPLES: Record<string, string> = {
+  function_named: "name = decrypt_config; address = 0x401000",
+  function_summarized: "address = 0x401000; summary = Decodes the embedded configuration",
+  library_function: "name = memcpy; library = msvcrt",
+  wrapper_function: "name = send_wrapper; wraps = wininet.HttpSendRequest",
+  crypto_algorithm: "algorithm = AES-256; evidence = detected constants at 0x402100",
+  section_note: "section = .text; note = entry-point stubs precede the loader",
+  packer_detected: "packer = UPX; evidence = section names and packer signature",
+  unpack_result: "packer = UPX; output_path = C:\\samples\\unpacked.exe",
+  capability_detected: "capability = process injection; evidence = matched capability rule",
+  ttp_mapped: "technique_id = T1055; name = Process Injection",
+  string_finding: "value = config.json; address = 0x403040",
+  c2_url: "url = https://198.51.100.10/beacon; context = HTTP POST path",
+  c2_ip: "ip = 198.51.100.10; port = 443",
+  encryption_key: "algorithm = AES; key = 0011223344556677",
+  campaign_id: "campaign_id = campaign-2026-04",
+  config_field: "name = sleep_interval; value = 5000",
+  ioc_hash: "algorithm = sha256; value = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  ioc_domain: "domain = example.test",
+  ioc_file_path: "path = C:\\Windows\\Temp\\loader.dll",
+  ioc_registry_key: "path = HKCU\\Software\\Example\\Run; value = loader",
+  ioc_mutex: "name = Local\\ExampleMutex",
+  family_hint: "family = ExampleLoader; rationale = shared string and import pattern",
+  family_verdict: "family = ExampleLoader; rationale = confirmed configuration layout",
+  yara_rule_fragment: "rule_fragment = $config_marker = \"example marker\"",
+};
+
 const USER_ROLES: { value: string; label: string }[] = [
   opt("admin"),
   opt("operator"),
@@ -214,7 +226,7 @@ export const CREATE_FORMS = {
         help: "lowercase alphanumeric + hyphen/underscore",
       },
       { name: "description", label: "description", type: "textarea" },
-      { name: "theme", label: "theme", type: "select", options: VR_WORKSPACE_THEMES },
+      { name: "theme", label: "theme", type: "select", options: VR_WORKSPACE_THEMES, help: "Research focus used to organize the workspace. Theme does not change analysis behavior or verdict polarity; Custom fits mixed research." },
     ],
   },
   "vr:patterns": {
@@ -239,77 +251,6 @@ export const CREATE_FORMS = {
       // trust_tier is stamped at write time (RFC-08) and the store overrides
       // any payload value, so an operator control here would be dead. The
       // detail view surfaces trust_tier read-only instead.
-    ],
-  },
-  "vr:disclosures": {
-    title: "vr \u00b7 new disclosure",
-    endpoint: "/vr/disclosures",
-    method: "POST",
-    fields: [
-      {
-        name: "finding_id",
-        label: "anchor: finding (choose ONE)",
-        type: "select",
-        optionsFrom: "/vr/findings",
-        optionsValueField: "id",
-        optionsLabelField: "vulnerable_function",
-        help: "leave blank to anchor on an investigation instead",
-      },
-      {
-        name: "investigation_id",
-        label: "anchor: investigation (choose ONE)",
-        type: "select",
-        optionsFrom: "/vr/investigations",
-        optionsValueField: "id",
-        optionsLabelField: "title",
-        help: "leave blank to anchor on a finding instead",
-      },
-      {
-        name: "track_id",
-        label: "track",
-        type: "select",
-        required: true,
-        optionsFrom: "/vr/disclosure-tracks",
-        optionsValueField: "track_id",
-        optionsLabelField: "display_name",
-      },
-      workspaceRef("/vr/workspaces"),
-      { name: "poc_tier", label: "poc tier", type: "select", options: ARTIFACT_TIER },
-      { name: "severity_rating", label: "severity", type: "text", placeholder: "critical / 9.8 high" },
-      { name: "embargo_days_override", label: "embargo override (days)", type: "number", min: 0, max: 730 },
-      { name: "notes", label: "notes", type: "textarea" },
-    ],
-  },
-  "vr:fuzz-campaigns": {
-    title: "vr \u00b7 new fuzz campaign",
-    endpoint: "/vr/fuzz/campaigns",
-    method: "POST",
-    fields: [
-      {
-        name: "target_id",
-        label: "target",
-        type: "select",
-        required: true,
-        optionsFrom: "/vr/targets",
-        optionsValueField: "id",
-        optionsLabelField: "display_name",
-      },
-      workspaceRef("/vr/workspaces"),
-      { name: "name", label: "name", type: "text", required: true },
-      { name: "engine_id", label: "engine", type: "select", required: true, options: FUZZ_ENGINE },
-      { name: "strategy_id", label: "strategy", type: "select", required: true, options: FUZZ_STRATEGY },
-      { name: "engine_config", label: "engine config", type: "keyval" },
-      { name: "strategy_config", label: "strategy config", type: "keyval" },
-      { name: "duration_hours", label: "duration (hours)", type: "number", min: 1, max: 720 },
-      {
-        name: "analysis_system_id",
-        label: "analysis workstation",
-        type: "select",
-        optionsFrom: "/systems",
-        optionsValueField: "id",
-        optionsLabelField: "name",
-      },
-      { name: "notes", label: "notes", type: "textarea" },
     ],
   },
 
@@ -433,7 +374,18 @@ export const CREATE_FORMS = {
         options: OBSERVATION_SOURCE,
         help: "operator-created rows should choose 'operator'",
       },
-      { name: "payload", label: "payload (kind-specific)", type: "keyval" },
+      {
+        name: "payload",
+        label: "payload (kind-specific)",
+        type: "keyval",
+        help: (values) => {
+          const kind = typeof values.kind === "string" ? values.kind : "";
+          const example = OBSERVATION_PAYLOAD_EXAMPLES[kind];
+          return example
+            ? `Example entries for ${kind.replaceAll("_", " ")} (illustration only, not a required schema): ${example}`
+            : "Choose a kind to see an example. Payload remains a free-form object; the backend declares no per-kind required schema.";
+        },
+      },
       { name: "evidence_refs", label: "evidence refs", type: "tags" },
       { name: "supersedes_id", label: "supersedes (id)", type: "text" },
     ],
@@ -444,19 +396,21 @@ export const CREATE_FORMS = {
     title: "admin \u00b7 new user",
     endpoint: "/users",
     method: "POST",
+    description: "Create a local account. The person signs in with this username, not their email address.",
     fields: [
-      { name: "username", label: "username", type: "text", required: true, placeholder: "3-64 chars" },
-      { name: "password", label: "password", type: "password", required: true, help: "min 8 chars (NIST 800-63B)" },
-      { name: "email", label: "email", type: "text" },
-      { name: "role", label: "role", type: "select", options: USER_ROLES },
-      { name: "group_id", label: "group id", type: "text" },
+      { name: "username", label: "username", type: "text", required: true, placeholder: "3-64 characters", autoComplete: "off", help: "Unique sign-in name, 3–64 characters." },
+      { name: "password", label: "temporary password", type: "password", required: true, autoComplete: "new-password", help: "At least 8 characters. NIST 800-63B does not require composition rules; share the password securely." },
+      { name: "email", label: "contact email (optional)", type: "email", autoComplete: "email", help: "Used as the account's contact address. Sign-in still uses the username." },
+      { name: "role", label: "console role", type: "select", options: USER_ROLES, help: "Admin manages users and settings. Operator performs work. Reader has read-only access." },
+      { name: "group_id", label: "access-control group ID (optional)", type: "text", help: "Groups define access control and are separate from team data isolation." },
       {
         name: "team_id",
-        label: "team",
+        label: "home team",
         type: "select",
         optionsFrom: "/admin/teams",
         optionsValueField: "id",
         optionsLabelField: "name",
+        help: "Select the data-isolation boundary for this user's records and work.",
       },
     ],
   },
@@ -470,20 +424,29 @@ export const CREATE_FORMS = {
     ],
   },
   "admin:oidc-providers": {
-    title: "admin \u00b7 new oidc provider",
+    title: "admin \u00b7 new OIDC provider",
     endpoint: "/auth/oidc/providers",
     method: "POST",
+    description: () => `Register this exact callback URL with the identity provider: ${window.location.origin}${OIDC_CALLBACK_PATH}`,
     fields: [
-      { name: "provider_name", label: "provider name", type: "text", required: true, placeholder: "1-64 chars" },
-      { name: "provider_type", label: "provider type", type: "select", required: true, options: OIDC_PROVIDER_TYPES },
-      { name: "display_name", label: "display name", type: "text" },
-      { name: "tenant_id", label: "tenant id", type: "text", help: "required for microsoft" },
-      { name: "issuer_url", label: "issuer url", type: "text", help: "required for generic" },
-      { name: "client_id", label: "client id", type: "text", required: true },
-      { name: "client_secret", label: "client secret", type: "password", required: true, help: "never returned by the server" },
-      { name: "scopes", label: "scopes", type: "tags" },
-      { name: "is_enabled", label: "enabled", type: "checkbox" },
-      { name: "default_team_id", label: "default team id", type: "text" },
+      { name: "provider_name", label: "internal provider name", type: "text", required: true, placeholder: "1-64 characters", help: "A unique administrator-facing identifier for this configuration." },
+      { name: "provider_type", label: "provider type", type: "select", required: true, options: OIDC_PROVIDER_TYPES, help: "Choose the identity provider before entering its connection details." },
+      { name: "display_name", label: "sign-in button label (optional)", type: "text", help: "Shown to users on the login page. Defaults to the internal provider name." },
+      { name: "tenant_id", label: "Microsoft Entra tenant ID", type: "text", required: true, visibleWhen: { field: "provider_type", equals: "microsoft" }, help: "The Entra directory tenant ID or a supported tenant segment such as common." },
+      { name: "issuer_url", label: "OIDC issuer URL", type: "text", required: true, visibleWhen: { field: "provider_type", equals: "generic" }, placeholder: "https://identity.example.com", help: "The issuer base URL. AILA reads its standard .well-known/openid-configuration document during sign-in." },
+      { name: "client_id", label: "OIDC client ID", type: "text", required: true, help: "The public application identifier registered with this identity provider." },
+      { name: "client_secret", label: "OIDC client secret", type: "password", required: true, autoComplete: "new-password", help: "Stored encrypted and never returned by the server." },
+      { name: "scopes", label: "OIDC scopes", type: "tags", help: "Defaults to openid, email, and profile when left empty." },
+      { name: "is_enabled", label: "show this provider on the login page", type: "checkbox" },
+      {
+        name: "default_team_id",
+        label: "default home team",
+        type: "select",
+        optionsFrom: "/admin/teams",
+        optionsValueField: "id",
+        optionsLabelField: "name",
+        help: "New SSO users join this data-isolation team. Configure it before allowing users without an existing team to sign in.",
+      },
     ],
   },
   // NOTE: `admin:automation` CREATE lives in the bespoke AutomationWizard
@@ -499,14 +462,23 @@ export const CREATE_FORMS = {
     title: "admin \u00b7 new mcp instance",
     endpoint: "/platform/mcp/instances",
     method: "POST",
+    description: "HTTP connects to a remote MCP server URL. Stdio launches a local server command and communicates over standard input/output.",
     fields: [
       { name: "name", label: "instance name", type: "text", required: true },
-      { name: "transport", label: "transport", type: "select", options: [opt("http"), opt("stdio")] },
-      { name: "endpoint", label: "endpoint", type: "text", required: true, placeholder: "https://..." },
+      { name: "transport", label: "transport", type: "select", required: true, defaultValue: "http", options: [opt("http"), opt("stdio")] },
+      { name: "endpoint", label: "HTTP endpoint", type: "text", required: true, visibleWhen: { field: "transport", equals: "http" }, placeholder: "https://mcp.example.com", help: "Absolute URL of the remote MCP server." },
+      { name: "endpoint", label: "Stdio command", type: "text", required: true, visibleWhen: { field: "transport", equals: "stdio" }, placeholder: "python -m example_mcp.server", help: "Command AILA launches as the local MCP server; this is not a URL." },
       { name: "capability_tags", label: "capability tags", type: "tags" },
       { name: "enabled", label: "enabled", type: "checkbox" },
       { name: "module_scope", label: "module scope", type: "text" },
-      { name: "team_id", label: "team id", type: "text" },
+      {
+        name: "team_id",
+        label: "team",
+        type: "select",
+        optionsFrom: "/admin/teams",
+        optionsValueField: "id",
+        optionsLabelField: "name",
+      },
       { name: "instance_id", label: "explicit instance id", type: "text" },
     ],
   },
@@ -582,7 +554,7 @@ export const EDIT_FORMS = {
     fields: [
       { name: "name", label: "name", type: "text" },
       { name: "description", label: "description", type: "textarea" },
-      { name: "theme", label: "theme", type: "select", options: VR_WORKSPACE_THEMES },
+      { name: "theme", label: "theme", type: "select", options: VR_WORKSPACE_THEMES, help: "Research focus used to organize the workspace. Theme does not change analysis behavior or verdict polarity; Custom fits mixed research." },
       { name: "status", label: "status", type: "select", options: WORKSPACE_STATUS },
     ],
   },
@@ -683,18 +655,19 @@ export const EDIT_FORMS = {
     endpoint: "/users/{id}",
     method: "PATCH",
     fields: [
-      { name: "email", label: "email", type: "text" },
-      { name: "role", label: "role", type: "select", options: USER_ROLES },
-      { name: "group_id", label: "group id", type: "text" },
+      { name: "email", label: "contact email (optional)", type: "email", autoComplete: "email", help: "Changes the contact address only; the sign-in username is unchanged." },
+      { name: "role", label: "console role", type: "select", options: USER_ROLES, help: "Admin manages users and settings. Operator performs work. Reader has read-only access." },
+      { name: "group_id", label: "access-control group ID (optional)", type: "text", help: "Groups define access control and are separate from team data isolation." },
       {
         name: "team_id",
-        label: "team",
+        label: "home team",
         type: "select",
         optionsFrom: "/admin/teams",
         optionsValueField: "id",
         optionsLabelField: "name",
+        help: "Changes the data-isolation boundary for this user's records and work.",
       },
-      { name: "is_active", label: "active (false = soft-delete)", type: "checkbox" },
+      { name: "is_active", label: "active (clear to deactivate without deleting history)", type: "checkbox" },
     ],
   },
   "admin:teams": {
@@ -707,20 +680,29 @@ export const EDIT_FORMS = {
     ],
   },
   "admin:oidc-providers": {
-    title: "admin \u00b7 edit oidc provider",
+    title: "admin \u00b7 edit OIDC provider",
     endpoint: "/auth/oidc/providers/{id}",
     method: "PUT",
+    description: () => `The identity provider must use this exact callback URL: ${window.location.origin}${OIDC_CALLBACK_PATH}`,
     fields: [
-      { name: "provider_name", label: "provider name", type: "text" },
-      { name: "provider_type", label: "provider type", type: "select", options: OIDC_PROVIDER_TYPES },
-      { name: "display_name", label: "display name", type: "text" },
-      { name: "tenant_id", label: "tenant id", type: "text" },
-      { name: "issuer_url", label: "issuer url", type: "text" },
-      { name: "client_id", label: "client id", type: "text" },
-      { name: "client_secret", label: "client secret", type: "password", help: "leave blank to keep current" },
-      { name: "scopes", label: "scopes", type: "tags" },
-      { name: "is_enabled", label: "enabled", type: "checkbox" },
-      { name: "default_team_id", label: "default team id", type: "text" },
+      { name: "provider_name", label: "internal provider name", type: "text", help: "A unique administrator-facing identifier for this configuration." },
+      { name: "provider_type", label: "provider type", type: "select", options: OIDC_PROVIDER_TYPES, help: "Changing the type also changes which connection fields are required." },
+      { name: "display_name", label: "sign-in button label (optional)", type: "text", help: "Shown to users on the login page. Defaults to the internal provider name." },
+      { name: "tenant_id", label: "Microsoft Entra tenant ID", type: "text", required: true, visibleWhen: { field: "provider_type", equals: "microsoft" }, help: "The Entra directory tenant ID or a supported tenant segment such as common." },
+      { name: "issuer_url", label: "OIDC issuer URL", type: "text", required: true, visibleWhen: { field: "provider_type", equals: "generic" }, placeholder: "https://identity.example.com", help: "The issuer base URL used for standard OIDC discovery during sign-in." },
+      { name: "client_id", label: "OIDC client ID", type: "text" },
+      { name: "client_secret", label: "replacement OIDC client secret", type: "password", autoComplete: "new-password", help: "Leave blank to keep the current encrypted secret." },
+      { name: "scopes", label: "OIDC scopes", type: "tags", help: "Defaults to openid, email, and profile when left empty." },
+      { name: "is_enabled", label: "show this provider on the login page", type: "checkbox" },
+      {
+        name: "default_team_id",
+        label: "default home team",
+        type: "select",
+        optionsFrom: "/admin/teams",
+        optionsValueField: "id",
+        optionsLabelField: "name",
+        help: "New SSO users join this data-isolation team. Required for users without an existing team.",
+      },
     ],
   },
   "admin:automation": {
@@ -750,10 +732,17 @@ export const EDIT_FORMS = {
     endpoint: "/platform/mcp/instances/{id}",
     method: "PATCH",
     fields: [
-      { name: "endpoint", label: "endpoint", type: "text" },
+      { name: "endpoint", label: "HTTP endpoint or stdio command", type: "text", help: "Use a remote server URL for HTTP transport or the local launch command for stdio transport." },
       { name: "enabled", label: "enabled", type: "checkbox" },
       { name: "capability_tags", label: "capability tags", type: "tags" },
-      { name: "team_id", label: "team id", type: "text" },
+      {
+        name: "team_id",
+        label: "team",
+        type: "select",
+        optionsFrom: "/admin/teams",
+        optionsValueField: "id",
+        optionsLabelField: "name",
+      },
     ],
   },
   // Config is edit-only: namespace + key are the composite path key. FieldForm

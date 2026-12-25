@@ -26,6 +26,7 @@ import {
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { expectNonNegativeInteger, expectRecord, expectRecordArray } from "./parse";
 
 /* ------------------------------- shapes ---------------------------------- */
 
@@ -126,10 +127,35 @@ function buildQs(params: Record<string, string | number | undefined>): string {
 
 /* -------------------------------- hooks ---------------------------------- */
 
+function parseKnowledgeStats(value: unknown): KnowledgeStats {
+  const label = "GET /platform/knowledge/stats";
+  const stats = expectRecord(value, label);
+  expectNonNegativeInteger(stats.total_entries, `${label}.total_entries`);
+  expectNonNegativeInteger(stats.edge_count, `${label}.edge_count`);
+  for (const key of ["by_namespace", "by_source_type", "by_model"] as const) {
+    const buckets = expectRecordArray<KnowledgeBucket>(stats[key], `${label}.${key}`);
+    buckets.forEach((bucket, index) => expectNonNegativeInteger(bucket.count, `${label}.${key}[${index}].count`));
+  }
+  return stats as unknown as KnowledgeStats;
+}
+
+function parseKnowledgeEntries(value: unknown): KnowledgeEntriesResponse {
+  const label = "GET /platform/knowledge/entries";
+  const page = expectRecord(value, label);
+  const entries = expectRecordArray<KnowledgeEntry>(page.items, `${label}.items`);
+  entries.forEach((entry, index) => {
+    if (entry.entry_metadata !== null) {
+      expectRecord(entry.entry_metadata, `${label}.items[${index}].entry_metadata`);
+    }
+  });
+  expectNonNegativeInteger(page.total, `${label}.total`);
+  return page as unknown as KnowledgeEntriesResponse;
+}
+
 export function useKnowledgeStats(): UseQueryResult<KnowledgeStats> {
   return useQuery({
     queryKey: ["platform", "knowledge", "stats"],
-    queryFn: () => apiFetch<KnowledgeStats>("/platform/knowledge/stats"),
+    queryFn: async () => parseKnowledgeStats(await apiFetch<unknown>("/platform/knowledge/stats")),
     staleTime: 30_000,
   });
 }
@@ -160,8 +186,9 @@ export function useKnowledgeEntries(
       limit,
       offset,
     ],
-    queryFn: () =>
-      apiFetch<KnowledgeEntriesResponse>(`/platform/knowledge/entries${qs}`),
+    queryFn: async () => parseKnowledgeEntries(
+      await apiFetch<unknown>(`/platform/knowledge/entries${qs}`),
+    ),
     placeholderData: keepPreviousData,
     staleTime: 15_000,
   });
@@ -176,11 +203,13 @@ export function useKnowledgeSearch(): UseMutationResult<
   KnowledgeSearchRequest
 > {
   return useMutation({
-    mutationFn: (body: KnowledgeSearchRequest) =>
-      apiFetch<KnowledgeHit[]>("/platform/knowledge/search", {
+    mutationFn: async (body: KnowledgeSearchRequest) => expectRecordArray<KnowledgeHit>(
+      await apiFetch<unknown>("/platform/knowledge/search", {
         method: "POST",
         body: JSON.stringify(body),
       }),
+      "POST /platform/knowledge/search",
+    ),
   });
 }
 

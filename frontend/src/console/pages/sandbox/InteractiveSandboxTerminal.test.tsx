@@ -83,6 +83,17 @@ describe("InteractiveSandboxTerminal command behavior", () => {
     expect(screen.getByRole("log", { name: "Sandbox terminal output" })).toBeTruthy();
   });
 
+  it("disables execution and quick commands until a provisioned target exists", () => {
+    render(<InteractiveSandboxTerminal status={{ ...provisioned, provisioned: false, ssh_host: "" }} />);
+
+    expect((screen.getByRole("textbox", { name: "Sandbox command" }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "uname -a" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "run ⏎" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByPlaceholderText("Register or select a fleet system to enable execution.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "uname -a" }));
+    expect(execState.current.mutateAsync).not.toHaveBeenCalled();
+  });
+
   it("keeps the missing-tool install recovery attached to terminal errors", async () => {
     const onInstallTooling = vi.fn();
     execState.current = {

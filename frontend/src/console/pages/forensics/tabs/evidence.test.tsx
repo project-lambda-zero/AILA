@@ -132,6 +132,7 @@ describe("EvidenceTab", () => {
     vi.restoreAllMocks();
     URL.createObjectURL = originalCreate;
     URL.revokeObjectURL = originalRevoke;
+    Reflect.deleteProperty(window.navigator, "clipboard");
   });
 
   it("shows the project total and reaches the rows past the first page", async () => {
@@ -223,6 +224,21 @@ describe("EvidenceTab", () => {
       evidence_id: "img-b",
     });
     await waitFor(() => expect(downloads).toEqual(["hosts"]));
+  });
+
+  it("shows and copies the complete recorded SHA-256 from evidence detail", async () => {
+    const digest = "a".repeat(64);
+    evidenceOverride = () => pageEnvelope([{ id: "e-hash", file_path: "/evidence/hash.raw", evidence_type: "disk_image", file_hash_sha256: digest, size_bytes: 2048 }], 1, 1, 100);
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: { writeText } });
+    const client = renderEvidence(null);
+
+    fireEvent.click(await screen.findByRole("row", { name: /hash\.raw/ }));
+    const detail = screen.getByRole("region", { name: "Recorded SHA-256" });
+    expect(within(detail).getByText(digest)).toBeTruthy();
+    fireEvent.click(within(detail).getByRole("button", { name: "Copy SHA-256" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(digest));
+    client.clear();
   });
 
   it("reports a path the image does not contain", async () => {

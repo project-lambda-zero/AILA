@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import DataPage from "./DataPage";
 import { PAGE_CONFIGS } from "./configs";
+import type { PageConfig } from "./data/types";
 
 const clients: QueryClient[] = [];
 
@@ -16,16 +17,20 @@ function response(data: unknown, status = 200): Response {
   });
 }
 
-function renderTargets() {
+function renderTargets(
+  config: PageConfig = PAGE_CONFIGS["vr:targets"],
+  onNewClick?: () => void,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   clients.push(client);
   render(
     <QueryClientProvider client={client}>
       <DataPage
-        config={PAGE_CONFIGS["vr:targets"]}
+        config={config}
         configKey="vr:targets"
         windowId="vr-targets"
         title="VR targets"
+        onNewClick={onNewClick}
         onBack={vi.fn()}
         onMinimize={vi.fn()}
       />
@@ -52,13 +57,45 @@ describe("VR targets list request states", () => {
     expect(alert?.textContent).toContain("Could not load vr · targets.");
     expect(alert?.textContent).toContain("targets offline");
     expect(alert?.textContent).not.toContain('{"detail"');
-    expect(screen.queryByText("No records.")).toBeNull();
+    const emptyGuidance = PAGE_CONFIGS["vr:targets"].empty ?? "No records.";
+    expect(screen.queryByText(emptyGuidance)).toBeNull();
 
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No records.")).toBeTruthy();
+    expect(await screen.findByText(emptyGuidance)).toBeTruthy();
     expect(screen.queryByText("Could not load vr · targets.")).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps initial errors out of empty pagination and exposes configured recovery guidance", async () => {
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(
+      fail ? response("malformed target response", 502) : response([]),
+    )));
+    const onNewClick = vi.fn();
+    renderTargets({
+      ...PAGE_CONFIGS["vr:targets"],
+      pagination: true,
+      empty: "No targets yet -- add an analysis target to begin.",
+      blurb: "Targets are the inputs to vulnerability research.",
+    }, onNewClick);
+
+    expect(await screen.findByText("Could not load vr · targets.")).toBeTruthy();
+    expect(screen.queryByText("No targets yet -- add an analysis target to begin.")).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "vr · targets pagination" })).toBeNull();
+
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No targets yet -- add an analysis target to begin.")).toBeTruthy();
+    expect(screen.getByText("Targets are the inputs to vulnerability research.")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "vr · targets pagination" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create vr · targets" }));
+    expect(onNewClick).toHaveBeenCalledOnce();
+
+    const heading = screen.getByRole("heading", { name: "vr · targets", level: 1 });
+    expect(screen.getByRole("article", { name: "vr · targets" }).contains(heading)).toBe(true);
+    expect(screen.queryByRole("main")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "VR targets" })).toBeNull();
   });
 
   it("keeps loading distinct from empty before rendering a loaded target", async () => {

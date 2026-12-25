@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectSummary } from "../../../../api/forensics";
@@ -133,6 +133,7 @@ describe("FindingsTab extraction", () => {
         }
         if (url.includes("evidence_type=disk_image")) return json({ data: { items: images, total: images.length, page: 1, page_size: 500, pages: 1 } });
         if (url.includes("/findings/workflow/states")) return json({ data: { states: ["new"], transitions: { new: [] } } });
+        if (url.includes("/findings/fp-1/workflow")) return json({ data: { finding_id: "fp-1", current_state: "new", history: [] } });
         if (url.includes("/findings")) return json({ data: rows });
         return json({ data: [] });
       }),
@@ -196,5 +197,61 @@ describe("FindingsTab extraction", () => {
     expect(await screen.findByText("C:\\Temp\\bad.exe")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "extract" })).toBeNull();
     expect(calls.some((c) => c.url.includes("evidence_type=disk_image"))).toBe(false);
+  });
+});
+
+describe("FindingsTab workflow history", () => {
+  let historyFails: boolean;
+
+  beforeEach(() => {
+    historyFails = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/forensics/projects/p1/disk-images") return json({ data: { items: [], total: 0, page: 1, page_size: 500, pages: 1 } });
+      if (url.pathname === "/findings/workflow/states") return json({ data: { states: ["new", "investigating"], transitions: { new: ["investigating"] } } });
+      if (url.pathname === "/findings/fp-1/workflow") {
+        if (historyFails) return json({ detail: "forensics workflow unavailable" }, 500);
+        return json({ data: {
+          finding_id: "fp-1",
+          current_state: "verified",
+          history: [
+            { id: "f1", finding_id: "fp-1", module_id: "forensics", current_state: "investigating", previous_state: "new", transitioned_by: "investigator", notes: "Review started", created_at: "2026-12-25T08:00:00Z" },
+            { id: "f2", finding_id: "fp-1", module_id: "forensics", current_state: "verified", previous_state: "investigating", transitioned_by: "investigator", notes: "Evidence verified", created_at: "2026-12-25T09:00:00Z" },
+          ],
+        } });
+      }
+      if (url.pathname === "/forensics/projects/p1/findings") return json({ data: [finding({})] });
+      return json({ detail: "not found" }, 404);
+    }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows chronological history with the existing transition action", async () => {
+    renderFindings(project("completed", 12));
+    fireEvent.click(await screen.findByText("prefetch"));
+
+    const history = await screen.findByRole("list", { name: "Workflow transition history" });
+    const items = within(history).getAllByRole("listitem");
+    expect(items[0].textContent).toContain("new → investigating");
+    expect(items[0].textContent).toContain("Review started");
+    expect(items[1].textContent).toContain("investigating → verified");
+    expect(items[1].textContent).toContain("Evidence verified");
+    const section = screen.getByRole("region", { name: "Finding workflow history" });
+    expect(within(section).getByText("verified")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "→ investigating" })).toHaveProperty("disabled", false);
+  });
+
+  it("shows workflow errors inside the finding detail", async () => {
+    historyFails = true;
+    renderFindings(project("completed", 12));
+    fireEvent.click(await screen.findByText("prefetch"));
+
+    expect(await screen.findByText("forensics workflow unavailable")).toBeTruthy();
+    expect(screen.getByText("fp-1")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "→ investigating" })).toHaveProperty("disabled", false);
   });
 });

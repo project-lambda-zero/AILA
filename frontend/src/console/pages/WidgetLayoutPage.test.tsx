@@ -50,6 +50,7 @@ afterEach(() => {
   vi.clearAllMocks();
   save.isPending = false;
   save.isError = false;
+  save.mutate.mockReset();
 });
 
 describe("WidgetLayoutPage action controls", () => {
@@ -60,6 +61,10 @@ describe("WidgetLayoutPage action controls", () => {
     const resetButton = screen.getByRole<HTMLButtonElement>("button", { name: "reset to default" });
     expect(saveButton.disabled).toBe(true);
     expect(resetButton.disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "move queue depth up" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "move clock down" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "move queue depth down" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "move up" })).toBeNull();
   });
 
   it("tracks visibility state and enables Save for a dirty draft", async () => {
@@ -77,9 +82,10 @@ describe("WidgetLayoutPage action controls", () => {
   });
 
   it("reorders rows and saves the reindexed layout", async () => {
+    save.mutate.mockImplementation((_layout, options) => options.onSuccess());
     render(<WidgetLayoutPage {...windowProps} />);
 
-    const moveDown = (await screen.findAllByRole("button", { name: "move down" }))[0]!;
+    const moveDown = await screen.findByRole("button", { name: "move queue depth down" });
     fireEvent.click(moveDown);
     fireEvent.click(screen.getByRole("button", { name: "save" }));
 
@@ -93,6 +99,14 @@ describe("WidgetLayoutPage action controls", () => {
       },
       { onSuccess: expect.any(Function) },
     );
+
+    const saveButton = screen.getByRole<HTMLButtonElement>("button", { name: "save" });
+    await waitFor(() => expect(saveButton.disabled).toBe(true));
+    expect(screen.getByText("saved")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "show clock" }));
+    await waitFor(() => expect(saveButton.disabled).toBe(false));
+    expect(screen.queryByText("saved")).toBeNull();
+    expect(screen.getByText("unsaved changes")).toBeTruthy();
   });
 
   it("resets the draft only after alert dialog confirmation", async () => {

@@ -75,8 +75,20 @@ function statusBadge(label: string): HTMLElement {
 }
 
 function openPalette(): HTMLElement {
+  const menu = screen.queryByRole("menu");
+  if (menu) fireEvent.keyDown(menu, { key: "Escape" });
   fireEvent.keyDown(window, { key: "/" });
   return screen.getByRole("dialog", { name: "X-Ray command palette" });
+}
+
+function investigationAction(name: string): HTMLElement {
+  const trigger = screen.getByRole("button", { name: "more investigation actions" });
+  if (trigger.getAttribute("aria-expanded") !== "true") fireEvent.click(trigger);
+  return screen.getByRole("menuitem", { name });
+}
+
+function expectInvestigationActionEnabled(name: string, enabled: boolean): void {
+  expect(investigationAction(name).getAttribute("aria-disabled") === "true").toBe(!enabled);
 }
 
 function expectNoRunCommands(palette: HTMLElement): void {
@@ -216,8 +228,8 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     expect(await screen.findByText(/No turn-by-turn transcript was recorded/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "re-enqueue" }) as HTMLButtonElement).disabled).toBe(false);
+    expectInvestigationActionEnabled("reset", true);
+    expectInvestigationActionEnabled("re-enqueue", true);
   });
 
   it("keeps an unbound page unknown rather than running", () => {
@@ -238,8 +250,8 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const pause = await screen.findByRole("button", { name: "pause" });
     expect((pause as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "re-enqueue" }) as HTMLButtonElement).disabled).toBe(true);
+    expectInvestigationActionEnabled("reset", false);
+    expectInvestigationActionEnabled("re-enqueue", false);
     expect((screen.getByRole("button", { name: "favorite investigation" }) as HTMLButtonElement).disabled).toBe(true);
     expect(statusBadge(badgeLabel).getAttribute("data-status-tone")).toBe("inactive");
     expect(statusBadge(badgeLabel).getAttribute("data-status-state")).toBe("muted");
@@ -260,8 +272,8 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const controlButton = await screen.findByRole("button", { name: controlName });
     expect((controlButton as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "narrative" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByRole("button", { name: "re-verify" }) as HTMLButtonElement).disabled).toBe(false);
+    expectInvestigationActionEnabled("narrative", true);
+    expectInvestigationActionEnabled("re-verify", true);
     expect(statusBadge(status).getAttribute("data-status-tone")).toBe("active");
 
     const palette = openPalette();
@@ -282,7 +294,7 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const pause = await screen.findByRole("button", { name: "pause" });
     expect((pause as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(false);
+    expectInvestigationActionEnabled("reset", true);
     expect(statusBadge(status).getAttribute("data-status-tone")).toBe("active");
 
     fireEvent.keyDown(window, { key: "p" });

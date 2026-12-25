@@ -10,6 +10,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 
 import { apiFetch } from "../../api/client";
+import { expectRecordArray } from "../../api/parse";
 import type { Investigation } from "../../api/types";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -18,18 +19,31 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import "./TargetInvestigations.css";
 
+export function parseInvestigationRows(value: unknown): Investigation[] {
+  return expectRecordArray(value, "Investigation list").map((row, index) => {
+    if (typeof row.id !== "string" || row.id === "" || typeof row.title !== "string") {
+      throw new Error(`Invalid investigation list response: row ${index} requires id and title strings.`);
+    }
+    return row as unknown as Investigation;
+  });
+}
+
 export interface TargetInvestigationsProps {
   targetId: string;
   /** List endpoint carrying the `target_id` filter (e.g. "/vr/investigations"). */
   endpoint: string;
   /** Opens the X-Ray for one investigation. Caller wires the module key. */
   onOpenXray: (inv: Investigation) => void;
+  /** Opens the existing intake flow with this target preselected. */
+  onNewInvestigation?: () => void;
 }
 
-export default function TargetInvestigations({ targetId, endpoint, onOpenXray }: TargetInvestigationsProps): JSX.Element {
+export default function TargetInvestigations({ targetId, endpoint, onOpenXray, onNewInvestigation }: TargetInvestigationsProps): JSX.Element {
   const q = useQuery({
     queryKey: ["target-investigations", endpoint, targetId],
-    queryFn: () => apiFetch<Investigation[]>(`${endpoint}?target_id=${encodeURIComponent(targetId)}&limit=100`),
+    queryFn: async () => parseInvestigationRows(await apiFetch<unknown>(
+      `${endpoint}?target_id=${encodeURIComponent(targetId)}&limit=100`,
+    )),
     enabled: Boolean(targetId),
     retry: false,
     refetchInterval: 15000,
@@ -59,8 +73,9 @@ export default function TargetInvestigations({ targetId, endpoint, onOpenXray }:
   const invs = q.data ?? [];
   if (invs.length === 0) {
     return (
-      <Empty className="target-investigations__state col-span-full gap-0 border-0 p-3 text-left">
-        <EmptyDescription>no investigation is running for this target.</EmptyDescription>
+      <Empty className="target-investigations__state col-span-full gap-2 border-0 p-3 text-left">
+        <EmptyDescription>No investigations for this target yet. Start one to build an evidence-backed result and preserve its target provenance.</EmptyDescription>
+        {onNewInvestigation ? <Button type="button" size="sm" onClick={onNewInvestigation}>New investigation</Button> : null}
       </Empty>
     );
   }

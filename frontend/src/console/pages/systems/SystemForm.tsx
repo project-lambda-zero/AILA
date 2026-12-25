@@ -4,7 +4,7 @@
  * Bound to the exact SystemCreateRequest / SystemUpdateRequest field spec:
  *   name         text     required (min 1, max 128)
  *   host         text     required
- *   username     text     default 'root'
+ *   username     text     blank by default; use a least-privilege account
  *   port         number   1..65535, default 22
  *   distro       select   default 'unknown'  (ubuntu|debian|arch|rhel|alpine|unknown)
  *   description  textarea default ''
@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Select,
   SelectContent,
@@ -72,6 +73,7 @@ import "./Systems.css";
 const DISTRO_OPTIONS: readonly string[] = ["unknown", "ubuntu", "debian", "arch", "rhel", "alpine"];
 
 type Mode = "create" | { edit: SystemBase };
+type AuthChoice = "password" | "privateKey";
 
 interface SystemFormProps {
   mode: Mode;
@@ -119,7 +121,7 @@ function seedFromExisting(row: SystemBase): FieldsState {
 const EMPTY: FieldsState = {
   name: "",
   host: "",
-  username: "root",
+  username: "",
   port: "22",
   distro: "unknown",
   description: "",
@@ -149,6 +151,8 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const isEdit = props.mode !== "create";
   const editRow = props.mode === "create" ? null : props.mode.edit;
   const [f, setF] = useState<FieldsState>(() => (editRow ? seedFromExisting(editRow) : EMPTY));
+  const [authChoice, setAuthChoice] = useState<AuthChoice>("password");
+  const [interacted, setInteracted] = useState(false);
 
   const create = useCreateSystem();
   const update = useUpdateSystem(editRow?.id ?? null);
@@ -163,12 +167,19 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   };
 
   const set = <K extends keyof FieldsState>(k: K, v: FieldsState[K]): void => {
+    setInteracted(true);
     setF((prev) => ({ ...prev, [k]: v }));
+  };
+
+  const chooseAuth = (choice: AuthChoice): void => {
+    setInteracted(true);
+    setAuthChoice(choice);
   };
 
   const issues = computeIssues(f);
 
   const doSubmit = (): void => {
+    setInteracted(true);
     if (issues.length > 0) return;
     const portNum = Number.parseInt(f.port, 10);
     if (isEdit && editRow) {
@@ -180,26 +191,33 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
       if (f.distro !== editRow.distro) body.distro = f.distro;
       if (f.description !== editRow.description) body.description = f.description;
       if (f.role !== editRow.role) body.role = f.role.trim();
-      if (f.private_key.trim()) body.private_key = f.private_key;
-      else if (f.clearKey) body.private_key = null;
-      if (f.password) body.password = f.password;
-      else if (f.clearPassword) body.password = null;
-      if (f.private_key_passphrase) body.private_key_passphrase = f.private_key_passphrase;
-      else if (f.clearPassphrase) body.private_key_passphrase = null;
+      if (authChoice === "privateKey") {
+        if (f.private_key.trim()) body.private_key = f.private_key;
+        else if (f.clearKey) body.private_key = null;
+        if (f.private_key_passphrase) body.private_key_passphrase = f.private_key_passphrase;
+        else if (f.clearPassphrase) body.private_key_passphrase = null;
+      } else {
+        if (f.password) body.password = f.password;
+        else if (f.clearPassword) body.password = null;
+        if (f.clearKey) body.private_key = null;
+      }
       update.mutate(body, { onSuccess: (row) => { props.onDone?.(row); props.onClose(); } });
     } else {
       const body: SystemCreateRequest = {
         name: f.name.trim(),
         host: f.host.trim(),
-        username: f.username || "root",
+        username: f.username,
         port: portNum,
         distro: f.distro || "unknown",
         description: f.description,
         role: f.role.trim(),
       };
-      if (f.private_key.trim()) body.private_key = f.private_key;
-      if (f.password) body.password = f.password;
-      if (f.private_key_passphrase) body.private_key_passphrase = f.private_key_passphrase;
+      if (authChoice === "privateKey") {
+        if (f.private_key.trim()) body.private_key = f.private_key;
+        if (f.private_key_passphrase) body.private_key_passphrase = f.private_key_passphrase;
+      } else if (f.password) {
+        body.password = f.password;
+      }
       create.mutate(body, { onSuccess: (row) => { props.onDone?.(row); props.onClose(); } });
     }
   };
@@ -236,8 +254,9 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
         <div className="systems-wizard">
           <WizardShell
             steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
+            heading={isEdit ? "Edit system" : "Register system"}
             current={0}
-            issues={issues}
+            issues={interacted ? issues : []}
             onBack={requestClose}
             backLabel="cancel"
             onNext={() => {}}
@@ -281,7 +300,7 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
                 "ssh username",
                 f.username,
                 (v) => set("username", v),
-                "Account the scanner logs in as over SSH. Defaults to root.",
+                "Use a dedicated least-privilege SSH account. Leave blank to enter one later; root is not assumed.",
               )}
               {textFieldWithHelp(
                 "port",
@@ -332,53 +351,88 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
 
             <div className="systems-secrets">
               <span className="systems-secrets__title">
-                ssh secrets {isEdit ? "\u00b7 leave blank to keep existing" : ""}
+                ssh credentials {isEdit ? "\u00b7 leave blank to keep existing" : ""}
               </span>
               <Field>
                 <span className="systems-field__label-row">
-                  <FieldLabel htmlFor="system-private-key">private key (PEM)</FieldLabel>
-                  <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
+                  <FieldLabel>authentication method</FieldLabel>
+                  <FieldHelp text="Choose password or private-key authentication. Only the selected method's fields are submitted." />
                 </span>
-                <Textarea
-                  id="system-private-key"
-                  value={f.private_key}
-                  onChange={(e) => set("private_key", e.target.value)}
-                  rows={4}
-                  placeholder={isEdit ? "Leave blank to keep the stored key" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
-                  className="font-mono"
-                />
-                {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
+                <RadioGroup
+                  aria-label="SSH authentication"
+                  value={authChoice}
+                  onValueChange={(value) => chooseAuth(value as AuthChoice)}
+                  className="systems-auth-choice"
+                >
+                  <Field orientation="horizontal" className="systems-auth-choice__option">
+                    <RadioGroupItem id="system-auth-password" value="password" aria-label="Password" />
+                    <FieldLabel htmlFor="system-auth-password" className="font-normal">password</FieldLabel>
+                  </Field>
+                  <Field orientation="horizontal" className="systems-auth-choice__option">
+                    <RadioGroupItem id="system-auth-private-key" value="privateKey" aria-label="Private key" />
+                    <FieldLabel htmlFor="system-auth-private-key" className="font-normal">private key</FieldLabel>
+                  </Field>
+                </RadioGroup>
               </Field>
-              <div className="systems-form__grid">
-                <Field>
-                  <span className="systems-field__label-row">
-                    <FieldLabel htmlFor="system-password">password</FieldLabel>
-                    <FieldHelp text="Optional password auth. Only used when no private key is stored; encrypted at rest." />
-                  </span>
-                  <Input
-                    id="system-password"
-                    type="password"
-                    value={f.password}
-                    onChange={(e) => set("password", e.target.value)}
-                    autoComplete="new-password"
-                  />
-                  {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
-                </Field>
-                <Field>
-                  <span className="systems-field__label-row">
-                    <FieldLabel htmlFor="system-private-key-passphrase">key passphrase</FieldLabel>
-                    <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
-                  </span>
-                  <Input
-                    id="system-private-key-passphrase"
-                    type="password"
-                    value={f.private_key_passphrase}
-                    onChange={(e) => set("private_key_passphrase", e.target.value)}
-                    autoComplete="new-password"
-                  />
-                  {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
-                </Field>
-              </div>
+
+              {authChoice === "password" ? (
+                <>
+                  <Field>
+                    <span className="systems-field__label-row">
+                      <FieldLabel htmlFor="system-password">password</FieldLabel>
+                      <FieldHelp text="Password for the selected SSH account. Stored encrypted at rest." />
+                    </span>
+                    <Input
+                      id="system-password"
+                      type="password"
+                      value={f.password}
+                      onChange={(e) => set("password", e.target.value)}
+                      autoComplete="new-password"
+                    />
+                    {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
+                  </Field>
+                  {isEdit ? (
+                    <div className="systems-auth-reset">
+                      <FieldDescription>
+                        To make password authentication active on a system with a stored key, explicitly clear that key.
+                      </FieldDescription>
+                      {clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key")}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Field>
+                    <span className="systems-field__label-row">
+                      <FieldLabel htmlFor="system-private-key">private key (PEM)</FieldLabel>
+                      <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
+                    </span>
+                    <Textarea
+                      id="system-private-key"
+                      value={f.private_key}
+                      onChange={(e) => set("private_key", e.target.value)}
+                      rows={4}
+                      placeholder={isEdit ? "Leave blank to keep the stored key" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
+                      className="font-mono"
+                    />
+                    {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
+                  </Field>
+                  <Field>
+                    <span className="systems-field__label-row">
+                      <FieldLabel htmlFor="system-private-key-passphrase">key passphrase</FieldLabel>
+                      <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
+                    </span>
+                    <Input
+                      id="system-private-key-passphrase"
+                      type="password"
+                      value={f.private_key_passphrase}
+                      onChange={(e) => set("private_key_passphrase", e.target.value)}
+                      autoComplete="new-password"
+                    />
+                    {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
+                  </Field>
+                </>
+              )}
             </div>
           </WizardShell>
         </div>
@@ -431,8 +485,12 @@ function textFieldWithHelp(
         name={name}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        placeholder={name === "username" ? "dedicated scanner account" : undefined}
       />
       {name === "port" ? <FieldDescription>TCP port sshd listens on. Standard is 22.</FieldDescription> : null}
+      {name === "username" ? (
+        <FieldDescription>Use a dedicated least-privilege account; do not assume root.</FieldDescription>
+      ) : null}
     </Field>
   );
 }

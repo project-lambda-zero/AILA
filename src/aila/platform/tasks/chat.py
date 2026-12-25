@@ -427,11 +427,7 @@ def _resume_contract(turn: TurnSnapshot) -> ChatTurnResume | None:
     if not isinstance(tool_call_id, str) or not isinstance(response, dict):
         raise InvalidTurnStateError("Question continuation identity is malformed")
     try:
-        answer = ChatAnswer(
-            selected_option_ids=list(response.get("selected_option_ids") or []),
-            freeform_text=response.get("freeform_text"),
-            dismissed=bool(response.get("decline") or response.get("cancel")),
-        )
+        answer = ChatAnswer.model_validate(response)
     except (TypeError, ValueError) as exc:
         raise InvalidTurnStateError("Question continuation response is malformed") from exc
     return ChatTurnResume(

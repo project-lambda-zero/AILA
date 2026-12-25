@@ -246,7 +246,7 @@ describe("VRTargetDetail result domains", () => {
 
   it.each([
     ["Hypotheses", "records"],
-    ["Evidence", "records"],
+    ["Evidence", "graphs"],
     ["Variants", "graphs"],
     ["Validation", "finding"],
     ["Artifacts", "finding"],

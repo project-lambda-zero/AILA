@@ -76,7 +76,7 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
   return (
     <AdminWindow page={props}>
       <Section title="leaderboard">
-        <QueryState loading={boardQ.isLoading} error={boardQ.error} empty={boardRows.length === 0} emptyText="no measurement runs yet -- start one below" />
+        <QueryState loading={boardQ.isLoading} error={boardQ.error} empty={boardRows.length === 0} emptyText="no measurement runs yet -- start one below" onRetry={() => void boardQ.refetch()} />
         {boardRows.length > 0 ? <Table rows={boardRows} columns={boardColumns} rowKey={(r) => r.suite} /> : null}
       </Section>
 
@@ -97,11 +97,17 @@ export default function EvalSuitesPage(props: ModulePageProps): JSX.Element {
       </Section>
 
       <Section title={`runs (${runRows.length})`}>
-        <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={runRows.length === 0} emptyText="no runs yet" />
+        <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={runRows.length === 0} emptyText="no runs yet" onRetry={() => void runsQ.refetch()} />
         {runRows.length > 0 ? (
           <Table rows={runRows} columns={runColumns} rowKey={(r) => r.id} onRowClick={(r) => setOpenRun(openRun === r.id ? null : r.id)} selectedKey={openRun} />
         ) : null}
       </Section>
+
+      {openRun && !opened ? (
+        <Section title="run detail">
+          <QueryState loading={detailQ.isLoading} error={detailQ.error} empty={false} emptyText="" onRetry={() => void detailQ.refetch()} />
+        </Section>
+      ) : null}
 
       {opened ? (
         <Section

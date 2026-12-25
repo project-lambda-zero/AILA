@@ -9,8 +9,9 @@ import type { ApiError } from "../../api/client";
 import { apiFetch } from "../../api/client";
 import { fetchWorkerResult } from "../../api/workerJobs";
 import type { TaskActionResponse } from "../../api/workerJobs";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -31,7 +32,7 @@ interface FxReadiness {
   message: string;
 }
 
-export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"] }): JSX.Element {
+export function ForensicsWizard({ onBind, onOpenPage }: Pick<IntakeWizardProps, "onBind" | "onOpenPage">): JSX.Element {
   const cfg: ForensicsCfg = INTAKE.forensics;
 
   const [step, setStep] = useState<number>(0);
@@ -42,6 +43,9 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   // readiness-check result. `fxBusy` gates the launch button; the readiness
   // stages come from the backend result, not a local animation.
   const [fxSystems, setFxSystems] = useState<Array<{ id: number; name: string; host: string; distro: string }>>([]);
+  const [fxRegistryStatus, setFxRegistryStatus] = useState<"loading" | "loaded" | "error">("loading");
+  const [fxRegistryError, setFxRegistryError] = useState<string | null>(null);
+  const [fxRegistryAttempt, setFxRegistryAttempt] = useState(0);
   const [fxBusy, setFxBusy] = useState<boolean>(false);
   // The project this wizard created and the create request body it was
   // created from. Retry reuses it while that body is unchanged, so a failed
@@ -52,20 +56,34 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   const [fxError, setFxError] = useState<string | null>(null);
 
   // The analyzer select needs real registered systems (the backend requires a
-  // numeric system_id, not a display label). Fetch once on mount.
+  // numeric system_id, not a display label). A failed request stays distinct
+  // from a successful empty registry so the operator can retry or register one.
   useEffect(() => {
     let live = true;
+    setFxRegistryStatus("loading");
+    setFxRegistryError(null);
     apiFetch<{ items?: Array<{ id: number; name: string; host: string; distro: string }> }>("/systems?page_size=100")
       .then((data) => {
-        if (live) setFxSystems(data.items ?? []);
+        if (!live) return;
+        setFxSystems(data.items ?? []);
+        setFxRegistryStatus("loaded");
       })
-      .catch(() => {
-        if (live) setFxSystems([]);
+      .catch((err: unknown) => {
+        if (!live) return;
+        setFxSystems([]);
+        setFxRegistryError((err instanceof Error ? err.message : "request failed").slice(0, 400));
+        setFxRegistryStatus("error");
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [fxRegistryAttempt]);
+
+  const registerSystem = onOpenPage ? (
+    <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => onOpenPage("admin", "systems", "admin · systems")}>
+      Register system
+    </Button>
+  ) : null;
 
   const setDescField = (name: string, value: string): void => {
     setDesc((d) => ({ ...d, [name]: value }));
@@ -217,8 +235,8 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
           <Field>
             <FieldLabel htmlFor="forensics-analyzer-machine">Analyzer Machine</FieldLabel>
             <Select value={machineId || null} onValueChange={(value) => setDescField("analyzer_machine", value ?? "")}>
-              <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-[13px]">
-                <SelectValue placeholder="Select a system…" />
+              <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-[13px]" disabled={fxRegistryStatus !== "loaded"}>
+                <SelectValue placeholder={fxRegistryStatus === "loading" ? "Loading systems…" : "Select a system…"} />
               </SelectTrigger>
               <SelectContent>
                 {fxSystems.map((system) => (
@@ -228,8 +246,24 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                 ))}
               </SelectContent>
             </Select>
-            {fxSystems.length === 0 ? (
-              <FieldDescription>no systems registered — add one on the systems page first</FieldDescription>
+            {fxRegistryStatus === "loading" ? (
+              <FieldDescription role="status">Loading the analyzer registry…</FieldDescription>
+            ) : null}
+            {fxRegistryStatus === "error" ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  Could not load the analyzer registry{fxRegistryError ? `: ${fxRegistryError}` : "."} This is not an empty registry; retry before choosing an analyzer.
+                </AlertDescription>
+                <AlertAction className="flex-wrap">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setFxRegistryAttempt((attempt) => attempt + 1)}>Retry</Button>
+                  {registerSystem}
+                </AlertAction>
+              </Alert>
+            ) : null}
+            {fxRegistryStatus === "loaded" && fxSystems.length === 0 ? (
+              <FieldDescription>
+                No analyzer systems are registered. {registerSystem}
+              </FieldDescription>
             ) : null}
           </Field>
           <FieldSet>
@@ -238,15 +272,16 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               {cfg.projectKinds.map((projectKind) => {
                 const selected = currentKind === projectKind.k;
                 return (
-                  <Card key={projectKind.k} size="sm" className={`gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
+                  <Card key={projectKind.k} size="sm" className={`relative gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
                     <RadioGroupItem
                       value={projectKind.k}
                       aria-label={projectKind.l}
-                      className="aspect-auto size-auto min-h-20 w-full flex-col items-start justify-center gap-1 rounded-lg border-0 bg-transparent p-3 text-left data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
-                    >
+                      className="absolute inset-0 z-[1] size-full min-h-0 rounded-lg border-0 bg-transparent p-0 data-checked:bg-transparent [&>[data-slot=radio-group-indicator]]:hidden"
+                    />
+                    <div className="pointer-events-none flex min-h-20 flex-col items-start justify-center gap-1 p-3 text-left">
                       <span className={selected ? "text-[13px] text-primary" : "text-[13px] text-foreground"}>{projectKind.l}</span>
                       <span className="whitespace-normal text-[13px] text-muted-foreground">{projectKind.sub}</span>
-                    </RadioGroupItem>
+                    </div>
                   </Card>
                 );
               })}
@@ -259,14 +294,13 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               {cfg.osKinds.map((osKind) => {
                 const selected = analyzerOs === osKind.k;
                 return (
-                  <Card key={osKind.k} size="sm" className={`gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
+                  <Card key={osKind.k} size="sm" className={`relative gap-0 py-0 ${selected ? "bg-primary/5 ring-primary" : ""}`}>
                     <RadioGroupItem
                       value={osKind.k}
                       aria-label={osKind.l}
-                      className="aspect-auto size-auto min-h-12 w-full rounded-lg border-0 bg-transparent p-3 data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
-                    >
-                      {osKind.l}
-                    </RadioGroupItem>
+                      className="absolute inset-0 z-[1] size-full min-h-0 rounded-lg border-0 bg-transparent p-0 data-checked:bg-transparent [&>[data-slot=radio-group-indicator]]:hidden"
+                    />
+                    <div className="pointer-events-none flex min-h-12 items-center p-3 text-[13px] text-foreground">{osKind.l}</div>
                   </Card>
                 );
               })}

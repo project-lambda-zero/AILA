@@ -294,7 +294,7 @@ body:has(.shell-root),
 
 .shell-root .shell-main {
   position: absolute;
-  inset: 53px -1px -1px;
+  inset: 53px 0 -1px;
   display: flex;
   min-width: 0;
   min-height: 0;

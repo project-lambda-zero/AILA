@@ -8,12 +8,13 @@ import type { JSX, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { useMutation } from "@tanstack/react-query";
-import { ArrowLeft, Download, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Download, X } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 
 import { downloadForensicsFile, pathBaseName, retrieveImageFile } from "../../../../api/forensics";
 import type { EvidenceItem } from "../../../../api/forensics";
@@ -118,6 +119,19 @@ export function useStableRowSelection<R extends object>(
 /** Uppercase section caption used above detail sub-blocks. */
 export const detailCaption = "forensics-detail-caption mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground";
 
+/** Copy a complete analyst-facing value without truncating the visible text. */
+export function CopyBtn({ value, label }: { value: string; label: string }): JSX.Element {
+  const { isCopied, copyToClipboard } = useCopyToClipboard();
+  return (
+    <CtlBtn
+      label={<>{isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{isCopied ? "copied" : label}</>}
+      ariaLabel={isCopied ? `${label} copied` : label}
+      title={isCopied ? "Copied to clipboard" : label}
+      onClick={() => copyToClipboard(value)}
+    />
+  );
+}
+
 /** Download control: fetches `path` with the Bearer token, shows a pending
  * label while the request runs, and toasts the backend detail on failure. */
 export function DownloadBtn({
@@ -126,12 +140,14 @@ export function DownloadBtn({
   label,
   tone = "muted",
   disabled,
+  disabledReason,
 }: {
   path: string;
   filename: string;
   label: string;
   tone?: "accent" | "muted";
   disabled?: boolean;
+  disabledReason?: string;
 }): JSX.Element {
   const m = useMutation({
     mutationFn: () => downloadForensicsFile(path, filename),
@@ -140,7 +156,7 @@ export function DownloadBtn({
   return (
     <CtlBtn
       label={<><Download aria-hidden="true" />{m.isPending ? "downloading…" : label}</>}
-      title={filename}
+      title={disabled && disabledReason ? disabledReason : filename}
       tone={tone}
       onClick={() => m.mutate()}
       disabled={disabled || m.isPending}

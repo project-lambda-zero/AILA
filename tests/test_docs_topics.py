@@ -32,6 +32,7 @@ _REQUIRED_SLUGS: frozenset[str] = frozenset(
         "sse-guide",
         "task-queue-ops",
         "chat-operations",
+        "icuhub-onboarding",
         "env-vars",
         "api-errors",
         "changelog",
@@ -61,7 +62,9 @@ def test_runtime_image_copies_docs_and_changelog() -> None:
     ignored = {line.strip() for line in (root / ".dockerignore").read_text(encoding="utf-8").splitlines()}
 
     assert "COPY docs/ ./docs/" in dockerfile
-    assert "COPY pyproject.toml README.md CHANGELOG.md ./" in dockerfile
+    copy_lines = [line.split() for line in dockerfile.splitlines() if line.startswith("COPY ")]
+    required = {"pyproject.toml", "README.md", "CHANGELOG.md", "./"}
+    assert any(required.issubset(parts) for parts in copy_lines)
     assert "docs/" not in ignored
 
 

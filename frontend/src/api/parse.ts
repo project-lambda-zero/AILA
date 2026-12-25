@@ -47,6 +47,48 @@ export function asRecord(v: unknown): Record<string, unknown> | null {
   return v as Record<string, unknown>;
 }
 
+/** Query-boundary assertions for endpoints whose consumers require a JSON
+ * object or an array of row objects. TypeScript's response generic is only a
+ * compile-time claim; these checks turn malformed success payloads into named,
+ * retryable query errors before any consumer calls map/filter or reads rows. */
+export function expectRecord(v: unknown, label: string): Record<string, unknown> {
+  const record = asRecord(v);
+  if (!record) throw new Error(`${label}: expected a JSON object.`);
+  return record;
+}
+
+export function expectRecordArray<T extends object = Record<string, unknown>>(v: unknown, label: string): T[] {
+  if (!Array.isArray(v)) throw new Error(`${label}: expected a JSON array.`);
+  return v.map((row, index) => expectRecord(row, `${label}[${index}]`) as unknown as T);
+}
+
+/** Assert a numeric total at the response boundary. Falling back to zero here
+ * would turn a malformed success payload into a plausible but false total. */
+export function expectFiniteNumber(v: unknown, label: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v)) {
+    throw new Error(`${label}: expected a finite number.`);
+  }
+  return v;
+}
+
+export function expectNonNegativeInteger(v: unknown, label: string): number {
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+    throw new Error(`${label}: expected a non-negative integer.`);
+  }
+  return v;
+}
+
+export function expectStringArray(record: Record<string, unknown>, key: string, label: string, required = false): void {
+  const value = record[key];
+  if (value === undefined || value === null) {
+    if (required) throw new Error(`${label}.${key}: expected an array of strings.`);
+    return;
+  }
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`${label}.${key}: expected an array of strings.`);
+  }
+}
+
 /** Read `o[k]` when it's a string; `null` otherwise. */
 export function readStr(o: Record<string, unknown>, k: string): string | null {
   const v = o[k];

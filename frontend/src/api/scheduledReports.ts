@@ -16,6 +16,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, apiFetch } from "./client";
+import { expectRecord, expectRecordArray, expectStringArray } from "./parse";
 import { fetchTaskStatus } from "./tasks";
 
 /** One declared config option for a report kind's config_json (mirrors
@@ -83,10 +84,21 @@ export const TASK_TERMINAL: Record<string, true> = {
   dead_letter: true,
 };
 
+function parseScheduledReportKinds(value: unknown): ScheduledReportKind[] {
+  const kinds = expectRecordArray(value, "GET /scheduled-reports/kinds");
+  kinds.forEach((kind, kindIndex) => {
+    const schema = expectRecordArray(kind.config_schema, `GET /scheduled-reports/kinds[${kindIndex}].config_schema`);
+    schema.forEach((option, optionIndex) => {
+      expectStringArray(option, "options", `GET /scheduled-reports/kinds[${kindIndex}].config_schema[${optionIndex}]`);
+    });
+  });
+  return kinds as unknown as ScheduledReportKind[];
+}
+
 export function useScheduledReportKinds() {
   return useQuery({
     queryKey: ["scheduled-reports", "kinds"],
-    queryFn: () => apiFetch<ScheduledReportKind[]>("/scheduled-reports/kinds"),
+    queryFn: async () => parseScheduledReportKinds(await apiFetch<unknown>("/scheduled-reports/kinds")),
     staleTime: 60_000,
   });
 }
@@ -94,11 +106,13 @@ export function useScheduledReportKinds() {
 export function useCreateScheduledReport() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: ScheduledReportCreate) =>
-      apiFetch<ScheduledReportRow>("/scheduled-reports", {
+    mutationFn: async (body: ScheduledReportCreate) => expectRecord(
+      await apiFetch<unknown>("/scheduled-reports", {
         method: "POST",
         body: JSON.stringify(body),
       }),
+      "POST /scheduled-reports",
+    ) as unknown as ScheduledReportRow,
     onSuccess: () => {
       // The wizard's own key plus the console list window, which fetches via
       // DataPage under ["datapage", endpoint] -- invalidate both so the row

@@ -2,9 +2,11 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import AutomationWizard, { parseAutomationPrefill } from "./AutomationWizard";
+import { PAGE_REGISTRY } from "./registry";
 
 const clients: QueryClient[] = [];
 const ACTION = {
@@ -200,13 +202,71 @@ describe("target-kind automation prefill", () => {
       await screen.findByText(new RegExp(`step ${step} of 5`));
     }
     expect(screen.getByText("no -- created paused; enable explicitly from Admin Automation")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "Schedule enabled" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "create schedule" }));
     await screen.findByText("schedule created");
+    expect(screen.getByText("no -- paused; creation did not execute an occurrence")).toBeTruthy();
     expect(bodies).toEqual([expect.objectContaining({
       action_id: "pentest.litellm_inventory_sync", target_name: "integration-1",
       enabled: false, cron_timezone: "UTC", icuhub_grant_id: "grant-security",
     })]);
     expect(bodies[0]).not.toHaveProperty("action_kwargs");
     expect(JSON.stringify(bodies[0])).not.toContain("do-not-submit");
+  });
+});
+
+describe("automation creation routing and catalog recovery", () => {
+  it("routes the configured Automation new action to the schedule wizard", () => {
+    const onOpenPage = vi.fn();
+    const entry = PAGE_REGISTRY["admin:automation"];
+    if (!entry) throw new Error("admin:automation is not registered");
+    const page = entry.render({
+      windowId: "automation",
+      title: "admin · automation",
+      section: null,
+      investigationId: null,
+      onNavigate: vi.fn(),
+      onBack: vi.fn(),
+      onMinimize: vi.fn(),
+      onOpenPage,
+    });
+    const configured = page.props.children as ReactElement<{ onNewClick: () => void }>;
+
+    configured.props.onNewClick();
+
+    expect(onOpenPage).toHaveBeenCalledWith("admin", "new-automation", "new automation schedule");
+    expect(PAGE_REGISTRY["admin:new-automation"]).toBeDefined();
+  });
+
+  it("shows a named recoverable error for a non-array action catalog", async () => {
+    let catalogAttempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/automation/actions") {
+        catalogAttempts += 1;
+        return Response.json({ data: catalogAttempts === 1 ? { action_id: ACTION.action_id } : [ACTION] });
+      }
+      if (url.pathname === "/systems") {
+        return Response.json({ data: { items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 }, error: null, meta: {} });
+      }
+      return Response.json({ detail: "not found" }, { status: 404 });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(<QueryClientProvider client={client}><AutomationWizard
+      windowId="new-automation"
+      title="new automation"
+      onBack={() => undefined}
+      onMinimize={() => undefined}
+    /></QueryClientProvider>);
+
+    expect(await screen.findByText("Unable to load automation action catalog")).toBeTruthy();
+    expect(screen.getByText("Invalid automation action catalog: expected an array.")).toBeTruthy();
+    expect(screen.queryByText("no actions registered -- nothing to schedule")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry action catalog" }));
+
+    expect(await screen.findByRole("button", { name: /icuhub\.list_items/ })).toBeTruthy();
+    expect(catalogAttempts).toBe(2);
   });
 });

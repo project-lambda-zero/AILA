@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -187,6 +187,57 @@ describe("ForensicsProjectPage readiness check", () => {
     expect(calls.some((c) => c.path.endsWith("/result"))).toBe(false);
   });
 
+  it("keeps all 15 sections reachable with intentional overflow controls", async () => {
+    vi.stubGlobal("fetch", backend(calls, { status: "done", error: null }));
+    renderPage();
+    await waitForReadinessCheck();
+
+    const tabList = screen.getByRole("tablist", { name: "Project sections" });
+    expect(within(tabList).getAllByRole("tab")).toHaveLength(15);
+    let scrollLeft = 0;
+    Object.defineProperties(tabList, {
+      clientWidth: { configurable: true, value: 600 },
+      scrollWidth: { configurable: true, value: 1443 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => { scrollLeft = value; },
+      },
+      scrollBy: {
+        configurable: true,
+        value: ({ left }: { left: number }) => {
+          scrollLeft = Math.max(0, Math.min(843, scrollLeft + left));
+          fireEvent.scroll(tabList);
+        },
+      },
+    });
+    fireEvent.scroll(tabList);
+
+    const previous = screen.getByRole("button", { name: "Scroll project sections left" }) as HTMLButtonElement;
+    const next = screen.getByRole("button", { name: "Scroll project sections right" }) as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+    expect(previous.title).toBe("Already at the first project section");
+    expect(next.disabled).toBe(false);
+    fireEvent.click(next);
+    expect(previous.disabled).toBe(false);
+    expect(tabList.parentElement?.getAttribute("data-can-scroll-left")).toBe("true");
+  });
+
+  it("explains why Raw Directory projects cannot run disk-only full analysis", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input), "http://test.local").pathname;
+      if (path === "/forensics/projects/project-1") return jsonResponse({ data: { ...PROJECT, project_kind: "raw_directory" } });
+      return jsonResponse({ data: [] });
+    }));
+    renderPage();
+
+    await waitFor(() => expect((screen.getByRole("button", { name: "+ new investigation" }) as HTMLButtonElement).disabled).toBe(false));
+    const fullAnalysis = screen.getByRole("button", { name: "full analysis (disk_evidence only)" }) as HTMLButtonElement;
+    expect(fullAnalysis.disabled).toBe(true);
+    expect(fullAnalysis.title).toContain("Raw Directory projects use investigations");
+    expect(screen.getByText("Full analysis needs Disk Evidence; Raw Directory cases use investigations.")).toBeTruthy();
+  });
+
   it("keeps a phantom project inert and renders a structured error instead of API JSON", async () => {
     let projectCalls = 0;
     const fetchMock = vi.fn(async (input: string | URL) => {
@@ -221,6 +272,7 @@ describe("ForensicsProjectPage readiness check", () => {
     ]) {
       const control = screen.getByRole("button", { name: label }) as HTMLButtonElement;
       expect(control.disabled).toBe(true);
+      expect(control.title).not.toBe("");
       fireEvent.click(control);
     }
     expect(fetchMock).toHaveBeenCalledTimes(1);

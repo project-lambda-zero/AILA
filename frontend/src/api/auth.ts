@@ -172,7 +172,11 @@ export async function startOidcSignIn(providerId: string): Promise<void> {
     const res = await sessionGet<OidcAuthorizeResponse>(`/auth/oidc/authorize?${params.toString()}`);
     window.location.assign(res.authorization_url);
   } catch (e) {
-    useAuth.setState({ error: apiErrDetail(e) || "OIDC sign-in failed.", busy: false });
+    const detail = apiErrDetail(e);
+    useAuth.setState({
+      error: `Single sign-on could not be started. Try again or use your username and password.${detail ? ` ${detail}` : ""}`,
+      busy: false,
+    });
   }
 }
 
@@ -186,9 +190,13 @@ export async function completeOidcSignIn(search: string): Promise<void> {
   const state = params.get("state");
 
   if (idpError || !code || !state) {
-    const reason =
-      params.get("error_description") ??
-      (idpError ? `Identity provider returned "${idpError}".` : "OIDC sign-in did not complete.");
+    const cancelled = idpError === "access_denied";
+    const detail = params.get("error_description");
+    const reason = cancelled
+      ? "Single sign-on was cancelled. No account was signed in. Try again or use your username and password."
+      : idpError
+        ? `Single sign-on failed${detail ? `: ${detail}` : ` (${idpError})`}. Try again or use your username and password.`
+        : "Single sign-on could not be completed. Try again or use your username and password.";
     syncTeamScopeIdentity(null);
     useAuth.setState({ ...SIGNED_OUT, error: reason, busy: false });
 
@@ -216,6 +224,11 @@ export async function completeOidcSignIn(search: string): Promise<void> {
     });
   } catch (e) {
     syncTeamScopeIdentity(null);
-    useAuth.setState({ ...SIGNED_OUT, error: apiErrDetail(e) || "OIDC sign-in failed.", busy: false });
+    const detail = apiErrDetail(e);
+    useAuth.setState({
+      ...SIGNED_OUT,
+      error: `Single sign-on failed. Try again or use your username and password.${detail ? ` ${detail}` : ""}`,
+      busy: false,
+    });
   }
 }

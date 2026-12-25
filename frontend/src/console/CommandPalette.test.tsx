@@ -95,9 +95,14 @@ describe("CommandPalette dialog and shortcut ownership", () => {
 
       fireEvent.change(input, { target: { value: "details" } });
       const clear = screen.getByRole("button", { name: "Clear command filter" });
+      const close = screen.getByRole("button", { name: "Close" });
       clear.focus();
       await user.tab();
+      await vi.waitFor(() => expect(document.activeElement).toBe(close));
+      await user.tab();
       await vi.waitFor(() => expect(document.activeElement).toBe(input));
+      await user.tab({ shift: true });
+      await vi.waitFor(() => expect(document.activeElement).toBe(close));
       await user.tab({ shift: true });
       await vi.waitFor(() => expect(document.activeElement).toBe(clear));
 
@@ -107,6 +112,25 @@ describe("CommandPalette dialog and shortcut ownership", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(invoker));
     },
   );
+
+  it("closes from the visible mobile action and restores focus to the invoker", async () => {
+    render(
+      <>
+        <button type="button">mobile palette invoker</button>
+        <CommandPalette onNavigate={vi.fn()} />
+      </>,
+    );
+    const invoker = screen.getByRole("button", { name: "mobile palette invoker" });
+    invoker.focus();
+    await openPalette(invoker);
+
+    const close = screen.getByRole("button", { name: "Close" });
+    expect(close.className).toContain("command-palette__close");
+    fireEvent.click(close);
+
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(document.activeElement).toBe(invoker));
+  });
 
   it("suppresses the global shortcut for native and composite editable targets", () => {
     render(

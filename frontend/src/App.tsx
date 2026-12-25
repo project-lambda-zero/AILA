@@ -246,6 +246,15 @@ function Console() {
     writeWorkstreamHistory(target);
   };
 
+  const restoreWorkstreamPage = (workstreamId: string) => {
+    const target = workstreams.getWorkstream(workstreamId);
+    if (!target?.page) return;
+    workstreams.selectWorkstream(workstreamId);
+    workstreams.focusSurface(workstreamId, "page");
+    if (navigation.isModal) closeRail(false);
+    writeWorkstreamHistory({ ...target, activeSurface: "page" });
+  };
+
   const createWorkstreamTab = () => {
     const created = workstreams.createNewWorkstream(moduleId, newWorkstreamTitle(moduleId));
     writeRouteHistory(null, created.id, null);
@@ -521,6 +530,7 @@ function Console() {
               moduleId={page.moduleId}
               prefill={{ targetId: page.investigationId ?? undefined }}
               onBind={(investigation) => openInvestigation(investigation, page.moduleId)}
+              onOpenPage={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)}
               onRequestUpload={() => openNamedPage(page.moduleId, "new-target", "upload target")}
             />
           </Suspense>
@@ -650,6 +660,9 @@ function Console() {
         onOpenIntake={requestIntake}
         onOpenSettings={openSettings}
         onOpenPage={openNamedPage}
+        workstreams={workstreams.workstreams}
+        activeWorkstreamId={workstreams.activeWorkstreamId}
+        onRestorePage={restoreWorkstreamPage}
       />
     </>
   ) : null;
@@ -663,6 +676,7 @@ function Console() {
       }}
     >
       <div className="shell-root">
+        <a href="#console-workspace" className="shell-skip-link">Skip to workspace</a>
         <header className="shell-topbar" aria-label="AILA console">
           {compactNav ? <SheetTrigger render={menuButton} /> : menuButton}
           <div className="shell-brand"><span>AILA</span></div>
@@ -762,7 +776,7 @@ function Console() {
           </aside>
         ) : null}
 
-        <section className="shell-workspace" aria-label="Console workspace">
+        <section id="console-workspace" tabIndex={-1} className="shell-workspace" aria-label="Console workspace">
           {settingsOpen ? (
             <Suspense fallback={<AsyncStatus fixed>loading settings…</AsyncStatus>}>
               <SettingsOverlay

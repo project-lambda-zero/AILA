@@ -38,6 +38,7 @@ export function useXRayShell({
   status,
   controllable,
   control,
+  isFocused,
   onNavigate,
 }: {
   view: XRayView;
@@ -45,6 +46,7 @@ export function useXRayShell({
   status: string; // lower-cased investigation status
   controllable: boolean; // false while the investigation is not loaded: `p` must not mutate
   control: PauseControl;
+  isFocused: boolean; // preserved background windows must not answer global shortcuts
   onNavigate: (section: string) => void;
 }): XRayShell {
   const [focus, setFocus] = useState("transcript");
@@ -61,6 +63,7 @@ export function useXRayShell({
   const controlRef = useRef(control);
   const statusRef = useRef("");
   const controllableRef = useRef(controllable);
+  const focusedWindowRef = useRef(isFocused);
   const zoomRef = useRef(zoom);
   const helpRef = useRef(help);
   const paletteRef = useRef(palette);
@@ -71,6 +74,7 @@ export function useXRayShell({
   controlRef.current = control;
   statusRef.current = status;
   controllableRef.current = controllable;
+  focusedWindowRef.current = isFocused;
   zoomRef.current = zoom;
   helpRef.current = help;
   paletteRef.current = palette;
@@ -91,6 +95,7 @@ export function useXRayShell({
       setZoom(null);
     };
     const onKeyDown = (e: globalThis.KeyboardEvent): void => {
+      if (!focusedWindowRef.current) return;
       const tgt = e.target;
       if (
         tgt instanceof HTMLInputElement ||

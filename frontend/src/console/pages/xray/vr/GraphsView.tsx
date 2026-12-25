@@ -10,6 +10,7 @@ import { VR_PERSONA_RULES, personaTone, type PersonaRules } from "../persona";
 import { H } from "../theme";
 import { BranchActions, StrategySpawnForm } from "./BranchOps";
 import { HUB, PHASES } from "./constants";
+import { EvidenceGraphPanel } from "./EvidenceGraphPanel";
 
 const PERSONA_RULES: PersonaRules = VR_PERSONA_RULES;
 
@@ -46,7 +47,7 @@ export function BranchLanes({ invId, branchList }: { invId: string | null; branc
   );
 }
 
-// 3 GRAPHS: DISPATCH HUB node graph + branch lanes.
+// 3 GRAPHS: DISPATCH HUB node graph + evidence drill-down + branch lanes.
 export function GraphsView({
   pv,
   invId,
@@ -140,6 +141,7 @@ export function GraphsView({
           <PhaseLegend />
         </div>
       </Panel>
+      <EvidenceGraphPanel pane={pv("evidence")} invId={invId} />
       <BranchLanes invId={invId} branchList={branchList} />
     </div>
   );

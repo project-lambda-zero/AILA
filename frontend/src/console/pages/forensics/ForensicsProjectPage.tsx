@@ -14,10 +14,10 @@
  * a placeholder that tells the analyst to open a project from the list.
  */
 import type { JSX, RefObject } from "react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronLeft, Play, Plus, ShieldCheck, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Play, Plus, ShieldCheck, X } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -125,6 +125,45 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   const [fullAnalysisResult, setFullAnalysisResult] = useState<TaskDispatch | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "err" | "info"; msg: string } | null>(null);
   const readinessTriggerRef = useRef<HTMLButtonElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const [tabScroll, setTabScroll] = useState({ overflow: false, left: false, right: false });
+
+  const syncTabScroll = useCallback((): void => {
+    const list = tabListRef.current;
+    if (!list) return;
+    const left = list.scrollLeft > 1;
+    const right = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+    setTabScroll((current) => {
+      const next = { overflow: list.scrollWidth > list.clientWidth + 1, left, right };
+      return current.overflow === next.overflow && current.left === left && current.right === right ? current : next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const list = tabListRef.current;
+    if (!list) return;
+    syncTabScroll();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(syncTabScroll);
+    observer?.observe(list);
+    window.addEventListener("resize", syncTabScroll);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncTabScroll);
+    };
+  }, [project.data, syncTabScroll]);
+
+  useEffect(() => {
+    const selected = tabListRef.current?.querySelector<HTMLElement>("[data-active]");
+    if (typeof selected?.scrollIntoView === "function") selected.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, invSubId]);
+
+  const scrollProjectTabs = (direction: -1 | 1): void => {
+    const list = tabListRef.current;
+    if (!list) return;
+    const left = direction * Math.max(160, list.clientWidth * 0.75);
+    if (typeof list.scrollBy === "function") list.scrollBy({ left, behavior: "smooth" });
+    else list.scrollLeft += left;
+  };
 
   const readiness = useMutation({
     mutationFn: async () => {
@@ -195,6 +234,13 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   const isDiskEvidence = kind === "disk_evidence";
   const projectUnavailable = loadedProject === null;
   const busy = readiness.isPending || fullAnalysis.isPending;
+  const readinessDisabledReason = projectUnavailable
+    ? "Open a project before running a readiness check."
+    : busy ? "Wait for the current project action to finish." : undefined;
+  const fullAnalysisDisabledReason = projectUnavailable
+    ? "Open a project before starting full analysis."
+    : busy ? "Wait for the current project action to finish."
+      : !isDiskEvidence ? "Full analysis is available only for Disk Evidence projects. Raw Directory projects use investigations." : undefined;
 
   const statusStrip = (
     <>
@@ -249,20 +295,23 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
         <CtlBtn
           label={<><ShieldCheck aria-hidden="true" />readiness check</>}
           buttonRef={readinessTriggerRef}
-          tone="accent"
+          tone={readinessDisabledReason ? "muted" : "accent"}
+          title={readinessDisabledReason}
           onClick={() => readiness.mutate()}
           disabled={projectUnavailable || busy}
         />
         <CtlBtn
           label={<><Play aria-hidden="true" />{isDiskEvidence ? "full analysis" : "full analysis (disk_evidence only)"}</>}
-          tone={isDiskEvidence ? "accent" : "muted"}
+          tone={fullAnalysisDisabledReason ? "muted" : "accent"}
+          title={fullAnalysisDisabledReason}
           onClick={() => fullAnalysis.mutate()}
           disabled={projectUnavailable || busy || !isDiskEvidence}
         />
         <CtlBtn
           label={<><Plus aria-hidden="true" />new investigation</>}
           ariaLabel="+ new investigation"
-          tone="accent"
+          tone={projectUnavailable ? "muted" : "accent"}
+          title={projectUnavailable ? "Open a project before creating an investigation." : undefined}
           onClick={() => setInvestigateOpen(true)}
           disabled={projectUnavailable}
         />
@@ -271,14 +320,20 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           filename={`writeups-${(projectId ?? "").slice(0, 8)}.md`}
           label="download writeups.md"
           disabled={projectUnavailable}
+          disabledReason="Open a project before downloading its write-ups."
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/directives.md`}
           filename={`directives-${(projectId ?? "").slice(0, 8)}.md`}
           label="download directives.md"
           disabled={projectUnavailable}
+          disabledReason="Open a project before downloading its directives."
         />
         <span className="forensics-panel-spacer" />
+        {!projectUnavailable && !isDiskEvidence ? (
+          <span className="forensics-disabled-reason">Full analysis needs Disk Evidence; Raw Directory cases use investigations.</span>
+        ) : null}
+        {busy ? <span className="forensics-disabled-reason" role="status">Project action in progress; other actions are temporarily unavailable.</span> : null}
         {fullAnalysisResult ? (
           <span className="forensics-task-result">
             last full-analysis task: {fullAnalysisResult.task_id} ({fullAnalysisResult.status})
@@ -313,22 +368,49 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
         onValueChange={(next) => onNavigate(String(next))}
         className="contents"
       >
-        <TabsList
-          variant="line"
-          aria-label="Project sections"
-          className="forensics-project-tabs h-auto min-h-10 w-full max-w-full justify-start"
+        <div
+          className="forensics-project-tabs-shell"
+          data-can-scroll-left={tabScroll.left}
+          data-can-scroll-right={tabScroll.right}
         >
-          {TAB_DEFS.map((tabDef) => (
-            <TabsTrigger
-              key={tabDef.id}
-              value={tabDef.id}
-              className="forensics-project-tab min-h-8 flex-none"
-              disabled={projectUnavailable}
-            >
-              {tabDef.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+          {tabScroll.overflow ? (
+            <CtlBtn
+              label={<ChevronLeft aria-hidden="true" />}
+              ariaLabel="Scroll project sections left"
+              title={tabScroll.left ? "Show earlier project sections" : "Already at the first project section"}
+              onClick={() => scrollProjectTabs(-1)}
+              disabled={!tabScroll.left}
+            />
+          ) : null}
+          <TabsList
+            ref={tabListRef}
+            variant="line"
+            aria-label="Project sections"
+            className="forensics-project-tabs h-auto min-h-10 w-full max-w-full justify-start"
+            onScroll={syncTabScroll}
+          >
+            {TAB_DEFS.map((tabDef) => (
+              <TabsTrigger
+                key={tabDef.id}
+                value={tabDef.id}
+                className="forensics-project-tab min-h-8 flex-none"
+                disabled={projectUnavailable}
+                title={projectUnavailable ? "Project sections become available after the project loads." : undefined}
+              >
+                {tabDef.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {tabScroll.overflow ? (
+            <CtlBtn
+              label={<ChevronRight aria-hidden="true" />}
+              ariaLabel="Scroll project sections right"
+              title={tabScroll.right ? "Show later project sections" : "Already at the last project section"}
+              onClick={() => scrollProjectTabs(1)}
+              disabled={!tabScroll.right}
+            />
+          ) : null}
+        </div>
         <TabsContent value={activeTab} className="contents">
           <main className="forensics-project-main">{body}</main>
         </TabsContent>

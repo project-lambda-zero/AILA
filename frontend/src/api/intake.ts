@@ -15,10 +15,71 @@
  * `FormData` instance so the browser writes the multipart boundary itself.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
-import { apiFetch } from "./client";
+import { apiFetch, apiFetchEnvelope } from "./client";
+import { asRecord } from "./parse";
+
+function invalidResponse(resource: string, detail: string): Error {
+  return new Error(`Invalid ${resource} response: ${detail}.`);
+}
+
+function responseRecord(value: unknown, resource: string): Record<string, unknown> {
+  const record = asRecord(value);
+  if (!record) throw invalidResponse(resource, "expected an object");
+  return record;
+}
+
+function requiredString(row: Record<string, unknown>, key: string, resource: string): string {
+  const value = row[key];
+  if (typeof value !== "string" || value.trim() === "") {
+    throw invalidResponse(resource, `${key} must be a non-empty string`);
+  }
+  return value;
+}
+
+function requiredText(row: Record<string, unknown>, key: string, resource: string): string {
+  const value = row[key];
+  if (typeof value !== "string") throw invalidResponse(resource, `${key} must be a string`);
+  return value;
+}
+
+function optionalString(row: Record<string, unknown>, key: string, resource: string): string | null | undefined {
+  const value = row[key];
+  if (value === undefined) return undefined;
+  if (value === null || typeof value === "string") return value;
+  throw invalidResponse(resource, `${key} must be a string or null`);
+}
+
+function requiredNumber(row: Record<string, unknown>, key: string, resource: string): number {
+  const value = row[key];
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidResponse(resource, `${key} must be a finite number`);
+  }
+  return value;
+}
+
+function optionalNumber(row: Record<string, unknown>, key: string, resource: string): number | null | undefined {
+  const value = row[key];
+  if (value === undefined) return undefined;
+  if (value === null || (typeof value === "number" && Number.isFinite(value))) return value;
+  throw invalidResponse(resource, `${key} must be a finite number or null`);
+}
+
+function stringArray(row: Record<string, unknown>, key: string, resource: string): string[] | undefined {
+  const value = row[key];
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw invalidResponse(resource, `${key} must be an array of strings`);
+  }
+  return value;
+}
+
+function responseArray(value: unknown, resource: string): unknown[] {
+  if (!Array.isArray(value)) throw invalidResponse(resource, "expected an array");
+  return value;
+}
 
 /* ============================================================================
  * Shared list queries used by the wizards
@@ -31,13 +92,28 @@ export interface WorkspaceRow {
   status?: string;
 }
 
+export function parseWorkspaceRows(value: unknown): WorkspaceRow[] {
+  return responseArray(value, "workspace list").map((entry, index) => {
+    const resource = `workspace list[${index}]`;
+    const row = responseRecord(entry, resource);
+    return {
+      id: requiredString(row, "id", resource),
+      name: requiredString(row, "name", resource),
+      ...(row.slug !== undefined ? { slug: optionalString(row, "slug", resource) ?? "" } : {}),
+      ...(row.status !== undefined ? { status: optionalString(row, "status", resource) ?? "" } : {}),
+    };
+  });
+}
+
 /** GET /{module}/workspaces -- backing the workspace select in every wizard. */
 export function useWorkspaces(
   module: "vr" | "malware",
 ): UseQueryResult<WorkspaceRow[]> {
   return useQuery({
     queryKey: ["intake", module, "workspaces"],
-    queryFn: () => apiFetch<WorkspaceRow[]>(`/${module}/workspaces?limit=200`),
+    queryFn: async () => parseWorkspaceRows(
+      await apiFetch<unknown>(`/${module}/workspaces?limit=200`),
+    ),
     staleTime: 30_000,
   });
 }
@@ -54,6 +130,24 @@ export interface TargetRow {
   created_at?: string | null;
 }
 
+export function parseTargetRows(value: unknown): TargetRow[] {
+  return responseArray(value, "target list").map((entry, index) => {
+    const resource = `target list[${index}]`;
+    const row = responseRecord(entry, resource);
+    return {
+      id: requiredString(row, "id", resource),
+      display_name: requiredString(row, "display_name", resource),
+      kind: requiredString(row, "kind", resource),
+      ...(row.workspace_id !== undefined ? { workspace_id: optionalString(row, "workspace_id", resource) ?? "" } : {}),
+      ...(row.workspace_name !== undefined ? { workspace_name: optionalString(row, "workspace_name", resource) } : {}),
+      ...(row.status !== undefined ? { status: optionalString(row, "status", resource) ?? "" } : {}),
+      ...(row.analysis_state !== undefined ? { analysis_state: optionalString(row, "analysis_state", resource) ?? "" } : {}),
+      ...(row.analysis_state_message !== undefined ? { analysis_state_message: optionalString(row, "analysis_state_message", resource) } : {}),
+      ...(row.created_at !== undefined ? { created_at: optionalString(row, "created_at", resource) } : {}),
+    };
+  });
+}
+
 /** GET /{module}/targets -- backing the target picker in IntakeWizard.
  * Pass `enabled: false` to keep the hook mounted for React's Rules of Hooks
  * while the wizard is on a module (vulnerability / forensics) that doesn't
@@ -68,7 +162,7 @@ export function useTargets(
     : `/${module}/targets?limit=200`;
   return useQuery({
     queryKey: ["intake", module, "targets", wsId ?? ""],
-    queryFn: () => apiFetch<TargetRow[]>(path),
+    queryFn: async () => parseTargetRows(await apiFetch<unknown>(path)),
     staleTime: 15_000,
     enabled: opts?.enabled ?? true,
   });
@@ -229,11 +323,30 @@ export interface CveRegistryRow {
   affected_components?: string[];
 }
 
+export function parseCveRows(value: unknown): CveRegistryRow[] {
+  return responseArray(value, "CVE list").map((entry, index) => {
+    const resource = `CVE list[${index}]`;
+    const row = responseRecord(entry, resource);
+    return {
+      id: requiredString(row, "id", resource),
+      cve_id: requiredString(row, "cve_id", resource),
+      source: requiredString(row, "source", resource),
+      title: requiredText(row, "title", resource),
+      description: requiredText(row, "description", resource),
+      ...(row.published_at !== undefined ? { published_at: optionalString(row, "published_at", resource) } : {}),
+      ...(row.cvss_score !== undefined ? { cvss_score: optionalNumber(row, "cvss_score", resource) } : {}),
+      cwe_ids: stringArray(row, "cwe_ids", resource) ?? [],
+      references: stringArray(row, "references", resource) ?? [],
+      affected_components: stringArray(row, "affected_components", resource) ?? [],
+    };
+  });
+}
+
 /** GET /vr/cves -- backs the registry picker in the n-day reproduction form. */
 export function useVrCves(): UseQueryResult<CveRegistryRow[]> {
   return useQuery({
     queryKey: ["vr", "cves", "picker"],
-    queryFn: () => apiFetch<CveRegistryRow[]>("/vr/cves?limit=200"),
+    queryFn: async () => parseCveRows(await apiFetch<unknown>("/vr/cves?limit=200")),
     staleTime: 30_000,
   });
 }
@@ -271,8 +384,8 @@ export interface VRProjectCreatePayload {
   poc_system_id?: number | null;
 }
 
-/** Mirrors VRProjectSummary (the created project row). */
-export interface CreatedVRProject {
+/** Mirrors VRProjectSummary (one project in the list, detail, or create response). */
+export interface VRProjectSummary extends Record<string, unknown> {
   id: string;
   name: string;
   cve_id?: string | null;
@@ -280,9 +393,196 @@ export interface CreatedVRProject {
   workspace_id?: string | null;
   target_id?: string | null;
   patched_target_id?: string | null;
+  finding_count: number;
+  operator_id?: string | null;
+  latest_disclosure_status?: string | null;
+  disclosure_submission_count: number;
+  created_at?: string | null;
   analysis_system_id?: number | null;
   poc_system_id?: number | null;
-  created_at?: string | null;
+}
+
+export type CreatedVRProject = VRProjectSummary;
+
+function parseProject(value: unknown, resource = "VR project"): VRProjectSummary {
+  const row = responseRecord(value, resource);
+  return {
+    id: requiredString(row, "id", resource),
+    name: requiredString(row, "name", resource),
+    cve_id: optionalString(row, "cve_id", resource),
+    status: requiredString(row, "status", resource),
+    workspace_id: optionalString(row, "workspace_id", resource),
+    target_id: optionalString(row, "target_id", resource),
+    patched_target_id: optionalString(row, "patched_target_id", resource),
+    finding_count: requiredNumber(row, "finding_count", resource),
+    operator_id: optionalString(row, "operator_id", resource),
+    latest_disclosure_status: optionalString(row, "latest_disclosure_status", resource),
+    disclosure_submission_count: requiredNumber(row, "disclosure_submission_count", resource),
+    created_at: optionalString(row, "created_at", resource),
+    analysis_system_id: optionalNumber(row, "analysis_system_id", resource),
+    poc_system_id: optionalNumber(row, "poc_system_id", resource),
+  };
+}
+
+export interface PaginatedMeta {
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface VRProjectListEnvelope {
+  data: VRProjectSummary[];
+  meta: PaginatedMeta;
+}
+
+function parsePagination(value: unknown, resource: string): PaginatedMeta {
+  const row = responseRecord(value, resource);
+  const total = requiredNumber(row, "total", resource);
+  const offset = requiredNumber(row, "offset", resource);
+  const limit = requiredNumber(row, "limit", resource);
+  if (![total, offset, limit].every(Number.isInteger) || total < 0 || offset < 0 || limit < 1) {
+    throw invalidResponse(resource, "total/offset must be non-negative integers and limit must be positive");
+  }
+  return { total, offset, limit };
+}
+
+export function parseProjectListEnvelope(value: unknown): VRProjectListEnvelope {
+  const row = responseRecord(value, "VR project list");
+  return {
+    data: responseArray(row.data, "VR project list data").map((entry, index) =>
+      parseProject(entry, `VR project list data[${index}]`)),
+    meta: parsePagination(row.meta, "VR project list meta"),
+  };
+}
+
+/** GET /vr/projects -- one server-side page of N-day projects. */
+export function useVrProjects(offset = 0, limit = 20): UseQueryResult<VRProjectListEnvelope> {
+  return useQuery({
+    queryKey: ["vr", "projects", "list", offset, limit],
+    queryFn: async () => parseProjectListEnvelope(
+      await apiFetchEnvelope<unknown>(`/vr/projects?offset=${offset}&limit=${limit}`),
+    ),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+/** GET /vr/projects/{id} -- the selected project, including live counts. */
+export function useVrProject(projectId: string | null): UseQueryResult<VRProjectSummary> {
+  return useQuery({
+    queryKey: ["vr", "projects", "detail", projectId],
+    queryFn: async () => parseProject(
+      await apiFetch<unknown>(`/vr/projects/${encodeURIComponent(projectId ?? "")}`),
+      "VR project detail",
+    ),
+    enabled: Boolean(projectId),
+    retry: false,
+  });
+}
+
+/** Target metadata needed by the project detail's vulnerable/patched cards. */
+export interface VRProjectTarget extends TargetRow {
+  descriptor?: Record<string, unknown>;
+}
+
+/** GET /vr/targets/{id}. */
+export function useVrProjectTarget(targetId: string | null): UseQueryResult<VRProjectTarget> {
+  return useQuery({
+    queryKey: ["vr", "targets", "detail", targetId],
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>(`/vr/targets/${encodeURIComponent(targetId ?? "")}`);
+      const target = parseTargetRows([raw])[0];
+      const row = responseRecord(raw, "VR project target");
+      const descriptor = row.descriptor;
+      if (descriptor !== undefined && asRecord(descriptor) === null) {
+        throw invalidResponse("VR project target", "descriptor must be an object");
+      }
+      return {
+        ...target,
+        ...(descriptor !== undefined ? { descriptor: asRecord(descriptor) ?? {} } : {}),
+      };
+    },
+    enabled: Boolean(targetId),
+    retry: false,
+  });
+}
+
+/** The project-scoped finding fields shown in the drill-down. */
+export interface VRProjectFinding {
+  id: string | null;
+  project_id: string | null;
+  crash_type: string | null;
+  root_cause: string;
+  vulnerable_function: string;
+  disclosure_status: string;
+  assigned_cve_id: string | null;
+  cvss_score: number | null;
+  cwe_id: string | null;
+  evidence_count: number;
+  workflow_state: string;
+}
+
+export interface VRProjectFindingsEnvelope {
+  data: VRProjectFinding[];
+  meta: PaginatedMeta;
+}
+
+function parseFinding(value: unknown, resource: string): VRProjectFinding {
+  const row = responseRecord(value, resource);
+  return {
+    id: optionalString(row, "id", resource) ?? null,
+    project_id: optionalString(row, "project_id", resource) ?? null,
+    crash_type: optionalString(row, "crash_type", resource) ?? null,
+    root_cause: requiredText(row, "root_cause", resource),
+    vulnerable_function: requiredText(row, "vulnerable_function", resource),
+    disclosure_status: requiredString(row, "disclosure_status", resource),
+    assigned_cve_id: optionalString(row, "assigned_cve_id", resource) ?? null,
+    cvss_score: optionalNumber(row, "cvss_score", resource) ?? null,
+    cwe_id: optionalString(row, "cwe_id", resource) ?? null,
+    evidence_count: requiredNumber(row, "evidence_count", resource),
+    workflow_state: requiredString(row, "workflow_state", resource),
+  };
+}
+
+export function parseProjectFindingsEnvelope(value: unknown): VRProjectFindingsEnvelope {
+  const row = responseRecord(value, "VR project findings");
+  return {
+    data: responseArray(row.data, "VR project findings data").map((entry, index) =>
+      parseFinding(entry, `VR project findings data[${index}]`)),
+    meta: parsePagination(row.meta, "VR project findings meta"),
+  };
+}
+
+/** GET /vr/projects/{id}/findings -- one server-side findings page. */
+export function useVrProjectFindings(
+  projectId: string | null,
+  offset = 0,
+  limit = 50,
+): UseQueryResult<VRProjectFindingsEnvelope> {
+  return useQuery({
+    queryKey: ["vr", "projects", "detail", projectId, "findings", offset, limit],
+    queryFn: async () => parseProjectFindingsEnvelope(
+      await apiFetchEnvelope<unknown>(
+        `/vr/projects/${encodeURIComponent(projectId ?? "")}/findings?offset=${offset}&limit=${limit}`,
+      ),
+    ),
+    enabled: Boolean(projectId),
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+/** DELETE /vr/projects/{id}; findings are deleted, workspace targets remain. */
+export function useDeleteVrProject(): UseMutationResult<void, Error, string> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (projectId) => apiFetch<void>(`/vr/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }),
+    onSuccess: (_result, projectId) => {
+      qc.removeQueries({ queryKey: ["vr", "projects", "detail", projectId] });
+      void qc.invalidateQueries({ queryKey: ["vr", "projects"] });
+      void qc.invalidateQueries({ queryKey: ["datapage", "/vr/findings"] });
+    },
+  });
 }
 
 /** POST /vr/projects -- creates an n-day project and submits the
@@ -296,7 +596,7 @@ export function useCreateVrProject(): UseMutationResult<
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body) => {
+    mutationFn: async (body) => {
       const stripArchive = (spec: TargetIngestionSpecPayload): Omit<TargetIngestionSpecPayload, "archive"> => {
         const { archive: _archive, ...jsonSpec } = spec;
         return jsonSpec;
@@ -313,16 +613,23 @@ export function useCreateVrProject(): UseMutationResult<
         if (body.patched_target?.archive) {
           fd.append("patched_archive", body.patched_target.archive, body.patched_target.archive.name);
         }
-        return apiFetch<CreatedVRProject>("/vr/projects/upload", { method: "POST", body: fd });
+        return parseProject(
+          await apiFetch<unknown>("/vr/projects/upload", { method: "POST", body: fd }),
+          "VR project creation",
+        );
       }
-      return apiFetch<CreatedVRProject>("/vr/projects", {
-        method: "POST",
-        body: JSON.stringify(jsonBody),
-      });
+      return parseProject(
+        await apiFetch<unknown>("/vr/projects", {
+          method: "POST",
+          body: JSON.stringify(jsonBody),
+        }),
+        "VR project creation",
+      );
     },
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["datapage", "/vr/projects"] });
+      void qc.invalidateQueries({ queryKey: ["vr", "projects"] });
       void qc.invalidateQueries({ queryKey: ["datapage", "/vr/investigations"] });
+      void qc.invalidateQueries({ queryKey: ["datapage", "/vr/targets"] });
       void qc.invalidateQueries({ queryKey: ["intake", "vr", "targets"] });
     },
   });

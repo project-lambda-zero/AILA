@@ -47,13 +47,16 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
   const save = useSaveWidgetLayout();
 
   const [draft, setDraft] = useState<WidgetLayout | null>(null);
+  const [cleanLayout, setCleanLayout] = useState<WidgetLayout | null>(null);
   const [seeded, setSeeded] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
 
   useEffect(() => {
     if (seeded || !query.data) return;
-    setDraft({ version: 1, widgets: query.data.widgets.map((w) => ({ ...w })) });
+    const loaded: WidgetLayout = { version: 1, widgets: query.data.widgets.map((w) => ({ ...w })) };
+    setDraft(loaded);
+    setCleanLayout(loaded);
     setSeeded(true);
   }, [query.data, seeded]);
 
@@ -61,6 +64,7 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
 
   const toggleHidden = (id: string) => {
     if (!draft) return;
+    setSavedAt(null);
     setDraft({
       version: 1,
       widgets: draft.widgets.map((w) => (w.id === id ? { ...w, hidden: !w.hidden } : w)),
@@ -68,12 +72,13 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
   };
 
   const move = (index: number, delta: number) => {
-    if (!draft) return;
+    if (!draft || save.isPending) return;
     const next = draft.widgets.slice();
     const target = index + delta;
     if (target < 0 || target >= next.length) return;
     const [row] = next.splice(index, 1);
     next.splice(target, 0, row);
+    setSavedAt(null);
     setDraft({ version: 1, widgets: reindex(next) });
   };
 
@@ -83,16 +88,21 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
   };
 
   const onSave = () => {
-    if (!draft) return;
-    save.mutate(reindexLayout(draft), {
-      onSuccess: () => setSavedAt(Date.now()),
+    if (!draft || !dirty || save.isPending) return;
+    const layout = reindexLayout(draft);
+    save.mutate(layout, {
+      onSuccess: () => {
+        setDraft(layout);
+        setCleanLayout(layout);
+        setSavedAt(Date.now());
+      },
     });
   };
 
   const dirty = useMemo(() => {
-    if (!draft || !query.data) return false;
-    return JSON.stringify(draft) !== JSON.stringify(query.data);
-  }, [draft, query.data]);
+    if (!draft || !cleanLayout) return false;
+    return JSON.stringify(draft) !== JSON.stringify(cleanLayout);
+  }, [draft, cleanLayout]);
 
   const body = (() => {
     if (query.isLoading && !draft) {
@@ -121,8 +131,9 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
         <Card className="max-w-[720px] gap-0 rounded-md py-0">
           {rows.map((entry, i) => {
             const cat = WIDGET_CATALOG[entry.kind];
-            const upDisabled = i === 0;
-            const downDisabled = i === rows.length - 1;
+            const widgetTitle = cat?.title ?? entry.kind;
+            const upDisabled = save.isPending || i === 0;
+            const downDisabled = save.isPending || i === rows.length - 1;
             return (
               <div
                 key={entry.id}
@@ -131,10 +142,11 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
                 <Checkbox
                   checked={!entry.hidden}
                   onCheckedChange={() => toggleHidden(entry.id)}
-                  aria-label={`show ${cat?.title ?? entry.kind}`}
+                  disabled={save.isPending}
+                  aria-label={`show ${widgetTitle}`}
                 />
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="text-[13px] text-foreground">{cat?.title ?? entry.kind}</span>
+                  <span className="text-[13px] text-foreground">{widgetTitle}</span>
                   <span className="text-xs uppercase tracking-[0.1em] text-muted-foreground">
                     {entry.kind} · {entry.side}
                   </span>
@@ -145,8 +157,8 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
                   size="icon-sm"
                   onClick={() => move(i, -1)}
                   disabled={upDisabled}
-                  title="move up"
-                  aria-label="move up"
+                  title={`move ${widgetTitle} up`}
+                  aria-label={`move ${widgetTitle} up`}
                 >
                   <ArrowUp />
                 </Button>
@@ -156,8 +168,8 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
                   size="icon-sm"
                   onClick={() => move(i, 1)}
                   disabled={downDisabled}
-                  title="move down"
-                  aria-label="move down"
+                  title={`move ${widgetTitle} down`}
+                  aria-label={`move ${widgetTitle} down`}
                 >
                   <ArrowDown />
                 </Button>
@@ -171,13 +183,13 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
               type="button"
               className="font-mono uppercase"
               onClick={onSave}
-              disabled={save.isPending || !dirty}
+              disabled={!query.data || save.isPending || !dirty}
             >
               {save.isPending ? "saving…" : "save"}
             </Button>
             <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
               <AlertDialogTrigger
-                render={<Button type="button" variant="outline" className="font-mono uppercase">reset to default</Button>}
+                render={<Button type="button" variant="outline" className="font-mono uppercase" disabled={save.isPending}>reset to default</Button>}
               />
               <AlertDialogContent>
                 <AlertDialogHeader>
@@ -201,10 +213,10 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
               </AlertDialogContent>
             </AlertDialog>
           </ButtonGroup>
-          {savedAt && !save.isPending && !save.isError ? (
+          {savedAt && !dirty && !save.isPending && !save.isError ? (
             <Badge variant="secondary" className="font-mono font-normal uppercase text-chart-3">saved</Badge>
           ) : null}
-          {dirty && !save.isPending && !save.isError && !savedAt ? (
+          {dirty && !save.isPending && !save.isError ? (
             <Badge variant="outline" className="font-mono font-normal uppercase">unsaved changes</Badge>
           ) : null}
         </div>

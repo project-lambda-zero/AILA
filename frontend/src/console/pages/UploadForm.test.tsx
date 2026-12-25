@@ -52,7 +52,7 @@ function connection(kind: string): IcuHubConnection {
   };
 }
 
-function renderForm(): void {
+function renderBlank(): void {
   render(<UploadForm
     module="vr"
     windowId="vr-new"
@@ -60,6 +60,10 @@ function renderForm(): void {
     onBack={vi.fn()}
     onMinimize={vi.fn()}
   />);
+}
+
+function renderForm(): void {
+  renderBlank();
   fireEvent.click(screen.getByRole("button", { name: "source repo" }));
   fireEvent.change(screen.getByLabelText("display name"), { target: { value: "source target" } });
 }
@@ -181,5 +185,43 @@ describe("UploadForm VR source ingestion", () => {
       expect(payload.descriptor.source_type).toBe("icuhub");
       expect(payload.descriptor).not.toHaveProperty("repo_url");
     }
+  });
+
+  it("creates and uploads a native binary without pristine validation noise", async () => {
+    renderBlank();
+    expect(screen.queryByText(/fields? needs attention/)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("display name"), { target: { value: "parser binary" } });
+    const binary = new File(["elf"], "parser.so");
+    fireEvent.change(screen.getByLabelText("binary / sample"), { target: { files: [binary] } });
+    fireEvent.click(screen.getByRole("button", { name: "upload" }));
+
+    await waitFor(() => expect(mocks.uploadVr).toHaveBeenCalledOnce());
+    expect(mocks.createVr).toHaveBeenCalledWith({
+      workspace_id: "ws-1",
+      display_name: "parser binary",
+      kind: "native_binary",
+      descriptor: {},
+      tags: [],
+    });
+    expect(mocks.uploadVr).toHaveBeenCalledWith({ target_id: "target-1", file: binary });
+  });
+
+  it("creates a CVE descriptor through the new-target route", async () => {
+    renderBlank();
+    fireEvent.click(screen.getByRole("button", { name: "cve" }));
+    fireEvent.change(screen.getByLabelText("display name"), { target: { value: "known CVE" } });
+    fireEvent.change(screen.getByLabelText(/cve id/), { target: { value: "CVE-2026-1234" } });
+    fireEvent.change(screen.getByLabelText("vendor"), { target: { value: "Example" } });
+    fireEvent.click(screen.getByRole("button", { name: "create target" }));
+
+    await waitFor(() => expect(mocks.createVr).toHaveBeenCalledOnce());
+    expect(mocks.createVr.mock.calls[0][0]).toMatchObject({
+      workspace_id: "ws-1",
+      display_name: "known CVE",
+      kind: "cve",
+      descriptor: { cve_id: "CVE-2026-1234", vendor: "Example" },
+    });
+    expect(mocks.uploadVr).not.toHaveBeenCalled();
   });
 });

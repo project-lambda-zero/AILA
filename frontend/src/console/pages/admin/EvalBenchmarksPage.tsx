@@ -112,6 +112,7 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
           <option key={k.key} value={k.key} />
         ))}
       </datalist>
+      <QueryState loading={keysQ.isLoading} error={keysQ.error} empty={false} emptyText="" onRetry={() => void keysQ.refetch()} />
 
       <Section title="register benchmark">
         <div className="grid gap-2 md:grid-cols-2">
@@ -225,7 +226,7 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
           <div className="text-sm text-muted-foreground">Runs are listed per prompt key.</div>
         ) : (
           <>
-            <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={(runsQ.data ?? []).length === 0} emptyText="no eval runs for this key" />
+            <QueryState loading={runsQ.isLoading} error={runsQ.error} empty={(runsQ.data ?? []).length === 0} emptyText="no eval runs for this key" onRetry={() => void runsQ.refetch()} />
             {(runsQ.data ?? []).length > 0 ? (
               <Table rows={runsQ.data ?? []} columns={runColumns} rowKey={(r) => r.id} selectedKey={openRun} onRowClick={(r) => setOpenRun(r.id === openRun ? null : r.id)} />
             ) : null}

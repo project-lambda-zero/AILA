@@ -46,8 +46,10 @@ function toRanked(raw: unknown): Ranked[] {
  * agent. Read-only -- it never mutates a pattern. */
 function ApplicablePreview({
   onClose,
+  onCreateWorkspace,
 }: {
   onClose: () => void;
+  onCreateWorkspace?: () => void;
 }): JSX.Element {
   const wsQ = useQuery<FieldOption[]>({
     queryKey: ["vr-workspaces-options"],
@@ -121,17 +123,31 @@ function ApplicablePreview({
               <Field>
                 <FieldLabel htmlFor="pattern-preview-workspace">workspace *</FieldLabel>
                 <Select
-                  value={workspaceId || "__none__"}
-                  onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}
+                  value={workspaceId || null}
+                  onValueChange={(value) => setWorkspaceId(value ?? "")}
+                  disabled={wsQ.isLoading || wsQ.isError || workspaces.length === 0}
                 >
                   <SelectTrigger id="pattern-preview-workspace" className="w-full" aria-label="workspace">
-                    <SelectValue />
+                    <SelectValue placeholder={wsQ.isLoading ? "Loading workspaces…" : "Select a workspace"} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="__none__">{wsQ.isLoading ? "loading…" : "select a workspace"}</SelectItem>
+                    <SelectItem value={null} disabled={wsQ.isLoading}>{wsQ.isLoading ? "Loading…" : "Select a workspace"}</SelectItem>
                     {workspaces.map((w) => <SelectItem key={w.value} value={w.value}>{w.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                {wsQ.isError ? (
+                  <Alert variant="destructive">
+                    <AlertTitle>Could not load workspaces</AlertTitle>
+                    <AlertDescription>{wsQ.error instanceof Error ? wsQ.error.message : "The request failed."}</AlertDescription>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void wsQ.refetch()}>Retry workspaces</Button>
+                  </Alert>
+                ) : null}
+                {!wsQ.isLoading && !wsQ.isError && workspaces.length === 0 ? (
+                  <Empty className="gap-2 border-0 p-3">
+                    <EmptyDescription>No workspaces available. Create one before previewing pattern provenance.</EmptyDescription>
+                    {onCreateWorkspace ? <Button type="button" variant="outline" size="sm" onClick={onCreateWorkspace}>Create workspace</Button> : null}
+                  </Empty>
+                ) : null}
               </Field>
               <Field>
                 <FieldLabel htmlFor="pattern-preview-k">results (k)</FieldLabel>
@@ -254,7 +270,7 @@ export default function VrPatternsPage(p: WindowChromeProps & PageOpenerProps): 
           </Button>
         }
       />
-      {previewOpen ? <ApplicablePreview onClose={() => setPreviewOpen(false)} /> : null}
+      {previewOpen ? <ApplicablePreview onClose={() => setPreviewOpen(false)} onCreateWorkspace={p.onOpenPage ? () => p.onOpenPage?.("vr", "workspaces", "vr · workspaces") : undefined} /> : null}
     </>
   );
 }

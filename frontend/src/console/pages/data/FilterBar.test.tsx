@@ -42,8 +42,9 @@ describe("FilterBar controls", () => {
       expect(group.firstElementChild?.textContent).toBe(label);
       expect(endpoints?.children).toHaveLength(3);
 
-      const from = within(group).getByLabelText(`${label} from`);
-      const to = within(group).getByLabelText(`${label} to`);
+      const daySuffix = label === "Created" ? " day" : "";
+      const from = within(group).getByLabelText(`${label} from${daySuffix}`);
+      const to = within(group).getByLabelText(`${label} to${daySuffix}`);
       expect(endpoints?.children[0]?.contains(from)).toBe(true);
       expect(endpoints?.children[2]?.contains(to)).toBe(true);
       expect(within(group).getByText("From")).toBeTruthy();

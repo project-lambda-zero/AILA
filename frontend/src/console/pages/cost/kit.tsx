@@ -16,8 +16,8 @@ import { formatCost } from "../badges";
 
 /* -------------------------------- types ---------------------------------- */
 
-export type Segment = "overview" | "detail" | "configs";
-export const SEGMENTS: Segment[] = ["overview", "detail", "configs"];
+export type Segment = "overview" | "estimates" | "detail" | "configs";
+export const SEGMENTS: Segment[] = ["overview", "estimates", "detail", "configs"];
 
 export type DimKind = "model" | "task_type" | "module";
 

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,6 +151,46 @@ function specialistChatProps(): WorkstreamChatProps {
       draft: "",
     },
   };
+}
+
+function StatefulWorkstreamChat({ initial }: { initial: WorkstreamChatProps }) {
+  const [workstream, setWorkstream] = useState(initial.workstream);
+  const [specialist, setSpecialist] = useState(initial.specialist);
+  return (
+    <WorkstreamChat
+      {...initial}
+      workstream={workstream}
+      specialist={specialist}
+      onDraftChange={(workstreamId, draft, expectedDraft) => {
+        setWorkstream((current) => (
+          current.id === workstreamId
+          && (expectedDraft === undefined || current.draft === expectedDraft)
+            ? { ...current, draft }
+            : current
+        ));
+      }}
+      onSpecialistDraftChange={(workstreamId, draft, expectedDraft) => {
+        setSpecialist((current) => (
+          current
+          && workstream.id === workstreamId
+          && (expectedDraft === undefined || current.draft === expectedDraft)
+            ? { ...current, draft }
+            : current
+        ));
+      }}
+    />
+  );
+}
+
+function deferred<T>() {
+  // The ES2022 test lib predates Promise.withResolvers.
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
 }
 
 function turn(status: SessionTurn["status"] = "queued"): SessionTurn {
@@ -322,6 +363,8 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("empty");
     expect(screen.getByTestId("workstream-composer").classList.contains("aui-composer-root")).toBe(true);
+    expect((screen.getByRole("button", { name: "Send to New · VR" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Accepted: text, source code, CSV, JSON, YAML, PDF, DOCX, XLSX; 8 MB max per file.")).toBeTruthy();
     const input = screen.getByPlaceholderText("Research a vulnerability…");
     fireEvent.input(input, { target: { value: "Research the actual objective" } });
     expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "Research the actual objective");
@@ -331,6 +374,15 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.queryByRole("button", { name: "Open operation catalog" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(api.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["malware", "Describe a malware sample or analysis objective…"],
+    ["forensics", "Describe a forensic investigation…"],
+    ["pentest", "Describe a penetration testing objective…"],
+  ] as const)("uses the %s module's objective prompt", (moduleId, placeholder) => {
+    render(<WorkstreamChat {...props(createWorkstream("workstream-1", moduleId, "New objective", NOW))} />);
+    expect(screen.getByPlaceholderText(placeholder)).toBeTruthy();
   });
 
   it("renders real transcript and operation data and opens the bound X-Ray", () => {
@@ -382,7 +434,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
     expect(screen.getByText("Research variants now.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
     expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("submitting");
-    expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "");
+    expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "", "Research variants now.");
 
     await act(async () => resolvePost(submission()));
     expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued");
@@ -409,6 +461,59 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getAllByText("Research variants now.", { selector: "[data-message-id] *" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
   });
+
+  it.each(["objective", "specialist"] as const)(
+    "keeps the controlled %s draft clear through pending and completion without erasing newer text on error",
+    async (surface) => {
+      const first = deferred<unknown>();
+      const second = deferred<unknown>();
+      const original = "Research the original draft.";
+      const workstream = { ...activeWorkstream(), draft: surface === "objective" ? original : "" };
+      const initial = surface === "objective"
+        ? { ...props(workstream), workstream }
+        : {
+            ...specialistChatProps(),
+            workstream,
+            specialist: {
+              title: "Halvar",
+              moduleId: "vr" as const,
+              investigationId: "investigation-1",
+              branchId: "branch-1",
+              draft: original,
+            },
+          };
+      const request = surface === "objective" ? api.postSessionMessage : api.postSpecialistMessage;
+      request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      render(<StatefulWorkstreamChat initial={initial} />);
+      const input = screen.getByRole("textbox", {
+        name: surface === "objective" ? "Message Heap overflow variants" : "Message Halvar",
+      }) as HTMLTextAreaElement;
+      const send = () => fireEvent.click(screen.getByRole("button", {
+        name: surface === "objective" ? "Send to Heap overflow variants" : "Send to Halvar",
+      }));
+
+      send();
+      expect(input.value).toBe("");
+      fireEvent.input(input, { target: { value: "Newer text must survive." } });
+      await act(async () => {
+        first.reject(new Error("request failed"));
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(api.toastFail).toHaveBeenCalled());
+      expect(input.value).toBe("Newer text must survive.");
+
+      fireEvent.input(input, { target: { value: "" } });
+      expect(input.value).toBe("");
+      fireEvent.input(input, { target: { value: "Follow-up research." } });
+      send();
+      expect(input.value).toBe("");
+      await act(async () => {
+        second.resolve(surface === "objective" ? submission() : {});
+        await second.promise;
+      });
+      expect(input.value).toBe("");
+    },
+  );
 
   it("renders live assistant deltas before the durable final message arrives", async () => {
     const workstream = activeWorkstream();
@@ -515,9 +620,10 @@ describe("WorkstreamChat exact reference surfaces", () => {
     api.useSessionEvents.mockReturnValue({ events: [started], cursor: 2, state: "open", error: null });
     const view = render(<WorkstreamChat {...chatProps} />);
     fireEvent.click(await screen.findByRole("button", { name: /1 tool call.*running/ }));
-    const trigger = await screen.findByRole("button", { name: /Running tool:.*rea.lookup/ });
+    const trigger = await screen.findByRole("button", { name: /Running REA Lookup/ });
     fireEvent.click(trigger);
-    expect(screen.getByText(/"symbol":"parse"/)).toBeTruthy();
+    expect(screen.getByText("Symbol").parentElement?.textContent).toBe("Symbolparse");
+    expect(screen.queryByText(/"symbol":"parse"/)).toBeNull();
 
     api.useSessionEvents.mockReturnValue({
       events: [started, sessionEvent(3, "tool.completed", {
@@ -530,8 +636,9 @@ describe("WorkstreamChat exact reference surfaces", () => {
       error: null,
     });
     view.rerender(<WorkstreamChat {...chatProps} />);
-    expect(await screen.findByRole("button", { name: /Used tool:.*rea.lookup/ })).toBeTruthy();
-    expect(screen.getByText(/"address": "0x40"/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /REA Lookup/ })).toBeTruthy();
+    expect(screen.getByText("Address").parentElement?.textContent).toBe("Address0x40");
+    expect(screen.queryByText(/"address": "0x40"/)).toBeNull();
   });
 
   it("answers a pending question through the real endpoint and reloads the settled receipt", async () => {
@@ -558,6 +665,8 @@ describe("WorkstreamChat exact reference surfaces", () => {
     const view = render(<WorkstreamChat {...chatProps} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    expect(api.respondToSessionQuestion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(api.respondToSessionQuestion).toHaveBeenCalledWith("session-1", "turn-1", "question-1", {
       selected_option_ids: ["B"],
       freeform_text: null,
@@ -609,8 +718,10 @@ describe("WorkstreamChat exact reference surfaces", () => {
     render(<WorkstreamChat {...props(workstream)} />);
 
     fireEvent.click(await screen.findByRole("button", { name: "B" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Question already answered");
-    fireEvent.click(screen.getByRole("button", { name: "B" }));
+    expect(screen.getByRole("button", { name: "B" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(api.respondToSessionQuestion).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("queued"));
     expect(screen.getByRole("button", { name: /^1 tool call(?!.*waiting)/ })).toBeTruthy();
@@ -900,7 +1011,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getByText("Focus on the heap corruption path.", { selector: "[data-message-id] *" }).closest("[data-role='user']")).not.toBeNull();
     expect(screen.getByRole("status", { name: "Halvar is working" }).textContent).toContain("Working…");
     expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
-    expect(chatProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "");
+    expect(chatProps.onSpecialistDraftChange).toHaveBeenCalledWith("workstream-1", "", "Focus on the heap corruption path.");
     expect(api.postSpecialistMessage).toHaveBeenCalledWith({
       text: "Focus on the heap corruption path.",
       intent: "steering",

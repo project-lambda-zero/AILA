@@ -7,8 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription } from "@/components/ui/empty";
 import type { Investigation, Message } from "../../../../api/types";
 import { css } from "../../../css";
-import { ActButton } from "../actions";
-import { CtlButton } from "../chrome";
+import { CtlButton, CtlOverflow } from "../chrome";
 import type { PaneProps } from "../layout";
 import { Panel } from "../Panel";
 import type { Persona } from "../persona";
@@ -87,7 +86,6 @@ export function TurnsPanel({
     if (control.data.resume_action === "reenqueued") return { tone: H.amber, text: "no checkpoint \u2014 re-enqueued fresh" };
     return { tone: H.err, text: "resume failed \u2014 nothing enqueued" };
   })();
-  const canReenqueue = actionsEnabled && !control.isPending;
   return (
     <Panel
       {...pane}
@@ -97,17 +95,19 @@ export function TurnsPanel({
         <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-1);")}>
           <CtlButton label={isPaused ? "resume" : "pause"} onClick={() => control.mutate(isPaused ? "resume" : "pause")} enabled={actionsEnabled && (invRunning || isPaused) && !control.isPending} />
           {resumeFeedback ? <Badge variant="outline" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase" style={{ color: resumeFeedback.tone, borderColor: `color-mix(in srgb, ${resumeFeedback.tone} 40%, transparent)` }}>{resumeFeedback.text}</Badge> : null}
-          <CtlButton label="narrative" onClick={onNarrative} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !narrativePending} />
-          <CtlButton label="re-verify" onClick={() => control.mutate("verify")} enabled={actionsEnabled && (d?.outcome_count ?? 0) > 0 && !control.isPending} />
-          <CtlButton label="export" onClick={onExport} enabled={actionsEnabled && messageCount > 0} />
-          <CtlButton label="reset" onClick={onReset} enabled={actionsEnabled && !control.isPending} />
-          <ActButton
-            label="re-enqueue"
-            tone="err"
-            disabled={!canReenqueue}
-            title="Clear all cursors, cancel queued/running tasks, dispatch a fresh run (no checkpoint resume)"
-            onClick={onReenqueue}
-          />
+          <CtlOverflow actions={[
+            { label: "narrative", onClick: onNarrative, enabled: actionsEnabled && (d?.outcome_count ?? 0) > 0 && !narrativePending },
+            { label: "re-verify", onClick: () => control.mutate("verify"), enabled: actionsEnabled && (d?.outcome_count ?? 0) > 0 && !control.isPending },
+            { label: "export", onClick: onExport, enabled: actionsEnabled && messageCount > 0 },
+            { label: "reset", onClick: onReset, enabled: actionsEnabled && !control.isPending, destructive: true },
+            {
+              label: "re-enqueue",
+              onClick: onReenqueue,
+              enabled: actionsEnabled && !control.isPending,
+              destructive: true,
+              title: "Clear all cursors, cancel queued/running tasks, dispatch a fresh run (no checkpoint resume)",
+            },
+          ]} />
           {control.isPending ? (
             <Badge role="status" variant="secondary" className="h-6 rounded-sm font-mono text-[10px] font-normal uppercase">working…</Badge>
           ) : null}
@@ -151,7 +151,7 @@ export function TurnsPanel({
             <div style={css("border-top:1px solid var(--border-faint);padding-top:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
               <div style={css("display:flex;align-items:center;gap:var(--space-2);")}>
                 <Badge variant="outline" className="h-5 rounded-sm font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-primary">{(d.primary_outcome_kind ?? "outcome").replace(/_/g, " ")}</Badge>
-                {d.primary_outcome_confidence ? <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{d.primary_outcome_confidence}</span> : null}
+                {d.primary_outcome_confidence ? <span style={css(`font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:${H.amber};`)}>{`confidence ${d.primary_outcome_confidence}`}</span> : null}
               </div>
               <div style={css("font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;color:var(--text-primary);")}>{d.primary_outcome_verdict_head.replace(/^#+\s*/, "")}</div>
             </div>

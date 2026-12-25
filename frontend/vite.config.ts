@@ -47,11 +47,11 @@ const buildSha = readBuildSha();
  * Named vendor chunks. Monaco is reachable only through the lazy CodeBlock
  * import, so its chunk, CSS, and workers never enter the entry document.
  *
- * React, TanStack, AG Grid, and Monaco leave their dependencies unassigned so a
- * feature library cannot claim an unrelated runtime. Markdown owns its
- * dependency subtree instead: leaving shared parser utilities unassigned lets
- * the WorkstreamChat feature chunk capture them and creates a circular
- * initialization dependency. Assistant UI stays in the lazy chat feature;
+ * React, TanStack, and Monaco leave their dependencies unassigned so a feature
+ * library cannot claim an unrelated runtime. Markdown and AG Grid own their
+ * dependency subtrees instead: leaving shared utilities unassigned lets the
+ * consuming feature chunk capture them and creates a circular initialization
+ * dependency. Assistant UI stays in the lazy chat feature;
  * a self-contained vendor group would pull shared UI dependencies into the
  * eager entry graph.
  *
@@ -81,7 +81,7 @@ const vendorChunkGroups = [
     name: "vendor-ag-grid",
     test: /[\\/]node_modules[\\/]ag-grid-(community|react)[\\/]/,
     priority: 0,
-    includeDependenciesRecursively: false,
+    includeDependenciesRecursively: true,
   },
   {
     name: "vendor-monaco",

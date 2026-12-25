@@ -106,13 +106,14 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
         </datalist>
         <SubmitButton label="load" disabled={keyDraft.trim() === ""} />
       </form>
+      <QueryState loading={keysQ.isLoading} error={keysQ.error} empty={false} emptyText="" onRetry={() => void keysQ.refetch()} />
 
       {key === "" ? (
         <div className="text-sm text-muted-foreground">Load a prompt key to inspect its lifecycle.</div>
       ) : (
         <>
           <Section title={`versions · ${key}`}>
-            <QueryState loading={metricsQ.isLoading} error={metricsQ.error} empty={(metricsQ.data ?? []).length === 0} emptyText="no lifecycle activity for this key" />
+            <QueryState loading={metricsQ.isLoading} error={metricsQ.error} empty={(metricsQ.data ?? []).length === 0} emptyText="no lifecycle activity for this key" onRetry={() => void metricsQ.refetch()} />
             {(metricsQ.data ?? []).length > 0 ? (
               <Table
                 rows={metricsQ.data ?? []}
@@ -221,7 +222,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
 
           {version !== "" ? (
             <Section title={`shadow report · v${version}`}>
-              <QueryState loading={shadowQ.isLoading} error={shadowQ.error} empty={shadowQ.isSuccess && shadowQ.data === null} emptyText="no shadow report recorded for this version" />
+              <QueryState loading={shadowQ.isLoading} error={shadowQ.error} empty={shadowQ.isSuccess && shadowQ.data === null} emptyText="no shadow report recorded for this version" onRetry={() => void shadowQ.refetch()} />
               {shadowQ.data ? (
                 <>
                   <KvGrid
@@ -253,7 +254,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
             </form>
             {invId !== "" ? (
               <>
-                <QueryState loading={routeQ.isLoading} error={routeQ.error} empty={false} emptyText="" />
+                <QueryState loading={routeQ.isLoading} error={routeQ.error} empty={false} emptyText="" onRetry={() => void routeQ.refetch()} />
                 {routeQ.data ? (
                   <KvGrid
                     rows={[
@@ -271,7 +272,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
           </Section>
 
           <Section title="transition journal">
-            <QueryState loading={transitionsQ.isLoading} error={transitionsQ.error} empty={(transitionsQ.data ?? []).length === 0} emptyText="no transitions journaled" />
+            <QueryState loading={transitionsQ.isLoading} error={transitionsQ.error} empty={(transitionsQ.data ?? []).length === 0} emptyText="no transitions journaled" onRetry={() => void transitionsQ.refetch()} />
             {(transitionsQ.data ?? []).length > 0 ? (
               <Table rows={transitionsQ.data ?? []} columns={transitionColumns} rowKey={(t) => t.id} onRowClick={(t) => setVersion(t.version)} selectedKey={null} />
             ) : null}

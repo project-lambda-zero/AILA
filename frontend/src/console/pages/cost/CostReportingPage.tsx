@@ -2,9 +2,10 @@
  * CostReportingPage -- bespoke admin window merging the former cost / cost-roi /
  * executive views into one page (req 47).
  *
- * Three in-page segments exposed through an accessible tab strip (not by module nav):
+ * Four in-page segments exposed through an accessible tab strip (not by module nav):
  *   - overview: spend-over-time chart (/cost/history) + per-model / per-task /
  *     per-module breakdowns + the ROI trio (/cost/roi).
+ *   - estimates: pre-scan machine cost and post-scan human-equivalent forms.
  *   - detail:   filterable, paginated LLM interaction log (/admin/llm-log) with
  *     a per-run cost drill-in (/cost/runs/{id}).
  *   - configs:  inline editors for the cost-family ConfigRegistry keys.
@@ -23,12 +24,14 @@ import type { WindowChromeProps } from "../../contract";
 import { ConsoleWindow } from "../../window";
 import CostConfigs from "./CostConfigs";
 import CostDetail from "./CostDetail";
+import CostEstimates from "./CostEstimates";
 import CostOverview from "./CostOverview";
 import { EMPTY_DETAIL_FILTERS, SEGMENTS } from "./kit";
 import type { DetailFilters, Dim, Segment } from "./kit";
 
 const SEGMENT_LABEL: Record<Segment, string> = {
   overview: "overview",
+  estimates: "estimates",
   detail: "detail",
   configs: "configs",
 };
@@ -109,6 +112,9 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
         <main className="flex min-h-0 flex-1 flex-col p-3">
           <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
             <CostOverview dim={dim} onDim={applyDim} />
+          </TabsContent>
+          <TabsContent value="estimates" className="flex min-h-0 flex-1 flex-col">
+            <CostEstimates />
           </TabsContent>
           <TabsContent value="detail" className="flex min-h-0 flex-1 flex-col">
             <CostDetail filters={detailFilters} onFilters={setDetailFilters} />

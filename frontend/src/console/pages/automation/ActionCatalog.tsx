@@ -4,6 +4,7 @@
 import { useMemo } from "react";
 import type { JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
@@ -12,13 +13,17 @@ import type { AutomationActionInfo } from "../../../api/automation";
 export function ActionCatalog({
   actions,
   loading,
+  error,
   selectedId,
   onPick,
+  onRetry,
 }: {
   actions: AutomationActionInfo[];
   loading: boolean;
+  error: string | null;
   selectedId: string;
   onPick: (id: string) => void;
+  onRetry: () => unknown;
 }): JSX.Element {
   const grouped = useMemo(() => {
     const buckets: Record<string, AutomationActionInfo[]> = {};
@@ -32,6 +37,17 @@ export function ActionCatalog({
 
   if (loading) {
     return <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-hidden="true" />loading action catalog…</span>;
+  }
+  if (error) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>Unable to load automation action catalog</AlertTitle>
+        <AlertDescription>{error}</AlertDescription>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button type="button" variant="outline" size="sm" onClick={() => void onRetry()}>Retry action catalog</Button>
+        </div>
+      </Alert>
+    );
   }
   if (actions.length === 0) {
     return <Empty><EmptyHeader><EmptyTitle>no actions registered -- nothing to schedule</EmptyTitle></EmptyHeader></Empty>;
