@@ -143,6 +143,28 @@ describe("ICUHUB simple connection setup", () => {
     });
   });
 
+  it("keeps write_enabled false when every non-destructive action is read-only", () => {
+    const connector: ConnectorManifest = {
+      ...schemaManifest("forcepoint_dlp", {
+        base_url: { type: "string" },
+        write_enabled: { type: "boolean", default: true },
+        destructive_enabled: { type: "boolean", default: true },
+      }, ["base_url"]),
+      operations: [{ name: "read_items", classification: "read", inputSchema: { type: "object" } }],
+      actions: [
+        { name: "export_report", classification: "read", inputSchema: { type: "object" } },
+        { name: "purge_project", classification: "destructive", inputSchema: { type: "object" } },
+      ],
+    };
+
+    const draft = createSimpleConnectionDraft(connector);
+    expect(draft.config).toMatchObject({ write_enabled: false, destructive_enabled: false });
+    expect(buildSimpleConnectionPayload(connector, {
+      config: { base_url: "https://dlp.example.test" },
+      secrets: {},
+    }).config).toMatchObject({ write_enabled: false, destructive_enabled: false });
+  });
+
   it("keeps SSC enrollment-only webhook and mTLS secrets out of creation", () => {
     const connector: ConnectorManifest = {
       ...schemaManifest("fortify_ssc", {

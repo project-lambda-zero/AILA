@@ -961,17 +961,25 @@ export async function listCredentials(options: IcuHubRequestOptions = {}): Promi
   return value.map(parseCredential);
 }
 
-export async function createConnection(input: {
+export interface IcuHubIntegrationTestResult {
+  status: "healthy" | "degraded" | "failing" | "not_evaluated";
+  saved: boolean;
+  connection: IcuHubConnection | null;
+  vendorVersion: string | null;
+  reasons: string[];
+}
+
+export async function testIntegration(input: {
   kind: string;
   slug: string;
   displayName: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   allowedOperations: string[];
-}, options: IcuHubRequestOptions = {}): Promise<IcuHubConnection> {
-  const value = await directJson({
+}, options: IcuHubRequestOptions = {}): Promise<IcuHubIntegrationTestResult> {
+  const value = record(await directJson({
     method: "POST",
-    path: "/v1/connections",
+    path: "/v1/connections/test",
     scope: "connections:manage",
     body: {
       kind: input.kind,
@@ -982,8 +990,28 @@ export async function createConnection(input: {
       egress_class: "vendor_tenant",
       allowed_operations: input.allowedOperations,
     },
-  }, options);
-  return parseConnection(value);
+  }, options));
+  const status = text(value.status, "integration test status");
+  if (status !== "healthy" && status !== "degraded" && status !== "failing" && status !== "not_evaluated") {
+    throw new Error("Invalid ICUHUB integration test status");
+  }
+  const health = record(value.health);
+  if (text(health.status, "health status") !== status) throw new Error("Inconsistent ICUHUB integration test health");
+  const capabilities = record(health.capabilities);
+  const reasons = [...new Set(Object.values(capabilities).map((entry) => {
+    const capability = record(entry);
+    return optionalText(capability.reason);
+  }).filter((reason): reason is string => Boolean(reason)))].slice(0, 8);
+  const connection = value.connection === null ? null : parseConnection(value.connection);
+  const saved = boolean(value.saved, "integration test saved state");
+  if (saved !== (connection !== null)) throw new Error("Invalid ICUHUB integration test result");
+  return {
+    status,
+    saved,
+    connection,
+    vendorVersion: optionalText(health.vendor_version),
+    reasons,
+  };
 }
 
 export async function rotateConnectionSecret(

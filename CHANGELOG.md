@@ -30,6 +30,25 @@ The archives are contiguous and ordered newest to oldest.
 
 ---
 
+## [0.6.173] - 2026-12-25 -- Simple integration testing and credential management
+
+### Added
+
+- Every ICUHUB connector now uses Test integration to run its real health check before saving. Healthy and degraded connections are saved with automatically created and attached credentials; failures save nothing and can be corrected and retried without duplicates.
+- Settings Connectors shows saved credential names and timestamps only. Pentest live settings provide team-scoped credential creation, rotation, and guarded deletion, including rejection while a credential is referenced.
+- Pentest endpoint onboarding, live campaigns, and traffic rewrites accept inline write-only values or saved credentials selected by name. Users no longer enter secret references, stored IDs, handles, or scope-and-key strings.
+
+### Fixed
+
+- Connector write access is enabled only for connectors with actual write operations. Failed tests do not start authorization or report success, and degraded tests show their warnings.
+- Production campaign pages no longer crash during AG Grid initialization because of a circular vendor and feature chunk dependency.
+- Endpoint validation and execution retain target, profile, team, snapshot, and task identity checks across retries and stale-worker completion paths.
+
+### Upgrade notes
+
+- No database migration is required. Deploy ICUHUB 0.0.8, rebuild the frontend, and restart backend and worker processes.
+- Production browser verification used all 22 real connector manifests and isolated HTTP transports. No live vendor certification was performed.
+
 ## [0.6.172] - 2026-12-21 -- Restore ICUHUB settings availability
 
 ### Fixed

@@ -218,8 +218,8 @@ function applyOperationFlags(
   config: Record<string, unknown>,
 ): void {
   if (properties?.write_enabled) {
-    config.write_enabled = manifest.operations.some((item) => item.classification.trim().toLowerCase() === "write")
-      || manifest.actions.some((item) => item.classification.trim().toLowerCase() !== "destructive");
+    config.write_enabled = [...manifest.operations, ...manifest.actions]
+      .some((item) => item.classification.trim().toLowerCase() === "write");
   }
   if (properties?.destructive_enabled) config.destructive_enabled = false;
 }
