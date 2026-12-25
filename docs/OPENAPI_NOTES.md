@@ -1,174 +1,141 @@
-# OpenAPI Enrichment Notes
+# OpenAPI notes
 
-Conventions and patterns used in the AILA OpenAPI schema (`/docs` or `/openapi.json`).
+The generated OpenAPI document is the authoritative inventory of mounted platform and module HTTP routes. This guide explains AILA's response, streaming, documentation-access, and operation-catalog conventions. See [API_ERRORS.md](API_ERRORS.md) for the complete error behavior and the [documentation index](README.md) for related architecture documents.
 
----
+## Accessing the schema
 
-## Schema Conventions
+With the API on its default local listener:
 
-### Response Models
+- Swagger UI: `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
+- JSON schema: `http://localhost:8000/openapi.json`
 
-Every endpoint declares an explicit `response_model` or uses `responses={}` for non-standard responses.
+All three require a valid user or API-key bearer token. They are explicitly registered by `create_app()` because FastAPI's default public documentation routes are disabled. The OAuth2 redirect helper used by Swagger is authenticated as well.
 
-### SSE Endpoints
+Do not treat the schema as a public unauthenticated discovery surface in deployment.
 
-SSE endpoints use `response_class=StreamingResponse` with a `responses` dict that documents the event stream format:
+## How the schema is composed
+
+`create_app()` mounts platform-owned routers and then calls the same cached module-factory discovery used by the runtime. Each module's `route_specs()` supplies a prefix and deferred router factory. Consequently:
+
+- a conforming module route appears without editing a central OpenAPI router list;
+- a disabled or invalid module does not contribute a partial schema;
+- the generated document reflects the modules that actually mounted in that process;
+- route, router, and operation counts are derived data and should not be hard-coded in documentation or clients.
+
+The `/metrics` mounted ASGI application and documentation helper routes are not ordinary module operation endpoints.
+
+## Success envelopes
+
+Many JSON routes declare `DataEnvelope[T]`:
+
+```json
+{
+  "data": {},
+  "error": null,
+  "meta": {}
+}
+```
+
+- `data` contains the route payload.
+- `error` is null on a successful wrapped response.
+- `meta` is an object. Paginated lists commonly place `total`, `offset`, and `limit` there.
+
+Some routes return a concrete response model directly, a file, a redirect, or a stream. Always inspect the selected operation's `response_model` and `responses` rather than wrapping or unwrapping every response by assumption.
+
+Operation invocation is another important distinction: HTTP 200 can contain a nested result such as `awaiting_confirmation`, `accepted`, `requires_ui`, `failed`, or `unknown`. The transport status does not replace that domain status.
+
+## Error schemas
+
+Two main error bodies coexist:
+
+```text
+ErrorResponse = { detail, code, errors }
+ErrorEnvelope = { code, message, hint, trace_id }
+```
+
+`HTTPException` uses `ErrorResponse`. Typed `AILAError`, request validation, body-size rejection, and the generic typed handler use `ErrorEnvelope`. An outer exception middleware can still emit the 500 `ErrorResponse`. Rate limiting uses slowapi's handler.
+
+Middleware short-circuits add JSON variants that are not complete versions of either shape: team-context rejection emits only `detail`; idempotency 409 responses emit `detail` and `code` without `errors`; CSRF rejection emits `detail` and non-null `code="csrf_invalid"`.
+
+Individual route `responses` need not enumerate every middleware-generated failure. API clients therefore need to support both route envelopes and the middleware variants even when a particular OpenAPI operation lists only one shape. The full selection and redaction rules are in [API_ERRORS.md](API_ERRORS.md).
+
+## Declaring route responses
+
+Prefer an explicit `response_model` for normal JSON responses. Use `responses` when an endpoint has multiple success statuses, several media types, a stream, or a response that cannot be represented by one model.
+
+For a streaming response, document the media type and frame contract rather than claiming the stream is a JSON array:
 
 ```python
 @router.get(
-    "/{task_id}/events",
+    "/resources/{resource_id}/events",
     response_class=StreamingResponse,
     responses={
         200: {
-            "description": "SSE event stream with progress updates",
+            "description": "Replayable resource events",
             "content": {
                 "text/event-stream": {
                     "schema": {
                         "type": "string",
-                        "description": "Each data: line is JSON with stage, message, percent, timestamp.",
-                    },
-                },
+                        "description": "SSE frames with id and JSON data fields.",
+                    }
+                }
             },
-        },
+        }
     },
 )
 ```
 
-This pattern eliminates bare `{}` in the OpenAPI schema (XCUT-12).
+For dual status responses, declare each status and its model. For downloads and uploads, declare the actual media types and binary schema positions. Do not publish placeholder response models that imply fields the route never returns.
 
-### Dual-Response Endpoints
+## Chat and streaming schema
 
-Endpoints that return different content types based on `Accept` header use a `responses` dict with multiple content types:
+`POST /sessions/{session_id}/messages` is a JSON-only durable submission endpoint returning HTTP 202. `Accept: text/event-stream` on that POST does not produce a token stream.
 
-```python
-responses={
-    200: {
-        "content": {
-            "application/json": {"schema": {"$ref": "#/components/schemas/Model"}},
-            "text/event-stream": {"schema": {"type": "string", "description": "..."}},
-        },
-    },
-}
-```
+The streaming companion is `GET /sessions/{session_id}/events`:
 
-Example: `POST /sessions/{id}/messages` returns JSON or SSE depending on `Accept: text/event-stream`.
+- with `Accept: text/event-stream`, it returns an SSE response;
+- without that accept type, it returns a bounded JSON `DataEnvelope[SessionTurnEventsResponse]` page.
 
-### Report Explain Endpoint
+This dual behavior belongs in the route's OpenAPI declaration and client code. See [SSE_GUIDE.md](SSE_GUIDE.md) for cursors and frame schemas and [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md) for turn execution.
 
-`GET /reports/{run_id}/explain` uses dual status codes:
+## Operation-catalog use of OpenAPI
 
-- 200: Cached explanation available (`ExplainCachedResponse`)
-- 202: Explanation queued for generation (`ExplainQueuedResponse`)
+`OperationService` reads mounted `APIRoute` objects and their OpenAPI documents to generate HTTP operation descriptors. It derives:
 
-Both response models are documented in the `responses` dict.
+- operation identity from OpenAPI `operationId` or FastAPI's unique route ID;
+- separate `path`, `query`, and `body` input sections;
+- output schemas from the selected success response;
+- JSON, task, upload, stream, download, and UI delivery;
+- read, write, destructive, external, and sensitive risk;
+- authentication and role requirements from route dependencies where declared.
 
----
+A JSON delivery with a 202 success response is classified as task delivery. Streaming response classes and `text/event-stream` content identify stream delivery. Multipart and octet-stream request content identifies upload delivery.
 
-## Response Envelopes
+Supported documentation extensions include:
 
-### Success: `DataEnvelope[T]`
+| Extension | Purpose |
+| --- | --- |
+| `x-aila-examples` | Examples shown in operation discovery |
+| `x-aila-delivery` | Explicit delivery override using a supported delivery value |
+| `x-aila-risk` | Explicit risk override using a supported risk value |
+| `x-aila-sensitive` | Mark a schema as sensitive so unsafe generic exposure is rejected |
 
-Most successful responses are wrapped in `DataEnvelope` (`src/aila/api/schemas/envelope.py`):
+Standard OpenAPI `writeOnly: true` on a string leaf declares a secure HTTP JSON input. This keeps the operation discoverable while invoking the secure confirmation flow. Secret-shaped non-write-only leaves and sensitive credential-management surfaces can be excluded instead. Opaque secret or credential references are not the same as inline secret values.
 
-```json
-{
-  "data": <T>,
-  "meta": { "total": 42, "offset": 0, "limit": 50 }
-}
-```
+OpenAPI component references are resolved for catalog input and output schemas. Missing or cyclic references are not replaced with invented fields. Operation coverage records exclusions, duplicates, and unclassified sources; duplicate IDs must be fixed rather than hidden.
 
-`meta` is optional and used for paginated lists. Endpoints that predate the
-envelope (a small remainder under `/auth/token`, `/auth/refresh`, and the
-scan submission surface) return their `response_model` directly.
+See [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md) for execution, confirmation, and secure-input rules.
 
-### Errors: two coexisting shapes
+## Documentation checklist for API changes
 
-Two error envelopes are wired into the app simultaneously. Which one a
-response uses depends on the exception class:
+1. Declare accurate request and response models, status codes, and media types.
+2. Give every route a useful summary and stable operation ID behavior.
+3. Document stream frames and cursor parameters on SSE routes.
+4. Preserve both route error envelopes, the documented middleware variants, and safe route-authored `HTTPException.detail` text.
+5. Mark explicit operation risk or delivery only when method and media-type inference is insufficient.
+6. Use `writeOnly` and `SecretStr` for eligible HTTP JSON secret inputs; do not make secrets ordinary chat text.
+7. Regenerate and inspect `/openapi.json` with the modules used by the target deployment. Confirm new routes and schemas appear and operation coverage has no duplicate or unclassified source.
+8. Update [API_ERRORS.md](API_ERRORS.md), [SSE_GUIDE.md](SSE_GUIDE.md), or [CHAT_OPERATIONS.md](CHAT_OPERATIONS.md) when their public contract changes.
 
-| Shape | Where it comes from | When it fires |
-|-------|--------------------|---------------|
-| `ErrorResponse` -- `{"detail": str, "code": str \| null, "errors": list \| null}` | The Phase 80 handlers in `create_app()` plus the `_catch_unhandled_exceptions` middleware | Any `fastapi.HTTPException` raised in a route, and the last-resort 500 fallback. |
-| `ErrorEnvelope` -- `{"code": str, "message": str, "hint": str \| null, "trace_id": str \| null}` | `register_error_handlers()` in `src/aila/api/errors/` | Every `AILAError` subclass (typed taxonomy), every `RequestValidationError` (422), and any otherwise-unhandled `Exception` (500). |
-
-Both bodies are documented under `responses={}` keys on individual routes
-when the route can return both, but most routes raise `HTTPException` and
-therefore yield the `ErrorResponse` shape. See `docs/API_ERRORS.md` for the
-full code list and the `safe_exc_message()` redaction policy on the
-`ErrorEnvelope` `message` field.
-
-The `_reject_oversized_requests` middleware short-circuits any request
-exceeding 10 MB with the `ErrorResponse` shape and `code="PAYLOAD_TOO_LARGE"`.
-
----
-
-## Naming Conventions
-
-### Tags
-
-Each router sets `tags=[<name>]` for OpenAPI grouping. The 29 platform-owned
-routers mounted in `src/aila/api/app.py` (in `include_router` order) carry
-these tags:
-
-| Tag | Router file | One-liner |
-|-----|-------------|-----------|
-| `auth` | `auth.py` | `POST /auth/token`, `/auth/refresh`, `/auth/keys*` |
-| `users` | `users.py` | `POST /auth/login`, `/auth/refresh/user`, `/auth/logout`, `/auth/sessions*`, `/users*` |
-| `oidc` | `oidc.py` | `/auth/oidc/*` |
-| `admin-teams`, `admin-dead-letter`, `admin-workflows` | `admin_teams.py`, `admin_dead_letter.py`, `admin_workflows.py` | Admin-only surfaces |
-| `health` | `health.py` | `/health`, `/health/comprehensive`, `/status` |
-| `audit` | `audit.py` | `/audit/events*`, `/audit/seals*` |
-| `config` | `config.py` | ConfigRegistry read/write |
-| `systems` | `systems.py` | System CRUD + module delegation |
-| `tools` | `tools.py` | Tool discovery and invocation |
-| `tasks` | `tasks.py` | Task queue lifecycle |
-| `sessions` | `sessions.py` | Conversation session persistence |
-| `scans` | `scans.py` | `POST /analyze`, `GET /scans/{run_id}` |
-| `dashboard`, `search`, `tags`, `findings-workflow`, `saved-filters`, `widgets`, `scheduled-reports`, `notifications` | Plan 138-03 surfaces | UI-facing platform routers |
-| `automation` | `automation.py` | Automation schedule CRUD + actions |
-| `sse-events` | `sse_events.py` | Platform-wide SSE event stream |
-| `topology` | `topology.py` | Network topology aggregation |
-| `executive` | `executive.py` | Executive reporting |
-| `cost` | `cost.py` | LLM cost intelligence |
-| `llm-log` | `llm_log.py` | Admin LLM interaction log |
-
-Feature modules contribute additional routers via `route_specs()`
-(`_mount_module_routers()` in `app.py`). The current production set
-(`forensics`, `vr`, `vulnerability`) each add at least one
-routed prefix; `hello_world` adds the reference module surface.
-
-### Summaries
-
-Every endpoint sets a `summary` string (typically under 60 chars):
-
-```python
-@router.get("", summary="List tasks visible to the authenticated user")
-```
-
-
-### Descriptions
-
-Complex endpoints add a `description` for the OpenAPI docs:
-
-```python
-@router.get(
-    "/reports/{run_id}/count",
-    response_model=DataEnvelope[ReportCountResponse],
-    summary="Get count breakdown for report",
-    description="Return semantic count breakdown for a vulnerability report.",
-)
-```
-
----
-
-## Accessing the Docs
-
-- **Swagger UI:** `http://localhost:8000/docs`
-- **ReDoc:** `http://localhost:8000/redoc`
-- **Raw OpenAPI JSON:** `http://localhost:8000/openapi.json`
-
----
-
-*Source: `src/aila/api/app.py` (router mounts + middleware chain),
-`src/aila/api/errors/` (envelope handlers),
-`src/aila/api/schemas/envelope.py` (success envelope).*
+Related design documents: [ARCHITECTURE.md](ARCHITECTURE.md), [LLD.md](LLD.md), [COMMATRIX.md](COMMATRIX.md), and [DATA_FLOW.md](DATA_FLOW.md).

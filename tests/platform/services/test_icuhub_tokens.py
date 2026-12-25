@@ -155,13 +155,16 @@ async def test_code_exchange_uses_wire_contract_and_discards_initial_access_toke
 
 
 @pytest.mark.asyncio
-async def test_full_code_exchange_requires_execution_scopes_and_selected_connections(monkeypatch) -> None:
+@pytest.mark.parametrize("connection_ids", [[], ["connection-1"]])
+async def test_full_code_exchange_requires_execution_scopes_and_preserves_connections(
+    monkeypatch, connection_ids
+) -> None:
     full_scope = "offline_access connections:read connections:manage operations:execute actions:execute"
     client = _wire(
         monkeypatch,
         httpx.MockTransport(lambda _request: httpx.Response(
             200,
-            json=_token_response(scope=full_scope, connection_ids=["connection-1"]),
+            json=_token_response(scope=full_scope, connection_ids=connection_ids),
         )),
     )
 
@@ -170,7 +173,7 @@ async def test_full_code_exchange_requires_execution_scopes_and_selected_connect
     )
 
     assert result.scopes == full_scope.split()
-    assert result.connection_ids == ["connection-1"]
+    assert result.connection_ids == connection_ids
 
 
 @pytest.mark.asyncio
@@ -183,9 +186,6 @@ async def test_full_code_exchange_requires_execution_scopes_and_selected_connect
         )),
         ("bootstrap", _token_response(audience="icuhub-mcp")),
         ("bootstrap", _token_response(tenant_id="")),
-        ("full", _token_response(
-            scope="offline_access connections:read connections:manage operations:execute actions:execute"
-        )),
         ("full", _token_response(
             scope="offline_access connections:read connections:manage",
             connection_ids=["connection-1"],

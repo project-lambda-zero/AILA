@@ -488,7 +488,7 @@ def _summary_from_record(
     """Project a ``VRProjectRecord`` row to the public ``VRProjectSummary``.
 
     Target metadata (target_class, input_source, format) lives on the
-    linked vr_targets row -- callers can fetch it via /api/vr/targets/{id}.
+    linked vr_targets row -- callers can fetch it via /vr/targets/{id}.
     """
     return VRProjectSummary(
         id=record.id,

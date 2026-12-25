@@ -189,7 +189,8 @@ class _Registry:
         # Return ``arq.worker.Function`` objects keyed on the fully-qualified
         # ``{fn.__module__}.{fn.__qualname__}`` registry name so ARQ's
         # internal function map cannot collide across modules that happen to
-        # share a bare callable name (CLAUDE.md #19, #40-5). Without the
+        # share a bare callable name (see the qualified-name contract in
+        # ``docs/TASK_QUEUE_OPS.md``, #40-5). Without the
         # explicit ``name=`` override ARQ would fall back to
         # ``coroutine.__qualname__`` (bare), and a second module defining
         # e.g. ``run_target_analysis`` would silently overwrite the first --

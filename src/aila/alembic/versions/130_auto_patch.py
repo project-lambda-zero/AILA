@@ -65,7 +65,8 @@ Two supporting indexes:
 
 Every named constraint / index is module-prefixed
 (``platform_patch_attempt_``) because Postgres constraint names are
-schema-global (CLAUDE.md common mistake 21).
+schema-global (see the module-prefixed constraint rule in
+``docs/DATABASE_MIGRATIONS.md``).
 
 Revision ID: 130_auto_patch
 Revises:     129_router_hard_negatives

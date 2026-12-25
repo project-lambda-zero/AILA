@@ -39,7 +39,7 @@ class WorkspaceTheme(StrEnum):
 
 
 class VRWorkspaceCreate(BaseModel):
-    """Input payload for creating a workspace via POST /api/vr/workspaces."""
+    """Input payload for creating a workspace via POST /vr/workspaces."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -72,7 +72,7 @@ class VRWorkspaceSummary(BaseModel):
 
 
 class VRWorkspacePatch(BaseModel):
-    """Partial-update payload for PATCH /api/vr/workspaces/{id}.
+    """Partial-update payload for PATCH /vr/workspaces/{id}.
 
     Slug is immutable (URL-safe identifier is contract). Theme can be
     re-themed for UI grouping. Status flips between active / archived.

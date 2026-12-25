@@ -74,8 +74,9 @@ _JSON_COLUMNS: tuple[str, ...] = (
 
 
 def _constraint_name(column: str) -> str:
-    # Module-qualified per CLAUDE.md common mistake #21 (constraint names are
-    # unique per schema, not per table).
+    # Module-qualified per the constraint rule in
+    # ``docs/DATABASE_MIGRATIONS.md`` (constraint names are unique per schema,
+    # not per table).
     return f"ck_wfr_{column}_valid_json"
 
 

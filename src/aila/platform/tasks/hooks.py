@@ -601,10 +601,11 @@ async def _enqueue_dependents(completed_task_id: str) -> None:
                 # #40-5: enqueue with the fully-qualified ``fn_path``. ARQ's
                 # function map is keyed on the qualified registry name
                 # (``_Registry.all_functions``); the historical bare
-                # ``__qualname__`` inherited the cross-module collision from
-                # CLAUDE.md #19 -- two modules sharing a callable name would
-                # silently route the dependent to whichever module was
-                # loaded last.
+                # ``__qualname__`` was vulnerable to the cross-module collision
+                # addressed by the qualified-name contract in
+                # ``docs/TASK_QUEUE_OPS.md`` -- two modules sharing a callable
+                # name would silently route the dependent to whichever module
+                # was loaded last.
                 if not rec.fn_path or not rec.track:
                     _log.warning(
                         "_enqueue_dependents: skipping %s (fn_path=%s track=%s)",

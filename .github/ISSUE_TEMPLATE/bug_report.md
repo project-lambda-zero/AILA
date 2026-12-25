@@ -1,39 +1,46 @@
 ---
 name: Bug report
-about: Report a defect in AILA
+about: Report a reproducible defect in AILA
 title: ''
 labels: bug
 assignees: ''
 ---
 
+# Bug report
+
+> Do not report a suspected security vulnerability here. Use the private channel in [SECURITY.md](../../SECURITY.md). Remove credentials, tokens, private evidence, customer data, and sensitive target details from all attachments.
+
 ## What happened
 
-A clear, concrete description of the bug.
+Describe the concrete failure, including any error text that is safe to publish.
 
-## What you expected
+## Expected behavior
 
-What you thought should happen instead.
+Describe what should happen instead.
 
-## How to reproduce
+## Reproduction
 
 1.
 2.
 3.
 
+Include a minimal request, configuration, or synthetic input where useful. State whether reproduction requires live infrastructure or also fails in a focused test.
+
 ## Environment
 
-- AILA version (output of `git log -1 --format='%h %s'` or `pyproject.toml` version)
-- Python version (`python --version`)
-- OS and version
-- Frontend involved? (yes / no)
-- Module involved (vulnerability / forensics / vr / malware / hello_world / platform)
-- LLM provider, if relevant
+- AILA version or commit:
+- OS and version:
+- Python version:
+- Node.js and pnpm versions, if frontend-related:
+- Deployment mode (local, Compose, other):
+- Component or module (platform, vulnerability, vr, malware, forensics, pentest, hello_world, frontend):
+- Worker queue, if relevant:
+- LLM or MCP provider, if relevant, without credentials or private endpoint details:
 
-## Logs and screenshots
+## Evidence
 
-Attach relevant logs from the API, worker, or browser console. Mask any
-secrets, API keys, or customer data before posting.
+Attach redacted API, worker, or browser logs and screenshots. Identify whether the behavior was observed with live external systems or mocks.
 
-## Anything else
+## Additional context
 
-Additional context, related issues, or your hypothesis about the root cause.
+Add related issues, suspected root cause, and any workaround. Do not include secrets or private target data.

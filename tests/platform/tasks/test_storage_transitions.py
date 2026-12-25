@@ -150,7 +150,8 @@ async def test_set_queued_from_paused_enqueues_and_flips(
         call = pool.enqueue_job.await_args
         # #40-5: enqueue key is the fully-qualified fn_path (ARQ registry
         # name), not the bare __qualname__; the bare form inherited the
-        # cross-module collision documented in CLAUDE.md #19.
+        # cross-module collision addressed by the qualified-name contract in
+        # ``docs/TASK_QUEUE_OPS.md``.
         assert call.args == ("aila.platform.tasks.queue.some_fn",)
         assert call.kwargs["_queue_name"] == ARQ_QUEUE_KEY_TEMPLATE.format(track="platform")
         assert call.kwargs["_job_id"] == task_id

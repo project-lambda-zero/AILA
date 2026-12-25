@@ -1,671 +1,217 @@
 # AILA Pitfall Guide
 
-The top 20 mistakes discovered during the v1.5/v1.6/v1.7 deep review. Each pitfall was found in production code, fixed, and tested. Learn from them.
+[Documentation index](README.md) | [Golden rules](GOLDEN_RULES.md) | [Workflow guide](WORKFLOW_GUIDE.md) | [Test guide](TEST_GUIDE.md)
 
----
+These are current, source-backed failure modes and the contracts that avoid them. For detailed behavior, follow the linked owning guide instead of adding a second implementation convention.
 
-## 1. Sync session_scope() in async def
+## Async and database boundaries
 
-**Phase:** 99 (XCUT-10)
+### 1. Calling synchronous `session_scope()` in async code
 
-**Symptom:** Event loop blocks, other coroutines stall, apparent deadlock under load.
-
-**Mistake:**
+A synchronous session/DB operation on the event loop blocks other requests and tasks. Async routes, handlers, agents, and tests must use `UnitOfWork` or `async_session_scope()`.
 
 ```python
-async def get_findings(system_id: int):
-    with session_scope() as session:  # BLOCKS the event loop
-        return session.exec(select(Finding)).all()
+async with async_session_scope() as session:
+    result = await session.exec(statement)
+    await session.commit()
 ```
 
-**Fix:** Wrap in a sync helper and use `asyncio.to_thread()`:
+If a genuinely synchronous library must be called, use the platform's blocking-I/O boundary deliberately. Do not wrap the entire async request in a thread as a substitute for correct session ownership.
 
-```python
-async def get_findings(system_id: int):
-    def _query():
-        with session_scope() as session:
-            return session.exec(select(Finding)).all()
-    return await asyncio.to_thread(_query)
-```
+### 2. Creating a driver engine inside a feature module
 
-**Enforcement:** Honesty audit rule `sync_in_async` catches this at CI time.
+Modules should not import asyncpg/psycopg engine constructors or create independent pools. That bypasses team scope, cached-engine lifecycle, configuration, and test isolation. Use the platform UoW/session services.
 
----
+### 3. Using `session.add()` for a row that may already exist
 
-## 2. Redundant Depends() at Endpoint Level
+`add()` is an insert request for a new instance. Reusing a primary key can produce an integrity error. Load and update the row, or use `session.merge()` when insert-or-update by primary key is the intended contract. Consider relationships and team scope rather than merging arbitrary detached graphs.
 
-**Phases:** 65, 66, 70, 72
+### 4. Assuming commit makes response serialization safe
 
-**Symptom:** Double authentication check (harmless but misleading). Code suggests the endpoint has special auth requirements when it does not.
+A route can commit domain state and then fail while serializing a response. With `ConfigDict(extra="forbid")`, an undeclared summary kwarg is enough to trigger this. Every value passed to a response/summary model must be declared on that model and covered by a test that serializes the real result.
 
-**Mistake:**
+### 5. Treating bootstrap `create_all` as an upgrade migration
 
-```python
-router = APIRouter(dependencies=[Depends(require_api_key)])
+The repository has real bootstrap/runtime schema-creation paths, but they do not alter an existing table safely. Every persistent model change still needs an Alembic revision and an upgrade test against an existing database. Do not add ad hoc table DDL to compensate for a missing migration.
 
-@router.get("/items", dependencies=[Depends(require_api_key)])  # redundant
-async def list_items(): ...
-```
+### 6. Reusing generic constraint names across modules
 
-**Fix:** Remove endpoint-level `Depends` when the router already applies it:
+Use module-prefixed names for explicitly named constraints and indexes. This avoids cross-module name collisions and makes migration ownership clear. Never rename a constraint casually on a live schema without the corresponding migration.
 
-```python
-router = APIRouter(dependencies=[Depends(require_api_key)])
+### 7. Losing team or personal execution scope
 
-@router.get("/items")  # router-level dependency covers this
-async def list_items(): ...
-```
+Background work must use the identity persisted on `TaskRecord`; a worker does not inherit an API request's ambient context automatically. Submit root tasks with the correct user/team/grant identity and let `@platform_task` reconstruct/reauthorize it. Do not accept a team id from an untrusted task kwarg as authorization.
 
----
+## Module discovery and imports
 
-## 3. TestClient Deadlocks on SSE
+### 8. Adding a manual central module registration entry
 
-**Phase:** conftest.py design decision
+Feature modules are discovered with `pkgutil` from top-level packages under `aila.modules`. There is no central builtin module list to update. The package must satisfy the required layout and expose zero-argument `create_module()` returning `ModuleProtocol`.
 
-**Symptom:** Tests hang indefinitely when hitting SSE endpoints. No timeout, no error.
+### 9. Expecting `_template` to load in production
 
-**Mistake:**
+Packages whose short name starts with `_` are skipped. `_template` is a copy-me scaffold, not a live module. Rename the copied package, replace placeholders, set its real module id, migrations, tasks, and queues, and restart processes.
 
-```python
-from starlette.testclient import TestClient
-client = TestClient(app)
-response = client.get("/scans/run-001/progress")  # hangs forever
-```
+### 10. Declaring a `module_id` different from the folder name
 
-**Fix:** Use `httpx.AsyncClient` with `ASGITransport`:
+Discovery validates that `module_id` equals the package's short name. A mismatch disables that module with a startup warning. Keep folder, module id, config namespace, tool-key prefix, and shell module key aligned.
 
-```python
-from httpx import ASGITransport, AsyncClient
-async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
-    response = await client.get("/scans/run-001/progress")
-```
+### 11. Assuming API startup proves every module loaded
 
----
+Discovery catches specified import/validation failures, logs a warning, and skips the bad package so other modules can start. Check startup logs and the expected routes/tools rather than treating a healthy process as proof that every module loaded.
 
-## 4. SQLModel Metadata Collision
+### 12. Importing another feature module
 
-**Phase:** conftest.py design decision
+Python modules must not import each other's internals. Put genuinely shared contracts/services in platform, or communicate through public platform/module interfaces. Copying a domain-specific helper into several modules is not automatically reuse; first decide whether the behavior actually belongs to platform.
 
-**Symptom:** Test A creates table X, test B also creates table X but gets the schema from test A's engine. Phantom failures, wrong data, or "table already exists" errors.
+### 13. Turning the bootstrap exceptions into a general import permission
 
-**Mistake:** Sharing a single engine across tests or using module-scoped fixtures for the database.
+`platform/modules/builtin.py` may import the feature package for discovery. `platform/tasks/worker.py` may scan and import `<module>.workflow.task` to register decorators. These are composition/bootstrap exceptions, not permission for platform services to call module domain logic.
 
-**Fix:** Use `function`-scoped `test_db` fixture. Each test gets a fresh engine with its own `_ENGINES` and `_INITIALIZED_URLS` snapshot:
+### 14. Importing `api_router` eagerly in `module.py`
 
-```python
-@pytest.fixture(scope="function")
-def test_db(tmp_path):
-    # Create fresh engine, override global caches, restore after test
-    ...
-```
+Defer the router import to `route_specs()`. Eager imports can create module/runtime cycles and are checked by the honesty audit. Keep route-spec `tool_keys` tuple-valued as required by the protocol.
 
----
+### 15. Forgetting public exports
 
-## 5. module_id Does Not Match Folder Name
+Public modules and package `__init__.py` files declare accurate `__all__`. Do not export underscore-private names or leave stale exports after a rename. Underscore-prefixed private modules need no public export list.
 
-**Phase:** MODULE_STANDARD.md rule
+## Configuration and errors
 
-**Symptom:** Platform module loader rejects the module at boot with a descriptive error.
+### 16. Reading registry-owned configuration with `os.getenv`
 
-**Mistake:**
+Module/platform runtime knobs belong in a `ConfigRegistry` schema. Resolution supports environment, cached database value, and schema default, with cross-process invalidation through Redis. Direct environment reads bypass typing, defaults, administrative writes, and cache behavior.
 
-```python
-# Folder: src/aila/modules/vulnerability/
-module_id = "vuln"  # WRONG
-```
+### 17. Catching `Exception` without a boundary reason
 
-**Fix:** `module_id` must match the folder name exactly:
+Catch expected transport, timeout, parsing, or database exceptions at the layer that can handle them. Do not convert unexpected defects into empty results or fake success. Worker cron/reaper isolation is a deliberate operational boundary, not a pattern for ordinary domain handlers.
 
-```python
-MODULE_ID = Path(__file__).parent.name  # "vulnerability"
-```
+### 18. Returning success after an unavailable dependency
 
----
+If a required broker, LLM, analyzer, runtime, or backend operation is unavailable, return/raise the explicit unavailable or failure contract. Do not manufacture cached findings, progress, health, or completion.
 
-## 6. Prefix Duplication in Router Paths
+## Durable workflows and tasks
 
-**Phase:** MODULE_STANDARD.md rule
+### 19. Calling the engine from module orchestration
 
-**Symptom:** Routes 404 because the platform mounts at `/vulnerability` and the router defines `/vulnerability/findings`, producing `/vulnerability/vulnerability/findings`.
+Bind a `WorkflowDefinition` to `@platform_task(definition=...)`. Module routes and handlers should not create a second engine loop. The wrapper owns run creation, plan updates, execution, dispatcher handoff, and ARQ error integration.
 
-**Mistake:**
+### 20. Putting a workflow task where workers do not import it
 
-```python
-@router.get("/vulnerability/findings")
-async def list_findings(): ...
-```
+Worker bootstrap imports `<module>.workflow.task` for feature modules. A decorator in an unimported module never reaches ARQ's function map. Platform-owned tasks outside that convention must be listed in the explicit platform bootstrap imports.
 
-**Fix:** Router paths are relative to the mount prefix:
+### 21. Enqueueing a bare function qualname
 
-```python
-@router.get("/findings")
-async def list_findings(): ...
-```
+Task registry keys are fully qualified as `<python-module>.<qualname>`. Submit the decorated callable through `TaskQueue` and preserve `TaskRecord.fn_path` for resume/requeue. A bare `__qualname__` can be unresolved or collide with another module's function.
 
----
+### 22. Passing `track` to the `TaskQueue` constructor
 
-## 7. Non-Tuple tool_keys in ModuleRouteSpec
+The constructor takes `config_registry` and `module_id`. The track belongs to `submit(track=..., fn=..., kwargs=...)` and to `@platform_task(track=...)`.
 
-**Phase:** MODULE_STANDARD.md rule
+### 23. Passing Pydantic or Python objects as task kwargs
 
-**Symptom:** `TypeError` at construction because `ModuleRouteSpec` is a frozen dataclass.
+Task kwargs and workflow `StateResult.output` require strict JSON values. Serialize Pydantic models with `model_dump(mode="json")`; convert UUIDs, datetimes, enums, and dataclasses explicitly. Do not rely on `default=str`, which changes the deduplication contract.
 
-**Mistake:**
+### 24. Expecting state output to merge automatically
 
-```python
-ModuleRouteSpec(prefix="/x", router_factory=f, tool_keys=["a", "b"])
-```
+The next cursor receives exactly `StateResult.output`. Carry needed fields forward with `{**state_input, ...}` or return a new complete envelope. Empty output from a non-terminal handler is rejected.
 
-**Fix:** Use `tuple()`:
+### 25. Treating `on_success` as the runtime transition
 
-```python
-ModuleRouteSpec(prefix="/x", router_factory=f, tool_keys=("a", "b"))
-```
+The handler's `next_state` selects the next state. `on_success` declares graph metadata used for target/reachability validation. Keep both consistent; declaring an edge does not fix a handler that returns another destination.
 
----
+### 26. Making every timeout retriable
 
-## 8. Top-Level Import in route_specs()
+Timeouts are non-retriable by default. `timeout_retriable=True` re-enters the same state only while budget remains and is safe only when the handler reloads durable progress. Retrying a non-idempotent external operation after a client timeout can repeat the effect.
 
-**Phase:** MODULE_STANDARD.md rule
+### 27. Assuming cursor persistence gives exactly-once side effects
 
-**Symptom:** Importing the API router at the top of `module.py` pulls in FastAPI and all route dependencies at discovery time, slowing boot.
+A crash can happen after an external mutation but before cursor commit. Use stable domain keys, upserts, remote idempotency keys, and recorded resource ids. Never infer that a remote mutation did not happen merely because the local attempt timed out.
 
-**Mistake:**
+### 28. Manually rewriting reserved cursor states
 
-```python
-from my_module.api_router import create_my_router  # top-level
+`__succeeded__`, `__failed__`, `__cancelled__`, and `__crashed__` are terminal cursor states. `__paused__` is non-terminal and stores the prior state in `archived_state`. Use lifecycle/task controls and the admin reconciler; direct cursor or Redis edits can desynchronize the three execution signals.
 
-class MyModule:
-    def route_specs(self):
-        return [ModuleRouteSpec(prefix="/x", router_factory=create_my_router)]
-```
+### 29. Retrying an ambiguous deterministic submission blindly
 
-**Fix:** Deferred import inside `route_specs()`:
+A lost Redis response can occur after the broker accepted the job. With deterministic ids and preserved ambiguous submissions, locate and reconcile the exact task before retrying. Active-input deduplication and same-job-id recovery are safer than generating a fresh id.
 
-```python
-class MyModule:
-    def route_specs(self):
-        from my_module.api_router import create_my_router  # deferred
-        return [ModuleRouteSpec(prefix="/x", router_factory=create_my_router)]
-```
+### 30. Starting too few queues
 
----
+The full launcher has ten queues: `default`, `vr`, `vulnerability`, `forensics`, `malware`, `pentest`, `pentest_runtime`, `forensics_readiness`, `reporting`, and `sessions`. `make dev-all` starts only four; `start-linux.sh` omits `vr` and `malware`. A submitted task remains without execution if its track has no listener.
 
-## 9. Creating a New Session in seed_data()
+### 31. Forgetting that workers do not reload
 
-**Phase:** MODULE_STANDARD.md rule
+Restart every affected worker after Python task/workflow/agent changes. Use targeted `start.sh restart-worker <queue>` where available. Check import/registration warnings after restart.
 
-**Symptom:** Locked DB or missing writes. The second session's commits are invisible to the caller's transaction.
+### 32. Treating queue depth as the only liveness signal
 
-**Mistake:**
+`TaskRecord.status`, workflow cursor state, and ARQ in-progress/queue keys can disagree. Inspect all relevant signals and use `POST /admin/reconcile` for supported per-task healing. Do not call a task live merely because one row says `running`.
 
-```python
-def seed_data(self, session):
-    with session_scope() as new_session:  # WRONG: second connection
-        new_session.add(MyRecord(...))
-        new_session.commit()
-```
+## Tests and quality gates
 
-**Fix:** Use the provided session:
+### 33. Running the shared fixtures against a valuable database
 
-```python
-def seed_data(self, session):
-    session.add(MyRecord(...))
-    session.commit()
-```
+The test bootstrap terminates other connections, drops and recreates `public`, creates the schema, and stamps Alembic head. Use a dedicated disposable `aila_test` URL only. Never point it at development or production.
 
----
+### 34. Assuming `make dev-up` creates `aila_test`
 
-## 10. Table Not Registered in SchemaRegistry
+The Compose app database and the test database are distinct. Create the test database once or configure another dedicated URL. The bootstrap creates the pgvector extension and schema after connecting.
 
-**Phase:** MODULE_STANDARD.md rule
+### 35. Claiming either that no test needs Redis or that every test does
 
-**Symptom:** `sqlalchemy.exc.OperationalError: no such table: my_record` at runtime.
+JWT revocation and many broker edges are mocked/reset by shared fixtures. Real queue, stream, worker-health, and recovery tests still require Redis or declare a reachability skip. Match infrastructure to the focused test's actual behavior.
 
-**Mistake:** Forgetting `schema_registry.push(MyRecord)` in `register_tools()`.
+### 36. Expecting `ASGITransport` to run FastAPI lifespan
 
-**Fix:**
+The shared async client creates app state explicitly and does not run lifespan by default. Initialize lifespan-owned dependencies in the test or use a lifespan-aware harness. For SSE, use bounded async streams rather than reading an infinite response to completion.
 
-```python
-def register_tools(self, tool_registry, settings, registry=None, schema_registry=None):
-    if schema_registry is not None:
-        schema_registry.push(MyRecord)
-    ...
-```
+### 37. Sharing one test database across concurrent pytest processes
 
----
+The schema reset and per-test row deletion are process-local coordination mechanisms, not cross-process isolation. Give concurrent runs different database URLs.
 
-## 11. Cross-Module Imports
+### 38. Saying pytest-asyncio or frontend tests are missing
 
-**Phase:** 99 (XCUT-11)
+`pytest-asyncio` is declared in the `dev` extra and `asyncio_mode = "auto"` is configured. The shell has real Vitest/jsdom/Testing Library tests under `frontend/src` and frontend scripts. Run `pnpm --filter @aila/shell test`.
 
-**Symptom:** Honesty audit fails with `import_boundary` violation.
+### 39. Treating `make check` or CI as the complete test suite
 
-**Mistake:**
+`make check` runs static/compile/typecheck gates, not pytest, Vitest, frontend lint, production build, or security scans. Current CI adds the frontend build but runs neither pytest nor Vitest; frontend lint is non-blocking there. Report each verification separately.
 
-```python
-# In aila/modules/network_scan/service.py
-from aila.modules.vulnerability.db_models import LatestFindingRecord
-```
+## Frontend workspace and UI
 
-**Fix:** Use platform contracts or services for cross-module data.
+### 40. Creating a per-module frontend package
 
-**Enforcement:** Honesty audit rules `import_boundary` and `api_imports_module_internals`.
+There is one runtime SPA, `@aila/shell`. Add API types/hooks, navigation, page configs or bespoke registry entries, and optional shell wizards/widgets. No `frontendSpec`, extension-registry package, or module-owned frontend workspace is part of the current architecture.
 
----
+### 41. Adding a rail page without a registry entry
 
-## 12. Missing __all__
+`openNamedPage` resolves `<module>:<page>` through the page registry. Add the `PAGE_CONFIGS` or `BESPOKE` entry in the same change as `MODULES`. Apply the same resolution check to wizard and widget targets.
 
-**Phase:** CLAUDE.md rule, Golden Rule 16
+### 42. Adding an undeclared bare import or literal shared version
 
-**Symptom:** Public API surface is ambiguous. `from module import *` pulls in everything including internal helpers.
+Declare runtime/build imports in `frontend/package.json`. Reference shared versions through the pnpm catalogs and regenerate `pnpm-lock.yaml` with `pnpm install`; do not hand-edit it.
 
-**Mistake:**
+### 43. Reintroducing a no-CSS-framework rule
 
-```python
-# public module with no __all__
-def my_function(): ...
-def _internal_helper(): ...
-```
+The shell currently uses Tailwind 4 and shadcn, with `globals.css` importing Tailwind/shadcn/tw-animate/tw-shimmer and Vite using `@tailwindcss/vite`. Use existing shadcn primitives, Tailwind utilities, theme tokens, and product-specific CSS coherently. Do not add a competing framework or a parallel token system.
 
-**Fix:**
+### 44. Writing a new chat shell
 
-```python
-__all__ = ["my_function"]
+The workstream chat uses assistant-ui and shell-owned thread/attachment/tool-approval elements. Extend those components and the existing session runtime. Do not add a second chat framework or a module-local imitation.
 
-def my_function(): ...
-def _internal_helper(): ...
-```
+### 45. Calling `fetch()` directly from a page
 
----
+Use the typed client and hooks in `frontend/src/api/` so bearer renewal, team scope, errors, and query behavior remain consistent. The existing routing model uses History API query strings; do not add a second router for one page.
 
-## 13. HTTPException Inside asyncio.to_thread
+### 46. Reporting optimistic success without backend confirmation
 
-**Phase:** 72
+Disable/wait/render according to actual request and stream state. Show explicit errors and unavailable states. Vitest tests should verify this behavior rather than mock a success that the component invented itself.
 
-**Symptom:** FastAPI cannot catch HTTPException raised in a thread. The exception propagates as an unhandled error (500).
+## Related references
 
-**Mistake:**
-
-```python
-async def invoke_tool(key: str):
-    def _run():
-        tool = registry.get(key)
-        if tool is None:
-            raise HTTPException(status_code=404, detail="Tool not found")
-        return tool.execute()
-    return await asyncio.to_thread(_run)
-```
-
-**Fix:** Move HTTPException to the router boundary:
-
-```python
-async def invoke_tool(key: str):
-    def _run():
-        tool = registry.get(key)
-        if tool is None:
-            return None
-        return tool.execute()
-    result = await asyncio.to_thread(_run)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Tool not found")
-    return result
-```
-
----
-
-## 14. os.getenv for Configurable Values
-
-**Phase:** 64
-
-**Symptom:** Configuration scattered across environment variables instead of centralized in ConfigRegistry.
-
-**Mistake:**
-
-```python
-jwt_expiry = int(os.getenv("JWT_EXPIRY_SECONDS", "3600"))
-```
-
-**Fix:** Use `get_task_tuning()` or ConfigRegistry:
-
-```python
-from aila.tasks.constants import get_task_tuning
-jwt_expiry = get_task_tuning("jwt_expiry_seconds")
-```
-
----
-
-## 15. Empty Results: pages=1 Instead of pages=0
-
-**Phase:** 65
-
-**Symptom:** API returns `pages: 1` for empty result sets, misleading clients into thinking there is one page of data.
-
-**Mistake:**
-
-```python
-pages = 1  # always at least 1 page
-```
-
-**Fix:**
-
-```python
-pages = 1 if items else 0
-```
-
----
-
-## 16. ValueError Not Caught at Router Boundary
-
-**Phase:** 66
-
-**Symptom:** `ValueError` from a service method propagates as 500 instead of 422.
-
-**Mistake:**
-
-```python
-@router.put("/config/{namespace}")
-async def update_config(namespace: str, body: ConfigUpdate):
-    registry.set(namespace, body.key, body.value)  # raises ValueError on invalid input
-```
-
-**Fix:** Catch ValueError and convert to 422:
-
-```python
-@router.put("/config/{namespace}")
-async def update_config(namespace: str, body: ConfigUpdate):
-    try:
-        registry.set(namespace, body.key, body.value)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e)) from e
-```
-
----
-
-## 17. SEED_VERSION Type Mismatch
-
-**Phase:** 92
-
-**Symptom:** `seed_data()` never recognizes the existing seed version because `1 != "1"` (int vs str comparison). Module re-seeds on every startup.
-
-**Mistake:**
-
-```python
-SEED_VERSION = 1  # int
-```
-
-**Fix:** `SeedVersionRecord.seed_version` is a string column:
-
-```python
-SEED_VERSION = "1"  # str
-```
-
----
-
-## 18. Missing session.refresh() After Commit
-
-**Phase:** 102
-
-**Symptom:** `sqlalchemy.orm.exc.DetachedInstanceError` when accessing record attributes after commit.
-
-**Mistake:**
-
-```python
-session.add(record)
-session.commit()
-# record is now detached -- accessing record.id raises DetachedInstanceError
-return record.id
-```
-
-**Fix:** Refresh the record after commit:
-
-```python
-session.add(record)
-session.commit()
-session.refresh(record)
-return record.id
-```
-
----
-
-## 19. Hardcoded None for Score in system_findings
-
-**Phase:** 87
-
-**Symptom:** System findings always show `score: null` even when `LatestFindingRecord` has a real score.
-
-**Mistake:**
-
-```python
-return {"score": None, "cve_id": r.cve_id, ...}
-```
-
-**Fix:** Use the actual value:
-
-```python
-return {"score": r.score, "cve_id": r.cve_id, ...}
-```
-
----
-
-## 20. Not Cleaning Up Orphaned DB Records
-
-**Phase:** 81
-
-**Symptom:** Rejected task submissions leave WAITING records in the database, polluting queries and counts.
-
-**Mistake:**
-
-```python
-def submit_task(task):
-    record = TaskRecord(status="WAITING", ...)
-    session.add(record)
-    session.commit()
-    if has_cycle(task):
-        raise ValueError("Cycle detected")  # orphaned WAITING record left behind
-```
-
-**Fix:** Clean up the record on rejection:
-
-```python
-def submit_task(task):
-    record = TaskRecord(status="WAITING", ...)
-    session.add(record)
-    session.commit()
-    if has_cycle(task):
-        session.delete(record)
-        session.commit()
-        raise ValueError("Cycle detected")
-```
-
----
-
-## 21. Bare `except Exception` Without Justification
-
-**Source:** `.claude/CLAUDE.md` mistake #2; honesty audit rules `bare_exception_wrap`, `silent_exception`, `broad_exception_catch`.
-
-**Symptom:** The honesty audit fails with `broad_exception_catch` or `silent_exception`. Real failures get swallowed; debugging is impossible.
-
-**Mistake:**
-
-```python
-try:
-    advisory = client.fetch(cve_id)
-except Exception:
-    advisory = None
-```
-
-**Fix:** Catch the exception types you actually expect. For infra paths, group them explicitly:
-
-```python
-try:
-    advisory = client.fetch(cve_id)
-except (OSError, TimeoutError, RuntimeError, httpx.HTTPError):
-    _log.exception("advisory fetch failed for %s", cve_id)
-    advisory = None
-```
-
-If a broad catch is genuinely required (top-level worker loop, callback boundary), leave a comment explaining why and re-raise or `_log.exception(...)` before swallowing.
-
----
-
-## 22. Schema Changes Without Alembic
-
-**Source:** `.claude/CLAUDE.md` mistake #6.
-
-**Symptom:** Tables created at runtime by `SQLModel.metadata.create_all()` from a tool or service. Production DB drifts from the migration head; rollbacks corrupt state.
-
-**Mistake:**
-
-```python
-# In some_service.py
-SQLModel.metadata.create_all(engine)
-```
-
-**Fix:** All DDL lives in `src/aila/alembic/versions/`. Write a migration:
-
-```bash
-alembic revision -m "NNN_my_module_tables"
-alembic upgrade head
-```
-
-Runtime `create_all()` is allowed only inside test fixtures that build a throwaway engine.
-
----
-
-## 23. Worker Bytecode Cache Staleness
-
-**Source:** `.claude/CLAUDE.md` mistake #8.
-
-**Symptom:** ARQ workers run old logic after a Python file edit. Tracebacks point at line numbers that no longer exist. The change works in the API but not the worker.
-
-**Mistake:** Assuming `--reload` semantics from `uvicorn` apply to the worker.
-
-**Fix:** Workers do not auto-reload. After Python file changes:
-
-```bash
-# Kill and restart the queue worker
-python -m aila worker -q vulnerability
-```
-
-If a traceback references stale line numbers, clear `__pycache__` directories under the touched modules and restart.
-
----
-
-## 24. Pydantic Models Passed As Task Kwargs
-
-**Source:** `.claude/CLAUDE.md` mistake #9.
-
-**Symptom:** `TypeError: Object of type RunState is not JSON serializable` raised when a `@platform_task` function is enqueued or `DurableStateMachine.execute()` runs.
-
-**Mistake:**
-
-```python
-await task_queue.submit(track="vr", fn=run_step, kwargs={"state": run_state})
-```
-
-**Fix:** Every kwarg to a `@platform_task`-decorated function or to `DurableStateMachine.execute()` MUST be JSON-serializable. Convert `BaseModel` instances:
-
-```python
-await task_queue.submit(
-    track="vr",
-    fn=run_step,
-    kwargs={"state": run_state.model_dump(mode="json")},
-)
-```
-
-The workflow engine validates kwargs at runtime and raises `TypeError` if a non-serializable value reaches the boundary.
-
----
-
-## 25. `session.add()` on a Possibly-Existing Row
-
-**Source:** `.claude/CLAUDE.md` mistake #10.
-
-**Symptom:** `IntegrityError` for a duplicate primary key when a row created by an earlier helper (e.g. `_ensure_run_record`) is `add()`-ed again later in the same flow.
-
-**Mistake:**
-
-```python
-record = WorkflowRunRecord(id=run_id, ...)
-session.add(record)   # always INSERT
-await session.commit()
-```
-
-**Fix:** When the row may already exist (created earlier by another helper, by `_ensure_run_record`, or by a sibling worker), use `session.merge()`:
-
-```python
-record = WorkflowRunRecord(id=run_id, ...)
-merged = await session.merge(record)   # INSERT or UPDATE on PK
-await session.commit()
-```
-
-`add()` always issues an INSERT; `merge()` issues INSERT-or-UPDATE based on the primary key.
-
----
-
-## 26. Frontend Bare Import Not Declared in `package.json`
-
-**Source:** `.claude/CLAUDE.md` mistake #11.
-
-**Symptom:** `pnpm install` fails with "ERR_PNPM_UNDECLARED_DEPENDENCY", or `tsc --noEmit` flags an unresolved import.
-
-**Mistake:** Adding `import { Foo } from "some-pkg"` inside `frontend/src` without listing `some-pkg` in `frontend/package.json`. The frontend is a single workspace package (`@aila/shell`); there are no per-module frontend packages.
-
-**Fix:** Declare the dependency in `frontend/package.json` through a catalog entry in `pnpm-workspace.yaml`:
-
-```json
-{
-  "dependencies": {
-    "some-pkg": "catalog:ui"
-  }
-}
-```
-
-Then `pnpm install` to relink.
-
----
-
-## 27. Literal Versions in `frontend/package.json`
-
-**Source:** `.claude/CLAUDE.md` mistake #13.
-
-**Symptom:** Versions of shared packages drift between `frontend/package.json`, `packages/typescript-config`, and `tools/oxlint`; two copies of `react` or `typescript` end up installed.
-
-**Mistake:**
-
-```json
-{ "dependencies": { "react": "19.2.7" } }
-```
-
-**Fix:** Every shared dep references a pnpm catalog entry from `pnpm-workspace.yaml`:
-
-```json
-{ "dependencies": { "react": "catalog:react19" } }
-```
-
-Add a new package to a catalog first, then reference it.
-
----
-
-## 28. Hand-Editing `pnpm-lock.yaml`
-
-**Source:** `.claude/CLAUDE.md` mistake #14.
-
-**Symptom:** `pnpm install` rewrites the file on the next run, undoing the edit. CI fails the lockfile-is-up-to-date check. Reproducible builds break.
-
-**Mistake:** Patching a version or `integrity:` hash directly in `pnpm-lock.yaml`.
-
-**Fix:** Treat the lockfile as generated output. Re-run `pnpm install` after any change to a `package.json` or to `pnpm-workspace.yaml`. The lockfile is regenerated deterministically from those inputs.
-
----
-
-## 29. Auto-Steering Messages Look Identical to Operator Messages
-
-**Source:** `src/aila/modules/vr/agents/auto_steering.py`.
-
-**Symptom:** An investigation receives what appears to be an operator chat post correcting a tool result, but no human typed it. The auto-steering subsystem posts corrective notices into the investigation message stream after tool dispatch when a result matches a known dead-end pattern (`read_lines` past EOF, `read_function` returning file-header garbage, hallucinated `index_id`, etc.). These messages take the same DB shape as a real operator chat post and land at PROMPT POSITION 2 on every branch's next turn under a banner that reads `*** OPERATOR STEERING -- MANDATORY OVERRIDE ***`.
-
-- **De-dupe key:** `(rule, target_file, target_symbol)` written to the indexed `auto_steering_key` column (migration 063). A recurring condition can re-fire once all prior matching posts are ACKed via the agent's `observables._acked_operator_messages` list.
-- **Failure mode:** if `maybe_post_auto_steering()` raises, the underlying tool result is still returned to the agent -- only the steering is lost.
-- **Adding a new rule:** implement `_detect_<X>` + `_derive_<X>_correction` in `auto_steering.py` and branch in `maybe_post_auto_steering`. NEVER filter by message content scanning; the dedup column is authoritative.
+- [Durable State Machine Design](DURABLE_STATEMACHINE_DESIGN.md)
+- [Task Queue Operations](TASK_QUEUE_OPS.md)
+- [Production Rubric](PRODUCTION_RUBRIC.md)
+- [Frontend Module Standard](FRONTEND_MODULE_STANDARD.md)
+- [API Errors](API_ERRORS.md)

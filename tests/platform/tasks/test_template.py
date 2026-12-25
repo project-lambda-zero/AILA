@@ -161,7 +161,8 @@ def test_all_functions_returns_arq_functions_keyed_on_qualified_name() -> None:
     # ``{fn.__module__}.{fn.__qualname__}`` -- the same value stored in
     # ``TaskRecord.fn_path`` and used by every enqueue call site. Wrapping
     # with an explicit name prevents the cross-module ``__name__``
-    # collision documented in CLAUDE.md #19: two modules each defining
+    # collision addressed by the qualified-name contract in
+    # ``docs/TASK_QUEUE_OPS.md``: two modules each defining
     # e.g. ``run_target_analysis`` would otherwise clobber one another in
     # ARQ's internal function map.
     fns = _REGISTRY.all_functions()

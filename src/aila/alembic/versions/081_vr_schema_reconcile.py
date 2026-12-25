@@ -6,7 +6,8 @@ prefixed in migration 068. Migration 068 renamed the malware-side
 constraints; the VR-side constraints kept their generic names. This
 migration prefixes both VR constraints so the model and the migrated
 production database converge on the same names, matching the wider
-per-module naming convention (CLAUDE.md Common Mistake #21).
+per-module naming convention (see the module-prefixed constraint rule in
+``docs/DATABASE_MIGRATIONS.md``).
 
 Renames (guarded with ``IF EXISTS`` so a re-run on a database that
 already carries the new names is a no-op):

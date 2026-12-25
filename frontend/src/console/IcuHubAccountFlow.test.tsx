@@ -260,8 +260,11 @@ describe("AILA-rendered ICUHUB account flow", () => {
     }, expect.anything());
     expect(onNavigate).not.toHaveBeenCalled();
 
+    const approve = screen.getByRole("button", { name: "Approve authorization" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: /Jira production/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
     expect(onNavigate).toHaveBeenCalledOnce();
     expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, {
@@ -276,6 +279,23 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(document.documentElement.innerHTML).not.toContain("consent-csrf-capability");
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("approves an empty full grant so a first connection can be created", async () => {
+    api.getAuthorization.mockResolvedValue({ ...consentRequired, connections: [] });
+    const { onNavigate } = renderFlow();
+
+    expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+    expect(screen.getByText(/grants no existing connection access and enables first-connection creation/)).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve authorization" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
+
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
+    expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, expect.objectContaining({
+      decision: "approve",
+      connectionIds: [],
+    }), expect.anything());
   });
 
   it("shows bootstrap connections informationally and always approves with no connection IDs", async () => {

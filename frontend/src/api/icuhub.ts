@@ -114,7 +114,7 @@ export interface ConnectorManifest {
   scopes: Array<{ name: string; probe: string; requiredBy: string[] }>;
   operations: ManifestOperation[];
   actions: ManifestOperation[];
-  enrollment: { oauth: { supported: boolean; scopes: string[] } } | null;
+  enrollment: { oauth: { supported: boolean; scopes: string[] }; secretFields?: string[] } | null;
 }
 
 interface BrowserToken {
@@ -908,6 +908,7 @@ function parseConnectorManifest(kind: string, value: unknown): ConnectorManifest
     ? null
     : record(item.enrollment);
   const oauth = enrollment?.oauth === undefined ? undefined : record(enrollment.oauth);
+  const secretFields = enrollment?.secret_fields === undefined ? [] : stringList(enrollment.secret_fields);
   return {
     formatVersion: typeof item.format_version === "number" ? item.format_version : 1,
     kind,
@@ -926,8 +927,11 @@ function parseConnectorManifest(kind: string, value: unknown): ConnectorManifest
     }) : [],
     operations: Array.isArray(item.operations) ? item.operations.map(parseManifestOperation) : [],
     actions: Array.isArray(item.actions) ? item.actions.map(parseManifestOperation) : [],
-    enrollment: oauth?.supported === true
-      ? { oauth: { supported: true, scopes: oauth.scopes === undefined ? [] : stringList(oauth.scopes) } }
+    enrollment: enrollment && (oauth?.supported === true || secretFields.length > 0)
+      ? {
+        oauth: { supported: oauth?.supported === true, scopes: oauth?.scopes === undefined ? [] : stringList(oauth.scopes) },
+        secretFields,
+      }
       : null,
   };
 }

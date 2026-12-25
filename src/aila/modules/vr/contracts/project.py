@@ -10,7 +10,7 @@ Per D-53 refactor:
     before creating the project row.
   - VRProjectSummary no longer exposes target_class / input_source /
     target_format -- those live on VRTargetSummary, exposed via a
-    separate /api/vr/targets endpoint.
+    separate /vr/targets endpoint.
 
 The TargetClass / TargetFormat / InputSource StrEnums are preserved for
 the ingestion spec shape and continue to be used by the workstation-side
@@ -221,7 +221,7 @@ class VRProjectSummary(BaseModel):
     """Read-only summary of a VR project.
 
     Target metadata (target_class, input_source, format, etc) is no longer
-    exposed here -- call /api/vr/targets/{target_id} for the full target.
+    exposed here -- call /vr/targets/{target_id} for the full target.
     """
 
     model_config = ConfigDict(extra="forbid")

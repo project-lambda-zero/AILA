@@ -1819,7 +1819,7 @@ class RouterHardNegativeRecord(SQLModel, table=True):
 
     See migration 129_router_hard_negatives for constraint / index
     layout. Every constraint is ``router_hard_negative_``-prefixed
-    per the schema-global naming rule (CLAUDE.md common mistake 21).
+    per the schema-global naming rule in ``docs/DATABASE_MIGRATIONS.md``.
     """
 
     __tablename__ = "router_hard_negative"
@@ -1883,7 +1883,7 @@ class PlatformPatchAttemptRecord(SQLModel, table=True):
 
     See migration 130_auto_patch for the constraint / index layout.
     Every named constraint is ``platform_patch_attempt_``-prefixed per
-    the schema-global naming rule (CLAUDE.md common mistake 21).
+    the schema-global naming rule in ``docs/DATABASE_MIGRATIONS.md``.
 
     ``verify_status`` values:
         ``pending``   -- row created, verify not yet started (transient).

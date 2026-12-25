@@ -10,10 +10,10 @@ campaign points at the same row the project's `analysis_system_id`
 points at, the SSH bridge can reach it, and the heartbeat /
 compatibility surfaces work uniformly.
 
-Destructive: drops `workstation_host`. No production users per
-CLAUDE.md (single-tenant dev), so we don't bother backfilling -- any
-existing free-text values would not resolve to a `ManagedSystemRecord`
-id anyway.
+Destructive: drops `workstation_host`. This migration targeted a
+single-tenant development deployment with no production users, so no
+backfill was included -- any existing free-text values would not resolve
+to a `ManagedSystemRecord` id anyway.
 """
 from __future__ import annotations
 

@@ -388,10 +388,11 @@ describe("simple ICUHUB connector setup", () => {
     });
     expect(input.allowedOperations).not.toContain("delete_items");
     expect(input.allowedOperations).not.toContain("purge_project");
-    await waitFor(() => expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything()));
     await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
     expect(api.startLink.mock.calls[0][0]).toBe("full");
-    expect(await screen.findByText(/created and connectivity validated \(healthy\)/)).toBeTruthy();
+    expect(api.checkHealth).not.toHaveBeenCalled();
+    expect(api.createConnection.mock.invocationCallOrder[0]).toBeLessThan(api.startLink.mock.invocationCallOrder[0]);
+    expect(await screen.findByText(/created\. Select it in the ICUHUB authorization panel; health checks are available after authorization/)).toBeTruthy();
     await waitFor(() => expect(password.value).toBe(""));
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("fortify-secret");
     expect(api.listCredentials).not.toHaveBeenCalled();
@@ -431,16 +432,18 @@ describe("simple ICUHUB connector setup", () => {
     expect(screen.queryByText(/saved credential/i)).toBeNull();
   });
 
-  it("validates connectivity after creation and does not authorize an unhealthy connection", async () => {
+  it("does not health-check an unselected connection when authorization cannot start", async () => {
     api.checkHealth.mockResolvedValue({ status: "unhealthy", vendorVersion: null });
+    api.startLink.mockRejectedValue(new IcuHubDirectError("unavailable", 503));
     renderWithClient();
     await selectFortify();
     fillFortify();
     submitConnection();
 
-    expect((await screen.findByRole("alert")).textContent).toContain("was created, but connectivity validation returned unhealthy");
-    expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything());
-    expect(api.startLink).not.toHaveBeenCalled();
+    expect((await screen.findByRole("alert")).textContent).toContain("was created, but authorization could not be started");
+    expect(api.checkHealth).not.toHaveBeenCalled();
+    expect(api.startLink).toHaveBeenCalledWith("full", expect.anything());
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
   });
 
   it("does not report success or retain the password when creation needs approval", async () => {
@@ -456,28 +459,28 @@ describe("simple ICUHUB connector setup", () => {
     expect(api.startLink).not.toHaveBeenCalled();
   });
 
-  it("makes setup unavailable for unknown required settings without inventing values", async () => {
+  it("renders unknown required scalar settings with human labels and empty values", async () => {
+    useTokenConnector();
     api.getManifest.mockResolvedValue({
-      ...fortifyManifest,
+      ...tokenManifest,
       configSchema: {
-        type: "object",
+        ...tokenManifest.configSchema,
         properties: {
-          base_url: { type: "string", title: "Base URL" },
+          ...tokenManifest.configSchema.properties,
           region: { type: "string", title: "Internal region" },
         },
-        required: ["base_url", "region"],
+        required: [...(tokenManifest.configSchema.required ?? []), "region"],
       },
     });
     renderWithClient();
-    fireEvent.click(await screen.findByRole("button", { name: "Select Fortify SSC" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Select Generic" }));
 
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Simple setup is unavailable");
-    expect(alert.textContent).toContain("cannot be inferred safely");
-    expect(alert.textContent).not.toMatch(/region|base_url|Internal/);
-    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    const region = await screen.findByLabelText("Internal Region") as HTMLInputElement;
+    expect(region.value).toBe("");
+    expect(screen.getByLabelText("Base URL")).toBeTruthy();
+    expect(screen.getByLabelText("API token")).toBeTruthy();
+    expect(screen.queryByText(/Simple setup is unavailable/)).toBeNull();
     expect((screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.submit(screen.getByRole("form", { name: "Create Fortify SSC connection" }));
     expect(api.createConnection).not.toHaveBeenCalled();
   });
 
@@ -492,6 +495,17 @@ describe("simple ICUHUB connector setup", () => {
     await selectFortify();
     expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("");
     expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
+  });
+
+  it("health-checks a grant-selected connection from management", async () => {
+    useTokenConnector();
+    api.listConnections.mockResolvedValue([connection()]);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Check health" }));
+
+    await waitFor(() => expect(api.checkHealth).toHaveBeenCalledWith("c1", expect.anything()));
+    expect(await screen.findByText("Connection health: healthy.")).toBeTruthy();
   });
 
   it("deletes a selected connection through the existing management action", async () => {

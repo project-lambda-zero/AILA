@@ -1,274 +1,150 @@
 # Data Protection and Redaction
 
-How AILA prevents sensitive data from leaking into LLM prompts, API responses, audit logs, and reports. Three systems work together: **data posture mode**, **classification and redaction**, and **input/output sanitization**.
+AILA combines LLM prompt classification, configurable redaction, call-site input sanitization, response sanitization, bounded audit retention, encrypted secrets, and protected workflow error messages. These controls reduce specific disclosure risks; they are not a complete data-loss-prevention system or a guarantee that every sensitive value is detected.
 
----
+Related references: [security model](SECURITY_MODEL.md), [schema overview](DB_SCHEMA.md), and [LLM persistence](database/execution.md#llm-persistence).
 
-## Data Posture Mode
+## LLM pipeline position
 
-A global switch that controls how aggressively the platform handles sensitive data in LLM interactions. Configurable at runtime via ConfigRegistry or environment variable.
+The registered pipeline defaults to:
+
+```text
+classify -> provider call -> validate -> gate -> verify -> seal
+```
+
+Classification is the pre-call step. Gate and verification can make nested model calls; nested calls still classify, validate, and seal, while skipping recursive gate and verify steps.
+
+Per-task configuration can enable or disable known steps and reorder the known pre/post lists. Unknown names are dropped. Classification, validation, gate, verification, and seal default to fail-closed on unexpected step errors, unless a task explicitly configures fail-open behavior. Intentional classification and confidence rejections propagate regardless of that fail mode.
+
+## Data posture
+
+The `platform.data_posture_mode` ConfigRegistry key controls classification. As with other registry values, `AILA_PLATFORM_DATA_POSTURE_MODE` is the environment override and takes precedence over the persisted value.
+
 | Mode | Behavior |
 |---|---|
-| `transparent` | Skip classification entirely. All prompts marked PUBLIC. No redaction. Use only with a local LLM or a host you operate. Shipped in `.env.example` as the dev convenience default. |
-| `standard` | Full classification. RESTRICTED prompts are handled per task-type config: either blocked (`fail`) or redacted (`redact`). The in-process fallback when `AILA_PLATFORM_DATA_POSTURE_MODE` is unset or carries an unrecognized value (`resolve_posture()` in `platform/llm/config.py`). |
-| `paranoid` | Full classification. RESTRICTED prompts are always redacted, never blocked. Use when you want the scan to complete but with sensitive tokens replaced. |
-### Configuration
+| `transparent` | Skip pattern classification, label the call PUBLIC, and perform no classification redaction. Use only when this disclosure behavior is acceptable for the selected model endpoint. |
+| `standard` | Classify all string message content. RESTRICTED content blocks by default or is redacted when the task type explicitly selects `redact`. |
+| `paranoid` | Classify all string message content and always redact RESTRICTED matches instead of blocking the call. |
 
-```bash
-# Environment variable (highest priority)
-AILA_PLATFORM_DATA_POSTURE_MODE=transparent
+A missing posture behaves as standard. The shipped development environment example selects transparent mode; that is a development choice, not a production recommendation.
 
-# Or via Config page / API
-PUT /config/platform/data_posture_mode
-{"value": "standard"}
+Configure a posture explicitly before using a third-party model endpoint:
+
+```text
+platform.data_posture_mode = standard
 ```
 
-Resolution chain: env var `AILA_PLATFORM_DATA_POSTURE_MODE` -> ConfigRegistry
-`platform.data_posture_mode` -> in-process fallback `"standard"`. The shipped
-`.env.example` sets the value to `transparent` for local-LLM development; flip
-to `standard` or `paranoid` before pointing the platform at a third-party API.
+## Classification and redaction
 
-### Where it's read
+Classification scans each message's string `content`, aggregates matches, and assigns the highest level. Non-string content is skipped by this regex classifier.
 
-`platform/llm/config.py::LLMConfigProvider.resolve_posture()` is called by the
-classify pipeline step before every LLM call. The posture mode is stamped on
-the pipeline context (`ctx["posture_mode"]`) and persisted in the audit seal.
-
----
-
-## Classification and Redaction
-
-The `classify` step is the first pre-call step in the LLM pipeline. It scans every message for sensitive patterns and classifies the prompt.
-
-### Pipeline position
-
-```
-classify -> [API call] -> validate -> gate -> verify -> seal
-   ^
-   |
-   This step. Runs BEFORE the LLM call.
-```
-
-### Classification levels
-
-| Level | Meaning | Example patterns |
+| Pattern | Level | Detection and redaction |
 |---|---|---|
-| `PUBLIC` | No sensitive data detected | CVE IDs, package names |
-| `INTERNAL` | Contains infrastructure identifiers | Public IPs, FQDNs |
-| `RESTRICTED` | Contains secrets or private network data | RFC1918 IPs, SSH keys, credentials, passwords |
+| `rfc1918_ip` | RESTRICTED | Private IPv4 ranges; replaced with `[REDACTED-IP]` when restricted redaction is active. |
+| `public_ip` | INTERNAL | Other IPv4 addresses. Private addresses already matched by the private-range pattern are not double-counted. |
+| `fqdn` | INTERNAL | Hostnames with at least three labels. Common filename extensions and version-like strings are excluded. |
+| `ssh_key` | RESTRICTED | Private-key header; replaced with `[REDACTED-KEY]`. |
+| `credential` | RESTRICTED | Assignment-shaped passwords, tokens, API keys, secrets, access keys, and private keys; replaced with `[REDACTED-CRED]`. |
+| `cve_id` | PUBLIC | CVE identifiers; does not escalate classification and has no redaction tag. |
 
-### Built-in patterns
+Only RESTRICTED patterns are replaced by this step. INTERNAL classification is metadata, not a request to redact every internal host or address.
 
-| Pattern | Detects | Level | Redaction tag |
-|---|---|---|---|
-| `rfc1918_ip` | `10.x.x.x`, `172.16-31.x.x`, `192.168.x.x` | RESTRICTED | `[REDACTED-IP]` |
-| `public_ip` | Any IPv4 address | INTERNAL | `[REDACTED-IP]` |
-| `fqdn` | Fully qualified domain names (3+ labels) | INTERNAL | `[REDACTED-HOST]` |
-| `ssh_key` | `-----BEGIN * PRIVATE KEY-----` | RESTRICTED | `[REDACTED-KEY]` |
-| `credential` | `password=`, `api_key=`, `token=`, `secret=` | RESTRICTED | `[REDACTED-CRED]` |
-| `cve_id` | `CVE-2024-1234` | PUBLIC | *(not redacted)* |
+In standard posture, the task key is:
 
-False positive guards:
-- FQDN matches that end in file extensions (`.py`, `.json`, `.tar.gz`) are excluded
-- Version-like strings (`v1.2.3`) are excluded from FQDN matching
-- Public IP matches that are actually RFC1918 addresses are deduplicated
-
-### What happens when RESTRICTED is detected
-
-Depends on posture mode and per-task-type config:
-
-```
-RESTRICTED detected
-  |
-  +-- posture == transparent?
-  |     -> skip (already returned before classification runs)
-  |
-  +-- posture == paranoid?
-  |     -> redact all RESTRICTED tokens, continue with LLM call
-  |
-  +-- posture == standard?
-        |
-        +-- behavior == "fail" (default)?
-        |     -> raise ClassificationBlockedError, LLM call never happens
-        |
-        +-- behavior == "redact"?
-              -> redact all RESTRICTED tokens, continue with LLM call
+```text
+platform.llm_pipeline_classify_restricted_behavior_<task_type>
 ```
 
-### Per-task-type behavior config
+Only the value `redact` selects redaction. Missing or other values select `fail`, which raises `ClassificationBlockedError` before the provider call. Paranoid posture bypasses this per-task decision and redacts. Transparent posture returns before pattern scanning.
 
-Each module's task types can be configured independently:
+Redaction mutates the outgoing message list and records replacement counts in pipeline context. It is regex-based and can miss unstructured credentials, encoded secrets, non-string content, and sensitive meaning that does not match a pattern.
 
-```bash
-# Allow redacted send for vulnerability scoring (instead of blocking)
-AILA_PLATFORM_LLM_PIPELINE_CLASSIFY_RESTRICTED_BEHAVIOR_SCORING=redact
+Extensions can register additional `SensitivePattern` definitions at startup. Treat new patterns as code changes with focused tests for false positives, match overlap, and redaction behavior.
 
-# Block forensics freeflow (sensitive evidence must not reach external LLM)
-AILA_PLATFORM_LLM_PIPELINE_CLASSIFY_RESTRICTED_BEHAVIOR_FORENSICS_FREEFLOW=fail
+## Input sanitization
+
+`sanitize_input` is a utility invoked by call sites, not an automatic pipeline step. It:
+
+1. applies Unicode NFKC normalization;
+2. removes zero-width and direction-override characters;
+3. removes registered case-insensitive prompt-injection patterns.
+
+Built-in patterns cover common system-override phrases, system tags, role prefixes, delimiter lines, and role-labelled code fences. Additional injection patterns can be registered by name.
+
+Use it at trust boundaries where external text is incorporated into a prompt. It does not prove that the remaining text is benign, and it is not a substitute for separating instructions from data, tool allowlists, operation confirmation, or scoped credentials.
+
+Routed knowledge retrieval has a separate relevance and sanitization/classification gate. Agent code should use that routed path rather than inserting arbitrary stored knowledge directly into prompts.
+
+## Output sanitization
+
+After pipeline processing, the LLM client applies `sanitize_output` before returning response content to callers and downstream persistence. It removes the registered script/iframe/object/embed patterns, `javascript:` markers, inline event-handler assignments, and disallowed control characters while preserving tab, newline, and carriage return.
+
+The seal step runs before this final response enrichment, so the seal covers the pipeline response while callers receive sanitized content. This is a narrow response cleanup, not a general-purpose HTML sanitizer. Browser components must still render untrusted text safely and avoid unsafe HTML injection.
+
+## Audit and retained content
+
+### Classification events
+
+Classification events contain task type, model and provider routing metadata, classification, matched pattern names, redaction state, and posture. They do not include the prompt body in the classification event payload.
+
+### Audit seals
+
+`auditsealrecord` stores seal and input/output hashes, model and task type, prompt content hash and version where available, classification, confidence, validation result, posture, and key id.
+
+Full prompt and response bodies are disabled by default. Opt in per task type with:
+
+```text
+platform.llm_seal_store_content_<task_type> = true
 ```
 
-Or via Config page:
-```
-PUT /config/platform/llm_pipeline_classify_restricted_behavior_scoring
-{"value": "redact"}
-```
+When enabled:
 
-### Redaction in practice
+- the message list and response are candidates for persistence;
+- new rows are encrypted when seal HMAC key material is available;
+- successful encryption clears the plaintext content columns;
+- encryption failure currently falls back to plaintext content columns and logs a warning.
 
-When redaction is active, RESTRICTED-level tokens are replaced **in the message list itself** before the LLM call:
+The administrator LLM-content endpoint returns plaintext seal content when present. It does not decrypt the encrypted seal columns. Enabling the toggle therefore does not guarantee that the current UI can display every retained body.
 
-```
-Before: "Check SSH access to 192.168.1.50 with password=hunter2"
-After:  "Check SSH access to [REDACTED-IP] with [REDACTED-CRED]"
-```
+Treat this option as sensitive-content retention. Define access, retention, backup, and deletion handling before enabling it.
 
-The LLM sees only redacted content. The pipeline context records:
-- `ctx["redacted"] = True`
-- `ctx["redacted_count"] = 2`
+### Cost previews
 
-This is logged in the audit seal but the original unredacted prompt is **not persisted anywhere**.
+`llm_cost_records` independently persists bounded last-user-message and response previews, normally up to 200 characters each after whitespace normalization. Before storage, the client applies the recursive replay-redaction projection; if that projection fails, the preview is withheld or marked accordingly.
 
-### Custom patterns
+Consequently, disabling full seal content does not mean that every LLM row is content-free. Exports and retention reviews must include cost previews as well as seals, transcripts, messages, tool results, and domain evidence.
 
-Modules can register additional patterns at startup:
+## Workflow errors and operational logs
 
-```python
-from aila.platform.llm.classify import register_pattern, ClassificationLevel
+`safe_exc_message` controls exception text written to `workflow_state_transitions`:
 
-register_pattern(
-    name="internal_hostname",
-    regex=r"\b(?:prod|staging|dev)-[a-z]+-\d+\b",
-    level=ClassificationLevel.INTERNAL,
-    redact_tag="[REDACTED-HOST]",
-)
-```
+- ordinary exceptions persist only their class name;
+- exceptions derived from `WorkflowSafeMessage` can persist their explicit message;
+- the transition writer bounds persisted error text;
+- full tracebacks go to server-side logs rather than the durable transition message.
 
----
+The platform also provides `redact_command_line` and `redact_secrets` for command lines, provider errors, known secret assignments, bearer values, and common bare API-key shapes. These helpers protect the boundaries where they are called; their existence does not prove that every arbitrary log field has been redacted.
 
-## Input Sanitization
+Server logs, external tracing, and provider logs remain operator-controlled data stores. Apply deployment-level access and retention policy to them.
 
-Separate from classification. Strips **prompt injection patterns** from untrusted text (CVE descriptions, user queries) before it enters an LLM prompt.
+## Reports, evidence, sessions, and files
 
-This is a utility function called at agent call sites, not a pipeline step. It runs **before** the pipeline.
+- `reportartifactrecord` stores report paths; CSV/JSON report content remains on the filesystem. Report-file retention can remove content while leaving descriptors.
+- `artifactrecord` can store text bodies inline and is not implicitly encrypted.
+- `evidence_artifact` describes encrypted chunks stored outside PostgreSQL. The database row contains offsets, hashes, paths, lengths, and key version, not plaintext evidence bytes.
+- Session attachment descriptors and parsed text chunks can contain sensitive document content even though original bytes are external.
+- Conversation messages, operation arguments, reasoning transcripts, pentest evidence, and module findings are domain data, not automatically redacted by the LLM classifier.
+- `secretrecord` protects application secret values with AES-256-GCM, but other database fields are not transparently encrypted by that mechanism.
 
-### Built-in injection patterns
+PostgreSQL dumps, report directories, evidence storage, attachment storage, logs, and the secret keyring require separate protection and coordinated recovery planning. Do not place real credentials or private identifiers in documentation, fixtures, tickets, or example output.
 
-| Pattern | Detects |
-|---|---|
-| `system_override` | "ignore all previous instructions", "you are now" |
-| `system_tag` | `system:`, `<<SYS>>`, `[INST]` |
-| `role_injection` | Lines starting with `assistant:`, `user:`, `human:` |
-| `delimiter_injection` | Lines of `---` or `===` (section breaks that could split prompts) |
-| `backtick_boundary` | ` ```system`, ` ```assistant` (code fence role injection) |
+## Operator configuration checklist
 
-### Usage
-
-```python
-from aila.platform.llm import sanitize_input
-
-clean_text = sanitize_input(untrusted_cve_description)
-# Injection patterns stripped, safe to embed in prompt
-```
-
-### Custom patterns
-
-```python
-from aila.platform.llm import register_injection_pattern
-
-register_injection_pattern(
-    "custom_override",
-    r"(?:disregard|forget)\s+(?:everything|all)",
-)
-```
-
----
-
-## Output Sanitization
-
-Strips XSS patterns and control characters from LLM response text **before database storage**.
-
-Runs inside `AilaLLMClient._single_call()` after every LLM response, before the response is returned to callers.
-
-### What it strips
-
-| Category | Patterns |
-|---|---|
-| XSS | `<script>`, `<iframe>`, `<object>`, `<embed>`, `javascript:`, `onXxx=` event handlers |
-| Control characters | `0x00-0x08`, `0x0B-0x0C`, `0x0E-0x1F` (preserves tab, newline, carriage return) |
-
-### Usage
-
-Automatic -- every LLM response is sanitized before returning. The sanitization count is logged but does not block the response.
-
----
-
-## Audit Trail
-
-Every LLM call produces an `AuditSealRecord` with:
-
-| Field | Content |
-|---|---|
-| `seal_hash` | HMAC-SHA256 over prompt + response + model + timestamp |
-| `classification_level` | PUBLIC, INTERNAL, or RESTRICTED |
-| `posture_mode` | transparent, standard, or paranoid |
-| `redacted` | Whether redaction was applied |
-| `task_type` | Which module task type made the call |
-| `model_id` | Which model was used |
-| `token_usage` | prompt_tokens, completion_tokens, total_tokens |
-| `estimated_cost_usd` | Per-call cost estimate |
-
-No prompt content is stored in audit records. The seal proves the call happened and what classification was applied, without retaining the sensitive data.
-
----
-
-## Exception Redaction
-
-Workflow engine transition rows in `workflow_state_transitions` redact
-exception text by default. `safe_exc_message()`
-(`src/aila/platform/workflows/log.py`) returns `type(exc).__name__` for any
-exception that is not a `WorkflowSafeMessage` subclass, so handler crashes
-cannot leak credentials or internal paths into the durable audit table.
-Handlers that want a longer message persisted must raise an exception that
-inherits from `WorkflowSafeMessage`; the writer then stores `str(exc)`
-truncated to 2000 characters. The full traceback always reaches structlog
-server-side via `logger.exception(...)`; only the persisted row is sanitized.
-
----
-
-## Report Artifact Protection
-
-- Report artifacts (CSV, JSON, PDF) are stored as **files on the filesystem**, not inline in the database. PDFs persist as file paths in `ReportArtifactRecord`; JSON results are stored through `ArtifactRecord`. No binary report bytes are kept in Redis task results.
-- The `report_store.py` rejects tilde (`~`) paths to prevent home-directory expansion in container environments.
-- Sensitive fields (SSH credentials, API keys) are excluded from exported report payloads via `to_payload()` exclusion lists.
-
----
-
-## Summary
-
-| Layer | What it protects | When it runs |
-|---|---|---|
-| Data posture mode | Controls classification aggressiveness | Before every LLM call |
-| Classification | Detects sensitive patterns in prompts | Pre-call pipeline step |
-| Redaction | Replaces RESTRICTED tokens with tags | Pre-call, when configured |
-| Input sanitization | Strips prompt injection from untrusted text | Before prompt assembly |
-| Output sanitization | Strips XSS and control chars from responses | After every LLM response |
-| Audit seals | Proves what happened without storing content | After every LLM call |
-| Exception redaction | Sanitizes error messages in audit records | On workflow state failures |
-| Report protection | Filesystem storage, path validation, field exclusion | At report persistence |
-
----
-
-## Configuration Reference
-
-| Variable | Code fallback | Shipped in `.env.example` | Effect |
-|---|---|---|---|
-| `AILA_PLATFORM_DATA_POSTURE_MODE` | `standard` | `transparent` | Global posture: `transparent` / `standard` / `paranoid`. |
-| `AILA_PLATFORM_LLM_PIPELINE_CLASSIFY_RESTRICTED_BEHAVIOR_{TASK_TYPE}` | `fail` | `transparent` for `scoring` and `synthesis` (no-op -- see note) | Per task type: `redact` (replace tokens and continue) is the only non-default; any other value, including the shipped `transparent`, resolves to `fail`. |
-
-The `transparent` value in `.env.example` for the restricted-behavior keys is
-a no-op: `_resolve_restricted_behavior()` recognises only `redact` as the
-non-default. While `AILA_PLATFORM_DATA_POSTURE_MODE=transparent` is set the
-classify step short-circuits to PUBLIC before the behavior key is consulted,
-so the value never matters in the shipped dev configuration.
-
-Both are configurable via environment variable, Config page (`/admin/config`), or `PUT /config/platform/{key}` API.
+1. Select `standard` or `paranoid` unless an intentional transparent-data policy applies to the model endpoint.
+2. Keep restricted behavior at `fail` unless a task has a reviewed reason to send redacted content.
+3. Add focused classification tests for custom sensitive formats and for non-string content handling.
+4. Call input sanitization at external-text prompt boundaries and use routed knowledge retrieval.
+5. Leave full seal-content retention off unless there is a reviewed operational need.
+6. Include cost previews, transcripts, artifacts, evidence, and external logs in data inventories.
+7. Protect the database, keyring, object stores, reports, and backups independently.
+8. Test redaction with representative data, but do not describe regex matching as exhaustive secret detection.

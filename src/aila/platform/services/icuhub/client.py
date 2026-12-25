@@ -306,7 +306,6 @@ class IcuHubClient:
             parsed.audience != "icuhub-api"
             or set(returned_scope.split()) != set(expected_scope.split())
             or (authorization_mode == "bootstrap" and bool(connections))
-            or (authorization_mode == "full" and not connections)
         ):
             raise IcuHubUnavailableError("ICUHUB returned an incompatible account-link grant")
         if parsed.token_type.lower() != "bearer":

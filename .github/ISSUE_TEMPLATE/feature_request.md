@@ -1,24 +1,36 @@
 ---
 name: Feature request
-about: Propose new functionality for AILA
+about: Propose a scoped improvement to AILA
 title: ''
 labels: enhancement
 assignees: ''
 ---
 
-## What problem does this solve
+# Feature request
 
-Describe the user-facing problem. Avoid jumping straight to the solution.
+## Problem and users
 
-## Proposed approach
+Describe the user-facing or operator-facing problem, who experiences it, and the current workaround. Start with the problem rather than a preferred implementation.
 
-How you would implement it. Include affected modules, new contracts,
-new tools, or new dependencies.
+## Proposed behavior
 
-## Alternatives considered
+Describe the observable behavior and the affected product surface, API, workflow, task queue, or module.
 
-Other approaches you ruled out and why.
+## Acceptance criteria
+
+- [ ]
+- [ ]
+
+Include success, failure, authorization, and recovery behavior where relevant.
+
+## Design and impact
+
+Summarize the proposed approach, affected contracts or persistence, and alternatives considered. Identify new dependencies, worker queues, migrations, deployment changes, documentation, or migration effort for existing users.
+
+## Security and privacy
+
+Describe trust boundaries, authorization requirements, secret handling, untrusted input, audit needs, and potential abuse. Do not include credentials, private evidence, or sensitive target details.
 
 ## Additional context
 
-Links to prior art, related issues, or external references.
+Link related issues, prior art, standards, or external references. Explain how success can be tested without relying only on mocks.

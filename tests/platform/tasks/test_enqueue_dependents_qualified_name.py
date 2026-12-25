@@ -5,8 +5,9 @@ fully-qualified registry name (``TaskRecord.fn_path``), not by the bare
 Two modules that happen to define ``run_target_analysis`` collide in
 ARQ's function map when either side keys on the bare name -- the
 dispatcher then routes the right job id to the wrong module's body
-(CLAUDE.md #19). ``_Registry.all_functions`` now hands ARQ each function
-under its fully-qualified ``{fn.__module__}.{fn.__qualname__}`` name, so
+(see the qualified-name contract in ``docs/TASK_QUEUE_OPS.md``).
+``_Registry.all_functions`` now hands ARQ each function under its
+fully-qualified ``{fn.__module__}.{fn.__qualname__}`` name, so
 every enqueue site MUST address ARQ by that same qualified key.
 
 These tests patch the ARQ pool so no live Redis is required. They assert
@@ -67,7 +68,8 @@ async def parent_and_dep(test_db: None) -> tuple[str, str, str]:  # noqa: ARG001
     dep_id = str(uuid.uuid4())
     # A qualified path chosen to expose the historical bug: the trailing
     # segment ``run_target_analysis`` collides with the malware module's
-    # own callable name per CLAUDE.md #19. Enqueuing by the bare segment
+    # own callable name; see the qualified-name contract in
+    # ``docs/TASK_QUEUE_OPS.md``. Enqueuing by the bare segment
     # would have shipped this dependent to whichever ``run_target_analysis``
     # ARQ resolved last; the qualified path pins it to this module.
     dep_fn_path = "aila.modules.vulnerability.tasks.run_target_analysis"
@@ -113,8 +115,8 @@ async def test_enqueue_dependents_uses_qualified_fn_path(
     ``fn_short = rec.fn_path.rsplit(".", 1)[-1]`` and enqueued by that
     bare name. ARQ's function map is now keyed on the fully-qualified
     registry name -- the bare form would miss on any bare-name
-    collision across modules (CLAUDE.md #19) and route the dependent
-    to whichever module ARQ imported last.
+    collision across modules (see ``docs/TASK_QUEUE_OPS.md``) and route the
+    dependent to whichever module ARQ imported last.
     """
     parent_id, dep_id, dep_fn_path = parent_and_dep
 
@@ -138,7 +140,8 @@ async def test_enqueue_dependents_uses_qualified_fn_path(
     call = pool.enqueue_job.await_args
     assert call.args == (dep_fn_path,), (
         "_enqueue_dependents must pass the fully-qualified fn_path so ARQ's "
-        "qualified-name registry resolves to the right module (CLAUDE.md #19)."
+        "qualified-name registry resolves to the right module; see "
+        "the qualified-name contract in ``docs/TASK_QUEUE_OPS.md``."
     )
     assert call.kwargs["_queue_name"] == ARQ_QUEUE_KEY_TEMPLATE.format(
         track="vulnerability",

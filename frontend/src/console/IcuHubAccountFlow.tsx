@@ -650,7 +650,7 @@ export default function IcuHubAccountFlow({
                   <p className="text-sm text-muted-foreground">
                     {view.consent.authorizationMode === "bootstrap"
                       ? "No personal connection exists yet. Approve bootstrap, create a connection, and authorize it later through full authorization."
-                      : "No active personal connections are available. Create one before approving."}
+                      : "No personal connections exist yet. Approving grants no existing connection access and enables first-connection creation. Authorize the new connection explicitly after creating it."}
                   </p>
                 ) : view.consent.authorizationMode === "bootstrap" ? (
                   <ul className="grid gap-2 text-sm">
@@ -686,7 +686,11 @@ export default function IcuHubAccountFlow({
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
-                  disabled={busy || (view.consent.authorizationMode === "full" && selectedConnectionIds.length === 0)}
+                  disabled={busy || (
+                    view.consent.authorizationMode === "full"
+                    && view.consent.connections.length > 0
+                    && selectedConnectionIds.length === 0
+                  )}
                   onClick={() => decide(view, "approve")}
                 >
                   {busy ? "Submitting authorization…" : "Approve authorization"}
