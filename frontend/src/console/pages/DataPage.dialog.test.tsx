@@ -100,7 +100,7 @@ describe("DataPage typed form dialog", () => {
     });
     const dialog = await screen.findByRole("dialog", { name: "vr · new workspace" });
     if (!(dialog instanceof HTMLElement)) throw new Error("create dialog is not rendered");
-    const main = container.querySelector("main.data-page");
+    const main = container.querySelector("article.data-page");
     const footer = container.querySelector(".window-footer");
     if (!(main instanceof HTMLElement) || !(footer instanceof HTMLElement)) {
       throw new Error("data page or window footer is not rendered");
@@ -118,16 +118,16 @@ describe("DataPage typed form dialog", () => {
     if (!(initial instanceof HTMLInputElement)) throw new Error("name field is not rendered");
     await until(() => document.activeElement === initial, "initial field focus");
     const close = dialog.querySelector("button[aria-label='close']");
-    const submit = dialog.querySelector("button[type='submit']");
-    if (!(close instanceof HTMLButtonElement) || !(submit instanceof HTMLButtonElement)) {
+    const cancel = Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === "cancel");
+    if (!(close instanceof HTMLButtonElement) || !(cancel instanceof HTMLButtonElement)) {
       throw new Error("dialog boundary controls are not rendered");
     }
 
-    submit.focus();
+    cancel.focus();
     await user.tab();
     await until(() => document.activeElement === close, "forward focus containment");
     await user.tab({ shift: true });
-    await until(() => document.activeElement === submit, "reverse focus containment");
+    await until(() => document.activeElement === cancel, "reverse focus containment");
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     await act(async () => {
@@ -242,7 +242,7 @@ describe("DataPage typed form dialog", () => {
       invoker.click();
     });
     const dialog = await screen.findByRole("dialog", { name: "vr · new workspace" });
-    const main = container.querySelector("main.data-page");
+    const main = container.querySelector("article.data-page");
     const name = dialog.querySelector("input[placeholder='Browser engines']");
     const slug = dialog.querySelector("input[placeholder='browser-engines']");
     const submit = dialog.querySelector("button[type='submit']");
@@ -251,6 +251,12 @@ describe("DataPage typed form dialog", () => {
         !(submit instanceof HTMLButtonElement)) {
       throw new Error("create dialog controls are not rendered");
     }
+
+    expect(name.required).toBe(true);
+    expect(slug.required).toBe(true);
+    expect(slug.getAttribute("aria-describedby")).toBe(
+      screen.getByText("lowercase alphanumeric + hyphen/underscore").id,
+    );
 
     await act(async () => {
       fireEvent.input(name, { target: { value: "Browser engines" } });

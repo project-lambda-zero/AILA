@@ -1,130 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
-import { useWorkflowTransition } from "../../api/admin";
-import { apiFetch } from "../../api/client";
+import { useWorkflowTransition, useWorkflowTransitions } from "../../api/admin";
+import type { WorkflowTransition } from "../../api/admin";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { KvGrid } from "./admin/kit";
-
-/** One row of GET /admin/workflows/runs/{run_id}/transitions
- * (schemas/transitions.py TransitionView). `input_hash`/`output_hash` are
- * audit-internal and never exposed; `error_message` is pre-redacted at write
- * time and passed through verbatim. */
-interface Transition {
-  run_id: string;
-  seq: number;
-  from_state: string | null;
-  to_state: string;
-  event: string;
-  duration_ms: number | null;
-  error_class: string | null;
-  error_message: string | null;
-  happened_at: string;
-  task_id: string | null;
-}
-
-/** A collapsed timeline segment: a single transition, or a run of >=2
- * consecutive transitions sharing the same `to_state` (repeat retries into the
- * same state), which AC4 collapses into one expandable row. */
-interface Segment {
-  key: string;
-  items: Transition[];
-}
-
-/** Group consecutive transitions by equal `to_state`. Order-preserving: a
- * segment holds one item unless the next transition lands in the same state. */
-function collapse(rows: Transition[]): Segment[] {
-  const segs: Segment[] = [];
-  for (const r of rows) {
-    const last = segs[segs.length - 1];
-    if (last && last.items[last.items.length - 1].to_state === r.to_state) {
-      last.items.push(r);
-    } else {
-      segs.push({ key: `${r.run_id}:${r.seq}`, items: [r] });
-    }
-  }
-  return segs;
-}
+import { WorkflowHistoryTimeline } from "./WorkflowHistoryTimeline";
 
 function fmtDuration(ms: number | null): string {
   if (ms == null) return "";
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
-}
-
-/** One transition rendered as a card: seq gutter, from -> to, timestamp, the
- * triggering event, duration, and (when present) the redacted error class +
- * message. */
-function TransitionCard({ t, selected = false, onSelect }: { t: Transition; selected?: boolean; onSelect?: (t: Transition) => void }): JSX.Element {
-  return (
-    <Button
-      type="button"
-      variant={selected ? "secondary" : "outline"}
-      aria-pressed={onSelect ? selected : undefined}
-      onClick={onSelect ? () => onSelect(t) : undefined}
-      className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 whitespace-normal rounded-md px-2 py-2 text-left"
-    >
-      <span className="flex min-w-0 items-baseline gap-2">
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">#{t.seq}</span>
-        <span className="min-w-0 break-words font-mono text-sm text-foreground">{t.from_state ?? "∅"} → {t.to_state}</span>
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">{t.happened_at}</span>
-      </span>
-      <span className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-muted-foreground">event</span>
-        <span className="font-mono text-muted-foreground">{t.event}</span>
-        {t.duration_ms != null ? (
-          <>
-            <span className="text-muted-foreground">took</span>
-            <span className="font-mono text-muted-foreground">{fmtDuration(t.duration_ms)}</span>
-          </>
-        ) : null}
-        {t.error_class ? <span className="font-mono text-[var(--status-warn-text)]">{t.error_class}</span> : null}
-      </span>
-      {t.error_message ? (
-        <span className="whitespace-pre-wrap break-words rounded-sm bg-[color-mix(in_srgb,var(--status-warn)_8%,transparent)] px-2 py-1 font-mono text-sm text-[var(--status-warn-text)]">{t.error_message}</span>
-      ) : null}
-    </Button>
-  );
-}
-
-/** A timeline segment. Single-item segments render the card directly; a run of
- * repeat retries into the same state renders one expandable header showing the
- * seq range + count, revealing the individual cards on expand. */
-function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq: number | null; onSelect: (t: Transition) => void }): JSX.Element {
-  const [open, setOpen] = useState(false);
-  if (seg.items.length === 1) return <TransitionCard t={seg.items[0]} selected={seg.items[0].seq === selectedSeq} onSelect={onSelect} />;
-  const first = seg.items[0];
-  const last = seg.items[seg.items.length - 1];
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="h-auto w-full min-w-0 justify-start gap-2 whitespace-normal border-dashed px-2 py-2 text-left"
-      >
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">
-          <span aria-hidden="true">{open ? "▾" : "▸"} </span>#{first.seq}–{last.seq}
-        </span>
-        <span className="min-w-0 break-words font-mono text-sm text-foreground">{first.from_state ?? "∅"} → {first.to_state}</span>
-        <span className="flex-1" />
-        <span className="shrink-0 font-mono text-sm text-primary">×{seg.items.length}</span>
-      </Button>
-      {open ? (
-        <div className="ml-1 flex flex-col gap-1 border-l border-border pl-3">
-          {seg.items.map((t) => (
-            <TransitionCard key={`${t.run_id}:${t.seq}`} t={t} selected={t.seq === selectedSeq} onSelect={onSelect} />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
 }
 
 /** Observed state machine derived from the transition rows: unique states as
@@ -141,7 +29,7 @@ interface StateEdge {
   count: number;
 }
 
-function buildStateMachine(rows: Transition[]): { nodes: StateNode[]; edges: StateEdge[] } {
+function buildStateMachine(rows: WorkflowTransition[]): { nodes: StateNode[]; edges: StateEdge[] } {
   const order: string[] = [];
   const edgeCounts = new Map<string, StateEdge>();
   for (const r of rows) {
@@ -163,7 +51,7 @@ const NODE_H = 30;
 const DIAGRAM_W = 480;
 const NODE_X = 24;
 
-function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
+function StateMachineDiagram({ rows }: { rows: WorkflowTransition[] }): JSX.Element {
   const { nodes, edges } = buildStateMachine(rows);
   const yOf = new Map(nodes.map((n) => [n.state, n.y]));
   const maxCount = Math.max(1, ...edges.map((e) => e.count));
@@ -251,18 +139,21 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
 export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown> }): JSX.Element {
   const runId = String(row["run_id"] ?? "");
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
-  const q = useQuery<Transition[]>({
-    queryKey: ["admin-workflow-transitions", runId],
-    queryFn: () => apiFetch<Transition[]>(`/admin/workflows/runs/${encodeURIComponent(runId)}/transitions`),
-    enabled: runId !== "",
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
+  const q = useWorkflowTransitions(runId);
   const seqQ = useWorkflowTransition(runId, selectedSeq);
 
   const rows = q.data ?? [];
-
-  const onSelect = (t: Transition): void => setSelectedSeq((cur) => (cur === t.seq ? null : t.seq));
+  const entries = useMemo(() => rows.map((transition) => ({
+    key: String(transition.seq),
+    sequence: transition.seq,
+    fromState: transition.from_state,
+    toState: transition.to_state,
+    happenedAt: transition.happened_at,
+    event: transition.event,
+    durationMs: transition.duration_ms,
+    errorClass: transition.error_class,
+    errorMessage: transition.error_message,
+  })), [rows]);
 
   let body: JSX.Element;
   if (q.isLoading) {
@@ -282,11 +173,11 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
     body = <Empty className="min-h-20 p-3"><EmptyHeader><EmptyTitle>no transitions recorded</EmptyTitle></EmptyHeader></Empty>;
   } else {
     body = (
-      <div className="flex flex-col gap-1">
-        {collapse(rows).map((s) => (
-          <SegmentRow key={s.key} seg={s} selectedSeq={selectedSeq} onSelect={onSelect} />
-        ))}
-      </div>
+      <WorkflowHistoryTimeline
+        entries={entries}
+        selectedKey={selectedSeq === null ? null : String(selectedSeq)}
+        onSelect={(entry) => setSelectedSeq((current) => current === entry.sequence ? null : entry.sequence)}
+      />
     );
   }
 

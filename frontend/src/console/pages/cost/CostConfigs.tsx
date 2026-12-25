@@ -209,7 +209,12 @@ export default function CostConfigs(): JSX.Element {
       </div>
     );
   } else if (query.error) {
-    body = <Alert variant="destructive"><AlertDescription>{apiErrMessage(query.error)}</AlertDescription></Alert>;
+    body = (
+      <div className="flex flex-col items-start gap-2 p-3">
+        <Alert variant="destructive"><AlertDescription>{apiErrMessage(query.error)}</AlertDescription></Alert>
+        <Button type="button" variant="outline" size="sm" onClick={() => void query.refetch()}>Retry cost configuration</Button>
+      </div>
+    );
   } else {
     body = (
       <div className="flex flex-col gap-6 p-4">

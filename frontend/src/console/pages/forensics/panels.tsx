@@ -109,6 +109,9 @@ export function CtlBtn({
   onClick,
   tone,
   disabled,
+  pressed,
+  expanded,
+  controls,
 }: {
   label: ReactNode;
   title?: string;
@@ -117,6 +120,9 @@ export function CtlBtn({
   onClick: () => void;
   tone?: ControlTone;
   disabled?: boolean;
+  pressed?: boolean;
+  expanded?: boolean;
+  controls?: string;
 }): JSX.Element {
   return (
     <Button
@@ -126,6 +132,9 @@ export function CtlBtn({
       className={controlClassName(tone)}
       title={title}
       aria-label={ariaLabel}
+      aria-pressed={pressed}
+      aria-expanded={expanded}
+      aria-controls={controls}
       disabled={disabled}
       onClick={disabled ? undefined : onClick}
     >

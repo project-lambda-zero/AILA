@@ -3,11 +3,13 @@
 import { readFileSync } from "node:fs";
 
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LeftRailProps } from "./contract";
+import type { LeftRailComponentProps } from "./LeftRail";
 import LeftRail from "./LeftRail";
+import { createWorkstream } from "./workstreams/model";
 
 const PRESENTATION_CSS = [
   "src/styles/globals.css",
@@ -34,7 +36,7 @@ vi.mock("../api/forensicsRail", () => ({
   useForensicsProjects: () => ({ data: [], isLoading: false, isError: false }),
 }));
 
-function railProps(overrides: Partial<LeftRailProps> = {}): LeftRailProps {
+function railProps(overrides: Partial<LeftRailComponentProps> = {}): LeftRailComponentProps {
   return {
     moduleId: "vr",
     activeRegistryKey: null,
@@ -48,6 +50,9 @@ function railProps(overrides: Partial<LeftRailProps> = {}): LeftRailProps {
     onOpenIntake: vi.fn(),
     onOpenSettings: vi.fn(),
     onOpenPage: vi.fn(),
+    workstreams: [],
+    activeWorkstreamId: null,
+    onRestorePage: vi.fn(),
     ...overrides,
   };
 }
@@ -93,12 +98,103 @@ describe("LeftRail active registry page", () => {
     const inactive = screen.getByRole("button", { name: "dashboard" });
     expect(inactive.getAttribute("aria-current")).toBeNull();
   });
+
+  it("keeps the active module, page, and admin category visible when accordions start closed", () => {
+    const pageView = render(<LeftRail {...railProps({ activeRegistryKey: "vr:targets", pagesOpen: false })} />);
+
+    expect(screen.getByRole("button", { name: "Pages" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "targets" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("button", { name: "vulnerability research" }).getAttribute("aria-current")).toBe("page");
+
+    pageView.unmount();
+    render(<LeftRail {...railProps({ activeRegistryKey: "admin:systems", adminOpen: false })} />);
+    expect(screen.getByRole("button", { name: "Admin settings" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "platform" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "systems" }).getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("LeftRail live pages", () => {
+  it("lists retained pages with their context and restores the owning workstream", async () => {
+    const user = userEvent.setup();
+    const retained = {
+      ...createWorkstream("ws-vr", "vr", "Heap review", "2026-12-25T10:00:00.000Z"),
+      page: {
+        id: "ws-vr:page",
+        title: "vr · targets",
+        moduleId: "vr",
+        registryKey: "vr:targets",
+        section: "targets",
+        investigationId: null,
+        windowKind: "page" as const,
+        fullscreen: false,
+      },
+    };
+    const other = createWorkstream("ws-malware", "malware", "Sample triage", "2026-12-25T10:01:00.000Z");
+    const props = railProps({ workstreams: [retained, other], activeWorkstreamId: other.id });
+    render(<LeftRail {...props} />);
+
+    const disclosure = screen.getByRole("button", { name: "Open pages" });
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    disclosure.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("list", { name: "Open pages" })).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("list", { name: "Open pages" })).toBeTruthy();
+
+    const openPage = screen.getByRole("button", { name: "vulnerability research / Heap review / vr · targets" });
+    expect(openPage.getAttribute("aria-current")).toBeNull();
+    expect(screen.getByRole("list", { name: "Open pages" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "workspaces" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "targets" })).toBeTruthy();
+
+    fireEvent.click(openPage);
+    expect(props.onRestorePage).toHaveBeenCalledWith("ws-vr");
+    expect(props.onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the focused retained page in a top-level switcher and scrolls it into view", () => {
+    const scrollIntoView = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    try {
+      const current = {
+        ...createWorkstream("ws-vr", "vr", "Heap review", "2026-12-25T10:00:00.000Z"),
+        activeSurface: "page" as const,
+        page: {
+          id: "ws-vr:page",
+          title: "vr · targets",
+          moduleId: "vr",
+          registryKey: "vr:targets",
+          section: "targets",
+          investigationId: null,
+          windowKind: "page" as const,
+          fullscreen: false,
+        },
+      };
+      render(<LeftRail {...railProps({ workstreams: [current], activeWorkstreamId: current.id, activeRegistryKey: "vr:targets" })} />);
+
+      const openPage = screen.getByRole("button", { name: "vulnerability research / Heap review / vr · targets" });
+      expect(openPage.getAttribute("aria-current")).toBe("page");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+
+      const switcher = screen.getByRole("region", { name: "Open pages switcher" });
+      const catalog = screen.getByRole("region", { name: "Module pages" });
+      expect(within(switcher).getByRole("list", { name: "Open pages" })).toBeTruthy();
+      expect(within(catalog).queryByRole("list", { name: "Open pages" })).toBeNull();
+      expect(within(catalog).getByRole("button", { name: "targets" })).toBeTruthy();
+      expect(screen.getByRole("navigation", { name: "Workspace navigation" }).querySelectorAll(".overflow-y-auto")).toHaveLength(0);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
 });
 
 describe("LeftRail administration menus", () => {
   it("keeps accordion expansion synchronized and resets categories when admin closes", () => {
     render(<AdminRailHarness />);
-    const adminToggle = screen.getByRole("button", { name: "admin settings" });
+    const adminToggle = screen.getByRole("button", { name: "Admin settings" });
     expect(adminToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("button", { name: "platform" })).toBeNull();
 
@@ -121,7 +217,7 @@ describe("LeftRail administration menus", () => {
     const reopenedPlatform = screen.getByRole("button", { name: "platform" });
     expect(reopenedPlatform.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("button", { name: "systems" })).toBeNull();
-    expect(screen.getByRole("button", { name: "user settings" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "User settings" })).toBeTruthy();
   });
 
   it("opens an admin page without collapsing either accordion", () => {
@@ -132,7 +228,7 @@ describe("LeftRail administration menus", () => {
     fireEvent.click(screen.getByRole("button", { name: "systems" }));
 
     expect(props.onOpenPage).toHaveBeenCalledWith("admin", "systems", "systems");
-    expect(screen.getByRole("button", { name: "admin settings" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("button", { name: "Admin settings" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("button", { name: "platform" }).getAttribute("aria-expanded")).toBe("true");
   });
 });

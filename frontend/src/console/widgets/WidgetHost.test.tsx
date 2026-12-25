@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import WidgetHost, { computeRects, type WidgetViewport } from "./WidgetHost";
 
+const widgetBehavior = vi.hoisted(() => ({ throwOnRender: false }));
+
 const widgetLayout = vi.hoisted(() => ({
   version: 1 as const,
   widgets: [{ id: "clock", kind: "clock" as const, side: "right" as const, order: 0 }],
@@ -22,7 +24,10 @@ vi.mock("./catalog", () => ({
       title: "clock",
       canFullscreen: false,
       defaultSize: { w: 220, h: 112 },
-      render: () => <div>clock body</div>,
+      render: () => {
+        if (widgetBehavior.throwOnRender) throw new TypeError("widget fixture failed");
+        return <div>clock body</div>;
+      },
     },
   },
 }));
@@ -35,7 +40,11 @@ vi.mock("../window", () => ({
   ),
 }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  widgetBehavior.throwOnRender = false;
+  vi.restoreAllMocks();
+});
 
 function viewport(overrides: Partial<WidgetViewport> = {}): WidgetViewport {
   return {
@@ -166,5 +175,33 @@ describe("WidgetHost minimized chip controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "close clock" }));
     expect(screen.queryByRole("button", { name: "close clock" })).toBeNull();
     expect(screen.queryByText("clock body")).toBeNull();
+  });
+});
+
+describe("WidgetHost render containment", () => {
+  it("keeps the shell mounted, names the failed widget, and retries it", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    widgetBehavior.throwOnRender = true;
+    const { container } = render(
+      <WidgetHost
+        moduleId="vr"
+        boundId={null}
+        adv={false}
+        onOpenPage={vi.fn()}
+        onUnbind={vi.fn()}
+      />,
+    );
+
+    expect(container.hasChildNodes()).toBe(true);
+    expect(screen.getByRole("button", { name: "minimize fixture" })).toBeTruthy();
+    expect(screen.getByText("clock widget failed to render")).toBeTruthy();
+    expect(screen.queryByText("widget fixture failed")).toBeNull();
+
+    widgetBehavior.throwOnRender = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("clock body")).toBeTruthy();
+    expect(screen.queryByText("clock widget failed to render")).toBeNull();
   });
 });

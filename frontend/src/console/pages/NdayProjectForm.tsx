@@ -31,7 +31,7 @@ import {
   validateIcuHubRepository,
 } from "../../api/sourceIntake";
 import { useSystems } from "../../api/systems";
-import type { EntityBindingProps, WindowChromeProps } from "../contract";
+import type { EntityBindingProps, PageOpenerProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -90,6 +90,16 @@ const emptyIngest = (): IngestState => ({
   buildArtifact: "",
   downloadUrl: "",
 });
+
+function QueryError({ resource, error, onRetry }: { resource: string; error: unknown; onRetry: () => void }): JSX.Element {
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>Could not load {resource}</AlertTitle>
+      <AlertDescription className="break-words">{error instanceof Error ? error.message : "The request failed."}</AlertDescription>
+      <Button type="button" variant="outline" size="sm" className="mt-2" onClick={onRetry}>Retry {resource}</Button>
+    </Alert>
+  );
+}
 
 function ingestReady(st: IngestState, connections: IcuHubConnection[]): boolean {
   if (st.mode === "binary") return st.binaryId.trim() !== "";
@@ -291,7 +301,7 @@ function IngestBlock({
  * Component
  * -------------------------------------------------------------------------- */
 
-export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps): JSX.Element {
+export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps & Pick<PageOpenerProps, "onOpenPage">): JSX.Element {
   const {
     investigationId,
     onBack,
@@ -302,6 +312,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
     title: windowTitle,
     isFocused,
     onFocus,
+    onOpenPage,
   } = props;
 
   const prefillCve = (investigationId ?? "").trim();
@@ -334,7 +345,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
   const wsRows = workspaces.data ?? [];
   const cveRows = cves.data ?? [];
   const busy = createProject.isPending;
-  const noSystems = !systems.isLoading && systemRows.length === 0;
+  const noSystems = !systems.isLoading && !systems.isError && systemRows.length === 0;
   const noPocExecutor = pocSystemId === "";
 
   // Idempotent defaults once the lists arrive.
@@ -407,15 +418,18 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
     if (systems.isLoading) {
       return <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading systems" /><span>loading systems…</span></div>;
     }
+    if (systems.isError) {
+      return <QueryError resource="systems" error={systems.error} onRetry={() => void systems.refetch()} />;
+    }
     if (noSystems) {
-      return <Empty className="gap-0 border-0 p-3"><EmptyDescription>no systems registered -- add one from platform · systems first</EmptyDescription></Empty>;
+      return <Empty className="gap-0 border-0 p-3"><EmptyDescription>No systems registered. Add an analysis workstation from Platform · Systems first.</EmptyDescription></Empty>;
     }
     const key = allowNone ? "poc-system" : "analysis-system";
     return (
-      <Select value={value || "__none__"} onValueChange={(selected) => onChange(selected === null || selected === "__none__" ? "" : selected)}>
-        <SelectTrigger id={key} className="w-full" aria-label={allowNone ? "poc executor host" : "analysis workstation"}><SelectValue /></SelectTrigger>
+      <Select value={value || null} onValueChange={(selected) => onChange(selected ?? "")}>
+        <SelectTrigger id={key} className="w-full" aria-label={allowNone ? "poc executor host" : "analysis workstation"}><SelectValue placeholder={allowNone ? "Use analysis workstation" : "Select a system"} /></SelectTrigger>
         <SelectContent>
-          {allowNone || value === "" ? <SelectItem value="__none__">{allowNone ? "— none (uses analysis workstation) —" : "select a system"}</SelectItem> : null}
+          {allowNone || value === "" ? <SelectItem value={null}>{allowNone ? "Use analysis workstation" : "Select a system"}</SelectItem> : null}
           {systemRows.map((s) => <SelectItem key={s.id} value={String(s.id)}>{s.name} · {s.host}</SelectItem>)}
         </SelectContent>
       </Select>
@@ -481,13 +495,18 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                     <FieldLabel htmlFor="nday-workspace">workspace</FieldLabel>
                     {workspaces.isLoading ? (
                       <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
+                    ) : workspaces.isError ? (
+                      <QueryError resource="workspaces" error={workspaces.error} onRetry={() => void workspaces.refetch()} />
                     ) : wsRows.length === 0 ? (
-                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from vr · workspaces first</EmptyDescription></Empty>
+                      <Empty className="gap-1 border-0 p-3">
+                        <EmptyDescription>No workspaces available. Create a workspace before starting a reproduction.</EmptyDescription>
+                        {onOpenPage ? <Button type="button" variant="outline" size="sm" onClick={() => onOpenPage("vr", "workspaces", "vr · workspaces")}>Create workspace</Button> : null}
+                      </Empty>
                     ) : (
-                      <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}>
-                        <SelectTrigger id="nday-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
+                      <Select value={workspaceId || null} onValueChange={(value) => setWorkspaceId(value ?? "")}>
+                        <SelectTrigger id="nday-workspace" className="w-full" aria-label="workspace"><SelectValue placeholder="Select a workspace" /></SelectTrigger>
                         <SelectContent>
-                          {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
+                          {workspaceId === "" ? <SelectItem value={null}>Select a workspace</SelectItem> : null}
                           {wsRows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}{w.slug ? ` · ${w.slug}` : ""}</SelectItem>)}
                         </SelectContent>
                       </Select>
@@ -505,13 +524,15 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
                   {cveMode === "registry" ? (
                     cves.isLoading ? (
                       <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading CVEs" /><span>loading cves…</span></div>
+                    ) : cves.isError ? (
+                      <QueryError resource="CVEs" error={cves.error} onRetry={() => void cves.refetch()} />
                     ) : cveOptions.length === 0 ? (
-                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>registry empty -- switch to manual entry or ingest a cve from vr · cves</EmptyDescription></Empty>
+                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>No CVEs are registered. Switch to manual entry or ingest a CVE from VR · CVEs.</EmptyDescription></Empty>
                     ) : (
-                      <Select value={cveId || "__none__"} onValueChange={(value) => setCveId(value === null || value === "__none__" ? "" : value)}>
-                        <SelectTrigger id="nday-cve" className="w-full" aria-label="CVE"><SelectValue /></SelectTrigger>
+                      <Select value={cveId || null} onValueChange={(value) => setCveId(value ?? "")}>
+                        <SelectTrigger id="nday-cve" className="w-full" aria-label="CVE"><SelectValue placeholder="Select a CVE" /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="__none__">— select a cve —</SelectItem>
+                          <SelectItem value={null}>Select a CVE</SelectItem>
                           {cveOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
                         </SelectContent>
                       </Select>
@@ -589,6 +610,11 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
               <Button type="button" variant="outline" onClick={onBack}>
                 {created ? "close" : "cancel"}
               </Button>
+              {created && onOpenPage ? (
+                <Button type="button" onClick={() => onOpenPage("vr", "projects", created.name, created.id)}>
+                  open project
+                </Button>
+              ) : null}
               <span className="flex-1" />
               {busy ? <span className="flex items-center gap-2 text-[13px] text-primary" role="status"><Spinner aria-label="Submitting project" /><span>submitting…</span></span> : null}
               {!created ? (

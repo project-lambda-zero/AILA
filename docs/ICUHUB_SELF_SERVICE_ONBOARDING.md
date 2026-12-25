@@ -9,10 +9,10 @@ AILA accounts remain administrator-controlled. ICUHUB local signup, when enabled
 - An active AILA user account. API keys and shared service identities cannot create a personal link.
 - An ICUHUB deployment and a configured AILA confidential consumer client: base URL, client ID, client secret, exact callback URL, and link-return URL.
 - Matching HTTPS origins outside explicit loopback development, with browser CORS access from AILA to ICUHUB.
-- ICUHUB local authentication and signup enabled for local accounts, or configured enterprise OIDC. Local signup and recovery require deployment SMTP.
+- ICUHUB local authentication and signup enabled for local accounts, or configured enterprise OIDC. Signup works without SMTP and immediately creates a usable account. SMTP enables pending-account email verification; recovery additionally requires real delivery and `ICUHUB_RECOVERY_ENABLED=true`.
 - Vendor credentials and vendor tenant authorization appropriate for each connection.
 
-A god-tier AILA administrator configures the deployment client. AILA stores that client secret encrypted through `SecretStore`; it is not a vendor credential or a substitute for a user's grant. See [Deployment](DEPLOYMENT.md) and [Environment variables](ENV_VARS.md).
+A platform AILA administrator configures the deployment client. AILA stores that client secret encrypted through `SecretStore`; it is not a vendor credential or a substitute for a user's grant. See [Deployment](DEPLOYMENT.md) and [Environment variables](ENV_VARS.md).
 
 ## Trust boundaries
 
@@ -31,7 +31,7 @@ Each browser-originated ICUHUB management request obtains a fresh single-use bea
 2. Review the connector catalog if useful. Public catalog and manifest browsing is available before linking.
 3. Select **Connect ICUHUB account**. Account Connect starts `full` authorization, not the management-only bootstrap mode. Reauthorization also uses `full`.
 4. Complete the ICUHUB authentication prompt:
-   - For a local account, use the enabled sign-in, signup, email-verification, and recovery forms.
+   - For a local account, use the enabled sign-in and registration forms. Without SMTP, the new account is immediately usable; with SMTP, complete email verification before signing in. Recovery is available only when explicitly enabled with real delivery.
    - For enterprise authentication, follow the configured OIDC path.
 5. Review the requested full scopes: `offline_access`, `connections:read`, `connections:manage`, `operations:execute`, and `actions:execute`.
 6. Select the exact personal connections to authorize and approve or deny consent. When no personal connections exist, approving the empty selection grants no existing connection access and enables first-connection creation.
@@ -60,11 +60,11 @@ The form hides fixed technical defaults and operation flags. It enables declared
 To create the connection:
 
 1. Enter the base URL and required credential fields. URLs must use HTTP or HTTPS; production deployments should use HTTPS.
-2. Select **Create personal connection**.
-3. The browser submits nonsecret configuration and the secret values directly to ICUHUB. AILA generates a unique display identity and sends only manifest-declared non-destructive operations.
-4. AILA clears the entered secret values from the form state. The browser does not health-check the new connection because it is not selected in the current grant.
-5. AILA starts another explicit `full` authorization immediately after creation. Select the new connection in the ICUHUB consent panel to add it to the grant.
-6. After authorization, open the connection's management controls and select **Check health** to validate connectivity.
+2. Select **Test integration**.
+3. The browser sends the manifest-derived configuration and credential values directly to ICUHUB for validation and save authorization. ICUHUB tests the integration before saving it; a failed test saves nothing, so correct the reported fields and try again.
+4. AILA clears the entered secret values from the form state and query data. It does not run a separate health check on the new connection before authorization.
+5. After a successful save, AILA starts another explicit `full` authorization. Select the new connection in the ICUHUB consent panel to add it to the grant.
+6. After authorization, open the connection's management controls and select **Check health** when you want to revalidate connectivity.
 
 Creation does not gate authorization on a health check. A connection that is created but not selected remains outside the grant. Once authorized, an unhealthy connection remains available for review, rotation, health rechecks, or deletion. An approval-required response is not reported as a successful mutation. New connections are never added to an existing grant silently.
 
@@ -85,7 +85,7 @@ For a selected connection, the console supports:
 
 | State or symptom | Action |
 |---|---|
-| `not_configured` | Ask a god-tier administrator to configure all deployment-client fields and its encrypted secret. |
+| `not_configured` | Ask a platform administrator to configure all deployment-client fields and its encrypted secret. |
 | `unlinked` or `revoked` | Start Account Connect and complete full authorization. |
 | `reauthorization_required` | Reauthorize the exact user/team/grant binding and reselect connections. |
 | `unavailable` | Verify ICUHUB health, network policy, TLS, CORS, and deployment-client configuration before retrying. |

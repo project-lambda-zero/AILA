@@ -136,13 +136,14 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
         </datalist>
         <SubmitButton label="load" disabled={keyDraft.trim() === ""} />
       </form>
+      <QueryState loading={keysQ.isLoading} error={keysQ.error} empty={false} emptyText="" onRetry={() => void keysQ.refetch()} />
 
       {key === "" ? (
         <div className="text-sm text-muted-foreground">Load a prompt key to inspect its aliases and versions.</div>
       ) : (
         <>
           <Section title={`aliases · ${key}`}>
-            <QueryState loading={aliasesQ.isLoading} error={aliasesQ.error} empty={(aliasesQ.data ?? []).length === 0} emptyText="no aliases registered for this key" />
+            <QueryState loading={aliasesQ.isLoading} error={aliasesQ.error} empty={(aliasesQ.data ?? []).length === 0} emptyText="no aliases registered for this key" onRetry={() => void aliasesQ.refetch()} />
             {(aliasesQ.data ?? []).length > 0 ? (
               <KvGrid rows={(aliasesQ.data ?? []).map((a) => [a.alias, `v${a.version} · updated ${fmtTime(a.updated_at)}`] as const)} />
             ) : null}
@@ -186,7 +187,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
           </Section>
 
           <Section title="versions">
-            <QueryState loading={versionsQ.isLoading} error={versionsQ.error} empty={(versionsQ.data ?? []).length === 0} emptyText="no versions registered for this key" />
+            <QueryState loading={versionsQ.isLoading} error={versionsQ.error} empty={(versionsQ.data ?? []).length === 0} emptyText="no versions registered for this key" onRetry={() => void versionsQ.refetch()} />
             {(versionsQ.data ?? []).length > 0 ? (
               <Table rows={versionsQ.data ?? []} columns={versionColumns} rowKey={(v) => v.version} />
             ) : null}
@@ -203,7 +204,7 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
             </div>
             {diffA !== "" && diffB !== "" ? (
               <>
-                <QueryState loading={bodyA.isLoading || bodyB.isLoading} error={bodyA.error ?? bodyB.error} empty={false} emptyText="" />
+                <QueryState loading={bodyA.isLoading || bodyB.isLoading} error={bodyA.error ?? bodyB.error} empty={false} emptyText="" onRetry={() => { void bodyA.refetch(); void bodyB.refetch(); }} />
                 {bodyA.data && bodyB.data ? <DiffView a={bodyA.data.body} b={bodyB.data.body} /> : null}
               </>
             ) : (

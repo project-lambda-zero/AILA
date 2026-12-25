@@ -59,7 +59,7 @@ export interface SessionAttachmentMetadata {
   media_type: string;
   size_bytes: number;
   sha256: string;
-  status: "parsing" | "ready" | "failed";
+  status: "parsing" | "ready" | "failed" | "deleting";
   chunk_count: number;
   character_count?: number;
   error: string | null;

@@ -12,7 +12,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Field, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
 import {
@@ -53,6 +53,7 @@ import IcuHubSimpleConnectionForm, {
 import type { SimpleConnectionDraft } from "./IcuHubSimpleConnectionForm";
 import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
 import type { IcuHubEmailCapability } from "./IcuHubAccountFlow";
+import { formatTimestamp } from "./pages/badges";
 
 export function icuHubKeys(
   userId: string,
@@ -89,8 +90,34 @@ function allowedByDefault(manifest: ConnectorManifest): string[] {
   )];
 }
 
+const CONNECTOR_BRAND_NAMES: Record<string, string> = {
+  archer: "Archer",
+  bitbucket_cloud: "Bitbucket Cloud",
+  f5_bigip: "F5 BIG-IP",
+  forcepoint_dlp: "Forcepoint DLP",
+  fortify_fod: "Fortify FoD",
+  fortify_ssc: "Fortify SSC",
+  generic_git: "Generic Git",
+  github: "GitHub",
+  github_enterprise_server: "GitHub Enterprise Server",
+  gitlab: "GitLab",
+  gitlab_self_managed: "GitLab Self-Managed",
+  google_threat_intelligence: "Google Threat Intelligence",
+  invicti_enterprise: "Invicti Enterprise",
+  invicti_standard: "Invicti Standard",
+  jira_cloud: "Jira Cloud",
+  jira_dc: "Jira DC",
+  kubernetes: "Kubernetes",
+  mend_sca: "Mend SCA",
+  nessus: "Nessus",
+  openshift: "OpenShift",
+  prisma_cloud: "Prisma Cloud",
+  smtp: "SMTP",
+};
+
 function productDisplayName(kind: string, displayName: string | null): string {
   if (displayName?.trim()) return displayName.trim();
+  if (CONNECTOR_BRAND_NAMES[kind]) return CONNECTOR_BRAND_NAMES[kind];
   return kind.split(/[/_-]+/).filter(Boolean).map((part) => {
     const lower = part.toLowerCase();
     if (lower === "api") return "API";
@@ -132,13 +159,18 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const operationControllers = useRef<Set<AbortController>>(new Set());
   const [selectedKind, setSelectedKind] = useState("");
   const [selectedConnectionId, setSelectedConnectionId] = useState("");
+  const [setupMode, setSetupMode] = useState<"create" | "manage" | null>(null);
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [submitAttempted, setSubmitAttempted] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, SimpleConnectionDraft>>({});
   const [operation, setOperation] = useState<Operation>({ kind: "idle" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [health, setHealth] = useState<Record<string, { status: string; vendorVersion: string | null }>>({});
   const [confirmDelete, setConfirmDelete] = useState("");
-  const rotationInputs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [rotationValues, setRotationValues] = useState<Record<string, string>>({});
+  const setupHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const accountFlowCounter = useRef(0);
   const emailCapability = useRef<IcuHubEmailCapability | null>(null);
   const emailCapabilityRead = useRef(false);
@@ -217,10 +249,6 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     }
   }, [manifest]);
   const draft = drafts[selectedKind] ?? simpleSetup.draft;
-  const connectionIssues = useMemo(() => {
-    if (!manifest || !draft || simpleSetup.error) return [];
-    return validateSimpleConnection(manifest, draft);
-  }, [manifest, draft, simpleSetup.error]);
   const manifestSecretFields = simpleSetup.secretFields;
 
   useEffect(() => {
@@ -256,6 +284,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   useEffect(() => {
     if (!manifest) return;
     setError("");
+    setSubmitAttempted(false);
     clearSecrets();
     setDrafts((current) => {
       const next = { ...current };
@@ -266,20 +295,31 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }, [manifest, simpleSetup]);
 
   useEffect(() => {
+    if (setupMode !== "create" || !manifest || manifest.kind !== selectedKind) return;
+    const heading = setupHeadingRef.current;
+    if (!heading) return;
+    heading.focus();
+    heading.scrollIntoView?.({ block: "start" });
+  }, [manifest, selectedKind, setupMode]);
+
+  useEffect(() => {
     setSelectedKind("");
     setSelectedConnectionId("");
+    setSetupMode(null);
+    setCatalogQuery("");
+    setSubmitAttempted(false);
     setDrafts({});
     setOperation({ kind: "idle" });
     setError("");
     setNotice("");
     setHealth({});
     setConfirmDelete("");
+    setConfirmRevoke(false);
     clearSecrets();
     return () => {
       for (const controller of operationControllers.current) controller.abort();
       operationControllers.current.clear();
       clearSecrets();
-      rotationInputs.current.clear();
       void queryClient.cancelQueries({ queryKey: keys.root });
       queryClient.removeQueries({ queryKey: keys.root });
     };
@@ -314,7 +354,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }, [identityKey, account]);
 
   function clearSecrets() {
-    for (const input of rotationInputs.current.values()) if (input) input.value = "";
+    setRotationValues({});
   }
 
   function clearDraftSecrets(): void {
@@ -326,6 +366,8 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   function selectProduct(kind: string): void {
     setSelectedKind(kind);
     setSelectedConnectionId("");
+    setSetupMode("create");
+    setSubmitAttempted(false);
     setDrafts({});
     setError("");
     clearSecrets();
@@ -340,6 +382,8 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     });
     setSelectedKind("");
     setSelectedConnectionId("");
+    setSetupMode(null);
+    setSubmitAttempted(false);
     setError("");
   }
 
@@ -369,6 +413,8 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         setDrafts({});
         setSelectedKind("");
         setSelectedConnectionId("");
+        setSetupMode(null);
+        setSubmitAttempted(false);
         setConfirmDelete("");
       }
       await Promise.all([
@@ -423,6 +469,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         await queryClient.invalidateQueries({ queryKey: keys.root });
         await resetIcuHubSourceIntake(queryClient);
         setSelectedConnectionId("");
+        setConfirmRevoke(false);
         setNotice("ICUHUB grant revoked.");
       }
     } catch (cause) {
@@ -436,6 +483,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   async function submitIntegrationTest(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
     if (!active || !manifest || !draft || simpleSetup.error || operation.kind !== "idle") return;
+    setSubmitAttempted(true);
     const issues = validateSimpleConnection(manifest, draft);
     if (issues.length) {
       setNotice("");
@@ -518,11 +566,11 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   }
 
   async function rotate(connectionId: string, field: string) {
-    const input = rotationInputs.current.get(field);
-    const value = input?.value ?? "";
+    const key = `${connectionId}:${field}`;
+    const value = rotationValues[key] ?? "";
     if (!value || operation.kind !== "idle") return;
     const { options, release } = operationOptions();
-    if (input) input.value = "";
+    setRotationValues((current) => ({ ...current, [key]: "" }));
     setOperation({ kind: "rotating", connectionId });
     setError("");
     setNotice("");
@@ -540,7 +588,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     } finally {
       release();
       if (isIcuHubIdentityCurrent(identity)) {
-        if (input) input.value = "";
+        setRotationValues((current) => ({ ...current, [key]: "" }));
         setOperation({ kind: "idle" });
       }
     }
@@ -613,20 +661,30 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   const busy = operation.kind !== "idle" || accountFlow !== null;
   const selectedConnection = connectionsQuery.data?.find((item) => item.id === selectedConnectionId);
-
+  const filteredConnectors = useMemo(() => {
+    const query = catalogQuery.trim().toLowerCase();
+    if (!query) return connectorsQuery.data ?? [];
+    return (connectorsQuery.data ?? []).filter((connector) => [
+      productDisplayName(connector.kind, connector.displayName),
+      connector.kind,
+      connector.description ?? "",
+    ].some((value) => value.toLowerCase().includes(query)));
+  }, [connectorsQuery.data, catalogQuery]);
 
   return (
-    <section className="flex flex-col gap-6" aria-label="ICUHUB connectors">
-      <Card size="sm">
-        <CardHeader>
-          <CardTitle>Personal connections</CardTitle>
-          <CardDescription>Credentials are sent directly from this browser to ICUHUB. AILA stores only account-link and nonsecret connection metadata.</CardDescription>
-          {account ? <CardAction><Badge variant="outline">{account.status.replaceAll("_", " ")}</Badge></CardAction> : null}
+    <section className="flex min-w-0 flex-col gap-6" aria-label="ICUHUB connectors">
+      <Card size="sm" className="min-w-0">
+        <CardHeader className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 flex-1">
+            <CardTitle>Personal connections</CardTitle>
+            <CardDescription className="mt-1 break-words">Credentials go directly from this browser to ICUHUB. AILA stores only account links and nonsecret connection metadata.</CardDescription>
+          </div>
+          {account ? <CardAction className="w-full min-w-0 max-w-full self-start justify-self-start sm:w-auto"><Badge variant="outline">{account.status.replaceAll("_", " ")}</Badge></CardAction> : null}
         </CardHeader>
         {account ? (
           <CardContent className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
             {account.accountLabel ? <span>Account: {account.accountLabel}</span> : null}
-            {account.lastVerifiedAt ? <span>Last verified: {account.lastVerifiedAt}</span> : null}
+            {account.lastVerifiedAt ? <span>Last verified: {formatTimestamp(account.lastVerifiedAt)}</span> : null}
             {account.statusReason ? <span>Reason: {account.statusReason}</span> : null}
           </CardContent>
         ) : null}
@@ -676,10 +734,23 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
             <Button type="button" variant="outline" disabled={busy} onClick={() => void accountAction("resyncing")}>
               {operation.kind === "resyncing" ? "Resyncing…" : "Resync metadata"}
             </Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => void accountAction("revoking")}>
-              {operation.kind === "revoking" ? "Revoking…" : "Revoke ICUHUB grant"}
+            <Button type="button" variant="destructive" disabled={busy} onClick={() => setConfirmRevoke(true)}>
+              Revoke ICUHUB grant
             </Button>
           </div>
+          {confirmRevoke ? (
+            <Alert variant="destructive">
+              <AlertDescription>
+                Revoke this grant? AILA will lose access to every selected connection and saved credential. Work that depends on this grant may fail until you authorize a new grant.
+              </AlertDescription>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Button type="button" variant="destructive" disabled={busy} onClick={() => void accountAction("revoking")}>
+                  {operation.kind === "revoking" ? "Revoking…" : "Confirm grant revocation"}
+                </Button>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmRevoke(false)}>Keep grant</Button>
+              </div>
+            </Alert>
+          ) : null}
 
           <section className="grid gap-4" aria-label="Existing connections">
             <h3 className="text-base font-medium">Your connections</h3>
@@ -690,12 +761,13 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
               const connectionBusy = busy && "connectionId" in operation && operation.connectionId === connection.id;
               const healthReport = health[connection.id];
               return (
-                <Card size="sm" key={connection.id}>
-                  <CardHeader>
-                    <CardTitle>{connection.displayName}</CardTitle>
-                    <CardAction>
-                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
+                <Card size="sm" key={connection.id} className="min-w-0">
+                  <CardHeader className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <CardTitle className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{connection.displayName}</CardTitle>
+                    <CardAction className="w-full min-w-0 max-w-full self-start justify-self-start sm:w-auto">
+                      <Button type="button" variant="outline" size="sm" className="h-auto min-h-7 w-full max-w-full whitespace-normal break-words sm:w-auto" disabled={busy} onClick={() => {
                         selectProduct(connection.kind);
+                        setSetupMode("manage");
                         setSelectedConnectionId(connection.id);
                         setConfirmDelete("");
                       }}>Manage</Button>
@@ -707,7 +779,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                       {connection.healthStatus || healthReport ? <Badge variant="outline">health: {healthReport?.status ?? connection.healthStatus}</Badge> : null}
                       {connection.enrollmentStatus ? <Badge variant="outline">enrollment: {connection.enrollmentStatus}</Badge> : null}
                     </div>
-                    {selectedConnection?.id === connection.id && manifest?.kind === connection.kind ? (
+                    {setupMode === "manage" && selectedConnection?.id === connection.id && manifest?.kind === connection.kind ? (
                       <div className="grid min-w-0 gap-4 rounded-lg border border-border p-3">
                         <div className="flex min-w-0 flex-wrap gap-2">
                           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void connectionAction("validating", connection)}>
@@ -749,29 +821,36 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                         {manifestSecretFields.length ? (
                           <FieldSet className="min-w-0 rounded-lg border border-border p-3">
                             <FieldLegend>Rotate credentials</FieldLegend>
-                            {manifestSecretFields.map((field) => (
+                            <FieldDescription>Enter a new value to enable rotation.</FieldDescription>
+                            {manifestSecretFields.map((field) => {
+                              const rotationKey = `${connection.id}:${field}`;
+                              const label = simpleSecretLabel(manifest, field);
+                              return (
                               <Field className="min-w-0" key={field}>
-                                <FieldLabel htmlFor={`rotate-${connection.id}-${field}`}>New {simpleSecretLabel(manifest, field)} value</FieldLabel>
+                                <FieldLabel htmlFor={`rotate-${connection.id}-${field}`}>New {label} value</FieldLabel>
                                 <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
                                   <Input
                                     id={`rotate-${connection.id}-${field}`}
                                     className="min-w-0 max-w-full flex-1"
-                                    type="password"
-                                    autoComplete="new-password"
-                                    ref={(element) => {
-                                      rotationInputs.current.set(field, element);
-                                    }}
+                                    type={label === "Username" ? "text" : "password"}
+                                    autoComplete={label === "Username" ? "username" : "new-password"}
+                                    value={rotationValues[rotationKey] ?? ""}
+                                    onChange={(event) => setRotationValues((current) => ({
+                                      ...current,
+                                      [rotationKey]: event.target.value,
+                                    }))}
                                   />
                                   <Button
                                     type="button"
                                     variant="outline"
                                     className="h-auto min-h-8 w-full max-w-full whitespace-normal break-words text-center sm:w-auto"
-                                    disabled={busy}
+                                    disabled={busy || !rotationValues[rotationKey]}
                                     onClick={() => void rotate(connection.id, field)}
-                                  >Rotate {simpleSecretLabel(manifest, field)}</Button>
+                                  >Rotate {label}</Button>
                                 </div>
                               </Field>
-                            ))}
+                              );
+                            })}
                           </FieldSet>
                         ) : null}
                       </div>
@@ -797,7 +876,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                     <strong>{credential.name}</strong>
                     <span className="text-muted-foreground">{credential.connectionName} · {productDisplayName(credential.connectionKind, null)}</span>
                   </div>
-                  <span className="text-muted-foreground">{credential.rotatedAt ? `Rotated ${credential.rotatedAt}` : `Added ${credential.createdAt}`}</span>
+                  <span className="text-muted-foreground">{credential.rotatedAt ? `Rotated ${formatTimestamp(credential.rotatedAt)}` : `Added ${formatTimestamp(credential.createdAt)}`}</span>
                 </li>
               ))}
             </ul>
@@ -815,21 +894,39 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         {connectorsQuery.isError ? <Alert variant="destructive"><AlertDescription>The connector catalog could not be loaded.</AlertDescription></Alert> : null}
         {connectorsQuery.data?.length === 0 ? <p className="text-sm text-muted-foreground">No connectors are registered.</p> : null}
         {connectorsQuery.data?.length ? (
+          <>
+            <Field className="max-w-xl">
+              <FieldLabel htmlFor="icuhub-connector-search">Search connectors</FieldLabel>
+              <Input
+                id="icuhub-connector-search"
+                type="search"
+                value={catalogQuery}
+                placeholder="Search by product or description"
+                autoComplete="off"
+                onChange={(event) => setCatalogQuery(event.target.value)}
+              />
+            </Field>
+            {filteredConnectors.length === 0 ? (
+              <p role="status" className="text-sm text-muted-foreground">No connectors match “{catalogQuery.trim()}”.</p>
+            ) : null}
           <div className="grid gap-4 md:grid-cols-2">
-            {connectorsQuery.data.map((connector) => {
+            {filteredConnectors.map((connector) => {
               const productName = productDisplayName(connector.kind, connector.displayName);
               return (
-                <Card size="sm" key={connector.kind}>
-                  <CardHeader>
-                    <CardTitle>{productName}</CardTitle>
-                    {connector.description ? <CardDescription>{connector.description}</CardDescription> : null}
-                    <CardAction>
+                <Card size="sm" key={connector.kind} className="min-w-0">
+                  <CardHeader className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <CardTitle className="break-words [overflow-wrap:anywhere]">{productName}</CardTitle>
+                      {connector.description ? <CardDescription className="mt-1 break-words [overflow-wrap:anywhere]">{connector.description}</CardDescription> : null}
+                    </div>
+                    <CardAction className="w-full min-w-0 max-w-full self-start justify-self-start sm:w-auto sm:max-w-[45%] sm:shrink-0">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        aria-pressed={selectedKind === connector.kind}
-                        disabled={busy || selectedKind === connector.kind}
+                        className="h-auto min-h-7 w-full max-w-full whitespace-normal break-words text-center"
+                        aria-pressed={setupMode === "create" && selectedKind === connector.kind}
+                        disabled={busy || (setupMode === "create" && selectedKind === connector.kind)}
                         onClick={() => selectProduct(connector.kind)}
                       >
                         Select {productName}
@@ -840,17 +937,18 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
               );
             })}
           </div>
+          </>
         ) : null}
-        {selectedKind && manifestQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connector setup…</AlertDescription></Alert> : null}
+        {setupMode === "create" && selectedKind && manifestQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connector setup…</AlertDescription></Alert> : null}
         {manifestQuery.isError ? <Alert variant="destructive"><AlertDescription>Connector setup could not be loaded.</AlertDescription></Alert> : null}
         {manifest && !active ? (
           <Alert role="note"><AlertDescription>Connect or reauthorize your ICUHUB account to create or manage personal connections. You can review the required connection settings first.</AlertDescription></Alert>
         ) : null}
-        {manifest ? (
-          <form aria-label={`Connect ${productDisplayName(manifest.kind, manifest.displayName)}`} onSubmit={(event) => void submitIntegrationTest(event)}>
+        {manifest && setupMode === "create" ? (
+          <form noValidate aria-label={`Connect ${productDisplayName(manifest.kind, manifest.displayName)}`} onSubmit={(event) => void submitIntegrationTest(event)}>
             <Card size="sm">
               <CardHeader>
-                <CardTitle>Connect {productDisplayName(manifest.kind, manifest.displayName)}</CardTitle>
+                <CardTitle><h3 ref={setupHeadingRef} tabIndex={-1}>Connect {productDisplayName(manifest.kind, manifest.displayName)}</h3></CardTitle>
                 {manifest.description ? <CardDescription>{manifest.description}</CardDescription> : null}
               </CardHeader>
               <CardContent className="grid gap-4">
@@ -866,10 +964,11 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                     value={draft}
                     onChange={updateDraft}
                     disabled={!active || busy}
+                    showValidation={submitAttempted}
                   />
                 ) : null}
                 <div className="flex flex-wrap gap-2">
-                  <Button type="submit" disabled={!active || busy || !draft || Boolean(simpleSetup.error) || connectionIssues.length > 0}>
+                  <Button type="submit" disabled={!active || busy || !draft || Boolean(simpleSetup.error)}>
                     {operation.kind === "testing" ? "Testing integration…" : "Test integration"}
                   </Button>
                   <Button type="button" variant="outline" disabled={busy} onClick={cancelCreation}>Cancel</Button>

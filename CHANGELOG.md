@@ -30,23 +30,41 @@ The archives are contiguous and ordered newest to oldest.
 
 ---
 
-## [0.6.173] - 2026-12-25 -- Simple integration testing and credential management
+## [0.6.173] - 2026-12-25 -- Usability, reliability, and simple integrations
 
 ### Added
 
 - Every ICUHUB connector now uses Test integration to run its real health check before saving. Healthy and degraded connections are saved with automatically created and attached credentials; failures save nothing and can be corrected and retried without duplicates.
 - Settings Connectors shows saved credential names and timestamps only. Pentest live settings provide team-scoped credential creation, rotation, and guarded deletion, including rejection while a credential is referenced.
 - Pentest endpoint onboarding, live campaigns, and traffic rewrites accept inline write-only values or saved credentials selected by name. Users no longer enter secret references, stored IDs, handles, or scope-and-key strings.
+- Settings uses the available viewport with readable tabs and wrapping connector actions. The left rail exposes active locations and retained workstream pages through Open pages while preserving the complete page catalog.
+- Pentest application images bootstrap isolated Garak and PyRIT environments plus the pinned Promptfoo runner, with an image smoke check for all three engines.
+- Operator workflows now cover system CSV import, team membership, cost estimates, LiteLLM migration, VR projects and disclosures, patch attempts, retrieval evaluation, journal replay, task and finding histories, VR evidence graphs, secondary targets, and PDF reports.
+- VR X-Ray displays stored or outcome PoC source, documented skip reasons, and a clickable complete keymap shared with Malware X-Ray.
+
+### Changed
+
+- Chat questions and ordinary tool calls use structured fields rather than raw JSON. Accepted sends clear the controlled composer immediately without erasing newer text.
+- ICUHUB deployment defaults enable local sign-in and registration for loopback use while leaving Keycloak/enterprise SSO configurable. No email delivery is claimed without SMTP.
+- Pentest results emphasize human-readable attack and detector names, engine metadata, scoring, evidence, and same-assessment retry. Campaign search uses server-side filters and totals, details expose the canonical scope, and creation fields explain authorization, capabilities, and budget semantics.
 
 ### Fixed
 
+- JSON API clients reject HTML and malformed response shapes before rendering. Module and admin pages preserve the shell with named retryable errors instead of blank views or false empty records.
+- Page windows reserve the active navigation width, workstream actions no longer overlap, mobile Settings tabs remain separated, and keyboard users receive skip navigation, required-field semantics, and accessible overflow controls.
+- Campaign creation has five guided stages and a secret-safe final review. Live settings alerts, dense analyst tables, DFIR evidence, rendered reports, and X-Ray drawers expose readable controls without removing existing operations.
+- Keycloak-backed full consent starts with offered active connections selected, enterprise null-CSRF responses are accepted without weakening local CSRF checks, and deliberate deselection still disables approval.
+- ICUHUB migration 0018 corrects browser-session CSRF return types so successful local authentication can issue, look up, and rotate browser sessions.
+- Question continuation validates the persisted answer contract directly, preventing valid selected, freeform, and declined answers from failing as malformed.
+- New campaigns retain the backend's 1 GiB default traffic budget instead of overriding it with legacy-unlimited zero.
 - Connector write access is enabled only for connectors with actual write operations. Failed tests do not start authorization or report success, and degraded tests show their warnings.
+- Jira Data Center setup exposes the loopback-only plaintext HTTP opt-in while preserving its safe false default and server-side egress guard.
 - Production campaign pages no longer crash during AG Grid initialization because of a circular vendor and feature chunk dependency.
 - Endpoint validation and execution retain target, profile, team, snapshot, and task identity checks across retries and stale-worker completion paths.
 
 ### Upgrade notes
 
-- No database migration is required. Deploy ICUHUB 0.0.8, rebuild the frontend, and restart backend and worker processes.
+- Deploy ICUHUB 0.0.8 and apply ICUHUB migration 0018 through its existing migration path; no AILA schema migration is included. Rebuild the frontend and restart backend and worker processes.
 - Production browser verification used all 22 real connector manifests and isolated HTTP transports. No live vendor certification was performed.
 
 ## [0.6.172] - 2026-12-21 -- Restore ICUHUB settings availability

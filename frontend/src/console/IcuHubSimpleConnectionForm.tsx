@@ -1,9 +1,9 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
@@ -15,7 +15,7 @@ export interface SimpleConnectionDraft {
 }
 
 type FieldKind = "url" | "username" | "email" | "password" | "token" | "clientId" | "clientSecret"
-  | "text" | "number" | "boolean" | "enum" | "array";
+  | "accessKey" | "secretKey" | "text" | "number" | "boolean" | "enum" | "array";
 type RequiredWhen = NonNullable<JsonSchema["x-required-when"]>;
 
 interface SimpleField {
@@ -47,6 +47,8 @@ interface ManifestAnalysis {
 }
 
 const UNAVAILABLE_MESSAGE = "Simple setup is unavailable because this connector requires additional settings that cannot be inferred safely.";
+const VISIBLE_DEFAULT_BOOLEAN_FIELDS: Record<string, true> = { allow_plain_http_loopback: true };
+const LOOPBACK_SECURITY_COPY = "Loopback only: permits unencrypted HTTP to a local instance; credentials are sent without encryption.";
 const OMIT = Symbol("omit");
 
 const FIELD_KIND_BY_NAME: Record<string, FieldKind> = {
@@ -55,9 +57,24 @@ const FIELD_KIND_BY_NAME: Record<string, FieldKind> = {
   username: "username", user: "username", login: "username", loginname: "username", accountname: "username",
   email: "email", emailaddress: "email", useremail: "email", accountemail: "email", fromaddress: "email",
   password: "password", passwd: "password", pwd: "password", userpassword: "password",
-  clientid: "clientId", clientsecret: "clientSecret",
+  clientid: "clientId", clientsecret: "clientSecret", accesskey: "accessKey", secretkey: "secretKey",
   token: "token", apitoken: "token", apikey: "token", accesstoken: "token", bearertoken: "token",
   authtoken: "token", authenticationtoken: "token", personalaccesstoken: "token", privatetoken: "token", pat: "token",
+};
+
+const AUTH_METHOD_LABELS: Record<string, string> = {
+  api_keys: "API keys",
+  BasicAuth: "basic authentication",
+  BearerToken: "bearer token",
+  GitHubAppAuth: "GitHub App authentication",
+  HeaderToken: "header token",
+  icontrol_token: "iControl token",
+  OAuth2ClientCredentials: "OAuth2 client credentials",
+  OAuth2RefreshToken: "OAuth2 refresh token",
+  optional_smtp_auth: "optional SMTP authentication",
+  SessionLogin: "session login",
+  username_password_session: "username/password session",
+  "x-apikey": "API key",
 };
 
 function normalizedName(name: string): string {
@@ -196,6 +213,8 @@ function labelFor(kind: FieldKind | null, name: string, schema?: JsonSchema): st
   if (kind === "password") return "Password";
   if (kind === "clientId") return "Client ID";
   if (kind === "clientSecret") return "Client secret";
+  if (kind === "accessKey") return "Access key";
+  if (kind === "secretKey") return "Secret key";
   if (kind === "username") return "Username";
   if (kind === "email") return normalizedName(name) === "fromaddress" ? "From email address" : "Email";
   if (kind === "token") {
@@ -301,6 +320,12 @@ function analyzeManifest(manifest: ConnectorManifest): ManifestAnalysis {
 
     if (hasOwnValue) {
       setAt(analysis.config, path, ownValue);
+      if (path.length === 1 && schema.type === "boolean" && VISIBLE_DEFAULT_BOOLEAN_FIELDS[name] === true) {
+        analysis.fields.push({
+          key, path, schema, kind: "boolean", label: "Allow plain HTTP on loopback", required,
+          requiredWhen: rule, hidden: fixed || hasConst, nullable: allowsNull(input), secret: false,
+        });
+      }
       return;
     }
     if (!required && !rule) return;
@@ -381,6 +406,32 @@ function validHttpUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isLoopbackUrl(value: unknown): boolean {
+  if (typeof value !== "string" || !value) return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "::1"
+      || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+  } catch {
+    return false;
+  }
+}
+
+function optionalAuthenticationGuidance(
+  manifest: ConnectorManifest,
+  fields: SimpleField[],
+  config: Record<string, unknown>,
+): string | null {
+  const optionalCredentials = fields.filter((field) => !isRequired(field, config)
+    && (field.secret || field.kind === "username" || field.kind === "email" || field.kind === "clientId"));
+  if (optionalCredentials.length === 0) return null;
+  const methods = manifest.auth.map((method) => AUTH_METHOD_LABELS[method] ?? humanize(method));
+  const labels = optionalCredentials.map((field) => field.label).join(", ");
+  return `${methods.length ? `Declared authentication: ${methods.join(", ")}. ` : ""}Optional credential fields: ${labels}. Complete only the fields for the method you use; optional fields may remain empty.`;
 }
 
 function fieldError(field: SimpleField, draft: SimpleConnectionDraft, config: Record<string, unknown>): string | null {
@@ -544,21 +595,26 @@ export default function IcuHubSimpleConnectionForm(props: {
   value: SimpleConnectionDraft;
   onChange: (value: SimpleConnectionDraft) => void;
   disabled?: boolean;
+  showValidation?: boolean;
 }) {
   const id = useId().replace(/:/g, "");
+  const [touched, setTouched] = useState<Record<string, true>>({});
   const analysis = analyzeManifest(props.manifest);
   const config = effectiveConfig(analysis, props.value);
   if (unavailable(analysis, config)) {
     return <Alert variant="destructive"><AlertDescription>{UNAVAILABLE_MESSAGE}</AlertDescription></Alert>;
   }
 
+  const loopbackEntered = analysis.fields.some((field) => field.kind === "url" && isLoopbackUrl(valueAt(config, field.path)));
   const visibleFields = analysis.fields.filter((field) => {
     if (field.hidden) return false;
+    if (field.key === "allow_plain_http_loopback" && props.manifest.kind !== "jira_dc" && !loopbackEntered) return false;
     const required = isRequired(field, config);
     if (field.requiredWhen) return required;
     if (field.secret) {
       return required || field.kind === "username" || field.kind === "email"
-        || field.kind === "password" || field.kind === "token" || field.kind === "clientId" || field.kind === "clientSecret";
+        || field.kind === "password" || field.kind === "token" || field.kind === "clientId" || field.kind === "clientSecret"
+        || field.kind === "accessKey" || field.kind === "secretKey";
     }
     return true;
   });
@@ -571,13 +627,18 @@ export default function IcuHubSimpleConnectionForm(props: {
     setAt(next, path, value);
     props.onChange({ ...props.value, config: next });
   };
+  const authenticationGuidance = optionalAuthenticationGuidance(props.manifest, visibleFields, config);
 
   return (
     <FieldGroup>
+      {authenticationGuidance ? <FieldDescription>{authenticationGuidance}</FieldDescription> : null}
       {visibleFields.map((field, index) => {
         const inputId = `${id}-connection-${index}`;
-        const error = fieldError(field, props.value, config);
+        const error = touched[field.key] || props.showValidation ? fieldError(field, props.value, config) : null;
         const errorId = error ? `${inputId}-error` : undefined;
+        const securityDescription = field.key === "allow_plain_http_loopback" ? LOOPBACK_SECURITY_COPY : null;
+        const securityDescriptionId = securityDescription ? `${inputId}-security` : undefined;
+        const booleanDescriptionId = [errorId, securityDescriptionId].filter(Boolean).join(" ") || undefined;
         const required = isRequired(field, config);
         const current = field.secret ? props.value.secrets[field.key] ?? "" : valueAt(config, field.path);
         const requiredMarker = required ? <span aria-hidden="true" className="ml-1 font-normal text-destructive">(required)</span> : null;
@@ -699,15 +760,15 @@ export default function IcuHubSimpleConnectionForm(props: {
               checked={current === true}
               disabled={props.disabled}
               aria-invalid={Boolean(error)}
-              aria-describedby={errorId}
+              aria-describedby={booleanDescriptionId}
               onCheckedChange={(checked) => updateConfig(field.path, checked === true)}
             />
           );
         } else {
           const numeric = field.kind === "number";
-          const type = field.secret ? "password" : field.kind === "url" ? "url" : field.kind === "email" ? "email" : numeric ? "number" : "text";
-          const autoComplete = field.secret ? "new-password" : field.kind === "url" ? "url"
-            : field.kind === "email" ? "email" : field.kind === "username" || field.kind === "clientId" ? "username" : "off";
+          const type = field.kind === "username" ? "text" : field.secret ? "password" : field.kind === "url" ? "url" : field.kind === "email" ? "email" : numeric ? "number" : "text";
+          const autoComplete = field.kind === "username" ? "username" : field.secret ? "new-password" : field.kind === "url" ? "url"
+            : field.kind === "email" ? "email" : field.kind === "clientId" ? "username" : "off";
           control = (
             <Input
               id={inputId}
@@ -745,15 +806,34 @@ export default function IcuHubSimpleConnectionForm(props: {
           );
         }
 
-        return (
-          <Field key={field.key} data-invalid={Boolean(error)}>
+        const renderedField = (
+          <Field
+            key={field.key}
+            data-invalid={Boolean(error)}
+            onBlur={(event) => {
+              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+                setTouched((current) => current[field.key] ? current : { ...current, [field.key]: true });
+              }
+            }}
+          >
             <FieldLabel id={`${inputId}-label`} htmlFor={field.kind === "enum" || field.kind === "array" ? undefined : inputId}>
               {field.label}{requiredMarker}
             </FieldLabel>
             {control}
+            {securityDescription ? <FieldDescription id={securityDescriptionId}>{securityDescription}</FieldDescription> : null}
             {error ? <FieldDescription id={errorId} className="text-destructive">{error}</FieldDescription> : null}
           </Field>
         );
+        if (field.key === "allow_plain_http_loopback" && props.manifest.kind !== "jira_dc") {
+          return (
+            <FieldSet key={field.key} aria-label="Local / advanced connection settings" className="rounded-lg border border-border p-3">
+              <FieldLegend>Local / advanced</FieldLegend>
+              <FieldDescription>Shown because a loopback URL is entered. Use this setting only for a local instance.</FieldDescription>
+              {renderedField}
+            </FieldSet>
+          );
+        }
+        return renderedField;
       })}
     </FieldGroup>
   );

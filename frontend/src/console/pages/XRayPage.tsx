@@ -32,7 +32,7 @@ import { apiErrDetail } from "../../api/parse";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
 import { shortCaseId } from "../ids";
 import { ConsoleWindow } from "../window";
-import { StatusStrip } from "./xray/chrome";
+import { KeybindingsHelp, StatusStrip } from "./xray/chrome";
 import { nodeStateOf } from "./xray/dispatch";
 import { parseView } from "./xray/layout";
 import { CommandPalette, KeymapHelp, shellCommands, type PalCmd } from "./xray/Overlays";
@@ -60,7 +60,7 @@ const KNOWN_INVESTIGATION_STATUSES: readonly string[] = ["created", "running", "
  * status-bar buttons or number keys 1-5:
  *   1 OVERVIEW -> the multi-agent TURNS stream
  *   2 RECORDS  -> LEDGER + LEDGER ENTRY + HYPOTHESES + HYPOTHESIS
- *   3 GRAPHS   -> DISPATCH HUB node graph + branch lanes
+ *   3 GRAPHS   -> DISPATCH HUB node graph + evidence drill-down + branch lanes
  *   4 ORACLE   -> ORACLE requests + DISPATCH HUB gate + MCP CALLS + DETAIL
  *   5 FINDING  -> FINDING + REACHABILITY + PROOF OF CONCEPT + CRASH
  * Every data-backed panel reads the live /vr investigation, branches,
@@ -121,7 +121,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       if (allowed) control.mutate(action);
     },
   };
-  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: detailStatus, controllable: invRunning || isPaused, control: guardedControl, onNavigate });
+  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: detailStatus, controllable: invRunning || isPaused, control: guardedControl, isFocused: isFocused ?? false, onNavigate });
 
   const branchList: Branch[] = useMemo(() => branches.data ?? [], [branches.data]);
   const branchMap = useMemo(() => {
@@ -361,7 +361,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
 
   const statusStrip = (
     <StatusStrip status={detailStatus} inactive={!detailActive} view={view} onNavigate={onNavigate} shell={shell}>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
+      <KeybindingsHelp shell={shell} />
       <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
     </StatusStrip>
   );

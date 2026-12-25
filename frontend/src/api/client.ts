@@ -308,9 +308,10 @@ function readCookie(name: string): string | null {
   return null;
 }
 
-/** Parse a backend response: throws `ApiError` on non-2xx, returns undefined
- * for an empty body, the parsed JSON for a JSON body, and text otherwise. */
-async function readBody(res: Response): Promise<unknown> {
+/** Parse a backend JSON response: throws `ApiError` on non-2xx, malformed
+ * JSON, or a non-empty non-JSON success body. Empty success bodies return
+ * undefined. Explicit text/blob downloads use authorizedFetch directly. */
+async function readBody(res: Response, path: string): Promise<unknown> {
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     throw new ApiError(res.status, detail || res.statusText);
@@ -324,9 +325,16 @@ async function readBody(res: Response): Promise<unknown> {
   }
   const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.includes("application/json")) {
-    return body;
+    throw new ApiError(
+      res.status,
+      `Expected JSON response from ${path} but received ${contentType || "no Content-Type"}.`,
+    );
   }
-  return JSON.parse(body);
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    throw new ApiError(res.status, `Invalid JSON response from ${path}.`);
+  }
 }
 
 function unwrap<T>(json: unknown): T {
@@ -358,7 +366,7 @@ async function requestJson(path: string, opts: AuthorizedRequestInit): Promise<u
     throw new ApiError(401, "Session expired -- sign in again.");
   }
 
-  return readBody(res);
+  return readBody(res, path);
 }
 
 /** POST to an auth session route (login, refresh, logout). Sends the refresh
@@ -382,7 +390,7 @@ export async function sessionRequest<T>(path: string, body?: unknown, accessToke
     credentials: "include",
   });
 
-  return unwrap<T>(await readBody(res));
+  return unwrap<T>(await readBody(res, path));
 }
 
 /** GET an unauthenticated session route (OIDC authorize and callback). Sends
@@ -391,7 +399,7 @@ export async function sessionRequest<T>(path: string, body?: unknown, accessToke
 export async function sessionGet<T>(path: string): Promise<T> {
   const res = await fetch(API_BASE + path, { method: "GET", credentials: "include" });
 
-  return unwrap<T>(await readBody(res));
+  return unwrap<T>(await readBody(res, path));
 }
 
 export async function apiFetch<T>(path: string, opts: AuthorizedRequestInit = {}): Promise<T> {

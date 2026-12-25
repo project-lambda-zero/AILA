@@ -128,11 +128,11 @@
 }
 
 .systems-filter__label {
-  display: flex;
-  flex: 1 1 280px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 240px);
+  flex: 0 1 auto;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
   min-width: 0;
   color: var(--text-faint);
   font-family: var(--font-mono);
@@ -143,9 +143,11 @@
 }
 
 .systems-filter__input {
-  flex: 1 1 180px;
-  width: min(240px, 100%);
+  width: 240px;
   min-width: 0;
+  height: 36px;
+  min-height: 36px;
+  max-height: 36px;
 }
 
 .systems-workspace {
@@ -506,6 +508,105 @@
   height: min(640px, calc(100vh - 48px));
 }
 
+.systems-dialog--csv {
+  max-width: 720px;
+}
+
+.systems-csv {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.systems-csv input[type="file"] {
+  height: auto;
+  min-height: var(--control-h);
+  padding: var(--space-2);
+  cursor: pointer;
+}
+
+.systems-csv__guidance {
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+
+.systems-csv__guidance code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.systems-csv__selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.systems-csv__filename {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.systems-csv__issues,
+.systems-csv__result-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding-left: var(--space-4);
+}
+
+.systems-csv__issues {
+  overflow-wrap: anywhere;
+}
+
+.systems-csv__results {
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+}
+
+.systems-csv__summary {
+  margin: var(--space-2) 0 0;
+}
+
+.systems-csv__result-heading {
+  margin: var(--space-3) 0 0;
+  font-size: 13px;
+}
+
+.systems-csv__result-list {
+  margin-bottom: 0;
+  list-style: none;
+  padding-left: 0;
+}
+
+.systems-csv__result-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.systems-csv__result-list--errors li {
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--status-err);
+}
+
+.systems-csv__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
 .systems-dialog__close {
   position: absolute;
   top: var(--space-2);
@@ -675,6 +776,32 @@
   text-transform: uppercase;
 }
 
+.systems-auth-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.systems-auth-choice__option {
+  flex: 0 0 auto;
+  align-items: center;
+  width: auto;
+  min-height: var(--control-h);
+}
+
+.systems-wizard .systems-auth-choice [role="radio"] {
+  width: 16px !important;
+  min-width: 16px !important;
+  height: 16px !important;
+  min-height: 16px !important;
+  padding: 0;
+}
+
+.systems-auth-reset {
+  padding-left: var(--space-1);
+  color: var(--text-faint);
+}
+
 .systems-clear-toggle {
   display: inline-flex;
   align-items: center;
@@ -743,6 +870,17 @@
 .systems-vocab__form {
   padding-top: var(--space-3);
   border-top: 1px solid var(--border-soft);
+}
+
+@media (max-width: 520px) {
+  .systems-filter__label {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .systems-filter__input {
+    width: 100%;
+  }
 }
 
 @media (min-width: 1600px) {

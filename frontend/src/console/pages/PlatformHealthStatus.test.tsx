@@ -66,4 +66,22 @@ describe("PlatformHealthStatus", () => {
     expect(await screen.findByRole("status", { name: "Platform health: healthy" })).toBeTruthy();
     expect(attempt).toBe(2);
   });
+
+  it("rejects malformed check collections and retries without inventing healthy checks", async () => {
+    let attempt = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      attempt += 1;
+      return attempt === 1
+        ? Response.json({ data: { status: "healthy", checks: [] }, error: null, meta: {} })
+        : health("healthy");
+    }));
+    renderStatus();
+
+    expect(await screen.findByText(/GET \/health\.checks: expected a JSON object/)).toBeTruthy();
+    expect(screen.queryByText("No health checks reported.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByRole("status", { name: "Platform health: healthy" })).toBeTruthy();
+    expect(attempt).toBe(2);
+  });
 });

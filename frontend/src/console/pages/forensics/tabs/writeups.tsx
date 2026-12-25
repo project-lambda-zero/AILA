@@ -1,13 +1,17 @@
 import type { JSX } from "react";
+import { useState } from "react";
 
+import { TextMessagePartProvider } from "@assistant-ui/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+
+import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 
 import { apiFetch } from "../../../../api/client";
 import { parseRows, parseWriteUp, useForensicsQuery } from "../../../../api/forensics";
 import type { WriteUp } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
-import { ConfirmBtn, DataTable, KV } from "../panels";
+import { ConfirmBtn, CtlBtn, DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
 import { DownloadBtn, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
@@ -27,6 +31,31 @@ const COLS: TableColumn<WriteUp>[] = [
 ];
 
 const writeupId = (row: WriteUp): string => row.id;
+
+function WriteupContent({ row }: { row: WriteUp }): JSX.Element {
+  const [showRaw, setShowRaw] = useState(false);
+  const content = row.content_markdown || "Not recorded";
+  return (
+    <div>
+      <div className="forensics-writeup-heading">
+        <div className={detailCaption}>content</div>
+        <div className="forensics-detail-actions" role="group" aria-label="Write-up content view">
+          <CtlBtn label="Rendered" tone={showRaw ? "muted" : "accent"} onClick={() => setShowRaw(false)} />
+          <CtlBtn label="Raw Markdown" tone={showRaw ? "accent" : "muted"} onClick={() => setShowRaw(true)} />
+        </div>
+      </div>
+      {showRaw ? (
+        <pre className="forensics-writeup-content">{content}</pre>
+      ) : (
+        <div className="forensics-writeup-rendered">
+          <TextMessagePartProvider text={content}>
+            <MarkdownText />
+          </TextMessagePartProvider>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function WriteupsTab({ projectId }: TabProps): JSX.Element {
   const qc = useQueryClient();
@@ -84,10 +113,7 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
       detailRenderer={(row) => (
         <div className="forensics-detail-body">
           <KV entries={[["title", row.title], ["methodology", row.methodology], ["investigation", row.investigation_id], ["created", row.created_at], ["artifacts referenced", row.artifacts_referenced]]} />
-          <div>
-            <div className={detailCaption}>content</div>
-            <pre className="forensics-writeup-content">{row.content_markdown || "Not recorded"}</pre>
-          </div>
+          <WriteupContent key={row.id} row={row} />
         </div>
       )}
     />

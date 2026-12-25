@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { expectNonNegativeInteger, expectRecord, expectRecordArray, expectStringArray } from "./parse";
 import type { OperationInvocationResponse } from "./sessions";
 
 export type OperationOrigin = "module_action" | "http" | "tool" | "mcp";
@@ -169,6 +170,74 @@ function actionQueryKey(sessionId: string | null, actionId: string | null) {
   return ["sessions", sessionId, "actions", actionId] as const;
 }
 
+const PLAYBOOK_SERVERS: Record<string, true> = { rea: true, reverser_belt: true };
+const OPERATION_PAGE_SIZE = 100;
+
+/** Canonical `<server>.<tool>` reference stored by MalwarePlaybookStep. The
+ * trusted MCP binding supplies both pieces; operation ids stay an invocation
+ * concern and no retired namespace is reconstructed from display text. */
+export function malwarePlaybookToolName(descriptor: OperationDescriptor): string | null {
+  if (descriptor.origin !== "mcp" || !descriptor.server_id || !PLAYBOOK_SERVERS[descriptor.server_id]) return null;
+  const binding = expectRecord(descriptor.binding, `operation ${descriptor.operation_id} binding`);
+  return binding.server_id === descriptor.server_id && typeof binding.tool_name === "string" && binding.tool_name !== ""
+    ? `${descriptor.server_id}.${binding.tool_name}`
+    : null;
+}
+
+function parseOperationDescriptor(value: unknown, label: string): OperationDescriptor {
+  const descriptor = expectRecord(value, label);
+  expectStringArray(descriptor, "examples", label, true);
+  expectRecord(descriptor.input_schema, `${label}.input_schema`);
+  if (descriptor.output_schema !== null) expectRecord(descriptor.output_schema, `${label}.output_schema`);
+  expectRecord(descriptor.binding, `${label}.binding`);
+  return descriptor as unknown as OperationDescriptor;
+}
+
+function parseOperationSearch(value: unknown, label = "GET /operations"): OperationSearchResult {
+  const page = expectRecord(value, label);
+  const items = expectRecordArray(page.items, `${label}.items`)
+    .map((item, index) => parseOperationDescriptor(item, `${label}.items[${index}]`));
+  const total = expectNonNegativeInteger(page.total, `${label}.total`);
+  for (const key of ["module_counts", "origin_counts"] as const) {
+    const counts = expectRecord(page[key], `${label}.${key}`);
+    for (const [name, count] of Object.entries(counts)) {
+      expectNonNegativeInteger(count, `${label}.${key}.${name}`);
+    }
+  }
+  return { ...page, items, total } as unknown as OperationSearchResult;
+}
+
+async function loadMalwarePlaybookTools(): Promise<OperationDescriptor[]> {
+  const output: OperationDescriptor[] = [];
+  let offset = 0;
+  let total: number | null = null;
+  while (total === null || offset < total) {
+    const label = `GET /operations offset ${offset}`;
+    const page = parseOperationSearch(
+      await apiFetch<unknown>(`/operations?origin=mcp&limit=${OPERATION_PAGE_SIZE}&offset=${offset}`),
+      label,
+    );
+    total = page.total;
+    if (page.items.length === 0 && offset < total) throw new Error("GET /operations: an incomplete page stopped catalog discovery.");
+    for (const descriptor of page.items) {
+      if (malwarePlaybookToolName(descriptor)) output.push(descriptor);
+    }
+    offset += page.items.length;
+  }
+  return output.sort((a, b) => (malwarePlaybookToolName(a) ?? a.operation_id).localeCompare(malwarePlaybookToolName(b) ?? b.operation_id));
+}
+
+/** The picker walks the registered catalog rather than maintaining a parallel
+ * hardcoded tool list. Server availability and authorization stay server-side. */
+export function useMalwarePlaybookTools(enabled = true) {
+  return useQuery({
+    queryKey: ["operations", "malware-playbook-tools"],
+    queryFn: loadMalwarePlaybookTools,
+    enabled,
+    staleTime: 15_000,
+  });
+}
+
 export function useOperations(params: OperationSearchParams, enabled = true) {
   const normalized: OperationSearchParams = {
     query: params.query?.trim() ?? "",
@@ -179,7 +248,9 @@ export function useOperations(params: OperationSearchParams, enabled = true) {
   };
   return useQuery<OperationSearchResult>({
     queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.limit, normalized.offset],
-    queryFn: ({ signal }) => apiFetch<OperationSearchResult>(`/operations?${operationQuery(normalized)}`, { signal }),
+    queryFn: async ({ signal }) => parseOperationSearch(
+      await apiFetch<unknown>(`/operations?${operationQuery(normalized)}`, { signal }),
+    ),
     enabled,
     staleTime: 15_000,
   });
@@ -188,9 +259,12 @@ export function useOperations(params: OperationSearchParams, enabled = true) {
 export function useOperation(operationId: string | null, enabled = true) {
   return useQuery<OperationDescriptor>({
     queryKey: ["operations", "detail", operationId],
-    queryFn: () => {
+    queryFn: async () => {
       if (!operationId) throw new Error("An operation id is required.");
-      return apiFetch<OperationDescriptor>(`/operations/${encodeURIComponent(operationId)}`);
+      return parseOperationDescriptor(
+        await apiFetch<unknown>(`/operations/${encodeURIComponent(operationId)}`),
+        "GET /operations/{operation_id}",
+      );
     },
     enabled: enabled && Boolean(operationId),
     staleTime: 15_000,

@@ -131,6 +131,7 @@ export interface IcuHubAccountCapabilities {
   localAuth: boolean;
   signup: boolean;
   recovery: boolean;
+  emailDelivery: boolean;
   enterpriseSsoUrl: string | null;
 }
 
@@ -158,7 +159,7 @@ export interface IcuHubConsentRequired {
   authorizationMode: IcuHubAuthorizationMode;
   connections: IcuHubConsentConnection[];
   consentToken: string;
-  csrfToken: string;
+  csrfToken: string | null;
   expiresAt: string;
 }
 
@@ -172,7 +173,7 @@ export interface IcuHubLoginForm {
 }
 
 export interface IcuHubAccountStatus {
-  status: "authenticated" | "verification_required" | "recovery_sent" | "verified" | "recovered";
+  status: "authenticated" | "account_created" | "verification_required" | "recovery_sent" | "verified" | "recovered";
   requestId: string;
 }
 
@@ -578,6 +579,7 @@ function parseCapabilities(value: unknown): IcuHubAccountCapabilities {
     localAuth: boolean(item.local_auth, "local authentication capability"),
     signup: boolean(item.signup, "signup capability"),
     recovery: boolean(item.recovery, "recovery capability"),
+    emailDelivery: boolean(item.email_delivery, "email delivery capability"),
     enterpriseSsoUrl: enterprise === null
       ? null
       : safeAccountUrl(text(enterprise, "enterprise single sign-on URL")).href,
@@ -620,7 +622,7 @@ function parseAuthorizationResponse(value: unknown): IcuHubAuthorizationResponse
       };
     }),
     consentToken: text(item.consent_token, "consent token"),
-    csrfToken: text(item.csrf_token, "consent CSRF token"),
+    csrfToken: item.csrf_token === null ? null : text(item.csrf_token, "consent CSRF token"),
     expiresAt: text(item.expires_at, "authorization expiry"),
   };
 }
@@ -696,7 +698,7 @@ export async function signUpIcuHub(
     password: input.password,
     form_csrf: input.formCsrf,
   });
-  return parseAccountStatus(value, ["verification_required"]);
+  return parseAccountStatus(value, ["account_created", "verification_required"]);
 }
 
 export async function resendIcuHubVerification(
@@ -755,7 +757,7 @@ export async function submitIcuHubConsent(
   input: {
     requestId: string;
     consentToken: string;
-    csrfToken: string;
+    csrfToken: string | null;
     decision: "approve" | "deny";
     connectionIds: string[];
   },
@@ -768,7 +770,7 @@ export async function submitIcuHubConsent(
     {
       request_id: input.requestId,
       consent_token: input.consentToken,
-      csrf_token: input.csrfToken,
+      ...(input.csrfToken === null ? {} : { csrf_token: input.csrfToken }),
       consent: input.decision,
       connection_id: input.connectionIds,
     },

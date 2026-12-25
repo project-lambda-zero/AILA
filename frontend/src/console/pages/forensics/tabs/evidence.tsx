@@ -15,9 +15,9 @@ import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { TextInput } from "../formControls";
-import { CtlBtn, DataTable, renderValue } from "../panels";
+import { CtlBtn, DataTable, KV, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
-import { ExtractBtn, FilterField, TableWithDetail, queryState, useStableRowSelection } from "./shared";
+import { CopyBtn, ExtractBtn, FilterField, TableWithDetail, detailCaption, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 function humanBytes(n: number): string {
@@ -125,6 +125,28 @@ export function EvidenceTab({ projectId, project }: TabProps & { project: Projec
       detail={sel}
       detailId={selectedId}
       onClose={close}
+      detailRenderer={(row) => (
+        <div className="forensics-detail-body">
+          <KV
+            entries={[
+              ["path", row.file_path],
+              ["type", row.evidence_type],
+              ["size", row.size_bytes == null ? null : `${humanBytes(row.size_bytes)} (${row.size_bytes} bytes)`],
+            ]}
+          />
+          <section aria-label="Recorded SHA-256">
+            <div className={detailCaption}>recorded SHA-256</div>
+            {row.file_hash_sha256 ? (
+              <div className="forensics-hash-detail">
+                <code>{row.file_hash_sha256}</code>
+                <CopyBtn value={row.file_hash_sha256} label="Copy SHA-256" />
+              </div>
+            ) : (
+              <span>Not recorded</span>
+            )}
+          </section>
+        </div>
+      )}
     />
   );
 }

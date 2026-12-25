@@ -219,7 +219,14 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
           <div className="flex flex-wrap items-center gap-2 pt-3">
             <Button onClick={() => onFilters(draft)}>apply</Button>
             <Button variant="outline" onClick={() => { setModuleSel(""); onFilters(EMPTY_DETAIL_FILTERS); }}>reset</Button>
-            <Badge variant="outline">module options: top of {fmtInt(disc.data?.items.length ?? 0)} recent calls</Badge>
+            {disc.isError ? (
+              <>
+                <span className="text-[13px] text-destructive">Module discovery unavailable: {apiErrMessage(disc.error)}</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => void disc.refetch()}>Retry module discovery</Button>
+              </>
+            ) : (
+              <Badge variant="outline">module options: top of {fmtInt(disc.data?.items.length ?? 0)} recent calls</Badge>
+            )}
             <span className="text-[13px] tracking-[0.03em] text-muted-foreground">
               module list derived from recent activity (200-row window).
             </span>

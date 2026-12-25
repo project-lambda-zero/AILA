@@ -101,6 +101,8 @@ export interface ChatConsoleProps {
 export interface IntakeWizardProps {
   moduleId: string;
   onBind: (inv: BoundInvestigation) => void;
+  /** Open another console page, e.g. Admin · Systems from analyzer intake. */
+  onOpenPage?: (moduleId: string, pageId: string, title: string) => void;
   /** Optional -- when set the wizard renders a "+ upload new target" button
    * in its target picker; clicking it hands off to the shell (which should
    * close the wizard and open the UploadForm window for this module). */

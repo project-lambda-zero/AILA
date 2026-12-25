@@ -9,6 +9,7 @@ import type { JSX } from "react";
 import { useGlobalSearch } from "../../../api/admin";
 import type { SearchResult } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AdminWindow, QueryState, Section, SubmitButton } from "./kit";
@@ -77,18 +78,30 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
           setQ(draft.trim());
         }}
       >
-        <label className="flex min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground">
+        <label className="flex w-full min-w-0 flex-col gap-1 text-xs font-medium text-muted-foreground sm:w-auto">
           <span>query</span>
-          <Input className="w-[min(380px,100%)]" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search systems, users, sessions, campaigns, connectors" maxLength={200} />
+          <Input className="w-full sm:w-[380px]" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="search all records" maxLength={200} />
         </label>
         <SubmitButton label="search" disabled={draft.trim() === ""} pending={search.isFetching} />
       </form>
 
       {q === "" ? (
         <div className="text-sm text-muted-foreground">Search across platform entities. Results group by type; click a result to open its window.</div>
+      ) : search.isError || search.error ? (
+        <Alert variant="destructive">
+          <AlertTitle>Search failed</AlertTitle>
+          <AlertDescription>
+            The search service could not complete this request. Check your connection and retry; your query has been kept.
+          </AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => void search.refetch()}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
       ) : (
         <>
-          <QueryState loading={search.isLoading} error={search.error} empty={results.length === 0} emptyText={`no results for "${q}"`} />
+          <QueryState loading={search.isLoading} error={null} empty={results.length === 0} emptyText={`no results for "${q}"`} />
           {search.data ? (
             <span className="font-mono text-xs text-muted-foreground">
               {search.data.total} result{search.data.total === 1 ? "" : "s"}
@@ -124,7 +137,9 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
               </div>
             </Section>
           ))}
-          <div className="text-sm text-muted-foreground">First 100 results shown; narrow the query for more precision.</div>
+          {search.data && results.length > 0 ? (
+            <div className="text-sm text-muted-foreground">First 100 results shown; narrow the query for more precision.</div>
+          ) : null}
         </>
       )}
     </AdminWindow>

@@ -17,6 +17,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { expectRecord, expectRecordArray, expectStringArray } from "./parse";
 
 export interface WorkflowStateDefinition {
   states: string[];
@@ -30,14 +31,64 @@ export interface FindingTransitionRequest {
   notes?: string;
 }
 
+export interface FindingWorkflowHistoryEntry {
+  id: string;
+  finding_id: string;
+  module_id: string;
+  current_state: string;
+  previous_state: string | null;
+  transitioned_by: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface FindingWorkflowState {
+  finding_id: string;
+  current_state: string;
+  history: FindingWorkflowHistoryEntry[];
+}
+
+function parseWorkflowStateDefinition(value: unknown): WorkflowStateDefinition {
+  const label = "GET /findings/workflow/states";
+  const definition = expectRecord(value, label);
+  expectStringArray(definition, "states", label, true);
+  const transitions = expectRecord(definition.transitions, `${label}.transitions`);
+  for (const [state, targets] of Object.entries(transitions)) {
+    if (!Array.isArray(targets) || targets.some((target) => typeof target !== "string")) {
+      throw new Error(`${label}.transitions.${state}: expected an array of strings.`);
+    }
+  }
+  return definition as unknown as WorkflowStateDefinition;
+}
+
+/** Current state and full chronological history for one finding. */
+export function useFindingWorkflow(findingId: number | string | null) {
+  const id = findingId === null ? "" : String(findingId).trim();
+  return useQuery({
+    queryKey: ["finding-workflow", "detail", id],
+    queryFn: async () => {
+      const state = expectRecord(
+        await apiFetch<unknown>(`/findings/${encodeURIComponent(id)}/workflow`),
+        "GET /findings/{finding_id}/workflow",
+      );
+      expectRecordArray<FindingWorkflowHistoryEntry>(state.history, "GET /findings/{finding_id}/workflow.history");
+      return state as unknown as FindingWorkflowState;
+    },
+    enabled: id !== "",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
 /** Fetch the state machine visible for `moduleId`. Passing null returns the
  * merged (base + all modules) overview used by the admin surface. */
 export function useFindingWorkflowStates(moduleId: string | null) {
   const qs = moduleId ? `?module_id=${encodeURIComponent(moduleId)}` : "";
   return useQuery({
     queryKey: ["finding-workflow", "states", moduleId ?? "__all__"],
-    queryFn: () =>
-      apiFetch<WorkflowStateDefinition>(`/findings/workflow/states${qs}`),
+    queryFn: async () => parseWorkflowStateDefinition(
+      await apiFetch<unknown>(`/findings/workflow/states${qs}`),
+    ),
     staleTime: 5 * 60_000,
   });
 }
@@ -71,6 +122,9 @@ export function useTransitionFinding() {
         }),
       }),
     onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({
+        queryKey: ["finding-workflow", "detail", String(vars.finding_id)],
+      });
       // Invalidate cross-module list caches used by the three findings views
       // (bespoke VR panel, DataPage-driven malware, forensics project tab) so
       // the badge + facets refresh immediately.

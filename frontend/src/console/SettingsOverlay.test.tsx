@@ -77,6 +77,19 @@ afterEach(() => {
 });
 
 describe("SettingsOverlay dialog behavior", () => {
+  it("keeps mobile sections on one scrollable row with 44px targets", () => {
+    render(<SettingsOverlay user={null} initialSection="appearance" onClose={vi.fn()} />);
+
+    const list = screen.getByRole("tablist", { name: "Settings sections" });
+    expect(list.className).toContain("flex-nowrap");
+    expect(list.className).toContain("overflow-x-auto");
+    expect(list.className).toContain("min-h-11");
+    for (const name of ["Profile", "Sessions", "Connectors", "Appearance"]) {
+      expect(screen.getByRole("tab", { name }).className).toContain("min-h-11");
+    }
+    expect(screen.getByRole("tab", { name: "Appearance" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("focuses and names the dialog, traps Tab, and restores the invoker on Escape", async () => {
     const user = userEvent.setup();
     render(<Harness />);
@@ -127,7 +140,7 @@ describe("SettingsOverlay identity and actions", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Connectors" }));
     expect((await screen.findByTestId("icuhub-connectors")).textContent).toContain("user-operator");
     expect(screen.getByRole("heading", { name: "Connectors", level: 2 })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /open platform onboarding wizard/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open platform onboarding wizard/ })).toBeNull();
   });
 
   it("opens the requested settings section for connection search results", async () => {
@@ -252,16 +265,16 @@ describe("SettingsOverlay identity and actions", () => {
     expect(screen.queryByText("user-42")).toBeNull();
 
     fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
-    fireEvent.click(screen.getByRole("button", { name: /manage active sessions/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage active sessions" }));
     expect(onOpenPage).toHaveBeenNthCalledWith(1, "admin", "sessions", "admin · sessions");
 
     fireEvent.click(screen.getByRole("tab", { name: "Administration" }));
-    fireEvent.click(screen.getByRole("button", { name: /open platform onboarding wizard/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Open platform onboarding wizard/ }));
     expect(onOpenPage).toHaveBeenNthCalledWith(2, "admin", "onboarding", "onboarding");
     expect(onClose).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByRole("tab", { name: "Sessions" }));
-    fireEvent.click(screen.getByRole("button", { name: /sign out/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(mocks.logout).toHaveBeenCalledTimes(1);
   });
 

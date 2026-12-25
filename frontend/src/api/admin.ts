@@ -7,7 +7,7 @@
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
+import type { QueryClient, UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { useAuth } from "./auth";
 import {
@@ -18,6 +18,13 @@ import {
   subscribeTeamScope,
   syncTeamScopeIdentity,
 } from "./client";
+import {
+  expectFiniteNumber,
+  expectNonNegativeInteger,
+  expectRecord,
+  expectRecordArray,
+  expectStringArray,
+} from "./parse";
 
 export interface TeamScopeOption {
   id: string;
@@ -192,17 +199,46 @@ const lifecycleKey = (key: string) => ["admin", "lifecycle", key] as const;
 export function useLifecycleTransitions(key: string): UseQueryResult<LifecycleTransition[]> {
   return useQuery<LifecycleTransition[]>({
     queryKey: [...lifecycleKey(key), "transitions"],
-    queryFn: () => apiFetch<LifecycleTransition[]>(`/admin/lifecycle/transitions?key=${encodeURIComponent(key)}&limit=200`),
+    queryFn: async () => expectRecordArray<LifecycleTransition>(
+      await apiFetch<unknown>(`/admin/lifecycle/transitions?key=${encodeURIComponent(key)}&limit=200`),
+      "GET /admin/lifecycle/transitions",
+    ),
     enabled: key !== "",
     retry: false,
   });
 }
 
+function parseVersionMetrics(value: unknown): VersionMetricsRow[] {
+  const response = expectRecord(value, "GET /admin/lifecycle/metrics/versions");
+  const rows = expectRecordArray<VersionMetricsRow>(response.rows, "GET /admin/lifecycle/metrics/versions.rows");
+  rows.forEach((row, index) => {
+    const label = `GET /admin/lifecycle/metrics/versions.rows[${index}]`;
+    expectNonNegativeInteger(row.approver_count, `${label}.approver_count`);
+    expectNonNegativeInteger(row.evaluated_count, `${label}.evaluated_count`);
+    expectFiniteNumber(row.quorum_accept_rate, `${label}.quorum_accept_rate`);
+    expectFiniteNumber(row.cost_usd_total, `${label}.cost_usd_total`);
+    expectNonNegativeInteger(row.cost_call_count, `${label}.cost_call_count`);
+  });
+  return rows;
+}
+
+function parseShadowReport(value: unknown): ShadowReport | null {
+  if (value === null) return null;
+  const report = expectRecord(value, "GET /admin/lifecycle/shadow/report");
+  expectRecord(report.diff_summary, "GET /admin/lifecycle/shadow/report.diff_summary");
+  for (const key of ["sample_attempted", "sample_succeeded", "regressions"] as const) {
+    expectNonNegativeInteger(report[key], `GET /admin/lifecycle/shadow/report.${key}`);
+  }
+  for (const key of ["mean_faithfulness", "mean_determinism"] as const) {
+    expectFiniteNumber(report[key], `GET /admin/lifecycle/shadow/report.${key}`);
+  }
+  return report as unknown as ShadowReport;
+}
+
 export function useVersionMetrics(key: string): UseQueryResult<VersionMetricsRow[]> {
   return useQuery<VersionMetricsRow[]>({
     queryKey: [...lifecycleKey(key), "metrics"],
-    queryFn: async () =>
-      (await apiFetch<{ key: string; rows: VersionMetricsRow[] }>(`/admin/lifecycle/metrics/versions?key=${encodeURIComponent(key)}`)).rows,
+    queryFn: async () => parseVersionMetrics(await apiFetch<unknown>(`/admin/lifecycle/metrics/versions?key=${encodeURIComponent(key)}`)),
     enabled: key !== "",
     retry: false,
   });
@@ -211,10 +247,9 @@ export function useVersionMetrics(key: string): UseQueryResult<VersionMetricsRow
 export function useShadowReport(key: string, version: string): UseQueryResult<ShadowReport | null> {
   return useQuery<ShadowReport | null>({
     queryKey: [...lifecycleKey(key), "shadow-report", version],
-    queryFn: () =>
-      apiFetch<ShadowReport | null>(
-        `/admin/lifecycle/shadow/report?key=${encodeURIComponent(key)}&version=${encodeURIComponent(version)}`,
-      ),
+    queryFn: async () => parseShadowReport(await apiFetch<unknown>(
+      `/admin/lifecycle/shadow/report?key=${encodeURIComponent(key)}&version=${encodeURIComponent(version)}`,
+    )),
     enabled: key !== "" && version !== "",
     retry: false,
   });
@@ -223,10 +258,10 @@ export function useShadowReport(key: string, version: string): UseQueryResult<Sh
 export function useCohortRoute(key: string, investigationId: string): UseQueryResult<CohortRoute> {
   return useQuery<CohortRoute>({
     queryKey: [...lifecycleKey(key), "route", investigationId],
-    queryFn: () =>
-      apiFetch<CohortRoute>(
-        `/admin/lifecycle/route?key=${encodeURIComponent(key)}&investigation_id=${encodeURIComponent(investigationId)}`,
-      ),
+    queryFn: async () => expectRecord(
+      await apiFetch<unknown>(`/admin/lifecycle/route?key=${encodeURIComponent(key)}&investigation_id=${encodeURIComponent(investigationId)}`),
+      "GET /admin/lifecycle/route",
+    ) as unknown as CohortRoute,
     enabled: key !== "" && investigationId !== "",
     retry: false,
   });
@@ -290,10 +325,21 @@ export interface EvalRun {
   report: Record<string, unknown>;
 }
 
+function parseEvalRun(value: unknown, label: string): EvalRun {
+  const run = expectRecord(value, label);
+  expectRecord(run.report, `${label}.report`);
+  return run as unknown as EvalRun;
+}
+
+function parseEvalRuns(value: unknown): EvalRun[] {
+  return expectRecordArray(value, "GET /admin/eval/runs")
+    .map((run, index) => parseEvalRun(run, `GET /admin/eval/runs[${index}]`));
+}
+
 export function useEvalRuns(key: string): UseQueryResult<EvalRun[]> {
   return useQuery<EvalRun[]>({
     queryKey: ["admin", "eval", "runs", key],
-    queryFn: () => apiFetch<EvalRun[]>(`/admin/eval/runs?key=${encodeURIComponent(key)}&limit=200`),
+    queryFn: async () => parseEvalRuns(await apiFetch<unknown>(`/admin/eval/runs?key=${encodeURIComponent(key)}&limit=200`)),
     enabled: key !== "",
     retry: false,
   });
@@ -301,14 +347,20 @@ export function useEvalRuns(key: string): UseQueryResult<EvalRun[]> {
 
 export function useRegisterBenchmark(): UseMutationResult<BenchmarkInfo, Error, { key: string; name: string; cases: BenchmarkCase[] }> {
   return useMutation<BenchmarkInfo, Error, { key: string; name: string; cases: BenchmarkCase[] }>({
-    mutationFn: (body) => apiFetch<BenchmarkInfo>("/admin/eval/benchmarks", json("POST", body)),
+    mutationFn: async (body) => expectRecord(
+      await apiFetch<unknown>("/admin/eval/benchmarks", json("POST", body)),
+      "POST /admin/eval/benchmarks",
+    ) as unknown as BenchmarkInfo,
   });
 }
 
 export function useStartEvalRun(): UseMutationResult<EvalRun, Error, { key: string; candidate_version: string; benchmark_id: string }> {
   const qc = useQueryClient();
   return useMutation<EvalRun, Error, { key: string; candidate_version: string; benchmark_id: string }>({
-    mutationFn: (body) => apiFetch<EvalRun>("/admin/eval/runs", json("POST", body)),
+    mutationFn: async (body) => parseEvalRun(
+      await apiFetch<unknown>("/admin/eval/runs", json("POST", body)),
+      "POST /admin/eval/runs",
+    ),
     onSuccess: (_r, body) => qc.invalidateQueries({ queryKey: ["admin", "eval", "runs", body.key] }),
   });
 }
@@ -353,10 +405,28 @@ export interface PromptBody {
   created_at: string;
 }
 
+function parsePromptKeys(value: unknown): PromptKeySummary[] {
+  const keys = expectRecordArray<PromptKeySummary>(value, "GET /admin/prompts");
+  keys.forEach((row, index) => expectStringArray(
+    row as unknown as Record<string, unknown>,
+    "aliases",
+    `GET /admin/prompts[${index}]`,
+    true,
+  ));
+  return keys;
+}
+
+function parsePromptBody(value: unknown): PromptBody {
+  const label = "GET /admin/prompts/body";
+  const body = expectRecord(value, label);
+  expectStringArray(body, "aliases", label, true);
+  return body as unknown as PromptBody;
+}
+
 export function usePromptKeys(): UseQueryResult<PromptKeySummary[]> {
   return useQuery<PromptKeySummary[]>({
     queryKey: ["admin", "prompts", "keys"],
-    queryFn: () => apiFetch<PromptKeySummary[]>("/admin/prompts"),
+    queryFn: async () => parsePromptKeys(await apiFetch<unknown>("/admin/prompts")),
     retry: false,
   });
 }
@@ -364,7 +434,10 @@ export function usePromptKeys(): UseQueryResult<PromptKeySummary[]> {
 export function usePromptVersions(key: string): UseQueryResult<PromptVersion[]> {
   return useQuery<PromptVersion[]>({
     queryKey: ["admin", "prompts", "versions", key],
-    queryFn: () => apiFetch<PromptVersion[]>(`/admin/prompts/versions?key=${encodeURIComponent(key)}`),
+    queryFn: async () => expectRecordArray<PromptVersion>(
+      await apiFetch<unknown>(`/admin/prompts/versions?key=${encodeURIComponent(key)}`),
+      "GET /admin/prompts/versions",
+    ),
     enabled: key !== "",
     retry: false,
   });
@@ -373,7 +446,10 @@ export function usePromptVersions(key: string): UseQueryResult<PromptVersion[]> 
 export function usePromptAliases(key: string): UseQueryResult<PromptAlias[]> {
   return useQuery<PromptAlias[]>({
     queryKey: ["admin", "prompts", "aliases", key],
-    queryFn: () => apiFetch<PromptAlias[]>(`/admin/prompts/aliases?key=${encodeURIComponent(key)}`),
+    queryFn: async () => expectRecordArray<PromptAlias>(
+      await apiFetch<unknown>(`/admin/prompts/aliases?key=${encodeURIComponent(key)}`),
+      "GET /admin/prompts/aliases",
+    ),
     enabled: key !== "",
     retry: false,
   });
@@ -382,8 +458,9 @@ export function usePromptAliases(key: string): UseQueryResult<PromptAlias[]> {
 export function usePromptBody(key: string, version: string): UseQueryResult<PromptBody> {
   return useQuery<PromptBody>({
     queryKey: ["admin", "prompts", "body", key, version],
-    queryFn: () =>
-      apiFetch<PromptBody>(`/admin/prompts/body?key=${encodeURIComponent(key)}&version=${encodeURIComponent(version)}`),
+    queryFn: async () => parsePromptBody(await apiFetch<unknown>(
+      `/admin/prompts/body?key=${encodeURIComponent(key)}&version=${encodeURIComponent(version)}`,
+    )),
     enabled: key !== "" && version !== "",
     retry: false,
     staleTime: Infinity,
@@ -548,6 +625,81 @@ export function useGlobalSearch(q: string, entityTypes: readonly string[]): UseQ
 
 /* --------------------------------- teams -------------------------------- */
 
+export type TeamMemberRole = "admin" | "operator" | "reader";
+
+/** admin_teams.py TeamMemberResponse. */
+export interface TeamMember {
+  id: string;
+  user_id: string;
+  username: string;
+  email: string | null;
+  role: TeamMemberRole;
+  created_at: string;
+}
+
+/** users.py UserResponse fields needed by the membership picker. */
+export interface AdminUser {
+  id: string;
+  username: string;
+  email: string | null;
+  role: TeamMemberRole;
+  team_id: string | null;
+  team_name: string | null;
+  is_active: boolean;
+}
+
+/** Active administrator-only user choices for the team-membership picker. */
+export function useAdminUsers(enabled = true): UseQueryResult<AdminUser[]> {
+  return useQuery<AdminUser[]>({
+    queryKey: ["admin", "users", "team-member-candidates"],
+    queryFn: () => apiFetch<AdminUser[]>("/users?limit=250"),
+    enabled,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+async function invalidateTeamMembershipQueries(qc: QueryClient, teamId: string): Promise<void> {
+  await Promise.all([
+    qc.invalidateQueries({ queryKey: ["admin-team-detail", teamId] }),
+    qc.invalidateQueries({ queryKey: ["datapage", "/admin/teams"] }),
+    qc.invalidateQueries({ queryKey: ["datapage", "/admin/teams/cross-view"] }),
+    qc.invalidateQueries({ queryKey: ["admin", "teams", "cross-view"] }),
+  ]);
+}
+
+export function useAddTeamMember(): UseMutationResult<
+  TeamMember,
+  Error,
+  { teamId: string; userId: string; role: TeamMemberRole }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ teamId, userId, role }) =>
+      apiFetch<TeamMember>(
+        `/admin/teams/${encodeURIComponent(teamId)}/members`,
+        json("POST", { user_id: userId, role }),
+      ),
+    onSuccess: (_member, { teamId }) => invalidateTeamMembershipQueries(qc, teamId),
+  });
+}
+
+export function useRemoveTeamMember(): UseMutationResult<
+  { removed: string; team_id: string },
+  Error,
+  { teamId: string; userId: string }
+> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ teamId, userId }) =>
+      apiFetch<{ removed: string; team_id: string }>(
+        `/admin/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: (_result, { teamId }) => invalidateTeamMembershipQueries(qc, teamId),
+  });
+}
+
 /** admin_teams.py CrossTeamStatsRow. */
 export interface CrossTeamStats {
   team_id: string;
@@ -603,10 +755,37 @@ export interface LeaderboardRow {
   last_run_at: string | null;
 }
 
+function parseSuiteRun(value: unknown, label: string): SuiteRun {
+  const run = expectRecord(value, label);
+  expectRecordArray<TaskResult>(run.results, `${label}.results`).forEach((result, index) => {
+    expectFiniteNumber(result.cost_usd, `${label}.results[${index}].cost_usd`);
+  });
+  for (const key of ["solved_count", "total_count"] as const) {
+    expectNonNegativeInteger(run[key], `${label}.${key}`);
+  }
+  expectFiniteNumber(run.total_cost_usd, `${label}.total_cost_usd`);
+  return run as unknown as SuiteRun;
+}
+
+function parseLeaderboard(value: unknown): LeaderboardRow[] {
+  const rows = expectRecordArray<LeaderboardRow>(value, "GET /vr/eval-suites/leaderboard");
+  rows.forEach((row, index) => {
+    const label = `GET /vr/eval-suites/leaderboard[${index}]`;
+    expectNonNegativeInteger(row.solved_count, `${label}.solved_count`);
+    expectNonNegativeInteger(row.total_count, `${label}.total_count`);
+    expectFiniteNumber(row.solve_rate, `${label}.solve_rate`);
+    expectFiniteNumber(row.avg_cost_usd, `${label}.avg_cost_usd`);
+  });
+  return rows;
+}
+
 export function useEvalSuiteRuns(): UseQueryResult<SuiteRun[]> {
   return useQuery<SuiteRun[]>({
     queryKey: ["admin", "eval-suites", "runs"],
-    queryFn: () => apiFetch<SuiteRun[]>("/vr/eval-suites/runs?limit=100"),
+    queryFn: async () => expectRecordArray(
+      await apiFetch<unknown>("/vr/eval-suites/runs?limit=100"),
+      "GET /vr/eval-suites/runs",
+    ).map((run, index) => parseSuiteRun(run, `GET /vr/eval-suites/runs[${index}]`)),
     retry: false,
   });
 }
@@ -614,7 +793,10 @@ export function useEvalSuiteRuns(): UseQueryResult<SuiteRun[]> {
 export function useEvalSuiteRun(id: string | null): UseQueryResult<SuiteRun | null> {
   return useQuery<SuiteRun | null>({
     queryKey: ["admin", "eval-suites", "run", id],
-    queryFn: () => apiFetch<SuiteRun>(`/vr/eval-suites/runs/${encodeURIComponent(id ?? "")}`),
+    queryFn: async () => parseSuiteRun(
+      await apiFetch<unknown>(`/vr/eval-suites/runs/${encodeURIComponent(id ?? "")}`),
+      "GET /vr/eval-suites/runs/{id}",
+    ),
     enabled: id !== null,
     retry: false,
   });
@@ -623,7 +805,7 @@ export function useEvalSuiteRun(id: string | null): UseQueryResult<SuiteRun | nu
 export function useEvalSuiteLeaderboard(): UseQueryResult<LeaderboardRow[]> {
   return useQuery<LeaderboardRow[]>({
     queryKey: ["admin", "eval-suites", "leaderboard"],
-    queryFn: () => apiFetch<LeaderboardRow[]>("/vr/eval-suites/leaderboard"),
+    queryFn: async () => parseLeaderboard(await apiFetch<unknown>("/vr/eval-suites/leaderboard")),
     retry: false,
   });
 }

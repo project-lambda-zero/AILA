@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 
+import { formatTimestamp } from "./pages/badges";
+
 import {
   IcuHubAccountError,
   confirmIcuHubRecovery,
@@ -113,6 +115,17 @@ function formValue(data: FormData, name: string): string {
   return typeof value === "string" ? value : "";
 }
 
+const ICUHUB_PASSWORD_MIN_LENGTH = 15;
+const ICUHUB_PASSWORD_MAX_LENGTH = 512;
+const ICUHUB_PASSWORD_POLICY = `Password policy: use ${ICUHUB_PASSWORD_MIN_LENGTH}–${ICUHUB_PASSWORD_MAX_LENGTH} characters.`;
+
+const SCOPE_PERMISSIONS: Record<string, string> = {
+  offline_access: "Keep this authorization active while you are away.",
+  "connections:read": "View the personal connections you select below.",
+  "connections:manage": "Create and manage the personal connections you select below.",
+  "operations:execute": "Run operations through the personal connections you select below.",
+};
+
 export default function IcuHubAccountFlow({
   authorizationUrl,
   identity,
@@ -182,7 +195,11 @@ export default function IcuHubAccountFlow({
 
   function showConsent(consent: IcuHubConsentRequired, operation: FlowOperation): void {
     if (!operation.isCurrent()) return;
-    setSelectedConnectionIds([]);
+    setSelectedConnectionIds(consent.authorizationMode === "full"
+      ? consent.connections
+        .filter((connection) => connection.status === "active")
+        .map((connection) => connection.connectionId)
+      : []);
     setView({ name: "consent", consent });
   }
 
@@ -293,7 +310,11 @@ export default function IcuHubAccountFlow({
       }, { identity, signal: operation.signal });
       if (!operation.isCurrent()) return;
       if (result.requestId !== form.requestId) throw new Error("ICUHUB signup request mismatch");
-      updateView({ ...form, name: "verificationRequired", notice: "" }, operation);
+      if (result.status === "account_created") {
+        updateView({ ...form, name: "signin", notice: "Account created. Sign in to continue." }, operation);
+      } else {
+        updateView({ ...form, name: "verificationRequired", notice: "" }, operation);
+      }
     });
   }
 
@@ -400,7 +421,7 @@ export default function IcuHubAccountFlow({
         {form.capabilities.signup && current === "signin" ? (
           <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "signup")}>Create an ICUHUB account</Button>
         ) : null}
-        {form.capabilities.signup && ["signin", "verificationRequired"].includes(current) ? (
+        {form.capabilities.emailDelivery && ["signin", "verificationRequired"].includes(current) ? (
           <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "resend")}>Resend verification email</Button>
         ) : null}
         {form.capabilities.recovery && current === "signin" ? (
@@ -513,14 +534,16 @@ export default function IcuHubAccountFlow({
                   </Field>
                   <Field>
                     <FieldLabel htmlFor="icuhub-signup-password">Password</FieldLabel>
+                    <FieldDescription id="icuhub-signup-password-policy">{ICUHUB_PASSWORD_POLICY}</FieldDescription>
                     <Input
                       ref={passwordInput}
                       id="icuhub-signup-password"
                       name="password"
                       type="password"
                       autoComplete="new-password"
-                      minLength={15}
-                      maxLength={512}
+                      minLength={ICUHUB_PASSWORD_MIN_LENGTH}
+                      maxLength={ICUHUB_PASSWORD_MAX_LENGTH}
+                      aria-describedby="icuhub-signup-password-policy"
                       required
                     />
                   </Field>
@@ -585,6 +608,7 @@ export default function IcuHubAccountFlow({
             <>
               <form onSubmit={(event) => submitReset(event, view)}>
                 <FieldGroup>
+                  <FieldDescription id="icuhub-reset-password-policy">{ICUHUB_PASSWORD_POLICY}</FieldDescription>
                   <Field>
                     <FieldLabel htmlFor="icuhub-reset-password">New password</FieldLabel>
                     <Input
@@ -593,8 +617,9 @@ export default function IcuHubAccountFlow({
                       name="password"
                       type="password"
                       autoComplete="new-password"
-                      minLength={15}
-                      maxLength={512}
+                      minLength={ICUHUB_PASSWORD_MIN_LENGTH}
+                      maxLength={ICUHUB_PASSWORD_MAX_LENGTH}
+                      aria-describedby="icuhub-reset-password-policy"
                       required
                     />
                   </Field>
@@ -606,8 +631,8 @@ export default function IcuHubAccountFlow({
                       name="password_confirmation"
                       type="password"
                       autoComplete="new-password"
-                      minLength={15}
-                      maxLength={512}
+                      minLength={ICUHUB_PASSWORD_MIN_LENGTH}
+                      maxLength={ICUHUB_PASSWORD_MAX_LENGTH}
                       required
                     />
                   </Field>
@@ -631,14 +656,27 @@ export default function IcuHubAccountFlow({
               <dl className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-3">
                 <div><dt className="font-medium text-foreground">Application</dt><dd>{view.consent.clientName}</dd></div>
                 <div><dt className="font-medium text-foreground">Account</dt><dd>{view.consent.userName}</dd></div>
-                <div><dt className="font-medium text-foreground">Expires</dt><dd>{view.consent.expiresAt}</dd></div>
+                <div><dt className="font-medium text-foreground">Expires</dt><dd><time dateTime={view.consent.expiresAt}>{formatTimestamp(view.consent.expiresAt)}</time></dd></div>
               </dl>
               <div className="grid gap-2">
-                <strong>Requested scopes</strong>
+                <strong>Requested permissions</strong>
                 <ul className="ml-5 list-disc space-y-1 text-sm">
-                  {view.consent.scopes.map((scope) => <li key={scope}>{scope}</li>)}
+                  {view.consent.scopes.map((scope) => <li key={scope}>{SCOPE_PERMISSIONS[scope] ?? "Use an additional ICUHUB permission requested by this application."}</li>)}
                 </ul>
               </div>
+              <details className="rounded-lg border border-border p-3 text-sm">
+                <summary className="cursor-pointer font-medium">Advanced authorization details</summary>
+                <dl className="mt-3 grid gap-2 text-muted-foreground">
+                  <div><dt className="font-medium text-foreground">Authorization request ID</dt><dd className="break-all">{view.consent.requestId}</dd></div>
+                  <div><dt className="font-medium text-foreground">Technical scope names</dt><dd>{view.consent.scopes.join(", ")}</dd></div>
+                  {view.consent.connections.map((connection) => (
+                    <div key={`details-${connection.connectionId}`}>
+                      <dt className="font-medium text-foreground">{connection.displayName}</dt>
+                      <dd className="break-all">Connection ID: {connection.connectionId} · Type: {connection.kind} · Slug: {connection.slug}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
               <FieldSet className="rounded-lg border border-border p-3">
                 <FieldLegend>{view.consent.authorizationMode === "bootstrap" ? "Existing personal connections" : "Connections available to AILA"}</FieldLegend>
                 <FieldDescription>
@@ -656,7 +694,7 @@ export default function IcuHubAccountFlow({
                   <ul className="grid gap-2 text-sm">
                     {view.consent.connections.map((connection) => (
                       <li key={connection.connectionId}>
-                        <span>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</span>
+                        <span>{connection.displayName} · {connection.status}</span>
                       </li>
                     ))}
                   </ul>
@@ -675,7 +713,7 @@ export default function IcuHubAccountFlow({
                                 ? [...current, connection.connectionId]
                                 : current.filter((id) => id !== connection.connectionId))}
                             />
-                            <FieldLabel htmlFor={checkboxId}>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</FieldLabel>
+                            <FieldLabel htmlFor={checkboxId}>{connection.displayName} · {connection.status}</FieldLabel>
                           </Field>
                         </li>
                       );
@@ -688,14 +726,14 @@ export default function IcuHubAccountFlow({
                   type="button"
                   disabled={busy || (
                     view.consent.authorizationMode === "full"
-                    && view.consent.connections.length > 0
+                    && view.consent.connections.some((connection) => connection.status === "active")
                     && selectedConnectionIds.length === 0
                   )}
                   onClick={() => decide(view, "approve")}
                 >
                   {busy ? "Submitting authorization…" : "Approve authorization"}
                 </Button>
-                <Button type="button" variant="destructive" disabled={busy} onClick={() => decide(view, "deny")}>
+                <Button type="button" variant="outline" disabled={busy} onClick={() => decide(view, "deny")}>
                   Deny authorization
                 </Button>
               </div>

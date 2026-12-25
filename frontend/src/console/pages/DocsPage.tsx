@@ -4,11 +4,9 @@
  *   GET /docs/topics             -- left rail (topics that exist on disk)
  *   GET /docs/topics/{slug}      -- right pane raw markdown body
  *
- * v1 renders the raw markdown text inside a mono <pre>. No markdown
- * renderer is currently in the workspace (react-markdown / marked /
- * markdown-it / remark are all absent from frontend/package.json) and
- * the slice ships with no new dependencies. A future renderer can be
- * dropped in without touching the fetch layer.
+ * Markdown is rendered with the console's existing GFM renderer. Links to
+ * other catalog topics stay inside this window; external links open safely
+ * in a separate tab.
  *
  * Follows the SandboxPage window-chrome convention: self-wraps in
  * <ConsoleWindow>, spreads ModulePageProps for the shell-provided
@@ -16,12 +14,15 @@
  * title, two-pane body (topic rail | selected topic body).
  */
 
-import { useEffect, useState } from "react";
-import type { JSX } from "react";
+import { isValidElement, useCallback, useEffect, useMemo, useState } from "react";
+import type { ComponentProps, JSX, ReactNode } from "react";
+import { TextMessagePartProvider } from "@assistant-ui/react";
 
+import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { ApiError } from "../../api/client";
+import type { DocTopic } from "../../api/docs";
 import { useDocTopic, useDocTopics } from "../../api/docs";
-import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -37,17 +38,7 @@ const panelTitle = "flex flex-row items-center gap-2.5 border-b border-border bg
 const dot = "size-2 shrink-0 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]";
 const scroll = "min-h-0 flex-1 overflow-auto";
 const emptyNote = "min-h-32 flex-1 border-0 p-5 font-mono text-sm tracking-[0.04em]";
-const monoBlock = "m-0 whitespace-pre-wrap break-words px-4 py-0 font-mono text-sm leading-relaxed text-foreground";
-const docBody = "py-3";
-const HEADING_CLASSES = [
-  "",
-  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[17px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[15px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[13.5px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[12.5px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-xs font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-sm font-semibold tracking-[0.02em] text-foreground",
-] as const;
+const docBody = "px-4 py-3 text-sm";
 
 /* ------------------------------- helpers --------------------------------- */
 
@@ -57,40 +48,81 @@ function errMessage(err: unknown): string {
   return String(err);
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+function nodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return nodeText(node.props.children);
+  return "";
+}
 
-// No markdown renderer ships in the workspace (docs-page.md req 29: no new dep
-// for v1), so the body renders as a monospace pre-block with a heading pass:
-// ATX `#`-prefixed lines lift into the display face; every other line stays
-// verbatim so code blocks and indentation survive.
-function renderDocBody(text: string): JSX.Element[] {
-  const out: JSX.Element[] = [];
-  let buf: string[] = [];
-  let key = 0;
-  const flush = (): void => {
-    if (buf.length === 0) return;
-    out.push(
-      <pre key={`t${key++}`} className={monoBlock}>
-        {buf.join("\n")}
-      </pre>,
-    );
-    buf = [];
+function headingId(children: ReactNode): string {
+  return nodeText(children).trim().toLowerCase().replace(/[^a-z0-9\s-]/g, "").replace(/[\s-]+/g, "-");
+}
+
+function docHeading(Tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6", classes: string) {
+  return function DocHeading({ children, className, id, ...props }: ComponentProps<"h1">): JSX.Element {
+    return <Tag id={id ?? headingId(children)} className={cn(classes, className)} {...props}>{children}</Tag>;
   };
-  for (const line of text.split("\n")) {
-    const m = HEADING_RE.exec(line);
-    if (m) {
-      flush();
-      out.push(
-        <div key={`h${key++}`} className={HEADING_CLASSES[m[1].length]}>
-          {m[2]}
-        </div>,
-      );
-    } else {
-      buf.push(line);
-    }
-  }
-  flush();
-  return out;
+}
+
+function linkedTopic(href: string, topics: DocTopic[]): { slug: string; hash: string } | null {
+  if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return null;
+  const match = /^(.*\.md)(#[^\s]+)?$/i.exec(href);
+  if (!match) return null;
+  const filename = match[1].split("/").pop()?.toLowerCase() ?? "";
+  const stem = filename.slice(0, -3).replace(/_/g, "-");
+  const slug = stem === "quickstart" ? "quick-start" : stem;
+  return topics.some((topic) => topic.slug === slug) ? { slug, hash: match[2] ?? "" } : null;
+}
+
+type MarkdownComponents = NonNullable<ComponentProps<typeof MarkdownText>["components"]>;
+
+function DocMarkdown(props: {
+  text: string;
+  topics: DocTopic[];
+  onOpenTopic: (slug: string, hash: string) => void;
+}): JSX.Element {
+  const { text, topics, onOpenTopic } = props;
+  const components = useMemo<MarkdownComponents>(() => ({
+    h1: docHeading("h1", "aui-md-h1 mb-2 mt-5 scroll-m-20 text-xl font-semibold first:mt-0"),
+    h2: docHeading("h2", "aui-md-h2 mb-2 mt-5 scroll-m-20 text-lg font-semibold first:mt-0"),
+    h3: docHeading("h3", "aui-md-h3 mb-1.5 mt-4 scroll-m-20 text-base font-semibold first:mt-0"),
+    h4: docHeading("h4", "aui-md-h4 mb-1 mt-3.5 scroll-m-20 text-base font-medium first:mt-0"),
+    h5: docHeading("h5", "aui-md-h5 mb-1 mt-3 scroll-m-20 text-sm font-semibold first:mt-0"),
+    h6: docHeading("h6", "aui-md-h6 mb-1 mt-3 scroll-m-20 text-sm font-medium first:mt-0"),
+    a: ({ href = "", children, className, ...anchorProps }) => {
+      const target = linkedTopic(href, topics);
+      const classes = cn("aui-md-a text-primary underline underline-offset-2 hover:text-primary/80", className);
+      if (target) {
+        return (
+          <a
+            href={href}
+            className={classes}
+            onClick={(event) => {
+              event.preventDefault();
+              onOpenTopic(target.slug, target.hash);
+            }}
+            {...anchorProps}
+          >
+            {children}
+          </a>
+        );
+      }
+      if (/^https?:\/\//i.test(href)) {
+        return <a href={href} target="_blank" rel="noreferrer" className={classes} {...anchorProps}>{children}</a>;
+      }
+      if (/\.md(?:#|$)/i.test(href)) {
+        return <span className={className} title="This linked document is not included in the console catalog">{children}</span>;
+      }
+      return <a href={href} className={classes} {...anchorProps}>{children}</a>;
+    },
+  }), [onOpenTopic, topics]);
+
+  return (
+    <TextMessagePartProvider text={text}>
+      <MarkdownText components={components} />
+    </TextMessagePartProvider>
+  );
 }
 
 /* --------------------------------- page ---------------------------------- */
@@ -120,6 +152,24 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
   }, [topics.data, selected]);
 
   const body = useDocTopic(selected);
+  const [pendingAnchor, setPendingAnchor] = useState("");
+  const openTopic = useCallback((slug: string, hash: string): void => {
+    setPendingAnchor(hash);
+    setSelected(slug);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAnchor || body.data?.slug !== selected) return;
+    let id = pendingAnchor.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      // Keep the literal fragment when it is not valid URI encoding.
+    }
+    const target = document.getElementById(id);
+    target?.scrollIntoView?.({ block: "start" });
+    setPendingAnchor("");
+  }, [body.data?.slug, pendingAnchor, selected]);
 
   const rail = (
     <Card className={cn(panelBox, "w-56 shrink-0")}>
@@ -131,7 +181,13 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
         {topics.isLoading ? (
           <div className="flex items-center justify-center gap-2 p-5 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading topics</span></div>
         ) : topics.isError ? (
-          <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(topics.error)}</AlertTitle></Alert>
+          <Alert variant="destructive" className="m-3">
+            <AlertTitle>Documentation could not be loaded</AlertTitle>
+            <AlertDescription>{errMessage(topics.error)}</AlertDescription>
+            <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void topics.refetch()}>
+              Retry
+            </Button>
+          </Alert>
         ) : !topics.data || topics.data.length === 0 ? (
           <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no docs available</EmptyTitle></EmptyHeader></Empty>
         ) : (
@@ -171,7 +227,9 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
         ) : body.isError ? (
           <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(body.error)}</AlertTitle></Alert>
         ) : body.data ? (
-          <div className={docBody}>{renderDocBody(body.data.body)}</div>
+          <div className={docBody}>
+            <DocMarkdown text={body.data.body} topics={topics.data ?? []} onOpenTopic={openTopic} />
+          </div>
         ) : (
           <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no content</EmptyTitle></EmptyHeader></Empty>
         )}

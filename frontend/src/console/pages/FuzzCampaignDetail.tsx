@@ -467,7 +467,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
       return <Alert variant="destructive"><AlertTitle>could not load proposals</AlertTitle><AlertDescription>{msg}</AlertDescription></Alert>;
     }
     if (proposals.length === 0) {
-      return <Empty className={EMPTY_CSS}><EmptyDescription>no fuzz proposals for this target yet.</EmptyDescription></Empty>;
+      return <Empty className={EMPTY_CSS}><EmptyDescription>No fuzz proposals for this target yet. Investigation outcomes with a viable harness strategy will appear here; accept one to create a campaign, or reject it with a reason.</EmptyDescription></Empty>;
     }
     return (
       <>

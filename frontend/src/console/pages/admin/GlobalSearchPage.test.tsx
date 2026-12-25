@@ -26,13 +26,17 @@ const { ROWS } = vi.hoisted(() => ({
   ] satisfies SearchResult[],
 }));
 
+const SEARCH_STATE = vi.hoisted(() => ({
+  data: undefined as { results: SearchResult[]; total: number } | undefined,
+  isLoading: false,
+  isFetching: false,
+  isError: false,
+  error: null as Error | null,
+  refetch: vi.fn(),
+}));
+
 vi.mock("../../../api/admin", () => ({
-  useGlobalSearch: () => ({
-    data: { results: ROWS, total: ROWS.length },
-    isLoading: false,
-    isFetching: false,
-    error: null,
-  }),
+  useGlobalSearch: () => SEARCH_STATE,
 }));
 
 let container: HTMLDivElement;
@@ -40,6 +44,13 @@ let root: Root;
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  SEARCH_STATE.data = { results: ROWS, total: ROWS.length };
+  SEARCH_STATE.isLoading = false;
+  SEARCH_STATE.isFetching = false;
+  SEARCH_STATE.isError = false;
+  SEARCH_STATE.error = null;
+  SEARCH_STATE.refetch.mockReset();
+  SEARCH_STATE.refetch.mockResolvedValue({});
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -75,7 +86,7 @@ function resultButton(title: string): HTMLButtonElement {
 async function renderPage(
   onOpenPage: ModulePageProps["onOpenPage"],
   onOpenSettings?: ModulePageProps["onOpenSettings"],
-): Promise<void> {
+): Promise<ModulePageProps> {
   const props: ModulePageProps = {
     windowId: "global-search",
     title: "search",
@@ -90,6 +101,7 @@ async function renderPage(
     root.render(<GlobalSearchPage {...props} />);
   });
   await search("target");
+  return props;
 }
 
 async function activate(title: string): Promise<void> {
@@ -160,5 +172,38 @@ describe("GlobalSearchPage result routing", () => {
     await activate("DLENS one");
     expect(onOpenSettings).toHaveBeenCalledWith("connectors");
     expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the query through a readable failure and restores results and count on retry", async () => {
+    SEARCH_STATE.data = undefined;
+    SEARCH_STATE.isError = true;
+    SEARCH_STATE.error = new TypeError("Failed to fetch");
+    SEARCH_STATE.refetch.mockImplementation(() => {
+      SEARCH_STATE.data = { results: ROWS, total: ROWS.length };
+      SEARCH_STATE.isError = false;
+      SEARCH_STATE.error = null;
+      return Promise.resolve({});
+    });
+    const props = await renderPage(vi.fn());
+
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "query" }).value).toBe("target");
+    expect(screen.getByText("Search failed")).toBeTruthy();
+    expect(screen.getByText(/your query has been kept/)).toBeTruthy();
+    expect(screen.queryByText(/Failed to fetch|TypeError/)).toBeNull();
+    expect(screen.queryByText(/First 100 results shown/)).toBeNull();
+    expect(screen.queryByText(`${ROWS.length} results`)).toBeNull();
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Retry" }).click();
+    });
+    expect(SEARCH_STATE.refetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      root.render(<GlobalSearchPage {...props} />);
+    });
+
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "query" }).value).toBe("target");
+    expect(screen.getByText(`${ROWS.length} results`)).toBeTruthy();
+    expect(screen.getByText(/First 100 results shown/)).toBeTruthy();
+    expect(screen.queryByText("Search failed")).toBeNull();
   });
 });

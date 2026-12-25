@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { ModulePageProps } from "../contract";
 import SandboxPage from "./SandboxPage";
 
 const states = vi.hoisted(() => ({
@@ -58,8 +59,17 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-function page() {
-  return <SandboxPage windowId="sandbox" title="Sandbox" onBack={vi.fn()} onMinimize={vi.fn()} />;
+function page(onOpenPage?: (moduleId: string, pageId: string, label: string) => void) {
+  const props: ModulePageProps = {
+    windowId: "sandbox",
+    title: "Sandbox",
+    section: null,
+    onBack: vi.fn(),
+    onMinimize: vi.fn(),
+    onNavigate: vi.fn(),
+    onOpenPage,
+  };
+  return <SandboxPage {...props} />;
 }
 
 describe("SandboxPage top-level request states", () => {
@@ -102,6 +112,23 @@ describe("SandboxPage top-level request states", () => {
     expect(await screen.findByRole("option", { name: /host-01/ })).toBeTruthy();
     expect(screen.queryByText(/No registered fleet systems/)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens the existing system registry from the empty-fleet recovery", () => {
+    const onOpenPage = vi.fn();
+    states.systems.current = {
+      data: { items: [] },
+      isPending: false,
+      isSuccess: true,
+      isError: false,
+      isFetching: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    render(page(onOpenPage));
+
+    fireEvent.click(screen.getByRole("button", { name: "Register system" }));
+    expect(onOpenPage).toHaveBeenCalledWith("admin", "systems", "admin · systems");
   });
 
   it("switches between terminal, history, and settings tabs", () => {

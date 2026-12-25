@@ -135,7 +135,12 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   }, [actionId, selectedAction]);
 
   useEffect(() => {
-    if (actionsQ.isLoading || !actionId) return;
+    if (actionsQ.isLoading) return;
+    if (actionsQ.isError) {
+      setStep(1);
+      return;
+    }
+    if (!actionId) return;
     if (!selectedAction) {
       setStep(1);
       setError(`Unknown automation action: ${actionId}`);
@@ -145,7 +150,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       setStep(1);
       setError("The prefilled target kind does not match the selected action.");
     }
-  }, [actionsQ.isLoading, actionId, selectedAction, prefill.targetKind]);
+  }, [actionsQ.isLoading, actionsQ.isError, actionId, selectedAction, prefill.targetKind]);
 
   useEffect(() => {
     if (created) createdRef.current?.focus();
@@ -176,6 +181,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   const cronRuns = nextRuns(cronExpr, 3);
   const stepIssues = (n: number): WizardFieldIssue[] => {
     if (n === 1) {
+      if (actionsQ.isError) return [{ label: "action catalog", reason: "could not load; retry the catalog request" }];
       if (!actionId.trim()) return [{ label: "action", reason: "pick one from the catalog" }];
       if (!actionsQ.isLoading && !selectedAction) return [{ label: "action", reason: "the prefilled action is not registered" }];
       return [];
@@ -262,11 +268,13 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
     <ActionCatalog
       actions={actionRows}
       loading={actionsQ.isLoading}
+      error={actionsQ.error ? apiErrMessage(actionsQ.error) : null}
       selectedId={actionId}
       onPick={(id) => {
         setActionId(id);
         setError(null);
       }}
+      onRetry={actionsQ.refetch}
     />
   );
 

@@ -32,7 +32,7 @@ import {
   useUpdateSandboxConfig,
 } from "../../api/sandbox";
 import { useSystems } from "../../api/systems";
-import type { WindowChromeProps } from "../contract";
+import type { ModulePageProps } from "../contract";
 import { ConsoleWindow } from "../window";
 import { apiErrMessage } from "./sandbox/helpers";
 import { InteractiveSandboxTerminal } from "./sandbox/InteractiveSandboxTerminal";
@@ -59,8 +59,8 @@ function SandboxRequestError({ title, error, onRetry, retrying, retryLabel = "Re
   );
 }
 
-export default function SandboxPage(props: WindowChromeProps): JSX.Element {
-  const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
+export default function SandboxPage(props: ModulePageProps): JSX.Element {
+  const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen, onOpenPage } = props;
 
   const [activeTab, setActiveTab] = useState<"terminal" | "history" | "settings">("terminal");
   const [bootstrapOutput, setBootstrapOutput] = useState<string | null>(null);
@@ -290,7 +290,20 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
         <>
           {systemsQ.isSuccess && systemsList.length === 0 ? (
             <Alert className="flex-none rounded-none border-x-0 border-t-0" role="status">
-              <AlertTitle>No registered fleet systems. Register a system before binding a sandbox target.</AlertTitle>
+              <AlertTitle>No registered fleet systems.</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>Register a system before binding a sandbox target.</span>
+                {onOpenPage ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => onOpenPage("admin", "systems", "admin · systems")}
+                  >
+                    Register system
+                  </Button>
+                ) : null}
+              </AlertDescription>
             </Alert>
           ) : null}
           {probe.isError ? (

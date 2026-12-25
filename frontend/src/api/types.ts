@@ -28,6 +28,7 @@ export interface Investigation {
   id: string;
   title: string;
   target_id?: string | null;
+  workspace_id?: string | null;
   status?: string;
   phase?: string;
   kind?: string;
@@ -188,9 +189,11 @@ export interface VrPoc {
 /** VR finding, narrowed to the fields the X-Ray PoC panel reads. */
 export interface VrFinding {
   id: string | null;
+  title?: string | null;
   root_cause: string;
   vulnerable_function: string;
   poc: VrPoc | null;
+  poc_skip_reason: string | null;
 }
 
 /** One MCP bridge call logged during an investigation. */
@@ -205,4 +208,63 @@ export interface McpCall {
   branch_id?: string | null;
   turn_number?: number | null;
   called_at?: string | null;
+}
+
+/** Server-layout evidence graph returned by the VR investigation routes. */
+export type VrEvidenceGraphLayout = "concentric" | "grid" | "radial";
+
+export interface VrEvidenceGraphNode {
+  id: string;
+  kind: string;
+  label: string;
+  state: string;
+  x: number;
+  y: number;
+  attributes: Record<string, unknown>;
+}
+
+export interface VrEvidenceGraphEdge {
+  source: string;
+  target: string;
+  kind: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface VrEvidenceGraphSnapshot {
+  investigation_id: string;
+  layout: VrEvidenceGraphLayout;
+  nodes: VrEvidenceGraphNode[];
+  edges: VrEvidenceGraphEdge[];
+}
+
+export interface VrObservable {
+  key: string;
+  branch_id: string | null;
+  value: unknown;
+}
+
+export const VR_INVESTIGATION_TARGET_ROLES = [
+  "primary",
+  "comparison",
+  "parallel_codebase",
+  "parent_library",
+  "derived_fork",
+] as const;
+export type VrInvestigationTargetRole = (typeof VR_INVESTIGATION_TARGET_ROLES)[number];
+export type VrSecondaryInvestigationTargetRole = Exclude<VrInvestigationTargetRole, "primary">;
+
+/** One secondary-target link returned by VR's multi-target routes. */
+export interface VrInvestigationTargetLink {
+  id: string;
+  investigation_id: string;
+  target_id: string;
+  role: VrInvestigationTargetRole;
+  rationale: string;
+  attached_at: string | null;
+}
+
+export interface VrInvestigationTargetAttachBody {
+  target_id: string;
+  role: VrSecondaryInvestigationTargetRole;
+  rationale?: string;
 }

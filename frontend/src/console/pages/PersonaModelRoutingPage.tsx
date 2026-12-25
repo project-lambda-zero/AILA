@@ -31,7 +31,7 @@ import {
 import type { PersonaRegistryModule } from "../../api/personaRouting";
 import type { WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -191,7 +191,7 @@ function RoutingEditor(): JSX.Element {
     return (
       <div className={panelBox}>
         <div className={panelTitle}><span className={dot} /><span className="text-foreground">persona routing</span></div>
-        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the config key</AlertTitle><AlertDescription>{apiErrMessage(cfg.error)}</AlertDescription></Alert>
+        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the config key</AlertTitle><AlertDescription>{apiErrMessage(cfg.error)}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void cfg.refetch()}>Retry config</Button></AlertAction></Alert>
       </div>
     );
   }
@@ -199,7 +199,7 @@ function RoutingEditor(): JSX.Element {
     return (
       <div className={panelBox}>
         <div className={panelTitle}><span className={dot} /><span className="text-foreground">persona routing</span></div>
-        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the persona registry</AlertTitle><AlertDescription>{apiErrMessage(reg.error)}</AlertDescription></Alert>
+        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the persona registry</AlertTitle><AlertDescription>{apiErrMessage(reg.error)}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void reg.refetch()}>Retry persona registry</Button></AlertAction></Alert>
       </div>
     );
   }

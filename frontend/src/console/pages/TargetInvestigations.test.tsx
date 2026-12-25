@@ -22,11 +22,11 @@ const ROWS: Investigation[] = [
   { id: "inv-completed", title: "Completed investigation", kind: "research", status: "completed", branch_count: 0 },
 ];
 
-function renderInvestigations(onOpenXray: (inv: Investigation) => void = vi.fn(), targetId = "target/one") {
+function renderInvestigations(onOpenXray: (inv: Investigation) => void = vi.fn(), targetId = "target/one", onNewInvestigation?: () => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <TargetInvestigations targetId={targetId} endpoint="/vr/investigations" onOpenXray={onOpenXray} />
+      <TargetInvestigations targetId={targetId} endpoint="/vr/investigations" onOpenXray={onOpenXray} onNewInvestigation={onNewInvestigation} />
     </QueryClientProvider>,
   );
 }
@@ -85,8 +85,26 @@ describe("TargetInvestigations", () => {
 
     apiFetchMock.mockResolvedValue([]);
     fireEvent.click(screen.getByRole("button", { name: "Retry investigations" }));
-    expect(await screen.findByText("no investigation is running for this target.")).toBeTruthy();
+    expect(await screen.findByText(/No investigations for this target yet/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens target-prefilled creation from the empty state", async () => {
+    apiFetchMock.mockResolvedValue([]);
+    const onNewInvestigation = vi.fn();
+    renderInvestigations(vi.fn(), "target/one", onNewInvestigation);
+
+    fireEvent.click(await screen.findByRole("button", { name: "New investigation" }));
+    expect(onNewInvestigation).toHaveBeenCalledOnce();
+  });
+
+  it("does not present a malformed investigation response as an empty collection", async () => {
+    apiFetchMock.mockResolvedValue({ unexpected: true } as unknown as Investigation[]);
+    renderInvestigations();
+
+    expect(await screen.findByText(/Investigation list: expected a JSON array/)).toBeTruthy();
+    expect(screen.queryByText(/No investigations for this target yet/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry investigations" })).toBeTruthy();
   });
 
   it("uses a 44px investigation action target for coarse pointers", async () => {

@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { asRecord, readStr } from "./parse";
 
 export interface DocTopic {
   slug: string;
@@ -26,10 +27,23 @@ export interface DocTopicBody {
   body: string;
 }
 
+function parseDocTopics(raw: unknown): DocTopic[] {
+  if (!Array.isArray(raw)) throw new Error("GET /docs/topics returned a malformed topic list");
+  return raw.map((value) => {
+    const item = asRecord(value);
+    const slug = item ? readStr(item, "slug") : null;
+    const title = item ? readStr(item, "title") : null;
+    if (!slug?.trim() || !title?.trim()) {
+      throw new Error("GET /docs/topics returned a malformed topic list");
+    }
+    return { slug, title };
+  });
+}
+
 export function useDocTopics(): UseQueryResult<DocTopic[]> {
   return useQuery({
     queryKey: ["docs", "topics"],
-    queryFn: () => apiFetch<DocTopic[]>("/docs/topics"),
+    queryFn: async () => parseDocTopics(await apiFetch<unknown>("/docs/topics")),
   });
 }
 

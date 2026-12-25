@@ -23,6 +23,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
+import { apiErrDetail } from "../../api/parse";
 import {
   useCreateMalwareTarget,
   useCreateVrTarget,
@@ -45,7 +46,7 @@ import {
   validateIcuHubRepository,
 } from "../../api/sourceIntake";
 import type { VRSourceType } from "../../api/sourceIntake";
-import type { WindowChromeProps } from "../contract";
+import type { PageOpenerProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 import { WizardShell, FieldHelp } from "../wizards";
 import type { WizardFieldIssue, WizardStepDef } from "../wizards";
@@ -283,7 +284,7 @@ const GROUPS_MAL: Array<[string, string]> = [["sample", "sample"]];
  * Props
  * -------------------------------------------------------------------------- */
 
-export interface UploadFormProps extends WindowChromeProps {
+export interface UploadFormProps extends WindowChromeProps, PageOpenerProps {
   module: "vr" | "malware";
   /** Called with the created target after a successful upload / descriptor
    * create. When omitted the window simply reports the success payload; the
@@ -296,7 +297,7 @@ export interface UploadFormProps extends WindowChromeProps {
  * -------------------------------------------------------------------------- */
 
 export default function UploadForm(props: UploadFormProps): JSX.Element {
-  const { module, onBack, onMinimize, isFullscreen, onToggleFullscreen, onDone, windowId, title: windowTitle, isFocused, onFocus } = props;
+  const { module, onBack, onMinimize, isFullscreen, onToggleFullscreen, onDone, onOpenPage, windowId, title: windowTitle, isFocused, onFocus } = props;
   const kinds = module === "vr" ? VR_KINDS : MAL_KINDS;
   const groups = module === "vr" ? GROUPS_VR : GROUPS_MAL;
 
@@ -412,6 +413,8 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   );
   const canSubmit =
     !busy &&
+    !workspaces.isLoading &&
+    !workspaces.isError &&
     icuhubSourceReady &&
     workspaceId.trim() !== "" &&
     displayName.trim() !== "" &&
@@ -434,7 +437,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const issues: WizardFieldIssue[] = useMemo(() => {
     if (created) return [];
     const out: WizardFieldIssue[] = [];
-    if (!workspaces.isLoading) {
+    if (workspaces.isError) {
+      out.push({ label: "workspace", reason: "workspace registry unavailable -- retry before creating a target" });
+    } else if (!workspaces.isLoading) {
       if (wsRowsForIssues.length === 0) {
         out.push({ label: "workspace", reason: "none available -- create one first" });
       } else if (workspaceId.trim() === "") {
@@ -469,6 +474,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     created,
     workspaces.data,
     workspaces.isLoading,
+    workspaces.isError,
     workspaceId,
     displayName,
     wantsFile,
@@ -664,14 +670,26 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         {wsLoading ? (
           <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
         ) : wsError ? (
-          <Alert variant="destructive"><AlertDescription>failed to load workspaces</AlertDescription></Alert>
+          <Alert variant="destructive">
+            <AlertTitle>Could not load workspaces</AlertTitle>
+            <AlertDescription>{apiErrDetail(workspaces.error)}</AlertDescription>
+            <Button type="button" variant="outline" size="sm" onClick={() => void workspaces.refetch()}>Retry workspaces</Button>
+          </Alert>
         ) : wsRows.length === 0 ? (
-          <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from {module} · workspaces first</EmptyDescription></Empty>
+          <Empty className="gap-2 border-0 p-3">
+            <EmptyDescription>No workspaces available. Create a workspace before registering this target.</EmptyDescription>
+            {onOpenPage ? <Button type="button" variant="outline" size="sm" onClick={() => onOpenPage(module, "workspaces", `${module} · workspaces`)}>Create workspace</Button> : null}
+          </Empty>
         ) : (
-          <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)} disabled={pendingArchiveTargetId !== null}>
-            <SelectTrigger id="upload-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
+          <Select
+            items={wsRows.map((workspace) => ({ value: workspace.id, label: `${workspace.name}${workspace.slug ? ` · ${workspace.slug}` : ""}` }))}
+            value={workspaceId || null}
+            onValueChange={(value) => setWorkspaceId(value ?? "")}
+            disabled={pendingArchiveTargetId !== null}
+          >
+            <SelectTrigger id="upload-workspace" className="w-full" aria-label="workspace"><SelectValue placeholder="Select a workspace" /></SelectTrigger>
             <SelectContent>
-              {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
+              {workspaceId === "" ? <SelectItem value={null}>Select a workspace</SelectItem> : null}
               {wsRows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name} {w.slug ? ` · ${w.slug}` : ""}</SelectItem>)}
             </SelectContent>
           </Select>
@@ -886,7 +904,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         onNext={(): void => {
           /* single-step wizard: primary is Finish, Next is never rendered */
         }}
-        onFinish={(): void => void onSubmit()}
+        onFinish={(): void => {
+          if (canSubmit) void onSubmit();
+        }}
         backLabel={created ? "close" : "cancel"}
         finishLabel={pendingArchiveTargetId ? "retry upload" : spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" ? "create target" : "upload"}
         busy={busy}

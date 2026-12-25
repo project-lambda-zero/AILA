@@ -37,7 +37,7 @@ export function parseView(section: string | null): XRayView {
 export type LayoutPanes = Readonly<Record<XRayView, readonly string[]>>;
 
 // The overview layout's collapsible drawer columns, in mock order (right of the
-// wide turns panel). Each is a 30px vertical title strip that expands on hover.
+// wide turns panel). Each is a 30px vertical disclosure until explicitly expanded.
 export const OVERVIEW_DRAWERS = ["brief", "records", "engine", "activity"] as const satisfies readonly string[];
 export type OverviewDrawer = (typeof OVERVIEW_DRAWERS)[number];
 
@@ -50,10 +50,10 @@ export const SHORTCUTS = [
   ["h / k", "focus previous pane"],
   ["l / j", "focus next pane"],
   ["f", "zoom / unzoom focused pane"],
-  ["P", "pin / unpin a drawer"],
-  ["p", "pause / resume the run"],
+  ["P", "uppercase, overview only: pin / unpin focused drawer"],
+  ["p", "lowercase: pause / resume the investigation run"],
   ["?", "toggle this help"],
-  ["/  \u00b7  \u2318K", "command palette"],
+  ["/  \u00b7  Ctrl/Cmd+K", "command palette"],
   ["Esc", "close zoom / help / palette"],
 ] as const satisfies readonly (readonly [key: string, action: string])[];
 

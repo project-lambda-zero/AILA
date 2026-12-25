@@ -36,6 +36,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { expectNonNegativeInteger, expectRecord } from "./parse";
 import type { VulnFindingsPage } from "./vulnerability";
 
 /* -------------------------------- shapes --------------------------------- */
@@ -136,6 +137,76 @@ export interface SystemUpdateRequest {
   private_key?: string | null;
   password?: string | null;
   private_key_passphrase?: string | null;
+}
+
+/** POST /systems/import-csv body. The native file workflow parses and
+ * validates CSV locally, then sends this exact JSON contract. */
+export interface SystemCSVImportRequest {
+  systems: SystemCreateRequest[];
+}
+
+export interface SystemCSVImportError {
+  /** Zero-based index into the submitted systems array. */
+  row_index: number;
+  name: string;
+  reason: string;
+}
+
+export interface SystemCSVImportResponse {
+  created: SystemBase[];
+  errors: SystemCSVImportError[];
+}
+
+function requiredResponseString(row: Record<string, unknown>, key: string, label: string): string {
+  const value = row[key];
+  if (typeof value !== "string") throw new Error(`${label}.${key}: expected a string.`);
+  return value;
+}
+
+function nullableResponseString(row: Record<string, unknown>, key: string, label: string): string | null {
+  const value = row[key];
+  if (value !== null && typeof value !== "string") {
+    throw new Error(`${label}.${key}: expected a string or null.`);
+  }
+  return value;
+}
+
+/** Narrow the untrusted success body before the results UI maps either list. */
+function parseSystemCSVImportResponse(value: unknown): SystemCSVImportResponse {
+  const label = "Invalid system CSV import response";
+  const body = expectRecord(value, label);
+  if (!Array.isArray(body.created) || !Array.isArray(body.errors)) {
+    throw new Error(`${label}: expected created and errors arrays.`);
+  }
+
+  const created = body.created.map((entry, index): SystemBase => {
+    const itemLabel = `${label}.created[${index}]`;
+    const row = expectRecord(entry, itemLabel);
+    const port = expectNonNegativeInteger(row.port, `${itemLabel}.port`);
+    if (port < 1 || port > 65535) throw new Error(`${itemLabel}.port: expected a valid SSH port.`);
+    return {
+      id: expectNonNegativeInteger(row.id, `${itemLabel}.id`),
+      name: requiredResponseString(row, "name", itemLabel),
+      host: requiredResponseString(row, "host", itemLabel),
+      username: requiredResponseString(row, "username", itemLabel),
+      port,
+      distro: requiredResponseString(row, "distro", itemLabel),
+      description: requiredResponseString(row, "description", itemLabel),
+      role: requiredResponseString(row, "role", itemLabel),
+      created_at: nullableResponseString(row, "created_at", itemLabel),
+      updated_at: nullableResponseString(row, "updated_at", itemLabel),
+    };
+  });
+  const errors = body.errors.map((entry, index): SystemCSVImportError => {
+    const itemLabel = `${label}.errors[${index}]`;
+    const row = expectRecord(entry, itemLabel);
+    return {
+      row_index: expectNonNegativeInteger(row.row_index, `${itemLabel}.row_index`),
+      name: requiredResponseString(row, "name", itemLabel),
+      reason: requiredResponseString(row, "reason", itemLabel),
+    };
+  });
+  return { created, errors };
 }
 
 /** GET /systems/{id}/connectivity. Mirrors ConnectivityStatusResponse. */
@@ -334,6 +405,23 @@ export function useCreateSystem() {
         method: "POST",
         body: JSON.stringify(body),
       }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["systems", "list"] });
+      void qc.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+export function useImportSystemsCSV() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: SystemCSVImportRequest): Promise<SystemCSVImportResponse> => {
+      const response = await apiFetch<unknown>("/systems/import-csv", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      return parseSystemCSVImportResponse(response);
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["systems", "list"] });
       void qc.invalidateQueries({ queryKey: ["topology"] });

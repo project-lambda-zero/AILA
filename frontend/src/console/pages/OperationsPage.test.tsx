@@ -117,4 +117,29 @@ describe("OperationsPage", () => {
     });
     expect(requests.filter((request) => request.method === "POST" && request.pathname === "/sessions")).toHaveLength(1);
   });
+
+  it("turns malformed catalog success payloads into a retryable named error", async () => {
+    let attempt = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      attempt += 1;
+      return dataJson(attempt === 1
+        ? { items: {}, total: 0, module_counts: {}, origin_counts: {} }
+        : { items: [READ], total: 1, module_counts: { operations: 1 }, origin_counts: { http: 1 } });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(
+      <QueryClientProvider client={client}>
+        <OperationsPage {...pageProps()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Operation catalog unavailable")).toBeTruthy();
+    expect(screen.getByText(/GET \/operations\.items: expected a JSON array/)).toBeTruthy();
+    expect(screen.queryByText("No operations found")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "retry operation search" }));
+
+    expect(await screen.findByText("1 shown · 1 matching operations")).toBeTruthy();
+    expect(attempt).toBe(2);
+  });
 });

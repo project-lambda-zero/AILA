@@ -1,15 +1,19 @@
 # AILA backend + worker container.
 #
 # Multi-stage build:
-#   1. base    -- Python 3.12-slim with system libs the runtime needs
+#   1. node   -- pinned Node.js runtime for the Promptfoo runner
+#   2. base   -- Python 3.12-slim with system libs the runtime needs
 #                (libmagic for python-magic, libpq for psycopg, build
 #                tools for native wheel fallbacks).
-#   2. deps    -- installs the package into a venv so the final stage
+#   3. deps   -- installs the package into a venv so the final stage
 #                can copy a clean tree without keeping the build chain.
-#   3. runtime -- minimal image with the venv + source. ENTRYPOINT imports
-#                deployment CA/Git configuration and drops privileges before
-#                invoking aila's typer CLI; CMD is the API server. Override CMD
-#                to run a worker (e.g. ``CMD ["worker","-q","vr"]``).
+#   4. pentest-deps -- installs Garak and PyRIT into separate virtualenvs
+#                and Promptfoo into its pinned pnpm workspace.
+#   5. runtime -- minimal image with the main venv, isolated engines, Node,
+#                and source. ENTRYPOINT imports deployment CA/Git
+#                configuration and drops privileges before invoking aila's
+#                typer CLI; CMD is the API server. Override CMD to run a
+#                worker (e.g. ``CMD ["worker","-q","vr"]``).
 #
 # Build:
 #   docker build -t aila:7.0.0 .
@@ -23,7 +27,15 @@
 # Dockerfile under frontend/ or serve via a CDN). The API container
 # only serves the FastAPI app + workers.
 
-# ── Stage 1: base system ────────────────────────────────────────────
+# ── Stage 1: pinned Node runtime for Promptfoo ─────────────────────
+ARG NODE_VERSION=22.22.0
+ARG PNPM_VERSION=10.30.3
+FROM node:${NODE_VERSION}-bookworm-slim AS node-deps
+ARG PNPM_VERSION
+RUN npm install --global pnpm@${PNPM_VERSION} \
+    && npm cache clean --force
+
+# ── Stage 2: base system ────────────────────────────────────────────
 FROM python:3.12-slim-bookworm AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -53,7 +65,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libffi-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# ── Stage 2: install dependencies into venv ────────────────────────
+# ── Stage 3: install dependencies into venv ────────────────────────
 FROM base AS deps
 
 WORKDIR /build
@@ -73,11 +85,28 @@ RUN python -m venv /opt/venv \
 COPY src/ src/
 RUN /opt/venv/bin/pip install ".[server]"
 
-# ── Stage 3: minimal runtime ───────────────────────────────────────
+# ── Stage 4: install isolated AI assessment engines ─────────────────
+FROM base AS pentest-deps
+
+COPY --from=node-deps /usr/local/ /usr/local/
+
+WORKDIR /app
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY scripts/install_pentest_frameworks.py ./scripts/
+COPY tools/pentest/dependency_policy.json \
+     tools/pentest/requirements-garak.txt \
+     tools/pentest/requirements-pyrit.txt \
+     ./tools/pentest/
+COPY tools/promptfoo-runner/package.json ./tools/promptfoo-runner/
+RUN python scripts/install_pentest_frameworks.py --framework all
+
+# ── Stage 5: minimal runtime ───────────────────────────────────────
 FROM base AS runtime
 
-# Copy the populated venv from the deps stage.
+# Copy the populated main and engine environments. The engine virtualenvs
+# stay outside /opt/venv and retain the paths used by runtime_probes.py.
 COPY --from=deps /opt/venv /opt/venv
+COPY --from=node-deps /usr/local/ /usr/local/
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Source tree -- needed because alembic migrations + module entry
@@ -85,10 +114,17 @@ ENV PATH="/opt/venv/bin:$PATH"
 # only the data/report/backup directories and the service user's home are writable.
 WORKDIR /app
 COPY src/ ./src/
-COPY pyproject.toml README.md CHANGELOG.md ./
+COPY pyproject.toml README.md CHANGELOG.md package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY docs/ ./docs/
 COPY scripts/ ./scripts/
 COPY infra/ ./infra/
+COPY tools/pentest/dependency_policy.json \
+     tools/pentest/requirements-garak.txt \
+     tools/pentest/requirements-pyrit.txt \
+     ./tools/pentest/
+COPY --from=pentest-deps /app/.venv/ ./.venv/
+COPY --from=pentest-deps /app/node_modules/ ./node_modules/
+COPY --from=pentest-deps /app/tools/promptfoo-runner/ ./tools/promptfoo-runner/
 
 RUN groupadd --gid 10001 aila \
     && useradd --uid 10001 --gid aila --create-home --home-dir /home/aila \

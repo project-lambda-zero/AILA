@@ -206,6 +206,7 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
         kinds={kindsRows}
         loading={kindsQ.isLoading}
         error={kindsErr}
+        onRetry={() => void kindsQ.refetch()}
         selectedType={reportType}
         onPick={(t) => setReportType(t)}
       />

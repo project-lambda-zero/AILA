@@ -19,6 +19,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { JSX, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
+import { useIsGodTierAdmin } from "../../api/admin";
 import { ApiError, apiFetch } from "../../api/client";
 import { fetchTaskStatus } from "../../api/tasks";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -200,10 +201,12 @@ function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): 
 export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.Element {
   const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
   const qc = useQueryClient();
+  const canBuild = useIsGodTierAdmin();
 
   const q = useQuery({
     queryKey: ["admin", "platform-corpus"],
     queryFn: () => apiFetch<CorpusStats>("/platform/eval/corpus/stats"),
+    enabled: canBuild,
     retry: false,
     staleTime: 30_000,
   });
@@ -232,6 +235,10 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
     setStep(0);
     setTaskId(null);
     setSubmitError(null);
+  };
+
+  const openWizard = (): void => {
+    if (canBuild) setWizardOpen(true);
   };
 
   const addCustomModule = (): void => {
@@ -264,7 +271,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
   const taskQ = useQuery({
     queryKey: ["task", taskId],
     queryFn: () => fetchTaskStatus(taskId ?? ""),
-    enabled: taskId !== null,
+    enabled: canBuild && taskId !== null,
     // The task row can lag the enqueue by a beat; tolerate a few 404s.
     retry: (count, err) => err instanceof ApiError && err.status === 404 && count < 5,
     refetchInterval: (query) => {
@@ -379,6 +386,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           <KvRows rows={[
             ["modules", selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"],
             ["lookback", fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`],
+            ...(q.data?.corpus_dir ? [["resolved output path", q.data.corpus_dir] as const] : []),
           ]} />
           {running ? (
             <div className="flex items-center gap-2 font-mono text-sm tracking-[0.04em] text-foreground" aria-busy="true">
@@ -396,7 +404,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           {step < 2 ? (
             <Button type="button" onClick={() => setStep((s) => s + 1)} disabled={step === 1 && !lookbackValid}>next</Button>
           ) : (
-            <Button type="button" onClick={() => exportMut.mutate()} disabled={running || !lookbackValid}>
+            <Button type="button" onClick={() => { if (canBuild) exportMut.mutate(); }} disabled={!canBuild || running || !lookbackValid}>
               {running ? <Spinner aria-hidden="true" /> : null}
               {running ? "building…" : "build corpus"}
             </Button>
@@ -407,7 +415,14 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
   ) : null;
 
   let content: JSX.Element;
-  if (q.isPending) {
+  if (!canBuild) {
+    content = (
+      <Alert className="m-4">
+        <AlertTitle>Platform administrator access required</AlertTitle>
+        <AlertDescription>Corpus export is available only to platform administrators without a team scope.</AlertDescription>
+      </Alert>
+    );
+  } else if (q.isPending) {
     content = (
       <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground" aria-busy="true">
         <Spinner /><span>Loading corpus stats…</span>
@@ -444,14 +459,16 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           ) : (
             <Panel title="no corpus yet">
               <span className="font-mono text-sm leading-relaxed text-muted-foreground">
-                {stats.detail ?? "no corpus yet -- build one from the header button."}
+                {stats.detail ?? "No corpus has been exported yet."}
               </span>
               <KvRows rows={[["corpus dir", stats.corpus_dir]]} />
-              <div><Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button></div>
             </Panel>
           )}
 
-          <div className={footerLine}>corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only</div>
+          <div className={footerLine}>
+            {stats.corpus_dir ? <>resolved output path: {stats.corpus_dir} &middot; </> : null}
+            export is god-tier only
+          </div>
         </div>
       </div>
     );
@@ -475,8 +492,8 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
         <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">admin &middot; platform corpus</span>
         <span className="normal-case tracking-[0.04em] text-muted-foreground">trajectory &rarr; SFT/DPO export</span>
         <span className="flex-1" />
-        <Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button>
-        <Button type="button" variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching}>
+        <Button type="button" onClick={openWizard} disabled={!canBuild || wizardOpen}>build corpus</Button>
+        <Button type="button" variant="outline" onClick={() => void q.refetch()} disabled={!canBuild || q.isFetching}>
           {q.isFetching ? <Spinner aria-hidden="true" /> : null}
           {q.isFetching ? "refreshing…" : "refresh"}
         </Button>

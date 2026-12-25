@@ -54,6 +54,7 @@ export function TargetWizard({
   const [targetName, setTargetName] = useState<string>("");
   const [workspaceFilter, setWorkspaceFilter] = useState<string>("");
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [continuationAttempted, setContinuationAttempted] = useState(false);
 
   const workspaces = useWorkspaces(moduleId);
   const targetsQuery = useTargets(moduleId, {
@@ -97,6 +98,7 @@ export function TargetWizard({
     setTargetId(null);
     setTargetName("");
     setLaunchError(null);
+    setContinuationAttempted(false);
     setStep(1);
   };
 
@@ -104,6 +106,7 @@ export function TargetWizard({
     setTargetId(t.id);
     setTargetName(t.display_name);
     setLaunchError(null);
+    setContinuationAttempted(false);
     setStep(2);
   };
 
@@ -225,10 +228,19 @@ export function TargetWizard({
       heading={cfg.title}
       steps={genSteps}
       current={Math.min(step, 2)}
-      issues={genIssues}
-      onBack={(): void => setStep((s) => Math.max(0, s - 1))}
-      onNext={(): void => setStep((s) => Math.min(2, s + 1))}
-      onFinish={onLaunch}
+      issues={continuationAttempted ? genIssues : []}
+      onBack={(): void => {
+        setContinuationAttempted(false);
+        setStep((s) => Math.max(0, s - 1));
+      }}
+      onNext={(): void => {
+        setContinuationAttempted(true);
+        if (genIssues.length === 0) setStep((s) => Math.min(2, s + 1));
+      }}
+      onFinish={(): void => {
+        setContinuationAttempted(true);
+        onLaunch();
+      }}
       finishLabel={cfg.launch}
       busy={creating}
       error={launchError}
@@ -258,6 +270,8 @@ export function TargetWizard({
         targetsState={{
           isLoading: targetsQuery.isLoading,
           isError: targetsQuery.isError,
+          error: targetsQuery.error,
+          onRetry: () => void targetsQuery.refetch(),
           matches,
         }}
         onPickKind={pickKind}

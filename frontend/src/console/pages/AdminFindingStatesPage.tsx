@@ -12,8 +12,10 @@
  */
 import type { JSX } from "react";
 
-import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { apiErrDetail } from "../../api/parse";
 import { useFindingWorkflowStates } from "../../api/findingWorkflow";
 import type { WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
@@ -64,9 +66,20 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
             <span>loading state machine …</span>
           </div>
         ) : machineQ.isError || !def ? (
-          <Alert variant="destructive"><AlertTitle>failed to load finding workflow states.</AlertTitle></Alert>
+          <Alert variant="destructive">
+            <AlertTitle>Failed to load finding workflow states.</AlertTitle>
+            <AlertDescription>{machineQ.error ? apiErrDetail(machineQ.error) : "The state machine response was unavailable."}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" onClick={() => void machineQ.refetch()}>Retry finding states</Button></AlertAction>
+          </Alert>
+        ) : moduleKeys.length === 0 ? (
+          <div role="status" className="rounded-md border border-border bg-muted/30 p-6 text-center text-sm text-muted-foreground">
+            No finding states are registered. The workflow graph is empty.
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
+            <p className="m-0 text-sm text-muted-foreground">
+              State badges are graph nodes; badges after the arrow are legal outbound transitions. States marked terminal have no outbound edges.
+            </p>
             {moduleKeys.map((mod) => (
               <Section
                 key={mod}

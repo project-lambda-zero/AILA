@@ -16,7 +16,7 @@ import type { JSX, KeyboardEvent } from "react";
 import type { QueryKey } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -27,10 +27,14 @@ import { Textarea } from "@/components/ui/textarea";
 
 import { ApiError } from "../../api/client";
 import { useFieldOptions, useResourceMutation } from "../../api/mutations";
-import { asRecord, readNum, readStr } from "../../api/parse";
+import { malwarePlaybookToolName, useMalwarePlaybookTools, type OperationDescriptor } from "../../api/operations";
+import { apiErrDetail, asRecord, readNum, readStr } from "../../api/parse";
+import type { PageOpenerProps } from "../contract";
+import { schemaType, validateOperationArguments } from "../chat/OperationSchemaForm";
 
 export type FieldType =
   | "text"
+  | "email"
   | "textarea"
   | "password"
   | "number"
@@ -56,7 +60,12 @@ export interface FieldSpec {
   /** Override the row field used as the option label (defaults to name-like). */
   optionsLabelField?: string;
   placeholder?: string;
-  help?: string;
+  help?: string | ((values: Record<string, unknown>) => string);
+  autoComplete?: string;
+  /** Initial value for a new resource; existing rows always win in edit mode. */
+  defaultValue?: string | number | boolean | null;
+  /** Render, validate, and submit this field only for the selected value. */
+  visibleWhen?: { field: string; equals: string | number | boolean | null };
   /** Number bounds. */
   min?: number;
   /** When set, the widget type derives from `initial[typeFrom]` (a row field
@@ -72,6 +81,8 @@ export interface FieldSpec {
 export interface FormSpec {
   /** Modal header. */
   title: string;
+  /** Operator guidance shown above the fields. */
+  description?: string | (() => string);
   /** Endpoint template; `{id}` is substituted from initial[idField] on PATCH. */
   endpoint: string;
   method: "POST" | "PATCH" | "PUT";
@@ -90,6 +101,7 @@ interface FieldFormProps {
   onCancel?: () => void;
   /** Overrides spec.invalidateKey when DataPage supplies its resolved query key. */
   invalidateKey?: QueryKey;
+  onOpenPage?: PageOpenerProps["onOpenPage"];
 }
 
 interface PlaybookStep {
@@ -129,6 +141,7 @@ function toWidgetValue(field: FieldSpec, raw: unknown, initial: Record<string, u
   const type = effectiveFieldType(field, initial);
   switch (type) {
     case "text":
+    case "email":
     case "textarea":
     case "password":
     case "select":
@@ -227,6 +240,7 @@ function serializeField(field: FieldSpec, value: FieldValue, initial: Record<str
   const type = effectiveFieldType(field, initial);
   switch (type) {
     case "text":
+    case "email":
     case "textarea":
     case "password": {
       const s = typeof value === "string" ? value : "";
@@ -331,6 +345,21 @@ function coerceScalar(v: string): unknown {
   return v;
 }
 
+function validatePlaybookSteps(value: FieldValue, operations: OperationDescriptor[] | undefined): string[][] {
+  const steps = Array.isArray(value) ? value as PlaybookStep[] : [];
+  return steps.map((step, index) => {
+    const prefix = `step ${index + 1}`;
+    if (!step.tool) return [`${prefix}: tool is required.`];
+    const descriptor = operations?.find((candidate) => malwarePlaybookToolName(candidate) === step.tool);
+    if (!descriptor) return [`${prefix}: choose a registered rea or reverser_belt tool.`];
+    const args: Record<string, unknown> = {};
+    for (const [key, raw] of Object.entries(step.args)) {
+      if (key) args[key] = coerceScalar(raw);
+    }
+    return validateOperationArguments(descriptor.input_schema, args).map((error) => `${prefix}: ${error}`);
+  });
+}
+
 // ---------- widgets ---------------------------------------------------------
 
 const controlClass = "h-8 min-h-8 rounded-md border-input bg-background font-mono text-[13px] font-normal normal-case tracking-normal text-foreground";
@@ -343,11 +372,15 @@ function TagInput({
   value,
   onChange,
   placeholder,
+  required = false,
+  describedBy,
 }: {
   id: string;
   value: string[];
   onChange: (next: string[]) => void;
   placeholder?: string;
+  required?: boolean;
+  describedBy?: string;
 }): JSX.Element {
   const [draft, setDraft] = useState("");
   const commit = () => {
@@ -386,6 +419,8 @@ function TagInput({
         id={id}
         className="h-7 min-h-7 min-w-20 flex-1 border-0 bg-transparent px-1 font-mono text-[13px] shadow-none focus-visible:ring-0"
         value={draft}
+        aria-required={required || undefined}
+        aria-describedby={describedBy}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKey}
         onBlur={commit}
@@ -463,9 +498,19 @@ function KeyValRows({
 function StepsEditor({
   value,
   onChange,
+  operations,
+  errorsByStep,
+  catalogLoading,
+  catalogError,
+  onRetryCatalog,
 }: {
   value: PlaybookStep[];
   onChange: (next: PlaybookStep[]) => void;
+  operations: OperationDescriptor[] | undefined;
+  errorsByStep: string[][];
+  catalogLoading: boolean;
+  catalogError: unknown;
+  onRetryCatalog: () => void;
 }): JSX.Element {
   const idBase = useId();
   const setStep = (idx: number, patch: Partial<PlaybookStep>) => {
@@ -480,12 +525,29 @@ function StepsEditor({
       { sequence: value.length, tool: "", args: {}, expects: {}, on_failure: "continue" },
     ]);
   };
+  const options = (operations ?? []).flatMap((descriptor) => {
+    const tool = malwarePlaybookToolName(descriptor);
+    return tool ? [{ value: tool, label: tool }] : [];
+  });
   return (
     <div className="flex flex-col items-start gap-2">
+      {catalogError ? (
+        <Alert variant="destructive" className="w-full">
+          <AlertTitle>Could not load the RE tool catalog</AlertTitle>
+          <AlertDescription>{apiErrDetail(catalogError)}</AlertDescription>
+          <Button type="button" variant="outline" size="sm" onClick={onRetryCatalog}>Retry tool catalog</Button>
+        </Alert>
+      ) : null}
+      {!catalogLoading && !catalogError && operations?.length === 0 ? (
+        <Alert className="w-full"><AlertDescription>No registered rea or reverser_belt tools are available. Check MCP health and retry.</AlertDescription></Alert>
+      ) : null}
       {value.length === 0 ? <p className="m-0 p-0.5 font-mono text-xs text-muted-foreground">no steps yet -- add at least one.</p> : null}
       {value.map((step, i) => {
         const toolId = `${idBase}-tool-${i}`;
         const failureId = `${idBase}-failure-${i}`;
+        const descriptor = operations?.find((candidate) => malwarePlaybookToolName(candidate) === step.tool);
+        const requiredArgs = descriptor?.input_schema.required ?? [];
+        const argumentFields = Object.entries(descriptor?.input_schema.properties ?? {});
         return (
           <FieldGroup key={i} className="w-full gap-2 rounded-md border border-border bg-muted/20 p-2.5">
             <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-muted-foreground">
@@ -494,18 +556,33 @@ function StepsEditor({
               <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)}>remove step</Button>
             </div>
             <Field>
-              <FieldLabel htmlFor={toolId} className={fieldLabelClass}>tool</FieldLabel>
-              <Input
+              <FieldLabel htmlFor={toolId} className={fieldLabelClass}>tool · registered catalog</FieldLabel>
+              <ChoiceSelect
                 id={toolId}
-                className={controlClass}
-                value={step.tool}
-                placeholder="re_analytics.capa_scan"
-                onChange={(e) => setStep(i, { tool: e.target.value })}
+                label={`step ${i + 1} tool`}
+                value={descriptor ? step.tool : ""}
+                options={options}
+                loading={catalogLoading}
+                emptyLabel={catalogLoading ? "loading registered tools…" : "select a rea/reverser_belt tool"}
+                onChange={(next) => setStep(i, { tool: next, args: next === step.tool ? step.args : {} })}
               />
+              {step.tool && !descriptor && !catalogLoading ? <FieldDescription className="text-destructive">Current value {step.tool} is not in the registered catalog; choose a replacement.</FieldDescription> : null}
+              {descriptor ? <FieldDescription>{descriptor.summary || descriptor.description}</FieldDescription> : null}
+              {argumentFields.length ? (
+                <FieldDescription>
+                  Declared arguments: {argumentFields.map(([name, schema]) => `${name} (${schemaType(schema) ?? "value"}${requiredArgs.includes(name) ? ", required" : ""})`).join("; ")}.
+                </FieldDescription>
+              ) : descriptor ? <FieldDescription>This tool declares no named arguments.</FieldDescription> : null}
             </Field>
             <Field>
               <FieldTitle className={fieldLabelClass}>args</FieldTitle>
               <KeyValRows value={step.args} onChange={(next) => setStep(i, { args: next })} />
+              {errorsByStep[i]?.length ? (
+                <Alert variant="destructive" className="w-full">
+                  <AlertTitle>Step {i + 1} arguments invalid</AlertTitle>
+                  <AlertDescription><ul className="ml-4 list-disc">{errorsByStep[i].map((error) => <li key={error}>{error}</li>)}</ul></AlertDescription>
+                </Alert>
+              ) : null}
             </Field>
             <Field>
               <FieldTitle className={fieldLabelClass}>expects (optional)</FieldTitle>
@@ -524,7 +601,7 @@ function StepsEditor({
           </FieldGroup>
         );
       })}
-      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ step">
+      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ step" disabled={catalogLoading || Boolean(catalogError) || options.length === 0}>
         <Plus aria-hidden="true" /> step
       </Button>
     </div>
@@ -539,6 +616,8 @@ function ChoiceSelect({
   onChange,
   emptyLabel,
   loading = false,
+  required = false,
+  describedBy,
 }: {
   id: string;
   label: string;
@@ -547,6 +626,8 @@ function ChoiceSelect({
   onChange: (value: string) => void;
   emptyLabel?: string;
   loading?: boolean;
+  required?: boolean;
+  describedBy?: string;
 }): JSX.Element {
   const items = emptyLabel === undefined ? options : [{ value: null, label: emptyLabel }, ...options];
   return (
@@ -556,27 +637,45 @@ function ChoiceSelect({
       disabled={loading}
       onValueChange={(next) => onChange(next === null ? "" : String(next))}
     >
-      <SelectTrigger id={id} aria-label={label} className={`${controlClass} w-full justify-between`}>
+      <SelectTrigger
+        id={id}
+        aria-label={label}
+        aria-required={required || undefined}
+        aria-describedby={describedBy}
+        className={`${controlClass} w-full justify-between`}
+      >
         <SelectValue placeholder={emptyLabel} />
       </SelectTrigger>
-      <SelectContent className="font-mono text-[13px]">
-        {emptyLabel !== undefined ? <SelectItem value={null} disabled={loading}>{emptyLabel}</SelectItem> : null}
-        {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+      <SelectContent className="font-mono text-[13px] text-popover-foreground opacity-100">
+        {emptyLabel !== undefined ? <SelectItem value={null} disabled={loading}><span className="text-popover-foreground opacity-100">{emptyLabel}</span></SelectItem> : null}
+        {options.map((option) => <SelectItem key={option.value} value={option.value}><span className="text-popover-foreground opacity-100">{option.label}</span></SelectItem>)}
       </SelectContent>
     </Select>
   );
 }
+
+const OPTION_GUIDANCE: Record<string, { text: string; action: string; module: string; section: string }> = {
+  "/malware/workspaces": { text: "No workspaces exist. Create a workspace first.", action: "Open workspaces", module: "malware", section: "workspaces" },
+  "/malware/targets": { text: "No targets are registered. Create a target first.", action: "Create target", module: "malware", section: "new-target" },
+  "/vr/workspaces": { text: "No workspaces exist. Create a workspace first.", action: "Open workspaces", module: "vr", section: "workspaces" },
+  "/vr/targets": { text: "No targets are registered. Create a target first.", action: "Create target", module: "vr", section: "new-target" },
+  "/systems": { text: "No analysis workstations are registered. Register a system first.", action: "Open system registry", module: "admin", section: "systems" },
+};
 
 function SelectField({
   id,
   field,
   value,
   onChange,
+  describedBy,
+  onOpenPage,
 }: {
   id: string;
   field: FieldSpec;
   value: string;
   onChange: (v: string) => void;
+  describedBy?: string;
+  onOpenPage?: PageOpenerProps["onOpenPage"];
 }): JSX.Element {
   const opts = useFieldOptions({
     endpoint: field.optionsFrom,
@@ -587,16 +686,34 @@ function SelectField({
   if (field.options) combined.push(...field.options);
   if (opts.data) combined.push(...opts.data);
   const loading = Boolean(field.optionsFrom) && opts.isLoading;
+  const guidance = field.optionsFrom ? OPTION_GUIDANCE[field.optionsFrom] : undefined;
   return (
-    <ChoiceSelect
-      id={id}
-      label={field.label}
-      value={value}
-      options={combined}
-      onChange={onChange}
-      loading={loading}
-      emptyLabel={loading ? "loading…" : field.required ? "select…" : "(none)"}
-    />
+    <>
+      <ChoiceSelect
+        id={id}
+        label={field.label}
+        value={value}
+        options={combined}
+        onChange={onChange}
+        loading={loading}
+        required={field.required}
+        describedBy={describedBy}
+        emptyLabel={loading ? "loading…" : field.required ? "select…" : "(none)"}
+      />
+      {opts.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not load {field.label} options</AlertTitle>
+          <AlertDescription>{apiErrDetail(opts.error)}</AlertDescription>
+          <Button type="button" variant="outline" size="sm" onClick={() => void opts.refetch()}>Retry {field.label}</Button>
+        </Alert>
+      ) : null}
+      {!loading && !opts.isError && field.optionsFrom && opts.data?.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>{guidance?.text ?? "The endpoint returned no available options."}</span>
+          {guidance && onOpenPage ? <Button type="button" variant="outline" size="xs" onClick={() => onOpenPage(guidance.module, guidance.section, guidance.action)}>{guidance.action}</Button> : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -608,6 +725,7 @@ export default function FieldForm({
   onDone,
   onCancel,
   invalidateKey,
+  onOpenPage,
 }: FieldFormProps): JSX.Element {
   const idBase = useId();
   const editMode = spec.method === "PATCH" || spec.method === "PUT";
@@ -616,15 +734,12 @@ export default function FieldForm({
   const [state, setState] = useState<Record<string, FieldValue>>(() => {
     const out: Record<string, FieldValue> = {};
     for (const f of spec.fields) {
-      out[f.name] = toWidgetValue(f, initial ? initial[f.name] : undefined, initial);
+      out[f.name] = toWidgetValue(f, initial ? initial[f.name] : f.defaultValue, initial);
     }
     return out;
   });
   // Track which fields the operator changed so PATCH sends only those.
   const [touched, setTouched] = useState<Set<string>>(new Set());
-  // Client-side gap message (required field empty). Separate from mutation
-  // error so it survives a mutation.reset() and is cleared on the next submit.
-  const [localError, setLocalError] = useState<string | null>(null);
 
   const idField = spec.idField ?? "id";
   const endpoint = useMemo(() => {
@@ -641,6 +756,12 @@ export default function FieldForm({
     method: spec.method,
     invalidateKey: invalidateKey ?? spec.invalidateKey,
   });
+  const stepsField = spec.fields.find((field) => field.type === "steps");
+  const toolCatalog = useMalwarePlaybookTools(Boolean(stepsField));
+  const stepErrors = useMemo(
+    () => stepsField ? validatePlaybookSteps(state[stepsField.name], toolCatalog.data) : [],
+    [state, stepsField, toolCatalog.data],
+  );
 
   const setField = (name: string, value: FieldValue) => {
     setState((cur) => ({ ...cur, [name]: value }));
@@ -652,34 +773,25 @@ export default function FieldForm({
     });
   };
 
-  const validate = (): string | null => {
-    for (const f of spec.fields) {
-      if (!f.required) continue;
-      const v = state[f.name];
-      if (
-        v === undefined ||
-        v === null ||
-        v === "" ||
-        (Array.isArray(v) && v.length === 0) ||
-        (f.type === "steps" && Array.isArray(v) && v.length === 0)
-      ) {
-        return `${f.label} is required.`;
-      }
+  const currentValidationErrors: string[] = [];
+  for (const f of spec.fields) {
+    if (!f.required || (f.visibleWhen && state[f.visibleWhen.field] !== f.visibleWhen.equals)) continue;
+    const v = state[f.name];
+    if (v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0)) {
+      currentValidationErrors.push(`${f.label} is required.`);
     }
-    return null;
-  };
+  }
+  currentValidationErrors.push(...stepErrors.flat());
+  if (stepsField && toolCatalog.isError) currentValidationErrors.push("steps: tool catalog is unavailable; retry it before saving.");
 
   const submit = () => {
-    const err = validate();
-    if (err) {
-      // Surface the client-side gap without hitting the server.
+    if (currentValidationErrors.length > 0 || (stepsField && !toolCatalog.data)) {
       mutation.reset();
-      setLocalError(err);
       return;
     }
-    setLocalError(null);
     const payload: Record<string, unknown> = {};
     for (const f of spec.fields) {
+      if (f.visibleWhen && state[f.visibleWhen.field] !== f.visibleWhen.equals) continue;
       // In PATCH mode, skip fields the operator didn't touch so we don't
       // wipe server-side values with defaults.
       if (editMode && !touched.has(f.name)) continue;
@@ -692,14 +804,18 @@ export default function FieldForm({
     });
   };
 
-  const errMessage = localError ?? (mutation.error
-    ? mutation.error instanceof ApiError
+  const errMessages = [...currentValidationErrors];
+  if (mutation.error) {
+    errMessages.push(mutation.error instanceof ApiError
       ? `${mutation.error.status}: ${mutation.error.message}`
-      : mutation.error.message
-    : null);
+      : mutation.error.message);
+  }
+  const description = typeof spec.description === "function" ? spec.description() : spec.description;
 
   return (
     <form
+      noValidate
+      data-pending={mutation.isPending ? "true" : "false"}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -715,18 +831,22 @@ export default function FieldForm({
         </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto px-4 py-4">
+        {description ? <FieldDescription className="mb-3.5">{description}</FieldDescription> : null}
         <FieldGroup className="gap-3.5">
           {spec.fields.map((f) => {
+            if (f.visibleWhen && state[f.visibleWhen.field] !== f.visibleWhen.equals) return null;
             const v = state[f.name];
             const key = f.name;
             const type = effectiveFieldType(f, initial);
             const inputId = `${idBase}-${key}`;
             const helpId = `${inputId}-help`;
             const labelContent = <>{f.label}{f.required ? <span aria-hidden="true"> *</span> : null}</>;
-            const helpContent = f.help ? <FieldDescription id={helpId} className={fieldHelpClass}>{f.help}</FieldDescription> : null;
-            const describedBy = f.help ? helpId : undefined;
+            const helpText = typeof f.help === "function" ? f.help(state) : f.help;
+            const helpContent = helpText ? <FieldDescription id={helpId} className={fieldHelpClass}>{helpText}</FieldDescription> : null;
+            const describedBy = helpText ? helpId : undefined;
             switch (type) {
               case "text":
+              case "email":
               case "password":
                 return (
                   <Field key={key}>
@@ -737,6 +857,8 @@ export default function FieldForm({
                       className={controlClass}
                       value={typeof v === "string" ? v : ""}
                       placeholder={f.placeholder}
+                      autoComplete={f.autoComplete}
+                      required={f.required}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value)}
                     />
@@ -752,6 +874,7 @@ export default function FieldForm({
                       className="min-h-20 resize-y rounded-md border-input bg-background font-mono text-[13px] font-normal normal-case tracking-normal text-foreground"
                       value={typeof v === "string" ? v : ""}
                       placeholder={f.placeholder}
+                      required={f.required}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value)}
                     />
@@ -771,6 +894,7 @@ export default function FieldForm({
                       min={f.min}
                       max={f.max}
                       step={f.step ?? (f.typeFrom && String(initial?.[f.typeFrom] ?? "") === "float" ? "any" : 1)}
+                      required={f.required}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value === "" ? "" : Number(e.target.value))}
                     />
@@ -783,6 +907,7 @@ export default function FieldForm({
                     <Checkbox
                       id={inputId}
                       checked={Boolean(v)}
+                      required={f.required}
                       aria-describedby={describedBy}
                       onCheckedChange={(checked) => setField(key, checked)}
                     />
@@ -801,6 +926,8 @@ export default function FieldForm({
                       field={f}
                       value={typeof v === "string" ? v : ""}
                       onChange={(val) => setField(key, val)}
+                      describedBy={describedBy}
+                      onOpenPage={onOpenPage}
                     />
                     {helpContent}
                   </Field>
@@ -815,6 +942,8 @@ export default function FieldForm({
                       value={Array.isArray(v) ? (v as string[]) : []}
                       onChange={(next) => setField(key, next)}
                       placeholder={f.placeholder}
+                      required={f.required}
+                      describedBy={describedBy}
                     />
                     {helpContent}
                   </Field>
@@ -822,7 +951,7 @@ export default function FieldForm({
               case "keyval":
               case "json-object-keyval":
                 return (
-                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy} aria-required={f.required || undefined}>
                     <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
                     <KeyValRows
                       value={(asRecord(v) ?? {}) as Record<string, string>}
@@ -833,11 +962,16 @@ export default function FieldForm({
                 );
               case "steps":
                 return (
-                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy} aria-required={f.required || undefined}>
                     <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
                     <StepsEditor
                       value={Array.isArray(v) ? (v as PlaybookStep[]) : []}
                       onChange={(next) => setField(key, next)}
+                      operations={toolCatalog.data}
+                      errorsByStep={stepErrors}
+                      catalogLoading={toolCatalog.isLoading}
+                      catalogError={toolCatalog.error}
+                      onRetryCatalog={() => void toolCatalog.refetch()}
                     />
                     {helpContent}
                   </Field>
@@ -846,9 +980,11 @@ export default function FieldForm({
                 return null;
             }
           })}
-          {errMessage ? (
+          {errMessages.length ? (
             <Alert variant="destructive" aria-atomic="true" className="font-mono text-xs">
-              <AlertDescription className="whitespace-pre-wrap text-destructive">{errMessage}</AlertDescription>
+              <AlertDescription className="whitespace-pre-wrap text-destructive">
+                <ul className="ml-4 list-disc">{errMessages.map((message) => <li key={message}>{message}</li>)}</ul>
+              </AlertDescription>
             </Alert>
           ) : null}
         </FieldGroup>
@@ -857,7 +993,7 @@ export default function FieldForm({
         <Button type="button" variant="outline" className="font-mono text-xs uppercase" onClick={onCancel} disabled={mutation.isPending}>
           cancel
         </Button>
-        <Button type="submit" className="font-mono text-xs uppercase" disabled={mutation.isPending}>
+        <Button type="submit" className="font-mono text-xs uppercase" disabled={mutation.isPending || currentValidationErrors.length > 0 || Boolean(stepsField && !toolCatalog.data)}>
           {mutation.isPending ? "submitting…" : editMode ? "save" : "create"}
         </Button>
       </footer>

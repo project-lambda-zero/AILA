@@ -11,7 +11,7 @@
 import { useState } from "react";
 import type { JSX } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,7 +50,7 @@ const CATEGORY_STEPS = [
 
 const STEPS: WizardStepDef[] = [
   ...CATEGORY_STEPS,
-  { id: "finish", title: "finish", purpose: "Mark onboarding complete. You can reopen this wizard from settings." },
+  { id: "finish", title: "review", purpose: "Review enabled features and prerequisites before marking onboarding complete." },
 ];
 
 const SOURCE_LABEL = {
@@ -58,6 +58,39 @@ const SOURCE_LABEL = {
   db: "stored config",
   default: "schema default",
 } satisfies Record<OnboardingEntry["effectiveSource"], string>;
+
+const SETTING_LABELS: Record<string, string> = {
+  vr_lateral_llm_enabled: "VR lateral LLM analysis",
+  vr_explorer_enabled: "VR explorer",
+  speculative_enabled: "Speculative analysis",
+  prompt_layout_enabled: "Structured prompt layout",
+  context_retrieved_enabled: "Retrieved context",
+  context_shared_pool_enabled: "Shared context pool",
+  routing_negative_feedback_enabled: "Routing feedback",
+  lsp_enabled: "Language server integration",
+  otel_enabled: "OpenTelemetry tracing",
+  autopatch_enabled: "Automatic patching",
+  sandbox_backend: "Sandbox backend",
+  dynamic_execution_enabled: "Dynamic execution",
+  symbolic_enabled: "Symbolic execution",
+  retrieval_backend_voyage_api_key: "Voyage API key",
+  retrieval_backend_jina_api_key: "Jina API key",
+  retrieval_backend_qwen_reranker_api_key: "Qwen reranker API key",
+  llm_kill_switch: "LLM kill switch",
+  llm_pipeline_verify_default: "LLM pipeline verification",
+  mcp_tool_hash_strict: "Strict MCP tool hashing",
+  smtp_use_implicit_tls: "Implicit SMTP TLS",
+  index_readiness_gate_enabled: "Index readiness gate",
+  investigation_reconciler_periodic_enabled: "Periodic investigation reconciliation",
+};
+
+function settingLabel(key: string): string {
+  const known = SETTING_LABELS[key];
+  if (known) return known;
+  const words = key.replace(/_enabled$/, "").split("_");
+  const label = words.join(" ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
 
 function SandboxProbeControl(): JSX.Element {
   const probe = useSandboxProbe();
@@ -89,35 +122,38 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
   const [secretDraft, setSecretDraft] = useState("");
 
   const description = entry.description.replace(/``/g, "");
+  const label = settingLabel(entry.key);
   const [summary] = description.split("\n\n");
   const hasMore = summary.length < description.length;
   const enabled = entry.valueType === "bool" && isTruthyConfig(entry.effectiveValue);
   const prereqBlocksEnable = entry.prerequisite !== null && !entry.prerequisite.ok;
   const isSandboxEntry = entry.key === "sandbox_backend" || entry.key === "dynamic_execution_enabled";
 
-  const submit = (value: string, label: string): void => {
+  const submit = (value: string, actionLabel: string): void => {
     write.mutate(
       { key: entry.key, value, valueType: entry.valueType },
       {
         onSuccess: (res) => {
           if (res.overriddenByEnv) {
-            toast.info(`${entry.key} stored, but ${res.envKey} pins the live value`);
+            toast.info(`${label} stored, but ${res.envKey} pins the live value`);
           } else {
-            toast.success(`${entry.key} ${label}`);
+            toast.success(`${label} ${actionLabel}`);
           }
         },
-        onError: (e) => toast.error(`${entry.key} update failed: ${apiErrDetail(e)}`),
+        onError: (e) => toast.error(`${label} update failed: ${apiErrDetail(e)}`),
       },
     );
   };
 
-  const valueText = entry.secret
-    ? entry.isSet
-      ? "set"
-      : "not set"
-    : entry.effectiveValue === ""
-      ? "(empty)"
-      : entry.effectiveValue ?? "";
+  const valueText = entry.valueType === "bool"
+    ? enabled ? "enabled" : "disabled"
+    : entry.secret
+      ? entry.isSet
+        ? "set"
+        : "not set"
+      : entry.effectiveValue === ""
+        ? "(empty)"
+        : entry.effectiveValue ?? "";
 
   let control: JSX.Element | null = null;
   if (entry.readOnly) {
@@ -128,7 +164,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
         <Input
           type="password"
           autoComplete="new-password"
-          aria-label={`${entry.key} value`}
+          aria-label={`${label} value`}
           placeholder={entry.isSet ? "enter a new key to replace" : "enter key"}
           value={secretDraft}
           onChange={(event) => setSecretDraft(event.target.value)}
@@ -168,7 +204,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
             if (value !== null) submit(value, `set to ${value}`);
           }}
         >
-          <SelectTrigger aria-label={entry.key} className="min-w-[220px] font-mono text-[13px]">
+          <SelectTrigger aria-label={label} className="min-w-[220px] font-mono text-[13px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -203,7 +239,10 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
   return (
     <Card size="sm" className="gap-2">
       <CardHeader className="flex flex-wrap items-baseline gap-2.5">
-        <CardTitle className="font-mono text-xs font-normal">{entry.key}</CardTitle>
+        <div className="min-w-0">
+          <CardTitle className="text-sm font-medium">{label}</CardTitle>
+          <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{entry.key}</div>
+        </div>
         <Badge variant={enabled ? "default" : "secondary"}>{valueText}</Badge>
         <span className="text-xs text-muted-foreground">
           via {SOURCE_LABEL[entry.effectiveSource]}
@@ -254,8 +293,8 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
 
 export default function OnboardingWizard(props: WindowChromeProps & PageOpenerProps): JSX.Element {
   const { windowId, title, isFullscreen, isFocused, onFocus, onBack, onMinimize, onToggleFullscreen, onOpenPage } = props;
-  const isGodTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
-  const schemaQ = usePlatformSchema(isGodTier);
+  const isPlatformAdmin = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
+  const schemaQ = usePlatformSchema(isPlatformAdmin);
   const finish = useSetPlatformConfig();
   const [step, setStep] = useState(0);
 
@@ -273,9 +312,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
   };
 
   let body: JSX.Element;
-  if (!isGodTier) {
-    body = <span className="text-xs text-muted-foreground">Platform onboarding is restricted to god-tier administrators.</span>;
-  } else if (schemaQ.isPending) {
+  if (schemaQ.isPending) {
     body = (
       <span className="flex items-center gap-2 text-xs text-muted-foreground">
         <Spinner aria-label="loading platform configuration" />
@@ -296,14 +333,49 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
   } else {
     const category = CATEGORY_STEPS[step]?.id;
     if (category === undefined) {
-      const enabledCount = schemaQ.data.entries.filter(
-        (e) => !e.readOnly && e.valueType === "bool" && isTruthyConfig(e.effectiveValue),
-      ).length;
+      const enabledFeatures = schemaQ.data.entries.filter(
+        (entry) => !entry.readOnly && entry.valueType === "bool" && isTruthyConfig(entry.effectiveValue),
+      );
+      const prerequisites = schemaQ.data.entries.filter((entry) => entry.prerequisite !== null);
       body = (
-        <div className="flex flex-col gap-2.5">
-          <span className="text-xs text-muted-foreground">
-            {`${enabledCount} opt-in switch${enabledCount === 1 ? " is" : "es are"} on. Finishing records onboarding as complete; reopen this wizard any time from settings or the admin platform menu.`}
-          </span>
+        <div className="flex flex-col gap-4 text-sm">
+          <p className="m-0 text-muted-foreground">
+            Finishing records this review as complete. It does not change any feature settings. You can reopen the wizard from settings.
+          </p>
+          <section aria-label="Enabled features" className="flex flex-col gap-2">
+            <h3 className="m-0 text-sm font-medium">Enabled features</h3>
+            {enabledFeatures.length > 0 ? (
+              <ul className="m-0 list-disc space-y-1 pl-5">
+                {enabledFeatures.map((entry) => <li key={entry.key}>{settingLabel(entry.key)}</li>)}
+              </ul>
+            ) : (
+              <p className="m-0 text-muted-foreground">No optional features are enabled.</p>
+            )}
+          </section>
+          <section aria-label="Prerequisites" className="flex flex-col gap-2">
+            <h3 className="m-0 text-sm font-medium">Prerequisites</h3>
+            {prerequisites.length > 0 ? (
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {prerequisites.map((entry) => {
+                  const prerequisite = entry.prerequisite;
+                  if (prerequisite === null) return null;
+                  return (
+                    <li key={entry.key} className="rounded-md border border-border p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{settingLabel(entry.key)}: {prerequisite.name}</span>
+                        <Badge variant={prerequisite.ok ? "default" : "secondary"}>
+                          {prerequisite.ok ? "ready" : "needs attention"}
+                        </Badge>
+                      </div>
+                      <p className="mb-0 mt-1 text-xs text-muted-foreground">{prerequisite.detail}</p>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="m-0 text-muted-foreground">No prerequisite checks are defined for these settings.</p>
+            )}
+          </section>
           {schemaQ.data.onboardingCompleted ? (
             <Alert role="status"><AlertDescription>Onboarding was already completed.</AlertDescription></Alert>
           ) : null}
@@ -338,20 +410,31 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
       onToggleFullscreen={onToggleFullscreen}
     >
       <main className="flex min-h-0 flex-1 flex-col">
-        <WizardShell
-          heading="platform onboarding"
-          steps={STEPS}
-          current={step}
-          issues={[]}
-          onBack={() => setStep((s) => Math.max(0, s - 1))}
-          onNext={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
-          onFinish={onFinish}
-          finishLabel="finish onboarding"
-          busy={finish.isPending}
-          showPrimary={isGodTier && schemaQ.isSuccess}
-        >
-          {body}
-        </WizardShell>
+        {!isPlatformAdmin ? (
+          <div className="flex flex-1 items-start p-5">
+            <Alert className="max-w-lg">
+              <AlertTitle>Administrator access required</AlertTitle>
+              <AlertDescription>
+                Platform onboarding is available only to platform administrators. Contact a platform administrator to review these settings.
+              </AlertDescription>
+            </Alert>
+          </div>
+        ) : (
+          <WizardShell
+            heading="platform onboarding"
+            steps={STEPS}
+            current={step}
+            issues={[]}
+            onBack={() => setStep((s) => Math.max(0, s - 1))}
+            onNext={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
+            onFinish={onFinish}
+            finishLabel="finish onboarding"
+            busy={finish.isPending}
+            showPrimary={schemaQ.isSuccess}
+          >
+            {body}
+          </WizardShell>
+        )}
       </main>
     </ConsoleWindow>
   );

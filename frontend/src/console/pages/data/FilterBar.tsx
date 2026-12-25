@@ -52,7 +52,7 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
               <Input
                 id={`${controlId}-from`}
                 type={inputType}
-                aria-label={`${f.label} from`}
+                aria-label={`${f.label} from${f.type === "date-range" ? " day" : ""}`}
                 value={r.lo}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", event.target.value)}
               />
@@ -63,7 +63,7 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
               <Input
                 id={`${controlId}-to`}
                 type={inputType}
-                aria-label={`${f.label} to`}
+                aria-label={`${f.label} to${f.type === "date-range" ? " day" : ""}`}
                 value={r.hi}
                 onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", event.target.value)}
               />

@@ -1,12 +1,18 @@
-import type { Dispatch, JSX, MouseEvent as ReactMouseEvent, ReactNode, SetStateAction } from "react";
-import { Check, Info, Minus, Pin, Play, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { useId, type Dispatch, type JSX, type ReactNode, type SetStateAction } from "react";
+import { Check, ChevronRight, Ellipsis, Info, Minus, Pin, Play, TriangleAlert, X, type LucideIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { css } from "../../css";
-import { OVERVIEW_DRAWERS, VIEWS, type OverviewDrawer, type XRayView } from "./layout";
+import { OVERVIEW_DRAWERS, SHORTCUTS, VIEWS, type OverviewDrawer, type XRayView } from "./layout";
 import { H } from "./theme";
 import type { XRayShell } from "./useXRayShell";
 
@@ -26,7 +32,66 @@ export function CtlButton({ label, onClick, enabled }: { label: string; onClick:
   );
 }
 
+export interface CtlOverflowAction {
+  label: string;
+  onClick: () => void;
+  enabled: boolean;
+  destructive?: boolean;
+  title?: string;
+}
+
+// Secondary and destructive run controls stay out of the crowded Turns header
+// until requested. Base UI supplies menu keyboard navigation and focus return.
+export function CtlOverflow({ actions }: { actions: readonly CtlOverflowAction[] }): JSX.Element {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button type="button" variant="ghost" size="icon-sm" aria-label="more investigation actions" title="More investigation actions" className="size-8 flex-none rounded-sm" />}
+      >
+        <Ellipsis aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" aria-label="investigation actions" className="w-52 font-mono text-xs">
+        {actions.map((action) => (
+          <DropdownMenuItem
+            key={action.label}
+            disabled={!action.enabled}
+            variant={action.destructive ? "destructive" : "default"}
+            title={action.title}
+            onClick={action.onClick}
+            className="uppercase tracking-[0.04em]"
+          >
+            {action.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 type RunStatusTone = "active" | "success" | "info" | "warn" | "muted" | "err";
+
+const SHORTCUT_HELP_TITLE = SHORTCUTS.map(([key, action]) => `${key}: ${action}`).join("\n");
+
+// Mouse-accessible counterpart to `?`. The tooltip and the dialog it opens are
+// both generated from SHORTCUTS, so the footer cannot drift from the keymap.
+export function KeybindingsHelp({ shell }: { shell: XRayShell }): JSX.Element {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      aria-label="keyboard shortcuts"
+      aria-haspopup="dialog"
+      aria-expanded={shell.help}
+      title={SHORTCUT_HELP_TITLE}
+      onClick={() => shell.setHelp(true)}
+      className="mx-2 h-7 self-center rounded-sm px-2 font-mono text-xs font-normal normal-case tracking-[0.04em]"
+    >
+      <kbd aria-hidden="true">?</kbd>
+      keys
+    </Button>
+  );
+}
 
 const RUN_STATUS_PRESENTATION: Record<string, { tone: RunStatusTone; icon: LucideIcon }> = {
   running: { tone: "active", icon: Play },
@@ -111,10 +176,8 @@ export function StatusStrip({
   );
 }
 
-// The overview layout's collapsible drawer columns. A drawer opens on hover,
-// when pane focus lands on it (hjkl), or when it is pinned (P / the pin
-// button). Focus rings it in accent, a pin rings it in signal -- mirroring the
-// mock's foc / pin outlines.
+// The overview layout's collapsible drawer columns. Geometry changes only on
+// explicit disclosure, pin, or pane-zoom actions; hover never expands a drawer.
 export function OverviewDrawers({
   shell,
   openDrawer,
@@ -127,59 +190,75 @@ export function OverviewDrawers({
   renderBody: (id: OverviewDrawer) => ReactNode;
 }): JSX.Element {
   const { focus, setFocus, pinned, setPinned } = shell;
+  const idPrefix = useId();
   return (
     <>
       {OVERVIEW_DRAWERS.map((id) => {
         const drawerFocused = focus === id;
         const drawerPinned = pinned.includes(id);
-        const open = openDrawer === id || drawerFocused || drawerPinned;
+        const open = openDrawer === id || drawerPinned;
+        const bodyId = `${idPrefix}-${id}`;
         const ring = drawerFocused ? "var(--accent-interactive)" : drawerPinned ? H.sig : open ? "var(--border)" : "var(--border-soft)";
         const glow = drawerFocused
           ? "box-shadow:0 0 0 1px color-mix(in srgb,var(--accent-interactive) 30%,transparent),0 0 20px color-mix(in srgb,var(--accent-interactive) 12%,transparent);"
           : drawerPinned
             ? `box-shadow:0 0 0 1px color-mix(in srgb,${H.sig} 34%,transparent);`
             : "";
-        const togglePin = (e: ReactMouseEvent): void => {
-          e.stopPropagation();
+        const togglePin = (): void => {
           setPinned((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-2)));
+        };
+        const toggleOpen = (): void => {
+          setFocus(id);
+          if (open) {
+            setOpenDrawer((current) => (current === id ? null : current));
+            if (drawerPinned) setPinned((prev) => prev.filter((x) => x !== id));
+          } else {
+            setOpenDrawer(id);
+          }
         };
         return (
           <div
             key={id}
-            onMouseEnter={() => setOpenDrawer(id)}
-            onMouseLeave={() => setOpenDrawer((cur) => (cur === id ? null : cur))}
-            onClick={() => { setOpenDrawer(id); setFocus(id); }}
             style={css(
-              `flex:${open ? "0 0 320px" : "0 0 30px"};min-width:0;display:flex;flex-direction:column;border:1px solid ${ring};border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;cursor:pointer;transition:flex-basis 220ms cubic-bezier(0.22,1,0.36,1);${glow}`,
+              `flex:${open ? "0 0 320px" : "0 0 30px"};min-width:0;display:flex;flex-direction:column;border:1px solid ${ring};border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;transition:flex-basis 220ms cubic-bezier(0.22,1,0.36,1);${glow}`,
             )}
           >
-            {open ? (
-              <>
-                <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border);")}>
-                  <span style={css(`width:6px;height:6px;background:${drawerFocused ? "var(--accent-interactive)" : drawerPinned ? H.sig : "var(--accent-interactive)"};box-shadow:0 0 6px var(--accent-interactive);flex:0 0 auto;`)} />
-                  <span style={css("font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{id}</span>
-                  <span style={css("flex:1;")} />
-                  <Button
-                    type="button"
-                    variant={drawerPinned ? "secondary" : "ghost"}
-                    size="xs"
-                    onClick={togglePin}
-                    title={drawerPinned ? "unpin (P)" : "pin (P)"}
-                    aria-pressed={drawerPinned}
-                    className="h-7 flex-none rounded-sm px-2 font-mono text-xs font-normal"
-                  >
-                    <Pin aria-hidden="true" />
-                    {drawerPinned ? "pinned" : "pin"}
-                  </Button>
-                </div>
-                <div style={css("flex:1;min-height:0;overflow:auto;")}>{renderBody(id)}</div>
-              </>
-            ) : (
-              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:var(--space-2);writing-mode:vertical-rl;text-orientation:mixed;padding:var(--space-2) 0;font-size:12px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
-                <span style={css("width:6px;height:6px;background:var(--accent-interactive);flex:0 0 auto;")} />
-                {id}
-              </div>
-            )}
+            <div style={css(open
+              ? "flex:0 0 auto;display:flex;align-items:center;gap:var(--space-1);padding:var(--space-1);background:var(--surface-chrome);border-bottom:1px solid var(--border);"
+              : "flex:1;min-height:0;display:flex;background:var(--surface-chrome);")}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label={`${open ? "collapse" : "expand"} ${id} drawer`}
+                aria-expanded={open}
+                aria-controls={bodyId}
+                onClick={toggleOpen}
+                className={open
+                  ? "h-7 min-w-0 flex-1 justify-start gap-2 rounded-sm px-2 font-mono text-xs font-normal uppercase tracking-[0.14em]"
+                  : "h-full min-h-0 w-full flex-col gap-2 rounded-sm px-0 py-2 font-mono text-xs font-normal uppercase tracking-[0.16em] [writing-mode:vertical-rl]"}
+              >
+                <ChevronRight aria-hidden="true" className={open ? "rotate-90" : ""} />
+                <span>{id}</span>
+              </Button>
+              {open ? (
+                <Button
+                  type="button"
+                  variant={drawerPinned ? "secondary" : "ghost"}
+                  size="xs"
+                  onClick={togglePin}
+                  title={drawerPinned ? "unpin (P)" : "pin (P)"}
+                  aria-label={`${drawerPinned ? "unpin" : "pin"} ${id} drawer`}
+                  aria-pressed={drawerPinned}
+                  className="h-7 flex-none rounded-sm px-2 font-mono text-xs font-normal"
+                >
+                  <Pin aria-hidden="true" />
+                  {drawerPinned ? "pinned" : "pin"}
+                </Button>
+              ) : null}
+            </div>
+            <div id={bodyId} hidden={!open} style={css("flex:1;min-height:0;overflow:auto;")}>{open ? renderBody(id) : null}</div>
           </div>
         );
       })}

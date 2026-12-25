@@ -252,7 +252,10 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("simple ICUHUB connector setup", () => {
   it("loads products while unlinked without saved credentials or account authorization", async () => {
@@ -280,6 +283,78 @@ describe("simple ICUHUB connector setup", () => {
     fireEvent.submit(screen.getByRole("form", { name: "Connect Fortify SSC" }));
     expect(api.testIntegration).not.toHaveBeenCalled();
     expect(api.startLink).not.toHaveBeenCalled();
+  });
+
+  it("uses explicit brand names, searches the catalog, and focuses the selected setup", async () => {
+    const brands: Array<[string, string]> = [
+      ["f5_bigip", "F5 BIG-IP"],
+      ["github", "GitHub"],
+      ["jira_dc", "Jira DC"],
+      ["mend_sca", "Mend SCA"],
+      ["openshift", "OpenShift"],
+      ["smtp", "SMTP"],
+    ];
+    api.listConnectors.mockResolvedValue(brands.map(([kind]) => ({
+      kind,
+      displayName: null,
+      description: `${kind} integration`,
+      capabilities: [],
+      operations: {},
+      actions: {},
+    })));
+    api.getManifest.mockImplementation(async (kind: string) => ({ ...tokenManifest, kind }));
+    const scrollIntoView = vi.spyOn(Element.prototype, "scrollIntoView");
+    renderWithClient();
+
+    for (const [, name] of brands) {
+      expect(await screen.findByRole("button", { name: `Select ${name}` })).toBeTruthy();
+    }
+    const search = screen.getByRole("searchbox", { name: "Search connectors" });
+    fireEvent.change(search, { target: { value: "github" } });
+    expect(screen.getByRole("button", { name: "Select GitHub" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Select SMTP" })).toBeNull();
+    fireEvent.change(search, { target: { value: "not-a-product" } });
+    expect(screen.getByRole("status").textContent).toContain("No connectors match");
+    fireEvent.change(search, { target: { value: "github" } });
+    fireEvent.click(screen.getByRole("button", { name: "Select GitHub" }));
+
+    const heading = await screen.findByRole("heading", { name: "Connect GitHub" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+  });
+
+  it("keeps long saved-connection and catalog content readable and actionable", async () => {
+    const productName = "Enterprise security findings and remediation orchestration with an intentionally long product name";
+    const description = "Connects long-lived workspaces, findings, remediation tasks, and audit evidence without hiding the connection action.";
+    api.listConnectors.mockResolvedValue([{
+      kind: "fortify_ssc",
+      displayName: productName,
+      description,
+      capabilities: ["Tickets"],
+      operations: { read_items: "read", write_items: "write" },
+      actions: { export_report: "read" },
+    }]);
+    api.listConnections.mockResolvedValue([connection({
+      kind: "fortify_ssc",
+      slug: "enterprise-security",
+      displayName: "Production security workspace with a complete unabbreviated connection label",
+    })]);
+    renderWithClient();
+
+    expect(await screen.findByText(description)).toBeTruthy();
+    const select = screen.getByRole("button", { name: `Select ${productName}` });
+    fireEvent.click(select);
+    expect(await screen.findByRole("form", { name: "Connect Fortify SSC" })).toBeTruthy();
+
+    const manage = screen.getByRole("button", { name: "Manage" });
+    fireEvent.click(manage);
+    expect(await screen.findByRole("button", { name: "Check health" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "Connect Fortify SSC" })).toBeNull();
+    expect(screen.getByText("Production security workspace with a complete unabbreviated connection label")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: `Select ${productName}` }));
+    expect(await screen.findByRole("form", { name: "Connect Fortify SSC" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check health" })).toBeNull();
   });
 
   it("offers explicit account connection with an AILA-rendered full sign-in", async () => {
@@ -428,6 +503,7 @@ describe("simple ICUHUB connector setup", () => {
   it("requires a password without exposing a secret-name or saved-credential fallback", async () => {
     renderWithClient();
     await selectFortify();
+    expect(screen.queryByText("Password is required.")).toBeNull();
     fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://fortify.example.test/ssc" } });
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "integration-user" } });
     fireEvent.submit(screen.getByRole("form", { name: "Connect Fortify SSC" }));
@@ -539,7 +615,10 @@ describe("simple ICUHUB connector setup", () => {
     expect(screen.getByLabelText("Base URL")).toBeTruthy();
     expect(screen.getByLabelText("API token")).toBeTruthy();
     expect(screen.queryByText(/Simple setup is unavailable/)).toBeNull();
-    expect((screen.getByRole("button", { name: "Test integration" }) as HTMLButtonElement).disabled).toBe(true);
+    const submit = screen.getByRole("button", { name: "Test integration" }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    expect(screen.getByText("Internal Region is required.")).toBeTruthy();
     expect(api.testIntegration).not.toHaveBeenCalled();
   });
 
@@ -650,6 +729,7 @@ describe("simple ICUHUB connector setup", () => {
 
     expect(await screen.findByText("Primary Fortify token")).toBeTruthy();
     expect(screen.getByText("Production Fortify · Fortify SSC")).toBeTruthy();
+    expect(screen.getByText("Added 01 Dec 2026, 10:00:00 UTC")).toBeTruthy();
     expect(document.body.textContent).not.toContain("must-not-render");
     expect(document.body.textContent).not.toContain("must-not-render-either");
     expect(document.body.textContent).not.toContain("scope:key");
@@ -664,13 +744,35 @@ describe("simple ICUHUB connector setup", () => {
 
     const rotation = await screen.findByLabelText("New API token value") as HTMLInputElement;
     expect(rotation.type).toBe("password");
+    const rotate = screen.getByRole("button", { name: "Rotate API token" }) as HTMLButtonElement;
+    expect(rotate.disabled).toBe(true);
+    fireEvent.click(rotate);
+    expect(api.rotateSecret).not.toHaveBeenCalled();
     fireEvent.change(rotation, { target: { value: "replacement-token" } });
-    fireEvent.click(screen.getByRole("button", { name: "Rotate API token" }));
+    expect(rotate.disabled).toBe(false);
+    fireEvent.click(rotate);
 
     await waitFor(() => expect(api.rotateSecret).toHaveBeenCalledWith("c1", "api_token", "replacement-token", expect.anything()));
     expect(rotation.value).toBe("");
+    expect(rotate.disabled).toBe(true);
     expect(await screen.findByText("Credential rotated. The value was not retained.")).toBeTruthy();
     expect(api.listCredentials).toHaveBeenCalled();
+  });
+
+  it("confirms grant revocation with its connection consequences", async () => {
+    renderWithClient();
+    const revoke = await screen.findByRole("button", { name: "Revoke ICUHUB grant" });
+    fireEvent.click(revoke);
+
+    expect(api.revoke).not.toHaveBeenCalled();
+    expect(screen.getByText(/lose access to every selected connection and saved credential/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep grant" }));
+    expect(screen.queryByRole("button", { name: "Confirm grant revocation" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Revoke ICUHUB grant" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm grant revocation" }));
+    await waitFor(() => expect(api.revoke).toHaveBeenCalledOnce());
+    expect(await screen.findByText("ICUHUB grant revoked.")).toBeTruthy();
   });
 
   it("resynchronizes the account after upstream grant revocation", async () => {

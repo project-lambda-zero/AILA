@@ -161,9 +161,9 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
                 event.stopPropagation();
                 setOpen(false);
               }}
-              placeholder="jump to a page or action"
+              placeholder="page or action"
               autoComplete="off"
-              className="h-9 pr-9 font-mono"
+              className="command-palette__input h-9 pr-9 font-mono"
             />
             {query ? (
               <Button
@@ -172,7 +172,7 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
                 size="icon-sm"
                 aria-label="Clear command filter"
                 title="Clear command filter"
-                className="absolute top-1.5 right-1.5"
+                className="command-palette__clear absolute top-1.5 right-1.5"
                 onClick={() => {
                   updateQuery("");
                   inputRef.current?.focus({ preventScroll: true });
@@ -181,6 +181,15 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
                 <X aria-hidden="true" />
               </Button>
             ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="command-palette__close absolute top-1 right-1.5"
+              onClick={() => setOpen(false)}
+            >
+              Close
+            </Button>
           </div>
           <CommandList label="commands" className="max-h-80">
             <CommandEmpty className="px-3 py-2.5 font-mono text-[13px] text-muted-foreground">
@@ -192,12 +201,14 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
                 value={command.key}
                 onSelect={() => pick(command)}
                 onMouseEnter={() => setSelectedKey(command.key)}
-                className="command-palette__result min-h-8 cursor-pointer font-mono"
+                className="command-palette__result min-h-8 cursor-pointer items-start font-mono"
               >
-                <span className="min-w-0 flex-1 truncate text-left">{command.label}</span>
-                <CommandShortcut className="max-w-[45%] shrink-0 truncate font-mono">
-                  {command.hint}
-                </CommandShortcut>
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block break-words">{command.label}</span>
+                  <CommandShortcut className="mt-0.5 block max-w-full font-mono whitespace-normal">
+                    {command.hint}
+                  </CommandShortcut>
+                </span>
               </CommandItem>
             ))}
           </CommandList>

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type JSX } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { KeybindingsHelp } from "./chrome";
+import { SHORTCUTS } from "./layout";
 import { CommandPalette, KeymapHelp, type PalCmd } from "./Overlays";
 import type { XRayShell } from "./useXRayShell";
 
@@ -33,6 +35,7 @@ function OverlayHarness({ commands, both = false }: { commands: readonly PalCmd[
 
   return (
     <div>
+      <KeybindingsHelp shell={shell} />
       <button
         type="button"
         onClick={() => {
@@ -53,6 +56,23 @@ function OverlayHarness({ commands, both = false }: { commands: readonly PalCmd[
 afterEach(cleanup);
 
 describe("X-Ray overlay accessibility", () => {
+  it("opens every SHORTCUTS binding from the visible mouse-accessible help control", () => {
+    render(<OverlayHarness commands={[]} />);
+    const control = screen.getByRole("button", { name: "keyboard shortcuts" });
+
+    fireEvent.click(control);
+
+    const keymap = screen.getByRole("dialog", { name: "keymap" });
+    for (const [key, action] of SHORTCUTS) {
+      expect(control.title).toContain(`${key}: ${action}`);
+      expect(within(keymap).getByText((_, element) => element?.tagName === "KBD" && element.textContent === key)).toBeTruthy();
+      expect(within(keymap).getByText(action)).toBeTruthy();
+    }
+    expect(control.getAttribute("aria-expanded")).toBe("true");
+    expect(within(keymap).getByText("uppercase, overview only: pin / unpin focused drawer")).toBeTruthy();
+    expect(within(keymap).getByText("lowercase: pause / resume the investigation run")).toBeTruthy();
+  });
+
   it("provides named semantic commands, arrow selection, Tab containment, Enter, isolation, and invoker restoration", async () => {
     const firstRun = vi.fn();
     const secondRun = vi.fn();

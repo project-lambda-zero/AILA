@@ -102,6 +102,7 @@ class VRFinding(BaseModel):
     root_cause: str = ""
     vulnerable_function: str = ""
     poc: PoCResult | None = None
+    poc_skip_reason: str | None = None
 
     # Disclosure tracking (D-04)
     disclosure_status: DisclosureStatus = DisclosureStatus.UNDISCLOSED

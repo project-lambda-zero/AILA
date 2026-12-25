@@ -16,6 +16,7 @@ import {
   listPublicConnectors,
   rotateConnectionSecret,
   signInIcuHub,
+  signUpIcuHub,
   startIcuHubLink,
   startVendorOauth,
   submitIcuHubConsent,
@@ -477,6 +478,7 @@ describe("ICUHUB manual account transport", () => {
     local_auth: true,
     signup: true,
     recovery: true,
+    email_delivery: true,
     enterprise_sso_url: null,
   };
 
@@ -573,6 +575,61 @@ describe("ICUHUB manual account transport", () => {
       });
       expect(init?.headers).not.toHaveProperty("Authorization");
     }
+  });
+
+  it("parses account_created without inventing verification delivery", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({
+      status: "account_created",
+      request_id: requestId,
+    }), { status: 200 }));
+
+    await expect(signUpIcuHub(authorizationUrl, {
+      requestId,
+      email: "person@example.test",
+      displayName: "Local Person",
+      password: "account-password-15",
+      formCsrf: "form-csrf-capability",
+    })).resolves.toEqual({ status: "account_created", requestId });
+  });
+
+  it("accepts enterprise consent without CSRF and omits the JSON field on submission", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "consent_required",
+        request_id: requestId,
+        client_name: "AILA",
+        user_name: "Enterprise Person",
+        scopes: ["connections:read"],
+        authorization_mode: "full",
+        connections: [],
+        consent_token: "enterprise-consent-capability",
+        csrf_token: null,
+        expires_at: "2026-12-15T12:00:00Z",
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        status: "approved",
+        redirect_uri: `${window.location.origin}/me/integrations/icuhub/callback?code=opaque&state=opaque`,
+      }), { status: 200 }));
+
+    const consent = await getIcuHubAuthorization(authorizationUrl);
+    expect(consent).toMatchObject({ status: "consent_required", csrfToken: null });
+    await submitIcuHubConsent(authorizationUrl, {
+      requestId,
+      consentToken: "enterprise-consent-capability",
+      csrfToken: null,
+      decision: "approve",
+      connectionIds: [],
+    });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      request_id: requestId,
+      consent_token: "enterprise-consent-capability",
+      consent: "approve",
+      connection_id: [],
+    });
+    expect(body).not.toHaveProperty("csrf_token");
   });
 
   it("maps JSON errors without surfacing server messages or submitted secrets", async () => {

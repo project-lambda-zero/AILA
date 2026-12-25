@@ -43,17 +43,25 @@ export function deriveToolCalls(msgs: readonly Message[], resolvePersona: (m: Me
     });
 }
 
-// A PoC is an authored exploit script (script_content / code), not decompiled
-// source -- so pseudocode does not qualify.
+// A PoC is an authored exploit script or request, not decompiled source --
+// so pseudocode does not qualify. Explicit PoC/outcome payloads and the
+// poc_code field may be one-line requests; generic transcript code remains
+// conservative to avoid mistaking a one-line tool expression for a PoC.
+export function pocCodeFromMessage(m: Message): string {
+  const p = m.payload ?? {};
+  return readStr(p, "poc_code") ?? readStr(p, "script_content") ?? readStr(p, "code") ?? "";
+}
+
 export function findPocMessage(msgs: readonly Message[]): Message | undefined {
   return msgs.find((m) => {
-    const p = m.payload ?? {};
-    const code = readStr(p, "script_content") ?? readStr(p, "code");
-    if (typeof code !== "string") return false;
+    const code = pocCodeFromMessage(m);
     const t = code.trim();
-    // A real PoC is a multi-line script, not a placeholder or a one-line
-    // tool-call expression.
-    return t.length > 20 && !/^(none|n\/a|null|-)$/i.test(t) && t.includes("\n");
+    if (!t || /^(none|n\/a|null|-)$/i.test(t)) return false;
+    const explicitlyIdentified = m.payload_kind === "poc_script" || m.payload_kind.startsWith("outcome_") || readStr(m.payload ?? {}, "poc_code") !== null;
+    if (explicitlyIdentified) return true;
+    const multilineScript = t.length > 20 && t.includes("\n");
+    const oneLineHttp = !/[\r\n]/.test(t) && /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\S+\s+HTTP\/\d(?:\.\d+)?$/i.test(t);
+    return multilineScript || oneLineHttp;
   });
 }
 

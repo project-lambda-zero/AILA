@@ -45,6 +45,7 @@ export function InteractiveSandboxTerminal({
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
 
   const execMut = useSandboxExec();
+  const canExecute = Boolean(status?.provisioned && status.ssh_host);
 
   useEffect(() => {
     if (terminalScrollRef.current) {
@@ -54,7 +55,7 @@ export function InteractiveSandboxTerminal({
 
   const runCommand = async (cmd: string) => {
     const trimmed = cmd.trim();
-    if (!trimmed) return;
+    if (!trimmed || !canExecute || execMut.isPending) return;
 
     const inputId = `cmd-${Date.now()}`;
     setEntries((prev) => [
@@ -125,7 +126,7 @@ export function InteractiveSandboxTerminal({
 
   const handleFormSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!commandInput.trim() || execMut.isPending) return;
+    if (!commandInput.trim() || !canExecute || execMut.isPending) return;
     const cmd = commandInput;
     setCommandInput("");
     await runCommand(cmd);
@@ -163,11 +164,11 @@ export function InteractiveSandboxTerminal({
       <div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs uppercase tracking-[0.06em] text-muted-foreground">quick exec:</span>
-          <Button variant="outline" size="sm" onClick={() => void runCommand("uname -a")} disabled={execMut.isPending}>uname -a</Button>
-          <Button variant="outline" size="sm" onClick={() => void runCommand("id && whoami")} disabled={execMut.isPending}>id &amp; whoami</Button>
-          <Button variant="outline" size="sm" onClick={() => void runCommand("nsjail --help")} disabled={execMut.isPending}>nsjail --help</Button>
-          <Button variant="outline" size="sm" onClick={() => void runCommand("gcc --version || clang --version")} disabled={execMut.isPending}>compiler check</Button>
-          <Button variant="outline" size="sm" onClick={() => void runCommand("cat /etc/os-release")} disabled={execMut.isPending}>os-release</Button>
+          <Button variant="outline" size="sm" onClick={() => void runCommand("uname -a")} disabled={!canExecute || execMut.isPending}>uname -a</Button>
+          <Button variant="outline" size="sm" onClick={() => void runCommand("id && whoami")} disabled={!canExecute || execMut.isPending}>id &amp; whoami</Button>
+          <Button variant="outline" size="sm" onClick={() => void runCommand("nsjail --help")} disabled={!canExecute || execMut.isPending}>nsjail --help</Button>
+          <Button variant="outline" size="sm" onClick={() => void runCommand("gcc --version || clang --version")} disabled={!canExecute || execMut.isPending}>compiler check</Button>
+          <Button variant="outline" size="sm" onClick={() => void runCommand("cat /etc/os-release")} disabled={!canExecute || execMut.isPending}>os-release</Button>
         </div>
 
         <div className="flex items-center gap-2.5">
@@ -279,12 +280,14 @@ export function InteractiveSandboxTerminal({
           onKeyDown={handleKeyDown}
           aria-label="Sandbox command"
           placeholder={
-            status?.provisioned
+            canExecute
               ? "Type command to execute inside sandbox (e.g. gcc -O2 poc.c -o poc && ./poc)..."
-              : "Sandbox not provisioned — select a fleet host or click install above."
+              : status?.ssh_host
+                ? "Selected target is not provisioned. Install its sandbox tooling to enable execution."
+                : "Register or select a fleet system to enable execution."
           }
           className="flex-1 font-mono"
-          disabled={execMut.isPending}
+          disabled={!canExecute || execMut.isPending}
           autoFocus
         />
         <Button

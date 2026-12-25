@@ -107,4 +107,32 @@ describe("ScheduledReportWizard", () => {
     expect(await screen.findByText("report created")).toBeTruthy();
     expect(postBodies).toHaveLength(1);
   });
+
+  it("reports malformed kind catalogs and retries without rendering a blank wizard", async () => {
+    let attempt = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      attempt += 1;
+      return Response.json({
+        data: attempt === 1
+          ? { kinds: [] }
+          : [{ report_type: "fleet_health", name: "Fleet health", description: "Fleet health summary", config_schema: [] }],
+        error: null,
+        meta: {},
+      });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(
+      <QueryClientProvider client={client}>
+        <ScheduledReportWizard windowId="new-report" title="new scheduled report" onBack={vi.fn()} onMinimize={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText(/GET \/scheduled-reports\/kinds: expected a JSON array/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Fleet health/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry report kinds" }));
+
+    expect(await screen.findByRole("button", { name: /Fleet health/ })).toBeTruthy();
+    expect(attempt).toBe(2);
+  });
 });

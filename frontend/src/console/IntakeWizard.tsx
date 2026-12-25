@@ -23,9 +23,9 @@ import type { IntakeWizardProps } from "./contract";
 import { ForensicsWizard } from "./intake/ForensicsWizard";
 import { TargetWizard } from "./intake/TargetWizard";
 
-function IntakeWizard({ moduleId, onBind, onRequestUpload, prefill }: IntakeWizardProps): JSX.Element {
+function IntakeWizard({ moduleId, onBind, onOpenPage, onRequestUpload, prefill }: IntakeWizardProps): JSX.Element {
   if (moduleId === "forensics") {
-    return <ForensicsWizard onBind={onBind} />;
+    return <ForensicsWizard onBind={onBind} onOpenPage={onOpenPage} />;
   }
   return (
     <TargetWizard

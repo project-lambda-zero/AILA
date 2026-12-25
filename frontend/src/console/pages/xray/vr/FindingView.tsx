@@ -37,10 +37,8 @@ export function FindingView({
   crashMsg: Message | undefined;
 }): JSX.Element {
   const d = inv;
-  // No severity field exists on the summary contract; deriving one from
-  // investigation status would fabricate evidence. Show "unknown" unless
-  // the primary outcome carries a confidence label.
-  const sev = "unknown";
+  // Confidence describes the outcome's evidentiary support. No severity field
+  // exists on the summary contract, so never substitute one for the other.
   const answer = outcomeMsg ? readStr(outcomeMsg.payload ?? {}, "answer") : null;
   const reasoning = outcomeMsg ? readStr(outcomeMsg.payload ?? {}, "reasoning") : null;
   // verdict_head often carries only a markdown section label ("### Scope"),
@@ -60,6 +58,7 @@ export function FindingView({
     headline = topHyp?.claim ?? "";
   }
   const hasFinding = Boolean(answer || cleanVh || topHyp);
+  const hypothesisDerived = !answer && !vhUsable && Boolean(topHyp);
   return (
     <div style={grid2}>
       <Panel {...pv("finding")} title="finding" tag="F" signature="the artifact">
@@ -67,11 +66,16 @@ export function FindingView({
           <div style={css("padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);")}>
             <div style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}>
               <Badge variant="outline" className="h-5 rounded-sm font-mono text-[10px] font-normal uppercase tracking-[0.1em] text-primary">{(d?.primary_outcome_kind ?? "direct_finding").replace(/_/g, " ")}</Badge>
-              {d?.primary_outcome_confidence ? (
-                <Badge variant="ghost" className="h-5 px-0 font-mono text-[10px] font-normal uppercase text-[var(--status-warn)]">{d.primary_outcome_confidence}</Badge>
-              ) : (
-                <Badge variant="ghost" className="h-5 px-0 font-mono text-[10px] font-normal uppercase text-muted-foreground">{sev}</Badge>
-              )}
+              <Badge
+                variant="ghost"
+                className={d?.primary_outcome_confidence
+                  ? "h-5 px-0 font-mono text-[10px] font-normal uppercase text-[var(--status-warn)]"
+                  : "h-5 px-0 font-mono text-[10px] font-normal uppercase text-muted-foreground"}
+              >
+                {d?.primary_outcome_confidence ? `confidence ${d.primary_outcome_confidence}` : "confidence not recorded"}
+              </Badge>
+              <Badge variant="ghost" className="h-5 px-0 font-mono text-[10px] font-normal uppercase text-muted-foreground">severity not recorded</Badge>
+              {hypothesisDerived ? <Badge variant="outline" className="h-5 rounded-sm font-mono text-[10px] font-normal uppercase text-[var(--status-warn)]">hypothesis-derived draft</Badge> : null}
               {d?.primary_outcome_polarity ? (
                 <span style={css("font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>{d.primary_outcome_polarity}</span>
               ) : null}
@@ -79,6 +83,11 @@ export function FindingView({
               <span style={css("font-size:12px;color:var(--text-faint);")}>{caseId}-F1</span>
             </div>
             <div style={css("font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;color:var(--text-primary);")}>{headline || "\u2014"}</div>
+            {hypothesisDerived ? (
+              <div role="note" style={css("font-size:12px;line-height:1.5;color:var(--status-warn);")}>
+                Derived from the current hypothesis and its rationale; this is not a ratified vulnerability outcome.
+              </div>
+            ) : null}
             {bodyText ? (
               <div style={css("font-size:13px;line-height:1.55;color:var(--text-muted);")}>{bodyText}</div>
             ) : topHyp?.why_plausible ? (
@@ -87,7 +96,7 @@ export function FindingView({
             {reasoning ? (
               <div style={css("font-size:13px;line-height:1.5;color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-2);")}>{reasoning}</div>
             ) : null}
-            <div style={css("margin-top:var(--space-1);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "draft \u00b7 awaiting quorum"}</div>
+            <div style={css("margin-top:var(--space-1);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>{hypothesisDerived ? "hypothesis-derived · awaiting investigation evidence" : (d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "outcome draft · awaiting quorum"}</div>
           </div>
         ) : (
           <Empty className="gap-0 border-0 p-4"><EmptyDescription>no finding drafted yet.</EmptyDescription></Empty>

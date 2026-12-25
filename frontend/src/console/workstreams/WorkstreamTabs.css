@@ -7,6 +7,52 @@
   height: 42px;
 }
 
+.shell-root .shell-topbar .workstream-tabs {
+  margin-right: 172px;
+}
+
+.shell-root .shell-topbar .workstream-tabs__overflow {
+  display: flex;
+  flex: 0 0 42px;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  background: transparent;
+  border-radius: 6px;
+}
+
+.shell-root .workstream-tab.is-active.has-activity .workstream-tab__select {
+  padding-right: 64px;
+}
+
+.shell-root .shell-topbar .workstream-tabs__overflow:hover {
+  color: var(--foreground);
+  background: transparent;
+}
+
+.shell-root .shell-topbar .workstream-tabs__overflow:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+@media (max-width: 900px) {
+  .shell-root .shell-topbar .workstream-tabs {
+    margin-right: 124px;
+  }
+
+  .shell-root .shell-topbar .workstream-tab.is-active {
+    width: 220px;
+    min-width: 220px;
+    max-width: 220px;
+  }
+}
+
 @media (max-width: 600px), (pointer: coarse) {
   .shell-root .shell-topbar .workstream-tab,
   .shell-root .shell-topbar .workstream-tab.is-active,
@@ -31,5 +77,22 @@
 
   .shell-root .workstream-tab .workstream-tab__activity {
     display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .shell-root .shell-topbar .workstream-tab,
+  .shell-root .shell-topbar .workstream-tab.is-active,
+  .shell-root .shell-topbar .workstream-tab.is-active:not(.has-activity) {
+    width: 112px;
+    min-width: 112px;
+    max-width: 112px;
+  }
+
+  .shell-root .shell-topbar .workstream-tabs__overflow,
+  .shell-root .shell-topbar .workstream-tabs__new {
+    flex-basis: 36px;
+    width: 36px;
+    min-width: 36px;
   }
 }

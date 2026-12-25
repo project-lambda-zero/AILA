@@ -89,7 +89,7 @@ function readPreferences(
   key: string | null,
   storage: Pick<Storage, "getItem" | "setItem"> | null,
 ): NavigationPreferences {
-  const defaults: NavigationPreferences = { width: NAVIGATION_WIDTH_DEFAULT, minimized: true };
+  const defaults: NavigationPreferences = { width: NAVIGATION_WIDTH_DEFAULT, minimized: false };
   if (!key || !storage) return defaults;
   try {
     const serialized = storage.getItem(key);

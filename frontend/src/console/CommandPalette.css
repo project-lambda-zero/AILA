@@ -1,4 +1,20 @@
-@media (pointer: coarse) {
+.command-palette__dialog .command-palette__close {
+  display: none;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .command-palette__dialog .command-palette__close {
+    display: inline-flex;
+  }
+
+  .command-palette__dialog .command-palette__input {
+    padding-right: 5.5rem;
+  }
+
+  .command-palette__dialog .command-palette__clear {
+    right: 4.5rem;
+  }
+
   .command-palette__dialog [data-slot="command-input"],
   .command-palette__dialog [data-slot="input-group"],
   .command-palette__dialog [data-slot="button"],

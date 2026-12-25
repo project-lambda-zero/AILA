@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
+import { expectRecord } from "../../api/parse";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -23,7 +24,21 @@ interface HealthCheckResponse {
 export default function PlatformHealthStatus(): JSX.Element {
   const query = useQuery({
     queryKey: ["admin", "health", "platform"],
-    queryFn: () => apiFetch<HealthCheckResponse>("/health"),
+    queryFn: async () => {
+      const label = "GET /health";
+      const health = expectRecord(await apiFetch<unknown>("/health"), label);
+      if (health.status !== "healthy" && health.status !== "degraded" && health.status !== "unhealthy") {
+        throw new Error(`${label}.status: expected healthy, degraded, or unhealthy.`);
+      }
+      const checks = expectRecord(health.checks, `${label}.checks`);
+      for (const [name, value] of Object.entries(checks)) {
+        const check = expectRecord(value, `${label}.checks.${name}`);
+        if (check.status !== "up" && check.status !== "degraded" && check.status !== "down") {
+          throw new Error(`${label}.checks.${name}.status: expected up, degraded, or down.`);
+        }
+      }
+      return health as unknown as HealthCheckResponse;
+    },
     retry: false,
     refetchInterval: 15_000,
   });

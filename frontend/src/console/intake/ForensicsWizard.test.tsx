@@ -72,6 +72,53 @@ async function fillAndCheck(evidenceDirectory: string): Promise<void> {
   fireEvent.click(screen.getByText("create & check \u25b8"));
 }
 
+describe("ForensicsWizard intake choices and analyzer registry", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders kind and OS labels outside the radio controls while preserving selection", async () => {
+    vi.stubGlobal("fetch", backend([]));
+    render(<ForensicsWizard onBind={() => {}} />);
+    await screen.findByRole("combobox", { name: "Analyzer Machine" });
+
+    const rawLabel = screen.getByText("Raw Directory");
+    const windowsLabel = screen.getByText("Windows");
+    expect(rawLabel.closest('[role="radio"]')).toBeNull();
+    expect(windowsLabel.closest('[role="radio"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Raw Directory" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Windows" }));
+    expect(screen.getByRole("radio", { name: "Raw Directory" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: "Windows" }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("distinguishes registry failure from an empty registry and supports retry and registration", async () => {
+    let systemsCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      systemsCalls += 1;
+      if (systemsCalls === 1) {
+        return new Response(JSON.stringify({ detail: "registry offline" }), { status: 503, headers: { "content-type": "application/json" } });
+      }
+      return jsonResponse({ items: [] });
+    }));
+    const onOpenPage = vi.fn();
+    render(<ForensicsWizard onBind={() => {}} onOpenPage={onOpenPage} />);
+
+    expect(await screen.findByText(/Could not load the analyzer registry/)).toBeTruthy();
+    expect(screen.queryByText(/No analyzer systems are registered/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Register system" }));
+    expect(onOpenPage).toHaveBeenCalledWith("admin", "systems", "admin · systems");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/No analyzer systems are registered/)).toBeTruthy();
+    expect(screen.queryByText(/Could not load the analyzer registry/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Register system" })).toBeTruthy();
+    expect(systemsCalls).toBe(2);
+  });
+});
+
 describe("ForensicsWizard readiness retry", () => {
   const calls: Call[] = [];
 

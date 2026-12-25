@@ -113,6 +113,11 @@ describe("Login", () => {
     fireEvent.click(submitButton());
 
     expect(loginSpy).not.toHaveBeenCalled();
+    expect(usernameInput().getAttribute("aria-describedby")).toBe("login-username-error");
+    expect(passwordInput().getAttribute("aria-describedby")).toBe("login-password-error");
+    expect(screen.getByText("Username is required.")).toBeTruthy();
+    expect(screen.getByText("Password is required.")).toBeTruthy();
+    expect(screen.getByText(/Contact your AILA administrator/)).toBeTruthy();
   });
 
   it.each([
@@ -207,14 +212,21 @@ describe("Login", () => {
     expect(submitButton().hasAttribute("disabled")).toBe(false);
   });
 
-  it("keeps the password form and hides OIDC buttons when the provider list fails", async () => {
+  it("keeps password sign-in available and retries a failed provider load", async () => {
     const { requested } = stubOidcRoutes("error");
     renderLogin();
 
     await vi.waitFor(() => expect(requested.some((u) => u.pathname === "/auth/oidc/providers/public")).toBe(true));
-    await settle();
-
+    const alert = await screen.findByRole("alert", { name: "Single sign-on provider error" });
+    expect(alert.textContent).toContain("Providers could not be loaded. Password sign-in is still available.");
     expect(screen.queryByRole("button", { name: /sign in with/ })).toBeNull();
+    expect(submitButton()).toBeTruthy();
+
+    vi.mocked(fetch).mockResolvedValueOnce(json(200, { data: [{ id: "p-keycloak", name: "Keycloak", provider_type: "generic" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading providers" }));
+
+    expect(await screen.findByRole("button", { name: "sign in with Keycloak" })).toBeTruthy();
+    expect(screen.queryByRole("alert", { name: "Single sign-on provider error" })).toBeNull();
     expect(submitButton()).toBeTruthy();
   });
 });

@@ -1,8 +1,8 @@
 /**
  * Investigation drill-down: opens from an Investigations-tab row and
  * mirrors the X-Ray gestalt for a single free-flow forensics investigation.
- * Header + status + attempts + confidence + reap banner + operator actions
- * (rerun/cancel/reap/tag). Body is a scrollable list of AgentStep panels:
+ * Header + status + attempts + confidence + recovery banner + operator actions
+ * (rerun/cancel/recover/tag). Body is a scrollable list of AgentStep panels:
  * reasoning + optional contract / hypotheses / rejected / observables /
  * provenance / expected_observation / submitted flag, plus the raw
  * command / script / stdout / stderr in code blocks. A "reasoning graphs"
@@ -13,7 +13,7 @@
  * every 5s while status is running/pending.
  */
 import type { JSX, ReactNode } from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
@@ -48,6 +48,7 @@ import type { ForensicsTone } from "./panels";
 import { RerunForm, TagInvestigationForm } from "./forms";
 import { PanelSection } from "./PanelSection";
 import { ReasoningGraphReplay } from "./ReasoningGraphReplay";
+import { CopyBtn } from "./tabs/shared";
 
 interface AgentStep {
   id: string;
@@ -207,7 +208,7 @@ export function InvestigationSubView({
             {d.needs_reap ? (
               <Alert variant="destructive" className="forensics-reap-note mt-2">
                 <AlertDescription>
-                  zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
+                  Recovery needed: {d.needs_reap_reason ?? "The worker stopped without recording a final status."} Review the recorded steps, then mark the interrupted run as failed. You can rerun the investigation afterward; recorded evidence is not deleted.
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -218,14 +219,16 @@ export function InvestigationSubView({
           <ConfirmBtn
             label={cancel.isPending ? "cancelling…" : "cancel"}
             tone="warn"
+            title={!running ? "Only pending or running investigations can be cancelled." : undefined}
             description={`Cancel investigation "${d.question || d.id}" (${d.id})?`}
             onConfirm={() => cancel.mutate()}
             disabled={!running || cancel.isPending}
           />
           <ConfirmBtn
-            label={reap.isPending ? "reaping…" : "reap"}
+            label={reap.isPending ? "marking as failed…" : "mark as failed"}
             tone="danger"
-            description={`Reap investigation "${d.question || d.id}" (${d.id}) and mark it failed?`}
+            title={!d.needs_reap ? "Recovery is available only when an interrupted worker run is detected." : "Close the interrupted run so it can be rerun."}
+            description={`Mark investigation "${d.question || d.id}" (${d.id}) as failed? This closes the interrupted run so you can rerun it. Recorded evidence is not deleted.`}
             onConfirm={() => reap.mutate()}
             disabled={!d.needs_reap || reap.isPending}
           />
@@ -375,19 +378,54 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
   );
 }
 
-function StepSection({ label, tone, children }: { label: string; tone: ForensicsTone | "accent"; children: ReactNode }): JSX.Element {
+function StepSection({ label, tone, children, actions }: { label: string; tone: ForensicsTone | "accent"; children: ReactNode; actions?: ReactNode }): JSX.Element {
   return (
     <div className={`forensics-step-section forensics-tone-${tone}`}>
-      <div className="forensics-step-section-label">{label}</div>
+      <div className="forensics-step-section-heading">
+        <div className="forensics-step-section-label">{label}</div>
+        {actions ? <div className="forensics-output-actions" role="group" aria-label={`${label} output controls`}>{actions}</div> : null}
+      </div>
       {children}
     </div>
   );
 }
 
 function CodeSection({ label, body, tone = "ok" }: { label: string; body: string; tone?: ForensicsTone }): JSX.Element {
+  const [wrap, setWrap] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const outputId = useId();
   return (
-    <StepSection label={label} tone={tone}>
-      <pre className="forensics-code">{body}</pre>
+    <StepSection
+      label={label}
+      tone={tone}
+      actions={
+        <>
+          <CopyBtn value={body} label={`Copy ${label}`} />
+          <CtlBtn
+            label={wrap ? "No wrap" : "Wrap"}
+            ariaLabel={`${wrap ? "Disable" : "Enable"} wrapping for ${label}`}
+            title={wrap ? `Keep ${label} on its original lines` : `Wrap long ${label} lines`}
+            pressed={wrap}
+            onClick={() => setWrap((current) => !current)}
+          />
+          <CtlBtn
+            label={expanded ? "Collapse" : "Expand"}
+            ariaLabel={`${expanded ? "Collapse" : "Expand"} ${label}`}
+            title={expanded ? `Restore the scrollable ${label} view` : `Show all ${label} output`}
+            expanded={expanded}
+            controls={outputId}
+            onClick={() => setExpanded((current) => !current)}
+          />
+        </>
+      }
+    >
+      <pre
+        id={outputId}
+        className={`forensics-code${wrap ? " forensics-code-wrap" : ""}${expanded ? " forensics-code-expanded" : ""}`}
+        aria-label={`${label} output`}
+      >
+        {body}
+      </pre>
     </StepSection>
   );
 }

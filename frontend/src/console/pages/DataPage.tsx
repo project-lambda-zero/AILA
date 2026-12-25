@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -521,7 +521,28 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     <Empty className="data-state border-0" role="status" aria-live="polite">
       <EmptyHeader>
         <EmptyTitle>{config.empty ?? "No records."}</EmptyTitle>
+        {config.blurb ? <EmptyDescription>{config.blurb}</EmptyDescription> : null}
       </EmptyHeader>
+      {onNewClick || createSpec ? (
+        <EmptyContent>
+          <Button
+            type="button"
+            aria-label={`Create ${config.title}`}
+            onClick={() => (onNewClick ? onNewClick() : openForm("create"))}
+          >
+            <Plus aria-hidden="true" />
+            New record
+          </Button>
+        </EmptyContent>
+      ) : null}
+      {configKey === "malware:investigations" && onOpenPage ? (
+        <EmptyContent>
+          <Button type="button" variant="outline" onClick={() => onOpenPage("malware", "targets", "malware · targets")}>Open targets to create an investigation</Button>
+        </EmptyContent>
+      ) : null}
+      {configKey === "malware:targets" && onOpenPage ? (
+        <EmptyContent><Button type="button" variant="outline" onClick={() => onOpenPage("malware", "workspaces", "malware · workspaces")}>Manage workspace prerequisites</Button></EmptyContent>
+      ) : null}
     </Empty>
   ) : (
     <>
@@ -561,7 +582,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       <section className="data-list-panel" tabIndex={-1} aria-label={`${config.title} records`}>
         <div className="data-panel-title">
           <span className="status-icon tone-live" aria-hidden="true" />
-          <h2 className="data-panel-heading">{config.title}</h2>
+          <h1 id={`${windowId}-title`} className="data-panel-heading">{config.title}</h1>
           {config.scopeFrom && scopeParents.length ? (
             <div className="data-filter-label flex items-center gap-2">
               <Label htmlFor={`${windowId}-scope`}>Scope</Label>
@@ -622,7 +643,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           results={bulkResults ?? bulkPreview}
         />
         <div className="data-table-scroll" aria-busy={retainingRows}>{listInner}</div>
-        {pagination ? (
+        {pagination && total > 0 ? (
           <DataPagination
             label={`${config.title} pagination`}
             page={page}
@@ -657,10 +678,10 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     formMode === "create" ? createSpec ?? null : formMode === "edit" ? editSpec ?? null : null;
 
   const closeFormIfNotPending = (): void => {
-    // FieldForm disables its submit while a mutation is in flight. Keep both
-    // dismissal paths from discarding that pending typed write.
-    const submit = formDialogRef.current?.querySelector<HTMLButtonElement>("button[type='submit']");
-    if (!submit?.disabled) closeForm();
+    // Required-field validation also disables submit. Only an actual pending
+    // mutation keeps the dialog mounted on dismissal.
+    const form = formDialogRef.current?.querySelector<HTMLFormElement>("form");
+    if (form?.dataset.pending !== "true") closeForm();
   };
 
   const statusStrip = (
@@ -685,7 +706,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <main ref={pageRef} className="data-page">
+      <article ref={pageRef} aria-labelledby={`${windowId}-title`} className="data-page">
         {mutationError ? (
           <Alert className="data-mutation-error" variant="destructive" aria-atomic="true">
             <AlertTitle>{mutationErrorLabel}</AlertTitle>
@@ -693,7 +714,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           </Alert>
         ) : null}
         {body}
-      </main>
+      </article>
       <Dialog
         open={activeSpec !== null}
         onOpenChange={(open) => {
@@ -725,6 +746,10 @@ export default function DataPage(props: DataPageProps): JSX.Element {
               }}
               onCancel={closeForm}
               invalidateKey={["datapage", endpoint]}
+              onOpenPage={onOpenPage ? (moduleKey, section, label, entityId) => {
+                closeForm();
+                onOpenPage(moduleKey, section, label, entityId);
+              } : undefined}
             />
           ) : null}
         </DialogContent>

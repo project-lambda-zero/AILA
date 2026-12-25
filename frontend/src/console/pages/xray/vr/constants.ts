@@ -5,7 +5,7 @@ import type { LayoutPanes } from "../layout";
 export const VR_LAYOUT_PANES = {
   overview: ["transcript", "brief", "records", "engine", "activity"],
   records: ["ledger", "ldetail", "hypotheses", "hdetail"],
-  graphs: ["phasegraph"],
+  graphs: ["phasegraph", "evidence"],
   oracle: ["oracle", "dispatch", "mcp", "detail"],
   finding: ["finding", "reach", "poc", "crash"],
 } as const satisfies LayoutPanes;
