@@ -7,13 +7,15 @@
  * so the operator never hops out through the top-level targets list
  * (req 4 / vr-navigation-ia AC3).
  */
-import { useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import { useId, useState } from "react";
+import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
 import type { Investigation } from "../../api/types";
 import { css } from "../css";
+import { QueryState } from "../ui";
+import { StatusBadge } from "./badges";
 import TargetInvestigations from "./TargetInvestigations";
 
 interface WorkspaceTarget {
@@ -34,21 +36,19 @@ export interface WorkspaceTargetsProps {
   onOpenXray: (inv: Investigation) => void;
 }
 
-function targetRowCss(active: boolean): CSSProperties {
-  return css(
-    `display:flex;align-items:center;gap:8px;padding:6px 9px;border:0;border-bottom:1px solid var(--border-faint);background:${active ? "var(--surface-hover)" : "transparent"};color:var(--text-primary);font-family:var(--font-mono);font-size:11px;text-align:left;cursor:pointer;width:100%;`,
-  );
-}
+const rootStyle = css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-2);min-width:0;font-family:var(--font-sans);font-size:var(--text-body);");
+const listStyle = css("display:flex;flex-direction:column;gap:var(--space-2);margin:0;padding:0;list-style:none;");
+const metaStyle = css("font-size:var(--text-meta);color:var(--text-muted);");
 
-function toneFor(t: WorkspaceTarget): string {
-  const state = (t.analysis_state ?? t.status ?? "").toLowerCase();
-  if (state.includes("fail") || state.includes("error")) return "var(--status-warn)";
-  if (state.includes("ready") || state.includes("complete") || state.includes("done") || state.includes("active")) return "var(--status-ok)";
-  return "var(--text-faint)";
+function targetRowCss(active: boolean) {
+  return css(
+    `display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);width:100%;min-height:40px;padding:var(--space-2) var(--space-3);border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};border-radius:var(--radius-sm);background:${active ? "var(--surface-hover)" : "var(--surface-sunk)"};color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);text-align:left;cursor:pointer;`,
+  );
 }
 
 export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investigationsEndpoint, onOpenXray }: WorkspaceTargetsProps): JSX.Element {
   const [openTarget, setOpenTarget] = useState<string | null>(null);
+  const idPrefix = useId();
   const q = useQuery({
     queryKey: ["workspace-targets", targetsEndpoint, workspaceId],
     queryFn: () => apiFetch<WorkspaceTarget[]>(`${targetsEndpoint}?workspace_id=${encodeURIComponent(workspaceId)}&limit=100`),
@@ -56,53 +56,59 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
     retry: false,
     refetchInterval: 15000,
   });
-
-  if (q.isLoading) {
-    return <div style={css("grid-column:1/-1;color:var(--text-faint);font-size:11px;")}>loading targets&#8230;</div>;
-  }
-  if (q.isError) {
-    return (
-      <div style={css("grid-column:1/-1;color:var(--status-warn);font-size:11px;")}>
-        could not load targets &mdash; {q.error instanceof Error ? q.error.message : "request failed"}
-      </div>
-    );
-  }
   const targets = q.data ?? [];
-  if (targets.length === 0) {
-    return <div style={css("grid-column:1/-1;color:var(--text-faint);font-size:11px;")}>no targets in this workspace.</div>;
-  }
 
   return (
-    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:2px;min-width:0;")}>
-      <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:2px;")}>
-        targets ({targets.length})
+    <section style={rootStyle} aria-label="Workspace targets">
+      <div style={css("display:flex;align-items:baseline;gap:var(--space-2);")}>
+        <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Targets</h3>
+        {q.isSuccess ? <span style={metaStyle}>{targets.length} total</span> : null}
       </div>
-      {targets.map((t) => {
-        const active = openTarget === t.id;
-        const label = t.display_name ?? t.id;
-        return (
-          <div key={t.id} style={css("display:flex;flex-direction:column;min-width:0;")}>
-            <button
-              type="button"
-              aria-expanded={active}
-              title={`${active ? "hide" : "show"} investigations for ${label}`}
-              onClick={() => setOpenTarget((cur) => (cur === t.id ? null : t.id))}
-              style={targetRowCss(active)}
-            >
-              <span style={css(`flex:0 0 auto;width:6px;height:6px;border-radius:1px;background:${toneFor(t)};`)} />
-              <span style={css("flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{label}</span>
-              <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{t.kind ?? "\u2014"}</span>
-              <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{t.analysis_state ?? t.status ?? "\u2014"}</span>
-              <span style={css("flex:0 0 auto;font-size:11px;color:var(--text-muted);")}>{active ? "\u25be" : "\u25b8"}</span>
-            </button>
-            {active ? (
-              <div style={css("display:grid;padding:4px 0 6px 15px;")}>
-                <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
+      {q.isLoading && !q.data ? <QueryState loading /> : null}
+      {q.isError ? <QueryState error={q.error} onRetry={() => { void q.refetch(); }} /> : null}
+      {q.isError && targets.length > 0 ? <p style={{ ...metaStyle, margin: 0, fontSize: "var(--text-body)", color: "var(--text-primary)" }}>Showing the last loaded targets.</p> : null}
+      {!q.isLoading && !q.isError && targets.length === 0 ? (
+        <QueryState empty emptyTitle="No targets yet" emptyText="This workspace does not contain any targets." />
+      ) : null}
+      {targets.length > 0 ? (
+        <ul style={listStyle}>
+          {targets.map((t) => {
+            const active = openTarget === t.id;
+            const label = t.display_name || t.id;
+            const regionId = `${idPrefix}-target-${t.id}`;
+            return (
+              <li key={t.id} style={css("display:flex;flex-direction:column;gap:var(--space-2);min-width:0;")}>
+                <button
+                  type="button"
+                  aria-expanded={active}
+                  aria-controls={active ? regionId : undefined}
+                  aria-label={`${active ? "Hide" : "Show"} investigations for ${label}`}
+                  onClick={() => setOpenTarget((cur) => (cur === t.id ? null : t.id))}
+                  style={targetRowCss(active)}
+                >
+                  <span style={css("flex:1 1 220px;min-width:0;overflow-wrap:anywhere;")}>{label}</span>
+                  <span style={metaStyle}>Kind: {t.kind ?? "Not specified"}</span>
+                  {t.status ? <span style={metaStyle}>Target status:</span> : null}
+                  {t.status ? <StatusBadge value={t.status} /> : null}
+                  {t.analysis_state ? <span style={metaStyle}>Analysis:</span> : null}
+                  {t.analysis_state ? <StatusBadge value={t.analysis_state} /> : null}
+                  <span aria-hidden="true">{active ? "Hide ▲" : "Show ▼"}</span>
+                </button>
+                {active ? (
+                  <div
+                    id={regionId}
+                    role="region"
+                    aria-label={`Investigations for ${label}`}
+                    style={css("min-width:0;padding:var(--space-2);border-left:2px solid var(--border-soft);")}
+                  >
+                    <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
+                  </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
   );
 }

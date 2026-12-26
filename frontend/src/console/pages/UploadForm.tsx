@@ -6,11 +6,14 @@
  *   VR android_apk           POST /vr/targets/upload-apk        (single-shot)
  *   VR file-binary kinds     POST /vr/targets  ->  POST /vr/targets/{id}/upload
  *   VR descriptor kinds      POST /vr/targets                    (JSON only)
- *   Malware every kind       POST /malware/targets/upload        (single-shot)
- *   Malware path descriptor  POST /malware/targets               (JSON only)
+ *   Malware file sample kinds POST /malware/targets/upload        (single-shot)
+ *   Malware source/path descriptor POST /malware/targets          (JSON only)
  *
  * Malware targets pick a sample source: a file upload, or a path descriptor
- * naming a sample the ingestion service can already read.
+ * naming a sample the ingestion service can already read. Source-repository
+ * targets in either module accept a direct Git descriptor; god-tier operators
+ * can instead select an active ICUHUB SCM connection through AILA. VR retains
+ * source-archive upload as a third, mutually exclusive source mode.
  *
  * The kind picker drives which body a submit builds. File kinds render a real
  * `<input type=file>` and disable submit until a file is picked; descriptor
@@ -23,6 +26,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
+import { useIsGodTierAdmin } from "../../api/admin";
+import { useIcuHubConnections } from "../../api/icuhub";
+import type { IcuHubScmConnectionKind } from "../../api/icuhub";
 import {
   useCreateMalwareTarget,
   useCreateVrTarget,
@@ -35,13 +41,16 @@ import type {
   MalwareDescriptorKey,
   MalwareTargetCreatePayload,
   MalwareTargetKind,
+  SourceRepoDescriptor,
   VRTargetKind,
 } from "../../api/intake";
 import type { WindowChromeProps } from "../contract";
 import { css } from "../css";
 import { ConsoleWindow } from "../window";
-import { WizardShell, FieldHelp } from "../wizards";
-import type { WizardFieldIssue, WizardStepDef } from "../wizards";
+import { Panel } from "../ui";
+import { StructuredValue } from "./StructuredValue";
+import { WizardShell, FieldError, FieldHelp, WizardSummaryList, fieldCol, inputStyle, labelStyle, selectStyle } from "../wizards";
+import type { WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 
 /* -------------------------------------------------------------------------- *
  * Per-kind spec
@@ -61,6 +70,7 @@ type KindMode =
   | "vr-source"      // archive: vr-upload flow; no archive: POST /vr/targets with repo_url
   | "vr-descriptor"  // POST /vr/targets  (JSON only)
   | "mal-upload"     // POST /malware/targets/upload
+  | "mal-source"     // POST /malware/targets  (source repo descriptor)
   | "mal-descriptor"; // POST /malware/targets  (JSON descriptor, no file)
 
 interface KindSpec {
@@ -80,6 +90,22 @@ interface KindSpec {
 /** How a malware target is supplied: a file upload, or a JSON descriptor
  * pointing at a sample already on the ingestion host. */
 type MalwareSource = "upload" | "descriptor";
+
+type ScmSourceMode = "git" | "icuhub" | "archive";
+
+const SCM_SOURCE_LABEL: Record<ScmSourceMode, string> = {
+  git: "direct Git URL",
+  icuhub: "ICUHUB SCM connection",
+  archive: "source archive",
+};
+
+const SCM_CONNECTION_KINDS: readonly IcuHubScmConnectionKind[] = [
+  "generic_git",
+  "github",
+  "github_enterprise_server",
+  "gitlab",
+  "gitlab_self_managed",
+];
 
 const MAL_SOURCE_LABEL = {
   upload: "upload file",
@@ -232,6 +258,16 @@ const VR_KINDS: KindSpec[] = [
 ];
 
 const MAL_KINDS: KindSpec[] = [
+  {
+    key: "source_repo",
+    label: "source repo",
+    group: "source",
+    mode: "mal-source",
+    descriptor: [
+      { name: "repo_url", label: "repo url", placeholder: "https://github.com/org/proj", required: true },
+      { name: "ref", label: "ref / branch", placeholder: "main" },
+    ],
+  },
   { key: "pe_sample",       label: "pe sample",       group: "sample", mode: "mal-upload", file: { accept: ".exe,.dll,.sys", hint: "windows PE" },     descriptor: [], pathDescriptor: [IDA_PATH] },
   { key: "elf_sample",      label: "elf sample",      group: "sample", mode: "mal-upload", file: { accept: "",                hint: "linux ELF" },     descriptor: [], pathDescriptor: [IDA_PATH] },
   { key: "mach_o_sample",   label: "mach-o sample",   group: "sample", mode: "mal-upload", file: { accept: "",                hint: "macOS mach-o" },  descriptor: [], pathDescriptor: [IDA_PATH] },
@@ -266,7 +302,7 @@ const GROUPS_VR: Array<[string, string]> = [
   ["capture", "capture"],
   ["kernel", "kernel \u00b7 hv"],
 ];
-const GROUPS_MAL: Array<[string, string]> = [["sample", "sample"]];
+const GROUPS_MAL: Array<[string, string]> = [["source", "source"], ["sample", "sample"]];
 
 /* -------------------------------------------------------------------------- *
  * Props
@@ -281,26 +317,6 @@ export interface UploadFormProps extends WindowChromeProps {
 }
 
 /* -------------------------------------------------------------------------- *
- * Small style helpers -- mirrors XRayPage / DataPage / IntakeWizard
- * -------------------------------------------------------------------------- */
-
-const panelBox =
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
-const panelTitle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const dot = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-const labelStyle = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:11.5px;border-radius:2px;",
-);
-const selectStyle = inputStyle;
-
-/* -------------------------------------------------------------------------- *
  * Component
  * -------------------------------------------------------------------------- */
 
@@ -308,16 +324,22 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const { module, onBack, onMinimize, isFullscreen, onToggleFullscreen, onDone, windowId, title: windowTitle, isFocused, onFocus } = props;
   const kinds = module === "vr" ? VR_KINDS : MAL_KINDS;
   const groups = module === "vr" ? GROUPS_VR : GROUPS_MAL;
+  const [step, setStep] = useState(0);
 
   const workspaces = useWorkspaces(module);
+  const godTier = useIsGodTierAdmin();
 
   const defaultKind = module === "vr" ? "native_binary" : "pe_sample";
   const [kindKey, setKindKey] = useState<string>(defaultKind);
   const [workspaceId, setWorkspaceId] = useState<string>("");
   const [displayName, setDisplayName] = useState<string>("");
   const [descriptor, setDescriptor] = useState<Record<string, string>>({});
+  const [scmSourceMode, setScmSourceMode] = useState<ScmSourceMode>("git");
+  const [icuhubConnectionId, setIcuHubConnectionId] = useState("");
+  const [icuhubRepository, setIcuHubRepository] = useState("");
   const [tagsRaw, setTagsRaw] = useState<string>("");
   const [file, setFile] = useState<File | null>(null);
+  const [pendingVrUploadId, setPendingVrUploadId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Success payload (per-branch: keep raw fields visible so the operator sees
@@ -346,9 +368,22 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   // Descriptor source swaps the file input for the kind's path fields and
   // routes the submit to POST /malware/targets.
   const spec: KindSpec =
-    module === "malware" && malSource === "descriptor"
+    module === "malware" && malSource === "descriptor" && baseSpec.key !== "source_repo"
       ? { ...baseSpec, mode: "mal-descriptor", file: undefined, descriptor: baseSpec.pathDescriptor ?? [] }
       : baseSpec;
+
+  const sourceRepo = baseSpec.key === "source_repo";
+  const scmConnections = useIcuHubConnections(godTier && sourceRepo);
+  const activeScmConnections = useMemo(
+    () => (scmConnections.data ?? []).filter(
+      (connection) => connection.status === "active" && SCM_CONNECTION_KINDS.some((kind) => kind === connection.kind),
+    ),
+    [scmConnections.data],
+  );
+  const selectedScmConnection = activeScmConnections.find((connection) => connection.id === icuhubConnectionId);
+  const godScmSource = godTier && sourceRepo;
+  const icuhubSource = godScmSource && scmSourceMode === "icuhub";
+  const archiveSource = module === "vr" && godScmSource && scmSourceMode === "archive";
 
   const uploadApk = useUploadApkTarget();
   const createVrTarget = useCreateVrTarget();
@@ -364,34 +399,48 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     createMal.isPending;
 
   const setDescField = (name: string, value: string): void => {
-    setDescriptor((d) => ({ ...d, [name]: value }));
+    setDescriptor((current) => ({ ...current, [name]: value }));
   };
+  const descriptorFieldId = (name: string): string => `upload-descriptor-${name.replace(/[^A-Za-z0-9_-]/g, "-")}`;
 
   const onPickKind = (k: string): void => {
     setKindKey(k);
     setDescriptor({});
+    setScmSourceMode("git");
+    setIcuHubConnectionId("");
+    setIcuHubRepository("");
     setFile(null);
+    setPendingVrUploadId(null);
     setCreated(null);
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  // Compute submit gating so the button reflects real completeness.
-  // A vr-source target with an archive attached takes its source from the
-  // archive, so the repo url is not required (and is not sent).
-  const archiveSelected = spec.mode === "vr-source" && file !== null;
+  // Compute submit gating so the button reflects real completeness. Non-god-tier
+  // VR keeps the legacy optional-archive/direct-URL form. God-tier operators
+  // choose exactly one source so archive, direct Git, and ICUHUB fields cannot
+  // produce an ambiguous descriptor.
+  const archiveSelected = archiveSource || (!godScmSource && spec.mode === "vr-source" && file !== null);
+  const visibleDescriptorFields = godScmSource && scmSourceMode !== "git" ? [] : spec.descriptor;
   const isRequiredField = (f: DescField): boolean => f.required === true && !archiveSelected;
-  const descriptorReady = spec.descriptor.every(
+  const descriptorReady = visibleDescriptorFields.every(
     (f) => !isRequiredField(f) || (descriptor[f.name] ?? "").trim() !== "",
   );
-  const showsFile = spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor";
-  const wantsFile = showsFile && spec.mode !== "vr-source";
+  const icuhubReady = !icuhubSource || Boolean(
+    selectedScmConnection && (selectedScmConnection.kind === "generic_git" || icuhubRepository.trim() !== ""),
+  );
+  const showsFile = godScmSource
+    ? module === "vr" && archiveSource
+    : spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor" && spec.mode !== "mal-source";
+  const wantsFile = showsFile && (godScmSource || spec.mode !== "vr-source");
   const canSubmit =
+    step === 2 &&
     !busy &&
     workspaceId.trim() !== "" &&
     displayName.trim() !== "" &&
     (!wantsFile || file !== null) &&
-    descriptorReady;
+    descriptorReady &&
+    icuhubReady;
 
   const tags = useMemo(
     () =>
@@ -406,28 +455,38 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   // the shared shell can render the invalid-field summary and disable Finish
   // without a silent bare-disabled control.
   const wsRowsForIssues = workspaces.data ?? [];
-  const issues: WizardFieldIssue[] = useMemo(() => {
+  const detailIssues: WizardFieldIssue[] = useMemo(() => {
     if (created) return [];
     const out: WizardFieldIssue[] = [];
-    if (!workspaces.isLoading) {
+    if (workspaces.isError) {
+      out.push({ label: "Workspace", reason: "could not load; retry the workspace request", fieldId: "upload-workspace" });
+    } else if (!workspaces.isLoading) {
       if (wsRowsForIssues.length === 0) {
-        out.push({ label: "workspace", reason: "none available -- create one first" });
+        out.push({ label: "Workspace", reason: "none available; create one first", fieldId: "upload-workspace" });
       } else if (workspaceId.trim() === "") {
-        out.push({ label: "workspace", reason: "required" });
+        out.push({ label: "Workspace", reason: "choose a workspace", fieldId: "upload-workspace" });
       }
     }
     if (displayName.trim() === "") {
-      out.push({ label: "display name", reason: "required" });
+      out.push({ label: "Display name", reason: "enter a human-readable target name", fieldId: "upload-display-name" });
     }
     if (wantsFile && !file) {
       out.push({
-        label: spec.mode === "vr-apk" ? "apk file" : "file",
-        reason: "pick a file",
+        label: spec.mode === "vr-apk" ? "APK file" : "File",
+        reason: "choose a file to upload",
+        fieldId: "upload-file",
       });
     }
-    for (const f of spec.descriptor) {
+    for (const f of visibleDescriptorFields) {
       if (isRequiredField(f) && (descriptor[f.name] ?? "").trim() === "") {
-        out.push({ label: f.label, reason: "required" });
+        out.push({ label: f.label, reason: "enter a value", fieldId: `upload-descriptor-${f.name.replace(/[^A-Za-z0-9_-]/g, "-")}` });
+      }
+    }
+    if (icuhubSource) {
+      if (!selectedScmConnection) {
+        out.push({ label: "ICUHUB SCM connection", reason: "select an active connection", fieldId: "upload-icuhub-connection" });
+      } else if (selectedScmConnection.kind !== "generic_git" && icuhubRepository.trim() === "") {
+        out.push({ label: "ICUHUB repository", reason: "enter owner/repository or group/project", fieldId: "upload-icuhub-repository" });
       }
     }
     return out;
@@ -438,20 +497,38 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     created,
     workspaces.data,
     workspaces.isLoading,
+    workspaces.isError,
     workspaceId,
     displayName,
     wantsFile,
     file,
     spec,
     descriptor,
+    godScmSource,
+    scmSourceMode,
+    archiveSelected,
+    icuhubSource,
+    selectedScmConnection,
+    icuhubRepository,
   ]);
 
+  const issues = step === 1 ? detailIssues : [];
   const wizardSteps: WizardStepDef[] = useMemo(
     () => [
       {
-        id: "upload",
-        title: "register target",
-        purpose: `pick a ${module} kind, fill the required fields, and submit an upload or descriptor to the backend.`,
+        id: "kind",
+        title: "Choose target kind",
+        purpose: `Choose the ${module} target kind. This determines the source fields and ingestion endpoint.`,
+      },
+      {
+        id: "details",
+        title: "Describe the target",
+        purpose: "Name the target, choose its workspace and source, and provide the required descriptor fields.",
+      },
+      {
+        id: "review",
+        title: "Review and create",
+        purpose: "Check the exact target and source before starting the upload or descriptor creation.",
       },
     ],
     [module],
@@ -461,6 +538,41 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     if (!canSubmit) return;
     setError(null);
     setCreated(null);
+
+    const sourceDesc: SourceRepoDescriptor = {};
+    if (sourceRepo && !archiveSelected) {
+      if (icuhubSource && selectedScmConnection) {
+        sourceDesc.icuhub_connection_id = selectedScmConnection.id;
+        if (selectedScmConnection.kind !== "generic_git") {
+          sourceDesc.icuhub_repository = icuhubRepository.trim();
+        }
+        const ref = (descriptor.ref ?? "").trim();
+        if (ref) sourceDesc.ref = ref;
+      } else {
+        for (const f of visibleDescriptorFields) {
+          const value = (descriptor[f.name] ?? "").trim();
+          if (value === "") continue;
+          if (f.name === "repo_url") sourceDesc.repo_url = value;
+          if (f.name === "ref") sourceDesc.ref = value;
+        }
+      }
+    }
+
+    let targetIdForUpload = pendingVrUploadId;
+    const ensureVrUploadTarget = async (desc: Record<string, unknown>): Promise<string> => {
+      if (targetIdForUpload) return targetIdForUpload;
+      const createdTarget = await createVrTarget.mutateAsync({
+        workspace_id: workspaceId,
+        display_name: displayName,
+        kind: spec.key as VRTargetKind,
+        descriptor: desc,
+        tags,
+      });
+      targetIdForUpload = createdTarget.id;
+      setPendingVrUploadId(createdTarget.id);
+      return createdTarget.id;
+    };
+
     try {
       if (module === "vr" && spec.mode === "vr-apk" && file) {
         const r = await uploadApk.mutateAsync({
@@ -487,48 +599,40 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           const v = (descriptor[f.name] ?? "").trim();
           if (v !== "") desc[f.name] = v;
         }
-        const t = await createVrTarget.mutateAsync({
-          workspace_id: workspaceId,
-          display_name: displayName,
-          kind: spec.key as VRTargetKind,
-          descriptor: desc,
-          tags,
-        });
-        const u = await uploadVrBin.mutateAsync({ target_id: t.id, file });
+        const targetId = await ensureVrUploadTarget(desc);
+        const upload = await uploadVrBin.mutateAsync({ target_id: targetId, file });
+        setPendingVrUploadId(null);
         setCreated({
-          id: t.id,
+          id: targetId,
           display_name: displayName,
           kind: spec.key,
-          uploaded_filename: u.uploaded_filename,
+          uploaded_filename: upload.uploaded_filename,
         });
-        onDone?.({ id: t.id, display_name: displayName, kind: spec.key });
+        onDone?.({ id: targetId, display_name: displayName, kind: spec.key });
         return;
       }
       if (module === "vr" && spec.mode === "vr-source" && file) {
         // The archive is the source; create with an empty descriptor so the
         // backend does not start an ingestion against a missing source.
-        const t = await createVrTarget.mutateAsync({
-          workspace_id: workspaceId,
-          display_name: displayName,
-          kind: spec.key as VRTargetKind,
-          descriptor: {},
-          tags,
-        });
-        const u = await uploadVrBin.mutateAsync({ target_id: t.id, file });
+        const targetId = await ensureVrUploadTarget({});
+        const upload = await uploadVrBin.mutateAsync({ target_id: targetId, file });
+        setPendingVrUploadId(null);
         setCreated({
-          id: t.id,
+          id: targetId,
           display_name: displayName,
           kind: spec.key,
-          uploaded_filename: u.uploaded_filename,
+          uploaded_filename: upload.uploaded_filename,
         });
-        onDone?.({ id: t.id, display_name: displayName, kind: spec.key });
+        onDone?.({ id: targetId, display_name: displayName, kind: spec.key });
         return;
       }
       if (module === "vr" && (spec.mode === "vr-descriptor" || spec.mode === "vr-source")) {
-        const desc: Record<string, unknown> = {};
-        for (const f of spec.descriptor) {
-          const v = (descriptor[f.name] ?? "").trim();
-          if (v !== "") desc[f.name] = v;
+        const desc: Record<string, unknown> = spec.mode === "vr-source" ? { ...sourceDesc } : {};
+        if (spec.mode === "vr-descriptor") {
+          for (const f of spec.descriptor) {
+            const v = (descriptor[f.name] ?? "").trim();
+            if (v !== "") desc[f.name] = v;
+          }
         }
         const t = await createVrTarget.mutateAsync({
           workspace_id: workspaceId,
@@ -545,7 +649,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         const t = await uploadMal.mutateAsync({
           workspace_id: workspaceId,
           display_name: displayName,
-          kind: spec.key as MalwareTargetKind,
+          kind: spec.key as Exclude<MalwareTargetKind, "source_repo">,
           sample: file,
           tags,
         });
@@ -555,6 +659,18 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           kind: t.kind,
           uploaded_filename: t.uploaded_filename ?? undefined,
         });
+        onDone?.({ id: t.id, display_name: t.display_name, kind: t.kind });
+        return;
+      }
+      if (module === "malware" && spec.mode === "mal-source") {
+        const t = await createMal.mutateAsync({
+          workspace_id: workspaceId,
+          display_name: displayName,
+          kind: "source_repo",
+          descriptor: { ...sourceDesc },
+          tags,
+        });
+        setCreated({ id: t.id, display_name: t.display_name, kind: t.kind });
         onDone?.({ id: t.id, display_name: t.display_name, kind: t.kind });
         return;
       }
@@ -581,7 +697,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         err && typeof err === "object" && "message" in err
           ? String((err as ApiError).message || "").slice(0, 400)
           : "unknown error";
-      setError(msg);
+      setError(`${targetIdForUpload ? "Could not upload the target file" : "Could not create the target"}: ${msg}. ${targetIdForUpload ? `Target ${targetIdForUpload} was already created; Retry upload reuses that record. ` : ""}Your entries and selected file are preserved.`);
     }
   }
 
@@ -596,21 +712,22 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           <div key={g}>
             <div
               style={css(
-                "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;",
+                "font-size:14px;font-weight:600;color:var(--text-primary);margin-bottom:8px;",
               )}
             >
               {gl}
             </div>
-            <div style={css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;")}>
+            <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;")}>
               {items.map((k) => {
                 const on = k.key === kindKey;
                 return (
                   <button
                     key={k.key}
                     type="button"
+                    aria-pressed={on}
                     onClick={(): void => onPickKind(k.key)}
                     style={css(
-                      `padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:${
+                      `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:${
                         on ? "var(--accent)" : "var(--text-primary)"
                       };background:${
                         on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -633,118 +750,209 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const wsRows = workspaces.data ?? [];
   const wsLoading = workspaces.isLoading;
   const wsError = workspaces.isError;
+  const issueFor = (fieldId: string): string | undefined => detailIssues.find((issue) => issue.fieldId === fieldId)?.reason;
 
   const basicsBlock: ReactNode = (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:14px;")}>
+      <div style={fieldCol}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>workspace</span>
-          <FieldHelp text="The workspace this target is filed under. Defaults to the first workspace on the account -- change it if a different team owns this target." />
+          <label htmlFor="upload-workspace" style={labelStyle}>Workspace</label>
+          <FieldHelp label="About the target workspace" text="The workspace this target is filed under. Change it if a different team owns this target." />
         </span>
         {wsLoading ? (
-          <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading workspaces\u2026"}</span>
+          <span role="status" style={css("font-size:14px;color:var(--text-muted);")}>Loading workspaces…</span>
         ) : wsError ? (
-          <span style={css("font-size:11px;color:var(--status-warn);")}>
-            failed to load workspaces
-          </span>
+          <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load workspaces. <button type="button" onClick={() => void workspaces.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry loading workspaces</button></span>
         ) : wsRows.length === 0 ? (
-          <span style={css("font-size:11px;color:var(--text-faint);")}>
-            no workspaces -- create one from {module} {"\u00b7"} workspaces first
-          </span>
+          <span style={css("font-size:14px;color:var(--text-muted);")}>No workspaces are available. Create one from {module} → Workspaces first.</span>
         ) : (
           <select
+            id="upload-workspace"
             value={workspaceId}
-            onChange={(e: ChangeEvent<HTMLSelectElement>): void =>
-              setWorkspaceId(e.target.value)
-            }
+            aria-invalid={Boolean(issueFor("upload-workspace"))}
+            aria-describedby={issueFor("upload-workspace") ? "upload-workspace-error" : undefined}
+            onChange={(event: ChangeEvent<HTMLSelectElement>): void => setWorkspaceId(event.target.value)}
             style={selectStyle}
           >
-            {wsRows.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name} {w.slug ? ` \u00b7 ${w.slug}` : ""}
-              </option>
-            ))}
+            {wsRows.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}{workspace.slug ? ` · ${workspace.slug}` : ""}</option>)}
           </select>
         )}
-      </label>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <FieldError fieldId="upload-workspace" message={issueFor("upload-workspace")} />
+      </div>
+      <div style={fieldCol}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>display name</span>
-          <FieldHelp text="How this target appears in target lists. Human-readable, no ids." />
+          <label htmlFor="upload-display-name" style={labelStyle}>Display name</label>
+          <FieldHelp label="About the display name" text="How this target appears in target lists. Use a human-readable name rather than an ID." />
         </span>
         <input
+          id="upload-display-name"
           value={displayName}
-          onChange={(e): void => setDisplayName(e.target.value)}
-          placeholder="how the row appears in lists"
+          onChange={(event): void => setDisplayName(event.target.value)}
+          placeholder="How the target appears in lists"
+          aria-invalid={Boolean(issueFor("upload-display-name"))}
+          aria-describedby={issueFor("upload-display-name") ? "upload-display-name-error" : undefined}
           style={inputStyle}
         />
-      </label>
-      <label style={css("display:flex;flex-direction:column;gap:4px;")}>
-        <span style={labelStyle}>tags (comma-separated, optional)</span>
-        <input
-          value={tagsRaw}
-          onChange={(e): void => setTagsRaw(e.target.value)}
-          placeholder="e.g. triage, batch-2026-q3"
-          style={inputStyle}
-        />
-      </label>
+        <FieldError fieldId="upload-display-name" message={issueFor("upload-display-name")} />
+      </div>
+      <div style={fieldCol}>
+        <label htmlFor="upload-tags" style={labelStyle}>Tags (comma-separated, optional)</label>
+        <input id="upload-tags" value={tagsRaw} onChange={(event): void => setTagsRaw(event.target.value)} placeholder="triage, batch-2026-q3" style={inputStyle} />
+      </div>
     </div>
   );
 
   const fileBlock: ReactNode = showsFile ? (
-    <div style={css("display:flex;flex-direction:column;gap:6px;")}>
+    <div style={fieldCol}>
       <span style={css("display:flex;align-items:center;gap:6px;")}>
-        <span style={labelStyle}>
-          {spec.mode === "vr-apk"
-            ? "apk file"
-            : spec.mode === "vr-source"
-              ? "source archive"
-              : "binary / sample"}
-        </span>
+        <label htmlFor="upload-file" style={labelStyle}>
+          {spec.mode === "vr-apk" ? "APK file" : spec.mode === "vr-source" ? "Source archive" : "Binary or sample"}
+        </label>
         <FieldHelp
+          label="About the target file"
           text={
             spec.mode === "vr-apk"
-              ? "The APK to analyze. Uploaded in a single request and the server runs the APK_DECODE / JADX / STATIC_SUMMARY pipeline."
+              ? "The APK to analyze. Uploaded in a single request before the server runs the APK analysis pipeline."
               : spec.mode === "vr-upload"
-                ? "The binary the backend stores under this target. The target row is created first, then the file is uploaded to that id."
+                ? "The binary stored under this target. The target row is created first, then the file is uploaded to that ID."
                 : spec.mode === "vr-source"
-                  ? "Optional. The archive is extracted on the shared staging volume and becomes the target's source. Without it, the repo url is cloned by the ingestion service."
-                  : "The sample file. Uploaded in a single request to the malware ingest endpoint."
+                  ? archiveSource
+                    ? "Required for archive source mode. The archive is extracted on the shared staging volume and becomes the target source."
+                    : "Optional. Without an archive, the ingestion service clones the repository URL."
+                  : "The sample file uploaded to the malware ingest endpoint."
           }
         />
       </span>
       <input
+        id="upload-file"
         ref={fileInputRef}
         type="file"
         accept={spec.file?.accept ?? ""}
-        onChange={(e): void => setFile(e.target.files?.[0] ?? null)}
-        style={css(
-          "background:var(--surface-sunk);border:1px solid var(--border-soft);padding:7px 9px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;",
-        )}
+        aria-invalid={Boolean(issueFor("upload-file"))}
+        aria-describedby={issueFor("upload-file") ? "upload-file-error upload-file-hint" : "upload-file-hint"}
+        onChange={(event): void => setFile(event.target.files?.[0] ?? null)}
+        style={css("box-sizing:border-box;width:100%;max-width:100%;min-height:44px;background:var(--surface-sunk);border:1px solid var(--border-soft);padding:8px;color:var(--text-primary);font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;border-radius:3px;")}
       />
-      <span style={css("font-size:11px;color:var(--text-faint);")}>
-        {spec.file?.hint ?? ""}
-        {file ? ` \u00b7 ${file.name} \u00b7 ${file.size.toLocaleString()} bytes` : ""}
+      <span id="upload-file-hint" style={css("font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;")}>
+        {archiveSource ? "Source archive of a Git repository (ZIP, TAR.GZ, or TAR); required for archive source mode" : spec.file?.hint ?? ""}
+        {file ? ` · ${file.name} · ${file.size.toLocaleString()} bytes` : ""}
       </span>
+      <FieldError fieldId="upload-file" message={issueFor("upload-file")} />
     </div>
   ) : null;
 
-  const descriptorBlock: ReactNode = spec.descriptor.length > 0 ? (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-      {spec.descriptor.map((f) => (
-        <label key={f.name} style={css("display:flex;flex-direction:column;gap:4px;")}>
-          <span style={labelStyle}>
-            {f.label}
-            {f.required ? " \u00b7 required" : ""}
-          </span>
+  const descriptorBlock: ReactNode = visibleDescriptorFields.length > 0 ? (
+    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+      {visibleDescriptorFields.map((field) => {
+        const fieldId = descriptorFieldId(field.name);
+        const issue = issueFor(fieldId);
+        return (
+          <div key={field.name} style={fieldCol}>
+            <label htmlFor={fieldId} style={labelStyle}>{field.label}{field.required ? " (required)" : ""}</label>
+            <input
+              id={fieldId}
+              type={field.name.toLowerCase().includes("password") ? "password" : "text"}
+              value={descriptor[field.name] ?? ""}
+              onChange={(event): void => setDescField(field.name, event.target.value)}
+              placeholder={field.placeholder}
+              aria-invalid={Boolean(issue)}
+              aria-describedby={issue ? `${fieldId}-error` : undefined}
+              style={inputStyle}
+            />
+            <FieldError fieldId={fieldId} message={issue} />
+          </div>
+        );
+      })}
+    </div>
+  ) : null;
+
+  const onPickScmSource = (mode: ScmSourceMode): void => {
+    setScmSourceMode(mode);
+    setDescriptor({});
+    setFile(null);
+    setPendingVrUploadId(null);
+    setCreated(null);
+    setError(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+  const scmSourceBlock: ReactNode = godScmSource ? (
+    <div role="group" aria-label="repository source" style={css("display:flex;flex-direction:column;gap:6px;")}>
+      <span style={css("display:flex;align-items:center;gap:6px;")}>
+        <span style={labelStyle}>Repository source</span>
+        <FieldHelp text="Direct Git preserves the existing ingestion flow. ICUHUB materializes the selected ref through AILA without exposing connection credentials to the browser. VR can still upload a source archive." />
+      </span>
+      <div style={css("display:flex;flex-wrap:wrap;gap:6px;")}>
+        {(module === "vr" ? ["git", "icuhub", "archive"] as const : ["git", "icuhub"] as const).map((mode) => {
+          const on = scmSourceMode === mode;
+          return (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={on}
+              disabled={busy}
+              onClick={(): void => onPickScmSource(mode)}
+              style={css(
+                `min-height:44px;padding:8px 12px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:${
+                  on ? "var(--accent)" : "var(--text-primary)"
+                };background:${
+                  on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
+                };border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
+              )}
+            >
+              {SCM_SOURCE_LABEL[mode]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  ) : null;
+
+  const icuhubSourceBlock: ReactNode = icuhubSource ? (
+    <div style={css("display:flex;flex-direction:column;gap:12px;border:1px solid var(--border-soft);border-radius:4px;padding:12px;")}>
+      <div style={fieldCol}>
+        <label htmlFor="upload-icuhub-connection" style={labelStyle}>Active ICUHUB SCM connection (required)</label>
+        <select
+          id="upload-icuhub-connection"
+          value={icuhubConnectionId}
+          disabled={busy || scmConnections.isLoading || scmConnections.isError || activeScmConnections.length === 0}
+          aria-invalid={Boolean(issueFor("upload-icuhub-connection"))}
+          aria-describedby={issueFor("upload-icuhub-connection") ? "upload-icuhub-connection-error" : undefined}
+          onChange={(event): void => {
+            setIcuHubConnectionId(event.target.value);
+            setIcuHubRepository("");
+          }}
+          style={selectStyle}
+        >
+          <option value="">Select a connection</option>
+          {activeScmConnections.map((connection) => <option key={connection.id} value={connection.id}>{connection.display_name} · {connection.kind}</option>)}
+        </select>
+        <FieldError fieldId="upload-icuhub-connection" message={issueFor("upload-icuhub-connection")} />
+      </div>
+      {scmConnections.isLoading ? <span role="status" style={css("font-size:14px;color:var(--text-muted);")}>Loading connections through AILA…</span> : null}
+      {scmConnections.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load ICUHUB connections. Direct Git remains available. <button type="button" onClick={() => void scmConnections.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry connections</button></span> : null}
+      {!scmConnections.isLoading && !scmConnections.isError && activeScmConnections.length === 0 ? <span style={css("font-size:14px;color:var(--text-muted);")}>No active SCM connections. Create one in Admin → ICUHUB or use direct Git.</span> : null}
+      {selectedScmConnection && selectedScmConnection.kind !== "generic_git" ? (
+        <div style={fieldCol}>
+          <label htmlFor="upload-icuhub-repository" style={labelStyle}>{selectedScmConnection.kind.startsWith("gitlab") ? "Group / project" : "Owner / repository"} (required)</label>
           <input
-            value={descriptor[f.name] ?? ""}
-            onChange={(e): void => setDescField(f.name, e.target.value)}
-            placeholder={f.placeholder}
+            id="upload-icuhub-repository"
+            value={icuhubRepository}
+            onChange={(event): void => setIcuHubRepository(event.target.value)}
+            placeholder={selectedScmConnection.kind.startsWith("gitlab") ? "group/project" : "owner/repository"}
+            aria-invalid={Boolean(issueFor("upload-icuhub-repository"))}
+            aria-describedby={issueFor("upload-icuhub-repository") ? "upload-icuhub-repository-error" : undefined}
             style={inputStyle}
           />
-        </label>
-      ))}
+          <FieldError fieldId="upload-icuhub-repository" message={issueFor("upload-icuhub-repository")} />
+        </div>
+      ) : null}
+      {selectedScmConnection?.kind === "generic_git" ? <span style={css("font-size:12px;color:var(--text-muted);")}>The connection’s fixed HTTPS clone URL is used; no repository path is sent.</span> : null}
+      <div style={fieldCol}>
+        <label htmlFor="upload-icuhub-ref" style={labelStyle}>Ref override (branch, tag, or commit)</label>
+        <input id="upload-icuhub-ref" value={descriptor.ref ?? ""} onChange={(event): void => setDescField("ref", event.target.value)} placeholder={selectedScmConnection?.kind === "generic_git" ? "Connection default when blank" : "Vendor default when blank"} style={inputStyle} />
+      </div>
+      <span style={css("font-size:12px;color:var(--text-muted);")}>Browser → AILA → ICUHUB. The descriptor carries only the connection ID, repository when required, and ref.</span>
     </div>
   ) : null;
 
@@ -752,16 +960,17 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     setMalSource(s);
     setDescriptor({});
     setFile(null);
+    setPendingVrUploadId(null);
     setCreated(null);
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const sourceBlock: ReactNode =
-    module === "malware" ? (
-      <div role="radiogroup" aria-label="sample source" style={css("display:flex;flex-direction:column;gap:6px;")}>
+    module === "malware" && !sourceRepo ? (
+      <div role="group" aria-label="sample source" style={css("display:flex;flex-direction:column;gap:6px;")}>
         <span style={css("display:flex;align-items:center;gap:6px;")}>
-          <span style={labelStyle}>sample source</span>
+          <span style={labelStyle}>Sample source</span>
           <FieldHelp text="Upload sends the file to the malware ingest endpoint. Path descriptor creates the target from a sample already on the ingestion host: binary kinds name a path the IDA MCP can read, script and document kinds a path audit-mcp can read, APKs the .apk path." />
         </span>
         <div style={css("display:flex;gap:6px;")}>
@@ -771,12 +980,11 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
               <button
                 key={s}
                 type="button"
-                role="radio"
-                aria-checked={on}
+                  aria-pressed={on}
                 disabled={busy}
                 onClick={(): void => onPickSource(s)}
                 style={css(
-                  `min-height:28px;padding:0 12px;font-family:var(--font-mono);font-size:11px;color:${
+                  `min-height:44px;padding:8px 12px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:${
                     on ? "var(--accent)" : "var(--text-primary)"
                   };background:${
                     on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"
@@ -791,12 +999,51 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
       </div>
     ) : null;
 
-  const doneStyle = css(
-    "padding:11px 13px;border:1px solid var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent);border-radius:3px;display:flex;flex-direction:column;gap:6px;",
-  );
-
   const kindLabel = spec.label;
-  const title = `${module} \u00b7 upload target`;
+  const title = `${module} · Upload target`;
+  const sourceLabel = sourceRepo
+    ? archiveSelected
+      ? "Source archive"
+      : icuhubSource
+        ? `ICUHUB: ${selectedScmConnection?.display_name ?? "connection not selected"}`
+        : "Direct Git URL"
+    : module === "malware"
+      ? MAL_SOURCE_LABEL[malSource]
+      : spec.file
+        ? "File upload"
+        : "Descriptor only";
+  const reviewDescriptor: Record<string, unknown> = {};
+  for (const field of visibleDescriptorFields) {
+    const value = descriptor[field.name] ?? "";
+    reviewDescriptor[field.label] = field.name.toLowerCase().includes("password") ? (value ? "Set" : "Not set") : value || "—";
+  }
+  if (icuhubSource) {
+    reviewDescriptor["SCM connection"] = selectedScmConnection?.display_name ?? "—";
+    if (selectedScmConnection?.kind !== "generic_git") reviewDescriptor["Repository"] = icuhubRepository || "—";
+    reviewDescriptor["Ref override"] = descriptor.ref ?? "—";
+  }
+  const reviewItems: WizardSummaryItem[] = [
+    { label: "Target kind", value: kindLabel },
+    { label: "Workspace", value: wsRows.find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId },
+    { label: "Display name", value: displayName },
+    { label: "Source", value: sourceLabel },
+    { label: "File", value: file ? `${file.name} · ${file.size.toLocaleString()} bytes` : wantsFile ? "No file selected" : "Not required" },
+    { label: "Tags", value: tags.length > 0 ? tags.join(", ") : "None" },
+  ];
+  const summary: WizardSummaryItem[] = [];
+  if (step >= 1) summary.push({ label: "Target kind", value: kindLabel });
+  if (step >= 2) {
+    summary.push({ label: "Display name", value: displayName });
+    summary.push({ label: "Workspace", value: wsRows.find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId });
+    summary.push({ label: "Source", value: sourceLabel });
+  }
+  const createdBlock = created ? (
+    <Panel title="Target created" status={<span style={css("font-size:14px;color:var(--status-ok);")}>Ingestion requested</span>}>
+      <p style={css("margin:0 0 12px;font-size:14px;color:var(--text-muted);")}>The server returned these stored target and upload details.</p>
+      <StructuredValue value={created} />
+      {created.enqueue_error ? <p role="alert" style={css("font-size:14px;color:var(--status-warn);")}>The target was created, but ingestion was not queued: {created.enqueue_error}</p> : null}
+    </Panel>
+  ) : null;
 
   const statusStrip = (
     <>
@@ -829,13 +1076,19 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
             ? "POST /vr/targets \u2192 POST /vr/targets/{id}/upload"
             : spec.mode === "vr-source"
               ? file
-                ? "POST /vr/targets \u2192 POST /vr/targets/{id}/upload (source archive)"
-                : "POST /vr/targets (repo url)"
+                ? "POST /vr/targets → POST /vr/targets/{id}/upload (source archive)"
+                : icuhubSource
+                  ? "POST /vr/targets (ICUHUB SCM descriptor)"
+                  : "POST /vr/targets (direct Git descriptor)"
             : spec.mode === "vr-descriptor"
               ? "POST /vr/targets (descriptor only)"
-              : spec.mode === "mal-descriptor"
-                ? "POST /malware/targets (path descriptor)"
-                : "single-shot POST /malware/targets/upload"}
+              : spec.mode === "mal-source"
+                ? icuhubSource
+                  ? "POST /malware/targets (ICUHUB SCM descriptor)"
+                  : "POST /malware/targets (direct Git descriptor)"
+                : spec.mode === "mal-descriptor"
+                  ? "POST /malware/targets (path descriptor)"
+                  : "single-shot POST /malware/targets/upload"}
       </span>
       <span style={{ flex: 1 }} />
     </>
@@ -857,132 +1110,64 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
       <WizardShell
         heading={title}
         steps={wizardSteps}
-        current={0}
+        current={step}
         issues={issues}
-        onBack={onBack}
+        summary={summary}
+        onBack={created ? onBack : (): void => {
+          setError(null);
+          setPendingVrUploadId(null);
+          setStep((currentStep) => Math.max(0, currentStep - 1));
+        }}
         onNext={(): void => {
-          /* single-step wizard: primary is Finish, Next is never rendered */
+          setError(null);
+          setStep((currentStep) => Math.min(2, currentStep + 1));
         }}
         onFinish={(): void => void onSubmit()}
-        backLabel={created ? "close" : "cancel"}
+        backLabel={created ? "Close" : "Back"}
         finishLabel={
           spec.mode === "vr-descriptor" ||
           spec.mode === "mal-descriptor" ||
+          spec.mode === "mal-source" ||
           (spec.mode === "vr-source" && !file)
-            ? "create target"
-            : "upload"
+            ? "Create target"
+            : "Upload target"
         }
         busy={busy}
-        error={error}
+        error={step === 2 ? error : null}
         onRetry={(): void => void onSubmit()}
+        retryLabel={spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" || spec.mode === "mal-source" || (spec.mode === "vr-source" && !file) ? "Retry create target" : "Retry upload"}
         showPrimary={!created}
       >
-      <main style={{ flex: 1, minHeight: 0, display: "flex", gap: 10, padding: 12 }}>
-        {/* LEFT: kind grid */}
-        <div style={{ ...css(`flex:1 1 44%;${panelBox}`) }}>
-          <div style={panelTitle}>
-            <span style={dot} />
-            <span style={css("color:var(--text-primary);")}>kind</span>
-            <FieldHelp text="What shape of target this is. The kind picks the upload endpoint and which extra descriptor fields the form asks for." />
-            <span style={css("flex:1;")} />
-            <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-              {module}
-            </span>
-          </div>
-          <div style={css("flex:1;min-height:0;overflow:auto;padding:12px 14px;")}>
-            {kindGrid}
-          </div>
-        </div>
-
-        {/* RIGHT: basics + kind-specific inputs + submit */}
-        <div style={{ ...css(`flex:1 1 56%;${panelBox}`) }}>
-          <div style={panelTitle}>
-            <span style={dot} />
-            <span style={css("color:var(--text-primary);")}>
-              {created ? "created" : "target"}
-            </span>
-            <span style={css("flex:1;")} />
-            <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-              {kindLabel}
-            </span>
-          </div>
-          <div
-            style={css(
-              "flex:1;min-height:0;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:14px;",
-            )}
-          >
-            {sourceBlock}
-            {basicsBlock}
-            {fileBlock}
-            {descriptorBlock}
-
-            {created ? (
-              <div style={doneStyle}>
-                <div
-                  style={css(
-                    "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);",
-                  )}
-                >
-                  {"target created \u00b7 ingestion enqueued"}
-                </div>
-                <div
-                  style={css(
-                    "display:grid;grid-template-columns:120px 1fr;gap:5px 10px;font-size:11px;",
-                  )}
-                >
-                  <span style={css("color:var(--text-faint);")}>id</span>
-                  <span style={css("color:var(--text-primary);word-break:break-all;")}>{created.id}</span>
-                  <span style={css("color:var(--text-faint);")}>name</span>
-                  <span style={css("color:var(--text-primary);")}>{created.display_name}</span>
-                  <span style={css("color:var(--text-faint);")}>kind</span>
-                  <span style={css("color:var(--text-primary);")}>{created.kind}</span>
-                  {created.uploaded_filename ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>uploaded</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.uploaded_filename}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.sha256 ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>sha256</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.sha256}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.apk_path ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>apk path</span>
-                      <span style={css("color:var(--text-primary);word-break:break-all;")}>
-                        {created.apk_path}
-                      </span>
-                    </>
-                  ) : null}
-                  {typeof created.bytes_written === "number" ? (
-                    <>
-                      <span style={css("color:var(--text-faint);")}>bytes</span>
-                      <span style={css("color:var(--text-primary);")}>
-                        {created.bytes_written.toLocaleString()}
-                      </span>
-                    </>
-                  ) : null}
-                  {created.enqueue_error ? (
-                    <>
-                      <span style={css("color:var(--status-warn);")}>enqueue error</span>
-                      <span style={css("color:var(--status-warn);word-break:break-word;")}>
-                        {created.enqueue_error}
-                      </span>
-                    </>
-                  ) : null}
-                </div>
+        <main style={{ minWidth: 0 }}>
+          {createdBlock ?? (step === 0 ? (
+            <Panel title="Target kind" eyebrow={module}>
+              <p style={css("margin:0 0 16px;font-size:var(--text-prose,16px);line-height:1.5;color:var(--text-muted);")}>The kind determines which source fields and ingestion endpoint this flow uses.</p>
+              {kindGrid}
+            </Panel>
+          ) : step === 1 ? (
+            <Panel title={kindLabel} eyebrow={`${module} target`}>
+              <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+                {sourceBlock}
+                {basicsBlock}
+                {scmSourceBlock}
+                {fileBlock}
+                {icuhubSourceBlock}
+                {descriptorBlock}
               </div>
-            ) : null}
-
-          </div>
-        </div>
-      </main>
+            </Panel>
+          ) : (
+            <Panel title="Review target">
+              <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+                <p style={css("margin:0;font-size:var(--text-prose,16px);line-height:1.5;color:var(--text-muted);")}>Check every value before starting the request. Use Back to change any field; your selected file and entries are preserved.</p>
+                <WizardSummaryList title="Target review" items={reviewItems} />
+                <section aria-label="Descriptor review">
+                  <h4 style={css("font-size:14px;")}>Descriptor values</h4>
+                  {Object.keys(reviewDescriptor).length > 0 ? <StructuredValue value={reviewDescriptor} /> : <span style={css("font-size:14px;color:var(--text-muted);")}>No additional descriptor values</span>}
+                </section>
+              </div>
+            </Panel>
+          ))}
+        </main>
       </WizardShell>
     </ConsoleWindow>
   );

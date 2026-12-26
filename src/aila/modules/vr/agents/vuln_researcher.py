@@ -113,6 +113,7 @@ from aila.platform.mcp.adapters.registry import register_bridge_tools
 from aila.platform.mcp.bridges.knowledge import KnowledgeBridgeTool
 from aila.platform.mcp.call_log_record import McpCallLogRecord
 from aila.platform.mcp.factory import make_bridge
+from aila.platform.mcp.icuhub_tools import fetch_icuhub_agent_tools
 from aila.platform.prompts import LoadedPrompt, PromptNotFoundError, PromptRegistry
 from aila.platform.prompts.pinning import (
     resolve_canary_key_for_investigation,
@@ -3598,6 +3599,7 @@ async def _fetch_tool_specs(
     # the agent can pull prior workspace knowledge on demand regardless of
     # the code-analysis backend chosen above.
     applicable.add("knowledge")
+    applicable.add("icuhub")
     # Issue #148: the in-process dynamic-analysis drivers are available on
     # every kind so the agent can trigger a concolic walk / sandboxed run
     # against any target. They short-circuit to a disabled/unavailable
@@ -3669,6 +3671,10 @@ async def _fetch_tool_specs(
         )
         allowed = tools_for_language("android_mcp", primary_language)
         out["android_mcp"] = [s for s in specs if s.get("name", "") in allowed]
+    if "icuhub" in applicable:
+        specs = await fetch_icuhub_agent_tools("vr", recorder=record_call)
+        register_bridge_tools("icuhub", [s.get("name") for s in specs if s.get("name")])
+        out["icuhub"] = specs
     return out
 
 

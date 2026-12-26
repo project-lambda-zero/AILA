@@ -60,6 +60,7 @@ from aila.platform.agents.tool_executor import ToolExecutorHelpersBase
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.mcp.bridges.knowledge import KnowledgeBridgeTool
 from aila.platform.mcp.middleware.audit import bind_index_id
+from aila.platform.mcp.tool_authority import declare_tool_authority
 from aila.platform.services.knowledge import KnowledgeService
 from aila.platform.uow import UnitOfWork
 
@@ -128,7 +129,7 @@ class ToolExecutor(ToolExecutorHelpersBase):
     _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset(
         {
             "audit_mcp", "rea", "reverser_belt", "android_mcp", "knowledge",
-            "poc_runner", "symbolic", "dynamic",
+            "icuhub", "poc_runner", "symbolic", "dynamic",
         },
     )
 
@@ -234,6 +235,7 @@ class ToolExecutor(ToolExecutorHelpersBase):
     ) -> None:
         self._message_model = VRInvestigationMessageRecord
         self._branch_model = VRInvestigationBranchRecord
+        declare_tool_authority("vr", "icuhub", ())
         # RFC-11 Tier C: HTTP bridges are built on demand by the base
         # _bridge_for() through the generic factory. Only explicitly
         # injected bridges (tests / DI) and the in-process knowledge

@@ -21,9 +21,11 @@ from aila.modules._template.db_models import (
     TemplateInvestigationBranchRecord,
     TemplateInvestigationMessageRecord,
 )
+from aila.modules._template.services.mcp_call_logger import record_call
 from aila.platform.agents.tool_execution import ToolExecutionResult
 from aila.platform.agents.tool_executor import ToolExecutorHelpersBase
 from aila.platform.config_base import ModuleConfigReader
+from aila.platform.mcp.tool_authority import declare_tool_authority
 
 # Module-scoped typed config reader. Resolves the ``template`` namespace
 # through :class:`ConfigRegistry` (env -> DB -> schema default) and
@@ -50,7 +52,7 @@ class ToolExecutor(ToolExecutorHelpersBase):
     # Empty server allowlist -- the platform base rejects EVERY server
     # BEFORE adapter lookup and writes a clear "not exposed to this
     # agent" error message the researcher sees on the next turn.
-    _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset()
+    _AGENT_ALLOWED_SERVERS: frozenset[str] = frozenset({"icuhub"})
 
     _TOOLRUN_EXAMPLE_JSON = (
         '{"tool": "<server>.<tool>", "args": {}}'
@@ -62,6 +64,9 @@ class ToolExecutor(ToolExecutorHelpersBase):
     def __init__(self) -> None:
         self._message_model = TemplateInvestigationMessageRecord
         self._branch_model = TemplateInvestigationBranchRecord
+        declare_tool_authority("template", "icuhub", ())
+        self._bridge_module_id = "template"
+        self._bridge_recorder_fn = record_call
         # RFC-11 Tier C: bridges are built on demand by the base
         # _bridge_for() through the catalog-driven factory. This scaffold
         # exposes no servers (_AGENT_ALLOWED_SERVERS is empty), so the

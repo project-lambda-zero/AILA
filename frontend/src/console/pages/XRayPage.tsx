@@ -15,16 +15,15 @@ import {
 } from "../../api/hooks";
 import type { Branch, DispatchState, Hypothesis, LedgerRow, McpCall, Message } from "../../api/types";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { shortCaseId } from "../ids";
+import { QueryState } from "../ui/QueryState";
 import { ConsoleWindow } from "../window";
-import { StatusStrip } from "./xray/chrome";
+import { RecordContext, StatusStrip, ViewTabs } from "./xray/chrome";
 import { nodeStateOf } from "./xray/dispatch";
 import { parseView } from "./xray/layout";
 import { CommandPalette, KeymapHelp, shellCommands, type PalCmd } from "./xray/Overlays";
 import { groupTurns, newestFirst } from "./xray/parsers";
 import { VR_PERSONA_RULES, personaOf, type Persona } from "./xray/persona";
-import { emptyNote } from "./xray/theme";
 import { useXRayShell } from "./xray/useXRayShell";
 import { VR_LAYOUT_PANES } from "./xray/vr/constants";
 import { deriveToolCalls, findCrashMessage, findPocMessage } from "./xray/vr/derive";
@@ -39,10 +38,10 @@ import { SteeringBar } from "./xray/vr/SteeringBar";
 /*
  * XRayPage -- faithful port of "VR Investigation - X-Ray.dc.html". A five-layout
  * multi-panel analysis workspace over one VR investigation, switched by the
- * status-bar buttons or number keys 1-5:
+ * accessible view tabs or number keys 1-5:
  *   1 OVERVIEW -> the multi-agent TURNS stream
  *   2 RECORDS  -> LEDGER + LEDGER ENTRY + HYPOTHESES + HYPOTHESIS
- *   3 GRAPHS   -> DISPATCH HUB node graph + branch lanes
+ *   3 GRAPHS   -> DISPATCH HUB + evidence snapshot + branch lanes
  *   4 ORACLE   -> ORACLE requests + DISPATCH HUB gate + MCP CALLS + DETAIL
  *   5 FINDING  -> FINDING + REACHABILITY + PROOF OF CONCEPT + CRASH
  * Every data-backed panel reads the live /vr investigation, branches,
@@ -125,7 +124,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const visibleLedger = showAudit ? ledgerData : narrativeLedger;
   const mcpData: McpCall[] = mcpCallLog.data ?? [];
 
-  const caseId = invId ? shortCaseId("vr", invId) : "--";
+  const caseId = invId ? shortCaseId("vr", invId) : "Unavailable";
   const target = inv.data?.title ?? "investigation";
   const promoted = branchList.filter((b) => b.promoted).length;
   const turnCount = inv.data?.message_count ?? allMsgs.length;
@@ -161,12 +160,21 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
 
   const { pv } = shell;
   const loading = inv.isLoading || msgs.isLoading;
+  const hasBlockingError = (!inv.data && inv.isError) || (!msgs.data && msgs.isError);
+  const hasStaleError = Boolean((inv.data && inv.isError) || (msgs.data && msgs.isError));
+  const blockingError = inv.error ?? msgs.error;
+  const retryData = (): void => {
+    void inv.refetch();
+    void msgs.refetch();
+  };
   let body: JSX.Element;
 
   if (!invId) {
-    body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>no investigation bound — open one from the console.</span></div>;
+    body = <QueryState empty emptyTitle="No investigation bound" emptyText="Open an investigation from the console to inspect its reasoning, evidence, and next actions." />;
   } else if (loading) {
-    body = <div style={css("flex:1;display:flex;align-items:center;justify-content:center;")}><span style={emptyNote}>loading investigation&#8230;</span></div>;
+    body = <QueryState loading />;
+  } else if (hasBlockingError) {
+    body = <QueryState error={blockingError ?? "The investigation data could not be loaded."} onRetry={retryData} />;
   } else if (view === "overview") {
     body = (
       <OverviewView
@@ -266,9 +274,17 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   /* -------------------------------- render ------------------------------- */
 
   const statusStrip = (
-    <StatusStrip status={inv.data?.status} view={view} onNavigate={onNavigate} shell={shell}>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
+    <StatusStrip status={inv.data?.status} shell={shell}>
+      <span className="xray-status-meta xray-status-group" role="group" aria-label="Keyboard shortcuts">
+        <span>1 to 5 views</span>
+        <span>h/j/k/l focus</span>
+        <span>f zoom</span>
+        <span>/ commands</span>
+        <span>p pause</span>
+        <span>Shift+P pin</span>
+        <span>? shortcuts</span>
+      </span>
+      <span className="xray-status-meta">{branchList.length} branches</span>
     </StatusStrip>
   );
 
@@ -286,7 +302,22 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       footerExtras={statusStrip}
     >
       <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        {body}
+        <RecordContext
+          target={target}
+          caseId={caseId}
+          status={inv.data?.status}
+          confidence={inv.data?.primary_outcome_confidence}
+          branchCount={branchList.length}
+          recordCount={hypList.length}
+          recordLabel="Hypotheses"
+          isPaused={isPaused}
+          pauseEnabled={Boolean(invId) && !control.isPending && (invRunning || isPaused)}
+          onPauseResume={() => control.mutate(isPaused ? "resume" : "pause")}
+        />
+        {hasStaleError ? <QueryState error={blockingError ?? "The latest refresh failed. Showing the last loaded data."} onRetry={retryData} /> : null}
+        <ViewTabs idPrefix={`xray-${windowId}`} view={view} onNavigate={onNavigate}>
+          {body}
+        </ViewTabs>
         <SteeringBar invId={invId} post={post} />
       </main>
       {shell.palette ? <CommandPalette commands={palCommands} shell={shell} /> : null}

@@ -63,6 +63,7 @@ from aila.platform.mcp.instance_catalog import (
 from aila.platform.mcp.mcp_session import (
     McpHttpError,
     McpHttpSession,
+    McpRequestContext,
     McpSession,
     McpStdioError,
     McpStdioSession,
@@ -208,11 +209,18 @@ def compact_tool_spec(raw: dict[str, Any]) -> dict[str, Any]:
             # stay verbatim -- they drive dispatch and the approval hash.
             entry["description"] = sanitize_input(str(pdesc))[:240]
         params.append(entry)
+    annotations = raw.get("annotations") if isinstance(raw.get("annotations"), dict) else {}
     return {
         "name": name,
         "description": sanitize_input(description)[:400],
         "params": params,
         "required": required,
+        "input_schema": schema,
+        "annotations": {
+            key: annotations[key]
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+            if key in annotations
+        },
     }
 
 
@@ -223,6 +231,7 @@ async def resolve_instance(
     env_var: str,
     config_key: str,
     default_url: str,
+    config_namespace: str | None = None,
     catalog: McpInstanceCatalog | None = None,
     registry: ConfigRegistry | None = None,
 ) -> ResolvedInstance:
@@ -256,7 +265,7 @@ async def resolve_instance(
             module_scope=module_scope,
         )
     reg = registry or ConfigRegistry()
-    module_ns = module_scope or ""
+    module_ns = config_namespace if config_namespace is not None else (module_scope or "")
     try:
         cfg_value = await reg.get(module_ns, config_key) if module_ns else None
     except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:
@@ -557,28 +566,21 @@ class McpClient:
         """Return the catalog row id, or ``None`` for env/config/default tiers."""
         return (await self.resolve()).instance_id
 
-    async def list_tool_specs(self) -> list[dict[str, Any]]:
-        """Fetch the tool catalogue once per client and cache it.
-
-        Legacy ``http`` transport: ``GET /tools``. Native MCP
-        transports (``mcp-http`` / ``stdio``): one ``tools/list``
-        JSON-RPC call. Both paths return :func:`compact_tool_spec`
-        outputs -- the projection already speaks MCP's ``tools/list``
-        entry shape.
-
-        Fetch failures (connect / timeout / non-JSON) cache an empty list
-        so the caller sees a name-only listing rather than repeated
-        stalls; the bridge subclass MAY override this method to add
-        per-server schema-fetch hops (android-mcp fans schema URLs
-        per tool because ``/tools`` returns only names).
-        """
+    async def list_tool_specs(
+        self, *, context: McpRequestContext | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch and compact the tool catalogue for the selected transport."""
         if self._spec_cache is not None:
             return self._spec_cache
         if await self._effective_transport() != TRANSPORT_HTTP:
             try:
                 session = await self.mcp_session()
-                raw_tools = await session.list_tools(timeout=self._timeout)
+                raw_tools = await session.list_tools(timeout=self._timeout, context=context)
             except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
+                if context is not None:
+                    # Authenticated probes must never convert a 401/403 into a
+                    # plausible-looking empty catalog.
+                    raise
                 _log.warning(
                     "mcp_client %s: MCP catalog fetch failed (%s) -- caching empty",
                     self.server_id, exc,
@@ -700,6 +702,7 @@ class McpClient:
         *,
         timeout: float | None = None,
         ctx: dict[str, Any] | None = None,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """POST ``/tools/<action>`` and return the normalised JSON body.
 
@@ -729,7 +732,7 @@ class McpClient:
             started = time.perf_counter()
             try:
                 return await self._post_impl(
-                    action, payload, timeout=timeout, ctx=ctx, span=_span,
+                    action, payload, timeout=timeout, ctx=ctx, span=_span, context=context,
                 )
             finally:
                 _span.set_attribute(
@@ -745,6 +748,7 @@ class McpClient:
         timeout: float | None,
         ctx: dict[str, Any] | None,
         span: Any,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Inner body of :meth:`post` -- kept separate so the outer span
         wrapper reads cleanly. Semantics are byte-identical to the
@@ -753,7 +757,7 @@ class McpClient:
         """
         if await self._effective_transport() != TRANSPORT_HTTP:
             return await self._post_mcp_impl(
-                action, payload, timeout=timeout, ctx=ctx, span=span,
+                action, payload, timeout=timeout, ctx=ctx, span=span, context=context,
             )
         resolved = await self.resolve()
         base = resolved.url
@@ -857,6 +861,7 @@ class McpClient:
         timeout: float | None,
         ctx: dict[str, Any] | None,
         span: Any,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Dispatch one ``tools/call`` over a native MCP transport.
 
@@ -885,7 +890,7 @@ class McpClient:
         session = await self.mcp_session()
         try:
             result = await session.call_tool(
-                action, payload, timeout=effective_timeout,
+                action, payload, timeout=effective_timeout, context=context,
             )
         except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
             message = str(exc)
@@ -936,6 +941,14 @@ class McpClient:
             body = {"status": "ready", "result": None}
         if structured is not None:
             body["_mcp_structured"] = structured
+            if isinstance(structured, dict):
+                action_state = structured.get("state")
+                if action_state == "pending_approval":
+                    body["status"] = "pending_approval"
+                elif action_state in {"queued", "running"}:
+                    body["status"] = str(action_state)
+                elif action_state in {"failed", "denied"}:
+                    body["status"] = "error"
         if ctx is not None:
             ctx["status"] = "ready" if body.get("status") == "ready" else str(
                 body.get("status"),
@@ -965,6 +978,7 @@ class McpClient:
         payload: dict[str, Any],
         *,
         timeout: float | None = None,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """POST ``/tools/<action>`` and record one audit row.
 
@@ -974,9 +988,9 @@ class McpClient:
         call is recorded. Byte-identical to the pre-Tier-C dispatch.
         """
         async with self.recorder_context(action) as ctx:
-            return await self.post(action, payload, timeout=timeout, ctx=ctx)
+            return await self.post(action, payload, timeout=timeout, ctx=ctx, context=context)
 
-    async def health(self) -> dict[str, Any]:
+    async def health(self, *, context: McpRequestContext | None = None) -> dict[str, Any]:
         """Best-effort readiness probe for the operator's readiness UI.
 
         Legacy ``http`` transport: ``GET /health``. Native MCP
@@ -990,7 +1004,7 @@ class McpClient:
         if await self._effective_transport() != TRANSPORT_HTTP:
             try:
                 session = await self.mcp_session()
-                tools = await session.list_tools(timeout=10.0)
+                tools = await session.list_tools(timeout=10.0, context=context)
             except (McpHttpError, McpStdioError, httpx.HTTPError) as exc:
                 return {
                     "status": "error",

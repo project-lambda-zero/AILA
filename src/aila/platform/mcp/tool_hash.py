@@ -83,6 +83,8 @@ _HASHED_TOP_LEVEL_FIELDS: tuple[str, ...] = (
     "description",
     "params",
     "required",
+    "input_schema",
+    "annotations",
 )
 _HASHED_PARAM_FIELDS: tuple[str, ...] = (
     "name",

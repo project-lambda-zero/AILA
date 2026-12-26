@@ -1,11 +1,10 @@
-/** Shared schedule step for the cron-driven wizards: preset picker + custom
- * cron + live "resolved schedule" preview (cron, plain english, next 3 runs).
- * The preview computes with the same 5-field parser the backend uses. */
+/** Shared schedule step for cron-driven wizards. */
 
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
 
 import { css } from "../css";
 import { CRON_PRESETS, WEEKDAY_NAMES, formatFireTime, humanizeCron, nextRuns } from "../pages/cronPreview";
+import { FieldError } from "./controls";
 import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "./fields";
 
 export interface ScheduleState {
@@ -28,7 +27,7 @@ export const initialSchedule: ScheduleState = {
 
 export function cronFromSchedule(st: ScheduleState): string {
   if (st.presetId === "custom") return st.customExpr.trim();
-  const preset = CRON_PRESETS.find((p) => p.id === st.presetId);
+  const preset = CRON_PRESETS.find((item) => item.id === st.presetId);
   if (!preset) return "";
   return preset.build({
     hour: st.hour,
@@ -41,122 +40,121 @@ export function cronFromSchedule(st: ScheduleState): string {
 export function SchedulePicker({
   st,
   onChange,
+  idPrefix = "wizard-schedule",
+  error,
 }: {
   st: ScheduleState;
   onChange: (patch: Partial<ScheduleState>) => void;
+  idPrefix?: string;
+  error?: string;
 }): JSX.Element {
-  const preset = CRON_PRESETS.find((p) => p.id === st.presetId) ?? null;
-  const expr = cronFromSchedule(st);
-  const preview = nextRuns(expr, 3);
+  const preset = CRON_PRESETS.find((item) => item.id === st.presetId) ?? null;
+  const expression = cronFromSchedule(st);
+  const preview = nextRuns(expression, 3);
+  const presetId = `${idPrefix}-preset`;
+  const expressionId = `${idPrefix}-expression`;
+  const errorFieldId = st.presetId === "custom" ? expressionId : presetId;
+  const errorId = `${errorFieldId}-error`;
+
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
       <p style={helpText}>
-        {
-          "pick a preset or supply a raw cron string. the preview below shows the next three fire times computed by the same 5-field parser the backend uses (croniter). schedules run in utc."
-        }
+        Choose a preset or enter a five-field cron expression. The preview uses the same parser as the backend. All schedules run in UTC.
       </p>
-      <label style={fieldCol}>
-        <span style={labelStyle}>preset</span>
+      <div style={fieldCol}>
+        <label htmlFor={presetId} style={labelStyle}>Schedule preset</label>
         <select
+          id={presetId}
           value={st.presetId}
-          onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange({ presetId: e.target.value })}
+          aria-invalid={Boolean(error && st.presetId !== "custom")}
+          aria-describedby={error && st.presetId !== "custom" ? errorId : undefined}
+          onChange={(event) => onChange({ presetId: event.target.value })}
           style={selectStyle}
         >
-          {CRON_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label}
-            </option>
-          ))}
-          <option value="custom">custom cron (5 fields, utc)</option>
+          {CRON_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          <option value="custom">Custom cron (five fields, UTC)</option>
         </select>
-      </label>
+      </div>
+
       {preset && (preset.needsTime || preset.needsWeekday || preset.needsDayOfMonth) ? (
-        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;")}>
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;")}>
           {preset.needsTime ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>time (utc)</span>
+            <div style={fieldCol}>
+              <label htmlFor={`${idPrefix}-time`} style={labelStyle}>Time (UTC)</label>
               <input
+                id={`${idPrefix}-time`}
                 type="time"
                 value={`${String(st.hour).padStart(2, "0")}:${String(st.minute).padStart(2, "0")}`}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                  const [h, m] = e.target.value.split(":");
-                  onChange({ hour: Number(h) || 0, minute: Number(m) || 0 });
+                onChange={(event) => {
+                  const [hour, minute] = event.target.value.split(":");
+                  onChange({ hour: Number(hour) || 0, minute: Number(minute) || 0 });
                 }}
                 style={inputStyle}
               />
-            </label>
+            </div>
           ) : null}
           {preset.needsWeekday ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>weekday</span>
-              <select
-                value={st.weekday}
-                onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange({ weekday: Number(e.target.value) })}
-                style={selectStyle}
-              >
-                {WEEKDAY_NAMES.map((n, i) => (
-                  <option key={n} value={i}>
-                    {n}
-                  </option>
-                ))}
+            <div style={fieldCol}>
+              <label htmlFor={`${idPrefix}-weekday`} style={labelStyle}>Weekday</label>
+              <select id={`${idPrefix}-weekday`} value={st.weekday} onChange={(event) => onChange({ weekday: Number(event.target.value) })} style={selectStyle}>
+                {WEEKDAY_NAMES.map((name, index) => <option key={name} value={index}>{name}</option>)}
               </select>
-            </label>
+            </div>
           ) : null}
           {preset.needsDayOfMonth ? (
-            <label style={fieldCol}>
-              <span style={labelStyle}>day of month (1-28)</span>
+            <div style={fieldCol}>
+              <label htmlFor={`${idPrefix}-day`} style={labelStyle}>Day of month (1–28)</label>
               <input
+                id={`${idPrefix}-day`}
                 type="number"
                 min={1}
                 max={28}
                 value={st.dayOfMonth}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                  const n = Number(e.target.value);
-                  onChange({ dayOfMonth: Number.isFinite(n) ? Math.max(1, Math.min(28, n)) : 1 });
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  onChange({ dayOfMonth: Number.isFinite(value) ? Math.max(1, Math.min(28, value)) : 1 });
                 }}
                 style={inputStyle}
               />
-            </label>
+            </div>
           ) : null}
         </div>
       ) : null}
+
       {st.presetId === "custom" ? (
-        <label style={fieldCol}>
-          <span style={labelStyle}>custom cron (minute hour dom month dow)</span>
+        <div style={fieldCol}>
+          <label htmlFor={expressionId} style={labelStyle}>Custom cron (minute, hour, day, month, weekday)</label>
           <input
+            id={expressionId}
             style={inputStyle}
             value={st.customExpr}
             placeholder="0 9 * * 1-5"
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange({ customExpr: e.target.value })}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? `${errorId} ${expressionId}-help` : `${expressionId}-help`}
+            onChange={(event) => onChange({ customExpr: event.target.value })}
           />
-          <span style={helpText}>
-            {
-              "the server (croniter) is still the validator. this preview understands the common shapes; anything more exotic still submits and the server will accept or reject it on POST."
-            }
-          </span>
-        </label>
-      ) : null}
-      <div
-        style={css(
-          "padding:9px 11px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:6px;",
-        )}
-      >
-        <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          {"resolved schedule"}
-        </span>
-        <div style={css("display:grid;grid-template-columns:110px 1fr;gap:4px 12px;font-size:11.5px;")}>
-          <span style={css("color:var(--text-faint);")}>cron</span>
-          <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{expr || "\u2014"}</span>
-          <span style={css("color:var(--text-faint);")}>in plain english</span>
-          <span style={css("color:var(--text-primary);")}>{expr ? humanizeCron(expr) : "\u2014"}</span>
-          <span style={css("color:var(--text-faint);")}>next 3 runs</span>
-          <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
-            {preview.length > 0
-              ? preview.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
-              : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days -- check the expression"}</span>}
+          <span id={`${expressionId}-help`} style={helpText}>
+            The server validates the expression on submit. This preview supports common cron shapes; more advanced expressions remain available.
           </span>
         </div>
-      </div>
+      ) : null}
+
+      <section aria-label="Resolved schedule" style={css("padding:12px;border:1px solid var(--border-soft);border-radius:4px;background:var(--surface-sunk);display:flex;flex-direction:column;gap:8px;")}>
+        <h4 style={css("margin:0;font-size:14px;color:var(--text-primary);")}>Resolved schedule</h4>
+        <dl style={css("display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:6px 12px;margin:0;font-size:14px;")}>
+          <dt style={css("color:var(--text-muted);")}>Cron</dt>
+          <dd style={css("margin:0;font-family:var(--font-mono);overflow-wrap:anywhere;")}>{expression || "—"}</dd>
+          <dt style={css("color:var(--text-muted);")}>In plain English</dt>
+          <dd style={css("margin:0;")}>{expression ? humanizeCron(expression) : "—"}</dd>
+          <dt style={css("color:var(--text-muted);")}>Next three runs</dt>
+          <dd style={css("margin:0;display:flex;flex-direction:column;gap:4px;")}>
+            {preview.length > 0
+              ? preview.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>)
+              : <span style={css("color:var(--status-warn);")}>No fire time in the next 370 days. Check the expression.</span>}
+          </dd>
+        </dl>
+        <FieldError fieldId={errorFieldId} message={error} />
+      </section>
     </div>
   );
 }

@@ -545,7 +545,7 @@ export const CREATE_FORMS = {
     method: "POST",
     fields: [
       { name: "name", label: "instance name", type: "text", required: true },
-      { name: "transport", label: "transport", type: "select", options: [opt("http"), opt("stdio")] },
+      { name: "transport", label: "transport", type: "select", options: [opt("http"), opt("mcp-http"), opt("stdio")] },
       { name: "endpoint", label: "endpoint", type: "text", required: true, placeholder: "https://..." },
       { name: "capability_tags", label: "capability tags", type: "tags" },
       { name: "enabled", label: "enabled", type: "checkbox" },

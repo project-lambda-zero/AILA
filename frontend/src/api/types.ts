@@ -16,6 +16,7 @@ export interface LoginResponse {
 export interface Investigation {
   id: string;
   title: string;
+  workspace_id?: string | null;
   target_id?: string | null;
   status?: string;
   phase?: string;
@@ -150,6 +151,7 @@ export interface VrOutcome {
   request_edit_count: number;
   abstain_count: number;
   quorum_k: number;
+  payload: Record<string, unknown>;
 }
 
 /** One sibling review on an outcome (VR and malware share the shape). */

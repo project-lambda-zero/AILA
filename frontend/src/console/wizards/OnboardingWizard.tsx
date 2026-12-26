@@ -20,30 +20,31 @@ import type { PageOpenerProps, WindowChromeProps } from "../contract";
 import { css } from "../css";
 import { toast } from "../toast";
 import { ConsoleWindow } from "../window";
+import { StructuredValue } from "../pages/StructuredValue";
 import { WizardShell } from "./WizardShell";
-import type { WizardStepDef } from "./types";
+import type { WizardStepDef, WizardSummaryItem } from "./types";
 
 const CATEGORY_STEPS = [
   {
     id: "capability",
-    title: "capabilities",
+    title: "Capabilities",
     purpose: "Opt-in features. Each is inert until enabled and takes effect on the next turn or request.",
   },
   {
     id: "infra",
-    title: "infrastructure",
+    title: "Infrastructure",
     purpose: "Features that need a sandbox host, an optional package, or an external API key.",
   },
   {
     id: "operational",
-    title: "operational posture",
+    title: "Operational posture",
     purpose: "Runtime posture switches, shown read-only. Change them on the admin config page.",
   },
 ] satisfies (WizardStepDef & { id: OnboardingCategory })[];
 
 const STEPS: WizardStepDef[] = [
   ...CATEGORY_STEPS,
-  { id: "finish", title: "finish", purpose: "Mark onboarding complete. You can reopen this wizard from settings." },
+  { id: "finish", title: "Review and finish", purpose: "Review the effective settings before marking onboarding complete." },
 ];
 
 const SOURCE_LABEL = {
@@ -52,31 +53,37 @@ const SOURCE_LABEL = {
   default: "schema default",
 } satisfies Record<OnboardingEntry["effectiveSource"], string>;
 
+function visibleEntryValue(entry: OnboardingEntry): string {
+  if (entry.secret) return entry.isSet ? "Set" : "Not set";
+  if (entry.effectiveValue === "") return "(empty)";
+  return entry.effectiveValue ?? "(not configured)";
+}
+
 const cardStyle = css(
   "border:1px solid var(--border-soft);background:var(--surface-card);border-radius:3px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;",
 );
-const keyStyle = css("font-size:12px;color:var(--text-primary);letter-spacing:0.02em;");
-const metaStyle = css("font-size:11px;color:var(--text-muted);letter-spacing:0.02em;");
-const descStyle = css("font-size:11.5px;color:var(--text-faint);line-height:1.45;white-space:pre-line;text-transform:none;");
+const keyStyle = css("font-size:14px;color:var(--text-primary);letter-spacing:0.02em;");
+const metaStyle = css("font-size:14px;color:var(--text-muted);letter-spacing:0.02em;");
+const descStyle = css("font-size:var(--text-prose,16px);color:var(--text-faint);line-height:1.5;white-space:pre-line;text-transform:none;");
 const linkBtnStyle = css(
-  "align-self:flex-start;min-height:28px;padding:0;font-family:var(--font-mono);font-size:11px;color:var(--accent);background:transparent;border:0;cursor:pointer;",
+  "align-self:flex-start;min-height:var(--control-h);padding:0;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;letter-spacing:0;color:var(--accent);background:transparent;border:0;cursor:pointer;",
 );
 const controlRowStyle = css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;");
 const inputStyle = css(
-  "height:30px;min-width:220px;padding:0 9px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
+  "min-height:var(--control-h);min-width:min(220px,100%);max-width:100%;padding:0 9px;font-family:var(--font-mono);font-size:14px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
 );
 
 function buttonStyle(enabled: boolean, tone: "accent" | "muted"): CSSProperties {
   const color = tone === "accent" ? "var(--accent)" : "var(--text-muted)";
   return css(
-    `height:30px;padding:0 12px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;background:transparent;border:1px solid ${enabled ? color : "var(--border-soft)"};color:${enabled ? color : "var(--text-faint)"};border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};`,
+    `min-height:var(--control-h);padding:0 12px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;letter-spacing:0;text-transform:none;background:transparent;border:1px solid ${enabled ? color : "var(--border-soft)"};color:${enabled ? color : "var(--text-faint)"};border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};`,
   );
 }
 
 function notice(tone: "ok" | "warn"): CSSProperties {
   const color = tone === "ok" ? "var(--status-ok)" : "var(--status-warn)";
   return css(
-    `font-size:11px;line-height:1.4;padding:7px 9px;border-left:2px solid ${color};background:color-mix(in srgb,${color} 8%,transparent);color:var(--text-primary);text-transform:none;`,
+    `font-size:14px;line-height:1.4;padding:7px 9px;border-left:2px solid ${color};background:color-mix(in srgb,${color} 8%,transparent);color:var(--text-primary);text-transform:none;`,
   );
 }
 
@@ -115,7 +122,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
   const prereqBlocksEnable = entry.prerequisite !== null && !entry.prerequisite.ok;
   const isSandboxEntry = entry.key === "sandbox_backend" || entry.key === "dynamic_execution_enabled";
 
-  const submit = (value: string, label: string): void => {
+  const submit = (value: string, label: string, onSaved?: () => void): void => {
     write.mutate(
       { key: entry.key, value, valueType: entry.valueType },
       {
@@ -125,19 +132,14 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
           } else {
             toast.success(`${entry.key} ${label}`);
           }
+          onSaved?.();
         },
         onError: (e) => toast.error(`${entry.key} update failed: ${apiErrDetail(e)}`),
       },
     );
   };
 
-  const valueText = entry.secret
-    ? entry.isSet
-      ? "set"
-      : "not set"
-    : entry.effectiveValue === ""
-      ? "(empty)"
-      : entry.effectiveValue ?? "";
+  const valueText = visibleEntryValue(entry);
 
   let control: JSX.Element | null = null;
   if (entry.readOnly) {
@@ -157,10 +159,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
         <button
           type="button"
           disabled={write.isPending || secretDraft.trim() === ""}
-          onClick={() => {
-            submit(secretDraft.trim(), "saved");
-            setSecretDraft("");
-          }}
+          onClick={() => submit(secretDraft.trim(), "saved", () => setSecretDraft(""))}
           style={buttonStyle(!write.isPending && secretDraft.trim() !== "", "accent")}
         >
           {write.isPending ? "saving\u2026" : "save"}
@@ -219,7 +218,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
     <div style={cardStyle}>
       <div style={css("display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;")}>
         <span style={keyStyle}>{entry.key}</span>
-        <span style={css(`font-size:11px;color:${enabled ? "var(--status-ok)" : "var(--text-muted)"};`)}>{valueText}</span>
+        <span style={css(`font-size:14px;color:${enabled ? "var(--status-ok)" : "var(--text-muted)"};`)}>{valueText}</span>
         <span style={metaStyle}>
           {"via "}
           {SOURCE_LABEL[entry.effectiveSource]}
@@ -262,8 +261,11 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
   const schemaQ = usePlatformSchema(isGodTier);
   const finish = useSetPlatformConfig();
   const [step, setStep] = useState(0);
+  const [finishError, setFinishError] = useState<string | null>(null);
 
   const onFinish = (): void => {
+    if (finish.isPending) return;
+    setFinishError(null);
     finish.mutate(
       { key: "onboarding_completed", value: "true", valueType: "bool" },
       {
@@ -271,7 +273,11 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
           toast.success("platform onboarding complete");
           onBack();
         },
-        onError: (e) => toast.error(`finishing onboarding failed: ${apiErrDetail(e)}`),
+        onError: (error) => {
+          const message = `Could not finish onboarding: ${apiErrDetail(error)}. Your configuration changes are saved; retry the completion update.`;
+          setFinishError(message);
+          toast.error(message);
+        },
       },
     );
   };
@@ -294,14 +300,25 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
     const category = CATEGORY_STEPS[step]?.id;
     if (category === undefined) {
       const enabledCount = schemaQ.data.entries.filter(
-        (e) => !e.readOnly && e.valueType === "bool" && isTruthyConfig(e.effectiveValue),
+        (entry) => !entry.readOnly && entry.valueType === "bool" && isTruthyConfig(entry.effectiveValue),
       ).length;
+      const review = Object.fromEntries(
+        CATEGORY_STEPS.map((categoryStep) => [
+          categoryStep.title,
+          Object.fromEntries(
+            schemaQ.data.entries
+              .filter((entry) => entry.category === categoryStep.id)
+              .map((entry) => [entry.key, { value: visibleEntryValue(entry), source: SOURCE_LABEL[entry.effectiveSource] }]),
+          ),
+        ]),
+      );
       body = (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+        <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
           <span style={metaStyle}>
-            {`${enabledCount} opt-in switch${enabledCount === 1 ? " is" : "es are"} on. Finishing records onboarding as complete; reopen this wizard any time from settings or the admin platform menu.`}
+            {`${enabledCount} opt-in switch${enabledCount === 1 ? " is" : "es are"} on. Review every effective value below. Finishing records onboarding as complete; you can reopen this wizard from settings.`}
           </span>
-          {schemaQ.data.onboardingCompleted ? <span style={notice("ok")}>Onboarding was already completed.</span> : null}
+          <StructuredValue value={review} />
+          {schemaQ.data.onboardingCompleted ? <span style={notice("ok")}>Onboarding was already completed. Finishing again keeps it complete.</span> : null}
         </div>
       );
     } else {
@@ -320,6 +337,15 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
     }
   }
 
+  const schemaData = schemaQ.data;
+  const summary: WizardSummaryItem[] = schemaData
+    ? CATEGORY_STEPS.slice(0, Math.min(step, CATEGORY_STEPS.length)).map((categoryStep) => {
+        const entries = schemaData.entries.filter((entry) => entry.category === categoryStep.id);
+        const enabled = entries.filter((entry) => entry.valueType === "bool" && isTruthyConfig(entry.effectiveValue)).length;
+        return { label: categoryStep.title, value: `${entries.length} setting${entries.length === 1 ? "" : "s"} · ${enabled} enabled` };
+      })
+    : [];
+
   return (
     <ConsoleWindow
       id={windowId}
@@ -334,15 +360,25 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
     >
       <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <WizardShell
-          heading="platform onboarding"
+          heading="Platform onboarding"
           steps={STEPS}
           current={step}
           issues={[]}
-          onBack={() => setStep((s) => Math.max(0, s - 1))}
-          onNext={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
+          summary={summary}
+          onBack={() => {
+            setFinishError(null);
+            setStep((currentStep) => Math.max(0, currentStep - 1));
+          }}
+          onNext={() => {
+            setFinishError(null);
+            setStep((currentStep) => Math.min(STEPS.length - 1, currentStep + 1));
+          }}
           onFinish={onFinish}
-          finishLabel="finish onboarding"
+          finishLabel="Finish onboarding"
           busy={finish.isPending}
+          error={finishError}
+          onRetry={onFinish}
+          retryLabel="Retry finish onboarding"
           showPrimary={isGodTier && schemaQ.isSuccess}
         >
           {body}

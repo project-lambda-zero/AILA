@@ -11,7 +11,7 @@
  *   text / textarea / password / number / checkbox / select / tags / keyval
  *   json-array-tags / json-object-keyval / steps (playbook step sub-form)
  */
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { ChangeEvent, JSX, KeyboardEvent } from "react";
 import type { QueryKey } from "@tanstack/react-query";
 
@@ -325,38 +325,38 @@ function coerceScalar(v: string): unknown {
 // ---------- styling ---------------------------------------------------------
 
 const label = css(
-  "display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);",
+  "display:flex;flex-direction:column;gap:var(--space-1,4px);min-width:0;font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--text-muted);",
 );
 const help = css(
-  "font-family:var(--font-mono);font-size:9.5px;color:var(--text-faint);letter-spacing:0.02em;text-transform:none;",
+  "font-family:var(--font-sans);font-size:var(--text-meta,12px);line-height:var(--line-height-body,1.5);color:var(--text-faint);",
 );
 const inputStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:6px 8px;letter-spacing:0.02em;text-transform:none;outline:none;",
+  "width:100%;min-width:0;min-height:40px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);padding:var(--space-2,8px) var(--space-3,12px);text-transform:none;outline:none;",
 );
 const textareaStyle = css(
-  "background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:7px 8px;letter-spacing:0.02em;text-transform:none;outline:none;min-height:72px;resize:vertical;",
+  "width:100%;min-width:0;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);padding:var(--space-2,8px) var(--space-3,12px);text-transform:none;outline:none;min-height:96px;resize:vertical;",
 );
-const chipRow = css("display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:5px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
+const chipRow = css("display:flex;flex-wrap:wrap;gap:var(--space-1,4px);align-items:center;min-height:40px;padding:var(--space-1,4px);background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
 const chip = css(
-  "display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--border-soft);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);font-family:var(--font-mono);font-size:10px;letter-spacing:0.02em;text-transform:none;",
+  "display:inline-flex;align-items:center;gap:var(--space-1,4px);max-width:100%;padding:0 var(--space-1,4px) 0 var(--space-2,8px);border:1px solid var(--border-soft);border-radius:2px;background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body,14px);overflow-wrap:anywhere;",
 );
 const chipInput = css(
-  "flex:1;min-width:80px;background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;outline:none;padding:2px 4px;text-transform:none;letter-spacing:0.02em;",
+  "flex:1;min-width:120px;min-height:32px;background:transparent;border:0;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body,14px);outline:none;padding:var(--space-1,4px) var(--space-2,8px);text-transform:none;",
 );
-const kvRow = css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;");
-const kvBox = css("display:flex;flex-direction:column;gap:6px;padding:6px;background:color-mix(in srgb,var(--surface-sunk) 50%,transparent);border:1px solid var(--border-soft);border-radius:2px;");
+const kvRow = css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:var(--space-2,8px);align-items:end;");
+const kvBox = css("display:flex;flex-direction:column;gap:var(--space-2,8px);padding:var(--space-2,8px);background:color-mix(in srgb,var(--surface-sunk) 50%,transparent);border:1px solid var(--border-soft);border-radius:2px;");
 const rowBtn = css(
-  "padding:2px 8px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:9.5px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+  "min-height:32px;padding:var(--space-1,4px) var(--space-3,12px);border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;border-radius:2px;",
 );
-const stepCard = css("display:flex;flex-direction:column;gap:8px;padding:9px;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
+const stepCard = css("display:flex;flex-direction:column;gap:var(--space-3,12px);padding:var(--space-3,12px);background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;");
 const primaryBtn = css(
-  "padding:6px 14px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:10px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+  "min-height:36px;padding:var(--space-2,8px) var(--space-4,16px);border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;border-radius:2px;",
 );
 const ghostBtn = css(
-  "padding:6px 14px;border:1px solid var(--border);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:10px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
+  "min-height:36px;padding:var(--space-2,8px) var(--space-4,16px);border:1px solid var(--border);background:transparent;color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;border-radius:2px;",
 );
 const errBox = css(
-  "border:1px solid #ffb85f;border-radius:2px;padding:8px 10px;background:color-mix(in srgb,#ffb85f 12%,transparent);color:#ffb85f;font-family:var(--font-mono);font-size:10.5px;letter-spacing:0.02em;text-transform:none;white-space:pre-wrap;",
+  "border:1px solid var(--status-err);border-radius:2px;padding:var(--space-2,8px) var(--space-3,12px);background:color-mix(in srgb,var(--status-err) 12%,transparent);color:var(--status-err);font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);overflow-wrap:anywhere;",
 );
 
 // ---------- widgets ---------------------------------------------------------
@@ -366,10 +366,18 @@ function TagInput({
   value,
   onChange,
   placeholder,
+  id,
+  describedBy,
+  invalid,
+  required,
 }: {
   value: string[];
   onChange: (next: string[]) => void;
   placeholder?: string;
+  id: string;
+  describedBy?: string;
+  invalid?: boolean;
+  required?: boolean;
 }): JSX.Element {
   const [draft, setDraft] = useState("");
   const commit = () => {
@@ -379,11 +387,13 @@ function TagInput({
     setDraft("");
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === "," || e.key === "Tab") {
+    if (e.key === "Enter" || e.key === ",") {
       if (draft.trim()) {
         e.preventDefault();
         commit();
       }
+    } else if (e.key === "Tab" && draft.trim()) {
+      commit();
     } else if (e.key === "Backspace" && !draft && value.length) {
       onChange(value.slice(0, -1));
     }
@@ -396,14 +406,18 @@ function TagInput({
           <button
             type="button"
             onClick={() => onChange(value.filter((_, j) => j !== i))}
-            style={css("background:transparent;border:0;color:var(--text-muted);cursor:pointer;padding:0;font-size:11px;line-height:1;")}
-            aria-label={`remove ${v}`}
+            style={css("width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;padding:0;font-size:var(--text-body,14px);")}
+            aria-label={`Remove ${v}`}
           >
             {"\u2715"}
           </button>
         </span>
       ))}
       <input
+        id={id}
+        aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
+        aria-required={required || undefined}
         style={chipInput}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
@@ -454,28 +468,34 @@ function KeyValRows({
   return (
     <div style={kvBox}>
       {rows.length === 0 ? (
-        <div style={css("font-family:var(--font-mono);font-size:9.5px;color:var(--text-faint);text-transform:none;letter-spacing:0.02em;padding:2px;")}>
-          no entries
+        <div style={css("font-family:var(--font-sans);font-size:var(--text-meta,12px);color:var(--text-faint);padding:var(--space-1,4px);")}>
+          No entries
         </div>
       ) : null}
       {rows.map(([k, v], i) => (
         <div key={i} style={kvRow}>
-          <input
-            style={inputStyle}
-            value={k}
-            placeholder="key"
-            onChange={(e) => setRow(i, e.target.value, v)}
-          />
-          <input
-            style={inputStyle}
-            value={v}
-            placeholder="value"
-            onChange={(e) => setRow(i, k, e.target.value)}
-          />
-          <button type="button" style={rowBtn} onClick={() => remove(i)}>remove</button>
+          <label style={label}>
+            <span>Key</span>
+            <input
+              style={inputStyle}
+              value={k}
+              placeholder="Example: region"
+              onChange={(e) => setRow(i, e.target.value, v)}
+            />
+          </label>
+          <label style={label}>
+            <span>Value</span>
+            <input
+              style={inputStyle}
+              value={v}
+              placeholder="Enter a value"
+              onChange={(e) => setRow(i, k, e.target.value)}
+            />
+          </label>
+          <button type="button" style={rowBtn} onClick={() => remove(i)} aria-label={`Remove entry ${i + 1}`}>Remove</button>
         </div>
       ))}
-      <button type="button" style={rowBtn} onClick={add}>+ entry</button>
+      <button type="button" style={rowBtn} onClick={add}>Add entry</button>
     </div>
   );
 }
@@ -500,38 +520,38 @@ function StepsEditor({
     ]);
   };
   return (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-2,8px);")}>
       {value.length === 0 ? (
-        <div style={css("font-family:var(--font-mono);font-size:9.5px;color:var(--text-faint);text-transform:none;letter-spacing:0.02em;padding:2px;")}>
-          no steps yet -- add at least one.
+        <div style={css("font-family:var(--font-sans);font-size:var(--text-meta,12px);color:var(--text-faint);padding:var(--space-1,4px);")}>
+          No steps yet. Add at least one.
         </div>
       ) : null}
       {value.map((step, i) => (
         <div key={i} style={stepCard}>
-          <div style={css("display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:9.5px;text-transform:uppercase;letter-spacing:0.1em;color:var(--text-muted);")}>
-            <span>step {i + 1}</span>
+          <div style={css("display:flex;align-items:center;gap:var(--space-2,8px);flex-wrap:wrap;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);")}>
+            <span>Step {i + 1}</span>
             <span style={css("flex:1;")} />
-            <button type="button" style={rowBtn} onClick={() => remove(i)}>remove step</button>
+            <button type="button" style={rowBtn} onClick={() => remove(i)}>Remove step</button>
           </div>
           <label style={label}>
-            <span>tool</span>
+            <span>Tool</span>
             <input
               style={inputStyle}
               value={step.tool}
-              placeholder="re_analytics.capa_scan"
+              placeholder="reverser_belt.capa_scan"
               onChange={(e) => setStep(i, { tool: e.target.value })}
             />
           </label>
-          <label style={label}>
-            <span>args</span>
+          <div style={label}>
+            <span>Arguments</span>
             <KeyValRows value={step.args} onChange={(next) => setStep(i, { args: next })} />
-          </label>
-          <label style={label}>
-            <span>expects (optional)</span>
+          </div>
+          <div style={label}>
+            <span>Expectations (optional)</span>
             <KeyValRows value={step.expects} onChange={(next) => setStep(i, { expects: next })} />
-          </label>
+          </div>
           <label style={label}>
-            <span>on failure</span>
+            <span>On failure</span>
             <select
               style={inputStyle}
               value={step.on_failure}
@@ -543,7 +563,7 @@ function StepsEditor({
           </label>
         </div>
       ))}
-      <button type="button" style={rowBtn} onClick={add}>+ step</button>
+      <button type="button" style={rowBtn} onClick={add}>Add step</button>
     </div>
   );
 }
@@ -552,10 +572,16 @@ function SelectField({
   field,
   value,
   onChange,
+  id,
+  describedBy,
+  invalid,
 }: {
   field: FieldSpec;
   value: string;
   onChange: (v: string) => void;
+  id: string;
+  describedBy?: string;
+  invalid?: boolean;
 }): JSX.Element {
   const opts = useFieldOptions({
     endpoint: field.optionsFrom,
@@ -568,12 +594,16 @@ function SelectField({
   const loading = Boolean(field.optionsFrom) && opts.isLoading;
   return (
     <select
+      id={id}
+      aria-describedby={describedBy}
+      aria-invalid={invalid || undefined}
+      aria-required={field.required || undefined}
       style={inputStyle}
       value={value}
       onChange={(e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value)}
       disabled={loading}
     >
-      <option value="">{loading ? "loading\u2026" : field.required ? "select\u2026" : "(none)"}</option>
+      <option value="">{loading ? "Loading…" : field.required ? "Select…" : "None"}</option>
       {combined.map((o) => (
         <option key={o.value} value={o.value}>{o.label}</option>
       ))}
@@ -602,9 +632,10 @@ export default function FieldForm({
   });
   // Track which fields the operator changed so PATCH sends only those.
   const [touched, setTouched] = useState<Set<string>>(new Set());
-  // Client-side gap message (required field empty). Separate from mutation
-  // error so it survives a mutation.reset() and is cleared on the next submit.
-  const [localError, setLocalError] = useState<string | null>(null);
+  // Validation errors stay beside their fields and in a linked summary.
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const formId = useId();
+  const controlId = (name: string): string => `${formId}-${name.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 
   const idField = spec.idField ?? "id";
   const endpoint = useMemo(() => {
@@ -624,6 +655,12 @@ export default function FieldForm({
 
   const setField = (name: string, value: FieldValue) => {
     setState((cur) => ({ ...cur, [name]: value }));
+    setFieldErrors((current) => {
+      if (!current[name]) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
     setTouched((cur) => {
       if (cur.has(name)) return cur;
       const next = new Set(cur);
@@ -632,32 +669,34 @@ export default function FieldForm({
     });
   };
 
-  const validate = (): string | null => {
-    for (const f of spec.fields) {
-      if (!f.required) continue;
-      const v = state[f.name];
+  const validate = (): Record<string, string> => {
+    const errors: Record<string, string> = {};
+    for (const field of spec.fields) {
+      if (!field.required) continue;
+      const value = state[field.name];
       if (
-        v === undefined ||
-        v === null ||
-        v === "" ||
-        (Array.isArray(v) && v.length === 0) ||
-        (f.type === "steps" && Array.isArray(v) && v.length === 0)
+        value === undefined ||
+        value === null ||
+        value === "" ||
+        (Array.isArray(value) && value.length === 0) ||
+        (!Array.isArray(value) && typeof value === "object" && value !== null && Object.keys(value).length === 0)
       ) {
-        return `${f.label} is required.`;
+        errors[field.name] = `${field.label} is required.`;
       }
     }
-    return null;
+    return errors;
   };
 
   const submit = () => {
-    const err = validate();
-    if (err) {
-      // Surface the client-side gap without hitting the server.
+    const errors = validate();
+    const firstInvalid = spec.fields.find((field) => errors[field.name]);
+    if (firstInvalid) {
       mutation.reset();
-      setLocalError(err);
+      setFieldErrors(errors);
+      requestAnimationFrame(() => document.getElementById(controlId(firstInvalid.name))?.focus());
       return;
     }
-    setLocalError(null);
+    setFieldErrors({});
     const payload: Record<string, unknown> = {};
     for (const f of spec.fields) {
       // In PATCH mode, skip fields the operator didn't touch so we don't
@@ -672,157 +711,206 @@ export default function FieldForm({
     });
   };
 
-  const errMessage = localError ?? (mutation.error
+  const errMessage = mutation.error
     ? mutation.error instanceof ApiError
       ? `${mutation.error.status}: ${mutation.error.message}`
       : mutation.error.message
-    : null);
+    : null;
 
   return (
     <form
-      onSubmit={(e) => {
-        e.preventDefault();
+      onSubmit={(event) => {
+        event.preventDefault();
         submit();
       }}
-      style={css("display:flex;flex-direction:column;min-height:0;max-height:100%;background:var(--surface-card);border:1px solid var(--border);border-radius:var(--radius-md,3px);box-shadow:0 8px 30px rgba(0,0,0,0.35);")}
+      style={css("display:flex;flex-direction:column;min-width:0;min-height:0;max-height:100%;font-family:var(--font-sans);")}
     >
-      <header style={css("flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:10.5px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>
-        <span style={css("width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);")} />
-        <span>{spec.title}</span>
-        <span style={css("flex:1;")} />
-        <button
-          type="button"
-          onClick={onCancel}
-          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:14px;line-height:1;")}
-          aria-label="close"
-        >
-          {"\u2715"}
-        </button>
-      </header>
-      <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>
-        {spec.fields.map((f) => {
-          const v = state[f.name];
-          const key = f.name;
-          const type = effectiveFieldType(f, initial);
+      <div style={css("flex:1;min-width:0;min-height:0;overflow:auto;padding:var(--space-1,4px);display:flex;flex-direction:column;gap:var(--space-4,16px);")}>
+        {Object.keys(fieldErrors).length > 0 ? (
+          <div role="alert" style={errBox}>
+            <strong>Check the highlighted fields.</strong>
+            <ul style={css("margin:var(--space-2,8px) 0 0;padding-left:var(--space-5,20px);")}>
+              {spec.fields.filter((field) => fieldErrors[field.name]).map((field) => (
+                <li key={field.name}>
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById(controlId(field.name))?.focus()}
+                    style={css("min-height:28px;padding:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:underline;cursor:pointer;")}
+                  >
+                    {fieldErrors[field.name]}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {spec.fields.map((field) => {
+          const value = state[field.name];
+          const key = field.name;
+          const type = effectiveFieldType(field, initial);
+          const id = controlId(key);
+          const helpId = `${id}-help`;
+          const errorId = `${id}-error`;
+          const describedBy = [field.help ? helpId : "", fieldErrors[key] ? errorId : ""].filter(Boolean).join(" ") || undefined;
+          const fieldLabel = <>{field.label}{field.required ? " *" : ""}</>;
+          const helpContent = field.help ? <span id={helpId} style={help}>{field.help}</span> : null;
+          const errorContent = fieldErrors[key] ? <span id={errorId} style={css("font-size:var(--text-body,14px);color:var(--status-err);")}>{fieldErrors[key]}</span> : null;
           switch (type) {
             case "text":
             case "password":
               return (
                 <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                  <span>{fieldLabel}</span>
                   <input
-                    type={f.type === "password" ? "password" : "text"}
+                    id={id}
+                    type={field.type === "password" ? "password" : "text"}
                     style={inputStyle}
-                    value={typeof v === "string" ? v : ""}
-                    placeholder={f.placeholder}
-                    onChange={(e) => setField(key, e.target.value)}
+                    value={typeof value === "string" ? value : ""}
+                    placeholder={field.placeholder}
+                    aria-required={field.required || undefined}
+                    aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                    aria-describedby={describedBy}
+                    onChange={(event) => setField(key, event.target.value)}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
+                  {helpContent}{errorContent}
                 </label>
               );
             case "textarea":
               return (
                 <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                  <span>{fieldLabel}</span>
                   <textarea
+                    id={id}
                     style={textareaStyle}
-                    value={typeof v === "string" ? v : ""}
-                    placeholder={f.placeholder}
-                    onChange={(e) => setField(key, e.target.value)}
+                    value={typeof value === "string" ? value : ""}
+                    placeholder={field.placeholder}
+                    aria-required={field.required || undefined}
+                    aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                    aria-describedby={describedBy}
+                    onChange={(event) => setField(key, event.target.value)}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
+                  {helpContent}{errorContent}
                 </label>
               );
             case "number":
               return (
                 <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                  <span>{fieldLabel}</span>
                   <input
+                    id={id}
                     type="number"
-                    style={inputStyle}
-                    value={v === undefined || v === null ? "" : String(v)}
-                    placeholder={f.placeholder}
-                    min={f.min}
-                    max={f.max}
-                    step={f.step ?? (f.typeFrom && String(initial?.[f.typeFrom] ?? "") === "float" ? "any" : 1)}
-                    onChange={(e) => setField(key, e.target.value === "" ? "" : Number(e.target.value))}
+                    style={{ ...inputStyle, fontVariantNumeric: "tabular-nums" }}
+                    value={value === undefined || value === null ? "" : String(value)}
+                    placeholder={field.placeholder}
+                    min={field.min}
+                    max={field.max}
+                    step={field.step ?? (field.typeFrom && String(initial?.[field.typeFrom] ?? "") === "float" ? "any" : 1)}
+                    aria-required={field.required || undefined}
+                    aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                    aria-describedby={describedBy}
+                    onChange={(event) => setField(key, event.target.value === "" ? "" : Number(event.target.value))}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
+                  {helpContent}{errorContent}
                 </label>
               );
             case "checkbox":
               return (
-                <label key={key} style={css("display:flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);letter-spacing:0.02em;text-transform:none;")}>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(v)}
-                    onChange={(e) => setField(key, e.target.checked)}
-                  />
-                  <span>{f.label}</span>
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
+                <div key={key} style={label}>
+                  <div style={css("display:flex;align-items:center;gap:var(--space-2,8px);min-height:40px;font-size:var(--text-body,14px);color:var(--text-primary);")}>
+                    <input
+                      id={id}
+                      type="checkbox"
+                      checked={Boolean(value)}
+                      aria-required={field.required || undefined}
+                      aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                      aria-describedby={describedBy}
+                      onChange={(event) => setField(key, event.target.checked)}
+                      style={css("width:24px;height:24px;margin:0;accent-color:var(--accent);")}
+                    />
+                    <label htmlFor={id}>{fieldLabel}</label>
+                  </div>
+                  {helpContent}{errorContent}
+                </div>
               );
             case "select":
               return (
                 <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                  <span>{fieldLabel}</span>
                   <SelectField
-                    field={f}
-                    value={typeof v === "string" ? v : ""}
-                    onChange={(val) => setField(key, val)}
+                    field={field}
+                    value={typeof value === "string" ? value : ""}
+                    onChange={(next) => setField(key, next)}
+                    id={id}
+                    describedBy={describedBy}
+                    invalid={Boolean(fieldErrors[key])}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
+                  {helpContent}{errorContent}
                 </label>
               );
             case "tags":
             case "json-array-tags":
               return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                <div key={key} style={label}>
+                  <label htmlFor={id}>{fieldLabel}</label>
                   <TagInput
-                    value={Array.isArray(v) ? (v as string[]) : []}
+                    value={Array.isArray(value) ? (value as string[]) : []}
                     onChange={(next) => setField(key, next)}
-                    placeholder={f.placeholder}
+                    placeholder={field.placeholder}
+                    id={id}
+                    describedBy={describedBy}
+                    invalid={Boolean(fieldErrors[key])}
+                    required={field.required}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
+                  {helpContent}{errorContent}
+                </div>
               );
             case "keyval":
             case "json-object-keyval":
               return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                <fieldset
+                  key={key}
+                  id={id}
+                  tabIndex={-1}
+                  aria-describedby={describedBy}
+                  aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                  style={css("min-width:0;display:flex;flex-direction:column;gap:var(--space-2,8px);border:0;margin:0;padding:0;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);")}
+                >
+                  <legend style={css("padding:0;")}>{fieldLabel}</legend>
                   <KeyValRows
-                    value={(asRecord(v) ?? {}) as Record<string, string>}
+                    value={(asRecord(value) ?? {}) as Record<string, string>}
                     onChange={(next) => setField(key, next)}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
+                  {helpContent}{errorContent}
+                </fieldset>
               );
             case "steps":
               return (
-                <label key={key} style={label}>
-                  <span>{f.label}{f.required ? " *" : ""}</span>
+                <fieldset
+                  key={key}
+                  id={id}
+                  tabIndex={-1}
+                  aria-describedby={describedBy}
+                  aria-invalid={Boolean(fieldErrors[key]) || undefined}
+                  style={css("min-width:0;display:flex;flex-direction:column;gap:var(--space-2,8px);border:0;margin:0;padding:0;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);")}
+                >
+                  <legend style={css("padding:0;")}>{fieldLabel}</legend>
                   <StepsEditor
-                    value={Array.isArray(v) ? (v as PlaybookStep[]) : []}
+                    value={Array.isArray(value) ? (value as PlaybookStep[]) : []}
                     onChange={(next) => setField(key, next)}
                   />
-                  {f.help ? <span style={help}>{f.help}</span> : null}
-                </label>
+                  {helpContent}{errorContent}
+                </fieldset>
               );
             default:
               return null;
           }
         })}
-        {errMessage ? <div style={errBox}>{errMessage}</div> : null}
+        {errMessage ? <div role="alert" style={errBox}>{errMessage}</div> : null}
       </div>
-      <footer style={css("flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:11px 14px;background:var(--surface-chrome);border-top:1px solid var(--border);")}>
-        <span style={css("flex:1;")} />
-        <button type="button" style={ghostBtn} onClick={onCancel} disabled={mutation.isPending}>
-          cancel
-        </button>
+      <footer style={css("flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2,8px);flex-wrap:wrap;padding:var(--space-3,12px) var(--space-1,4px) 0;border-top:1px solid var(--border);")}>
+        <button type="button" style={ghostBtn} onClick={onCancel} disabled={mutation.isPending}>Cancel</button>
         <button type="submit" style={primaryBtn} disabled={mutation.isPending}>
-          {mutation.isPending ? "submitting\u2026" : editMode ? "save" : "create"}
+          {mutation.isPending ? "Submitting…" : editMode ? "Save" : "Create"}
         </button>
       </footer>
     </form>

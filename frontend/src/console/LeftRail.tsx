@@ -1,5 +1,5 @@
-import { Fragment, useMemo, useState } from "react";
-import type { MouseEvent, ReactElement } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
+import type { CSSProperties, ReactElement } from "react";
 
 import { useAuth } from "../api/auth";
 import { useForensicsProjects } from "../api/forensicsRail";
@@ -7,17 +7,10 @@ import type { RailRow } from "../api/forensicsRail";
 import { useInvestigations } from "../api/hooks";
 import { useMalwareInvestigations } from "../api/malwareHooks";
 import type { LeftRailProps } from "./contract";
-import { css } from "./css";
 import { shortCaseId } from "./ids";
 import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
-
-/** Literal accent hex, mirrors --accent (#ff5f87). Needed where the mock
- * concatenates an alpha suffix onto the color (T.acc+"66"), which var()
- * refs cannot express in a raw CSS declaration. */
-const ACCENT_HEX_A66 = "#ff5f8766";
-const ACCENT_HEX_A73 = "#ff5f8773";
 
 function toneForStatus(status: string | undefined | null): string {
   const s = (status ?? "").toLowerCase();
@@ -49,6 +42,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   } = props;
 
   const activeModule = MODULES.find((m) => m.id === moduleId) ?? MODULES[0];
+  const railId = useId();
   // Every hook runs unconditionally so hook order is stable across module
   // switches; a per-module `source` selection below picks which one drives
   // the rail. The vulnerability module has no per-case list endpoint --
@@ -105,333 +99,219 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   // real workflow.
   const emptyLabel =
     moduleId === "vulnerability"
-      ? "no advisories -- use the pages above"
+      ? "No advisories. Use the module pages above."
       : moduleId === "forensics"
-        ? "no cases yet"
-        : "no investigations yet";
+        ? "No cases yet."
+        : "No active or pinned investigations yet.";
 
   return (
-    <aside
-      style={css(
-        `height:100%;display:flex;flex-direction:column;overflow:hidden;background:color-mix(in srgb,#131314 90%,transparent);border-right:1px solid var(--border-soft);`,
-      )}
-    >
-      {/* 1. module header */}
-      <div
-        style={css(
-          `flex:0 0 auto;padding:9px 11px;border-bottom:1px solid var(--border-soft);display:flex;align-items:center;gap:8px;`,
-        )}
-      >
-        <span
-          style={css(
-            `font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
-        >
-          module
-        </span>
-      </div>
-
-      {/* 2. modules */}
-      <div style={css(`flex:0 0 auto;display:flex;flex-direction:column;`)}>
-        {MODULES.map((m) => {
-          const on = m.id === moduleId;
-          const dot = css(
-            `width:7px;height:7px;flex:0 0 auto;background:${on ? "var(--accent)" : "var(--text-faint)"};${on ? "box-shadow:0 0 7px var(--accent);" : ""}`,
-          );
-          const style = css(
-            `display:flex;align-items:center;gap:8px;padding:7px 11px;border:0;border-left:2px solid ${on ? "var(--accent)" : "transparent"};background:${on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "transparent"};color:${on ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-align:left;cursor:pointer;width:100%;`,
-          );
-          return (
-            <button key={m.id} type="button" onClick={() => onSelectModule(m.id)} style={style}>
-              <span style={dot} />
-              {m.id}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* 3. collapsible pages (only when the module has pages, mirroring the mock) */}
-      {activeModule.pages.length > 0 ? (
-        <div
-          style={css(
-            `flex:0 0 auto;max-height:190px;display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--border-soft);`,
-          )}
-        >
-          <button
-            type="button"
-            onClick={onTogglePages}
-            style={css(
-              `display:flex;align-items:center;gap:7px;width:100%;padding:10px 11px 6px;background:transparent;border:0;cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-            )}
-          >
-            <span style={css(`color:var(--accent);font-size:11px;`)}>{pagesOpen ? "\u25bc" : "\u25b6"}</span>
-            pages
-          </button>
-          <div
-            style={css(
-              `max-height:150px;overflow:auto;flex-direction:column;padding:0 7px 6px;gap:2px;display:${pagesOpen ? "flex" : "none"};`,
-            )}
-          >
-            {activeModule.pages.map((p, i) => {
-              // Every page now resolves to a real window (a DataPage or a
-              // bespoke screen), so all page rows are clickable.
-              const enabled = true;
-              // A workflow group renders a small label before its first page.
-              // Flat (group-less) page lists show no separators, so ungrouped
-              // modules render exactly as before.
-              const prevGroup = i > 0 ? activeModule.pages[i - 1]?.group : undefined;
-              const showGroup = p.group != null && p.group !== prevGroup;
-              const style = css(
-                `display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.03em;color:${enabled ? "var(--text-muted)" : "var(--text-faint)"};text-align:left;text-decoration:none;border:1px solid transparent;background:var(--surface-card);cursor:${enabled ? "pointer" : "default"};opacity:${enabled ? "1" : "0.55"};`,
-              );
-              return (
-                <Fragment key={p.id}>
-                  {showGroup ? (
-                    <div
-                      style={css(
-                        `padding:${i === 0 ? "0" : "7px"} 8px 3px;font-family:var(--font-mono);font-weight:400;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);`,
-                      )}
-                    >
-                      {p.group}
-                    </div>
-                  ) : null}
-                  <button
-                    type="button"
-                    disabled={!enabled}
-                    onClick={
-                      enabled
-                        ? () => {
-                            const section = p.href ? p.href.split("#")[1] ?? p.id : p.id;
-                            onOpenPage(activeModule.id, section, p.label);
-                          }
-                        : undefined
-                    }
-                    style={style}
-                  >
-                    <span
-                      style={css(
-                        `width:5px;height:5px;flex:0 0 auto;background:${enabled ? "var(--accent)" : "var(--text-faint)"};`,
-                      )}
-                    />
-                    {p.label}
-                  </button>
-                </Fragment>
-              );
-            })}
-          </div>
+    <aside className="left-rail" aria-label={`${activeModule.label} workspace navigation`}>
+      <section aria-labelledby={`${railId}-modules`}>
+        <div className="rail-module-header">
+          <h2 className="rail-heading" id={`${railId}-modules`}>Module</h2>
         </div>
+        <nav className="rail-modules" aria-label="Modules">
+          {MODULES.map((module) => {
+            const active = module.id === moduleId;
+            return (
+              <button
+                key={module.id}
+                className="rail-module-button"
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectModule(module.id)}
+              >
+                <span className="rail-dot" aria-hidden="true" />
+                {module.label}
+              </button>
+            );
+          })}
+        </nav>
+      </section>
+
+      {activeModule.pages.length > 0 ? (
+        <section className="rail-pages" aria-label="Module pages">
+          <button
+            className="rail-disclosure"
+            type="button"
+            aria-expanded={pagesOpen}
+            aria-controls={`${railId}-pages`}
+            onClick={onTogglePages}
+          >
+            <span aria-hidden="true">{pagesOpen ? "▾" : "▸"}</span>
+            Pages
+          </button>
+          {pagesOpen ? (
+            <div className="rail-page-list" id={`${railId}-pages`} role="region" aria-label={`${activeModule.label} pages`} tabIndex={0}>
+              {activeModule.pages.map((page, index) => {
+                const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
+                const showGroup = page.group != null && page.group !== previousGroup;
+                return (
+                  <Fragment key={page.id}>
+                    {showGroup ? <h3 className="rail-group-label">{page.group}</h3> : null}
+                    <button
+                      className="rail-page-button"
+                      type="button"
+                      onClick={() => {
+                        const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+                        onOpenPage(activeModule.id, section, page.label);
+                      }}
+                    >
+                      <span className="rail-page-marker" aria-hidden="true" />
+                      {page.label}
+                    </button>
+                  </Fragment>
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
-      {/* 4. investigations / advisories / cases / reports header */}
-      <div
-        style={css(
-          `flex:0 0 auto;padding:11px 11px 5px;display:flex;align-items:center;gap:8px;border-top:1px solid var(--border-soft);`,
-        )}
-      >
-        <span
-          style={css(
-            `font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
-        >
-          {activeModule.noun}
-        </span>
-        <span style={css(`flex:1;`)} />
-        <span
-          onClick={() => onOpenIntake()}
-          style={css(
-            `min-height:28px;display:inline-flex;align-items:center;border:1px solid var(--border);padding:0 5px;font-size:12px;color:var(--accent);cursor:pointer;`,
-          )}
-        >
-          +
-        </span>
+      <div className="rail-cases-header">
+        <h2 className="rail-section-heading">{activeModule.noun}</h2>
+        <button className="rail-new-button" type="button" onClick={() => onOpenIntake()}>
+          + New
+        </button>
       </div>
 
-      {/* 5. investigation list */}
       <div
-        style={css(
-          `flex:1;min-height:0;overflow:auto;padding:0 7px 7px;display:flex;flex-direction:column;gap:5px;`,
-        )}
+        className="rail-cases"
+        role={!source.isLoading && !source.isError && rows.length > 0 ? "list" : undefined}
+        aria-label={activeModule.noun}
+        tabIndex={0}
       >
         {source.isLoading ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.04em;`,
-            )}
-          >
-            loading...
-          </div>
+          <p className="rail-message" role="status">Loading…</p>
         ) : source.isError ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.04em;`,
-            )}
-          >
-            unavailable
-          </div>
+          <p className="rail-message" role="alert">This worklist is unavailable. Use the module pages to retry.</p>
         ) : rows.length === 0 ? (
-          <div
-            style={css(
-              `padding:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;`,
-            )}
-          >
-            {emptyLabel}
-          </div>
+          <p className="rail-message">{emptyLabel}</p>
         ) : (
-          rows.map((inv) => {
-            const isPinned = pinned.includes(inv.id) || Boolean(inv.is_favorite);
-            const isActive = bound?.id === inv.id;
-            const tone = toneForStatus(inv.status);
-            const borderColor = isPinned
-              ? ACCENT_HEX_A73
-              : isActive
-                ? ACCENT_HEX_A66
-                : "var(--border-soft)";
-            const bg = isPinned || isActive
-              ? "color-mix(in srgb,var(--accent) 7%,transparent)"
-              : "var(--surface-card)";
-            const rowStyle = css(
-              `padding:6px 8px;border:1px solid ${borderColor};background:${bg};border-radius:2px;cursor:pointer;`,
-            );
-            const dot = css(
-              `width:7px;height:7px;flex:0 0 auto;border-radius:1px;background:${tone};`,
-            );
-            const pinStyle = css(
-              `flex:0 0 auto;font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;padding:0 3px;border:1px solid ${isPinned ? ACCENT_HEX_A66 : "transparent"};color:${isPinned ? "var(--accent)" : "var(--text-faint)"};border-radius:2px;`,
-            );
-            const stateStyle = css(
-              `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${tone};`,
-            );
+          rows.map((investigation) => {
+            const isPinned = pinned.includes(investigation.id) || Boolean(investigation.is_favorite);
+            const isActive = bound?.id === investigation.id;
+            const caseStyle = { "--case-tone": toneForStatus(investigation.status) } as CSSProperties;
             return (
-              <div
-                key={inv.id}
-                onClick={() => {
-                  if (isActive) {
-                    onBind(null);
-                  } else {
-                    onBind({ id: inv.id, title: inv.title });
-                  }
-                }}
-                title={isActive ? "Click to unbind investigation" : "Click to bind & open investigation"}
-                style={rowStyle}
+              <article
+                key={investigation.id}
+                className={`rail-case${isPinned ? " rail-case--pinned" : ""}${isActive ? " rail-case--active" : ""}`}
+                role="listitem"
+                style={caseStyle}
               >
-                <div style={css(`display:flex;align-items:center;gap:7px;`)}>
-                  <span style={dot} />
-                  <span
-                    style={css(
-                      `font-size:11px;color:var(--text-primary);letter-spacing:0.04em;white-space:nowrap;`,
-                    )}
-                  >
-                    {shortCaseId(activeModule.id, inv.id)}
-                  </span>
-                  {isActive ? (
-                    <span style={css("font-size:11px;padding:0 3px;background:var(--accent);color:var(--text-on-accent);border-radius:2px;letter-spacing:0.06em;text-transform:uppercase;")}>bound</span>
-                  ) : null}
-                  <span style={css(`flex:1;`)} />
-                  <span
-                    onClick={(e: MouseEvent<HTMLSpanElement>) => {
-                      e.stopPropagation();
-                      setPinned((prev) =>
-                        prev.includes(inv.id)
-                          ? prev.filter((x) => x !== inv.id)
-                          : [...prev, inv.id],
-                      );
-                    }}
-                    style={pinStyle}
-                  >
-                    {isPinned ? "\u25c6 pin" : "\u25c7"}
-                  </span>
-                  <span style={stateStyle}>{(inv.status ?? "").toUpperCase()}</span>
-                </div>
-                <div
-                  style={css(
-                    `margin-top:3px;font-size:11px;color:var(--text-faint);letter-spacing:0.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`,
-                  )}
+                <button
+                  className="rail-case-main"
+                  type="button"
+                  aria-pressed={isActive}
+                  title={isActive ? "Unbind this investigation" : "Bind and open this investigation"}
+                  onClick={() => {
+                    if (isActive) {
+                      onBind(null);
+                    } else {
+                      onBind({ id: investigation.id, title: investigation.title });
+                    }
+                  }}
                 >
-                  {inv.title}
-                </div>
-              </div>
+                  <span className="rail-case-top">
+                    <span className="rail-case-id">{shortCaseId(activeModule.id, investigation.id)}</span>
+                    {isActive ? <span className="rail-bound">Bound</span> : null}
+                    <span className="rail-case-status">{investigation.status || "Unknown"}</span>
+                  </span>
+                  <span className="rail-case-title">{investigation.title}</span>
+                </button>
+                <button
+                  className="rail-pin"
+                  type="button"
+                  aria-label={`${isPinned ? "Unpin" : "Pin"} ${investigation.title}`}
+                  aria-pressed={isPinned}
+                  onClick={() => {
+                    setPinned((current) =>
+                      current.includes(investigation.id)
+                        ? current.filter((id) => id !== investigation.id)
+                        : [...current, investigation.id],
+                    );
+                  }}
+                >
+                  {isPinned ? "Pinned" : "Pin"}
+                </button>
+              </article>
             );
           })
         )}
       </div>
 
-      {/* 6. collapsible admin settings */}
-      <div style={css(`flex:0 0 auto;max-height:230px;display:flex;flex-direction:column;min-height:0;`)}>
+      <section className="rail-admin" aria-label="Administration">
         <button
+          className="rail-disclosure"
           type="button"
           aria-expanded={adminOpen}
+          aria-controls={`${railId}-admin`}
           onClick={() => {
             setAdminCatOpen({});
             onToggleAdmin();
           }}
-          style={css(
-            `display:flex;align-items:center;gap:7px;width:100%;padding:9px 11px;background:var(--surface-chrome);border:0;border-top:1px solid var(--border-soft);cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-muted);`,
-          )}
         >
-          <span style={css(`color:var(--accent);font-size:11px;`)}>{adminOpen ? "\u25bc" : "\u25b6"}</span>
-          admin settings
+          <span aria-hidden="true">{adminOpen ? "▾" : "▸"}</span>
+          Admin settings
         </button>
-        <div
-          style={css(
-            `max-height:190px;overflow:auto;flex-direction:column;padding:0 7px 7px;gap:2px;display:${adminOpen ? "flex" : "none"};`,
-          )}
-        >
-          {ADMIN_CATS.map((g) => {
-            const catExpanded = Boolean(adminCatOpen[g.cat]);
-            return (
-              <Fragment key={g.cat}>
-                <button
-                  type="button"
-                  aria-expanded={catExpanded}
-                  onClick={() =>
-                    setAdminCatOpen((prev) => ({ ...prev, [g.cat]: !prev[g.cat] }))
-                  }
-                  style={css(
-                    `display:flex;align-items:center;gap:6px;width:100%;padding:7px 9px 3px;background:transparent;border:0;cursor:pointer;font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.18em;text-transform:uppercase;color:var(--accent);text-align:left;`,
-                  )}
-                >
-                  <span style={css(`font-size:11px;`)}>{catExpanded ? "\u25bc" : "\u25b6"}</span>
-                  {g.cat}
-                </button>
-                <div
-                  style={css(
-                    `flex-direction:column;gap:2px;padding-bottom:3px;display:${catExpanded ? "flex" : "none"};`,
-                  )}
-                >
-                  {g.items
-                    .filter((label) => godTier || !GOD_TIER_ONLY[label])
-                    .map((label) => (
-                    <button
-                      key={`${g.cat}:${label}`}
-                      type="button"
-                      onClick={() => onOpenPage("admin", label.replace(/\s+/g, "-"), label)}
-                      style={css(
-                        `display:flex;align-items:center;gap:8px;padding:5px 8px;border:0;border-radius:2px;background:var(--surface-card);font-family:var(--font-mono);font-size:11px;letter-spacing:0.03em;color:var(--text-muted);cursor:pointer;text-align:left;`,
-                      )}
-                    >
-                      <span
-                        style={css(`width:5px;height:5px;flex:0 0 auto;background:var(--text-faint);`)}
-                      />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </Fragment>
-            );
-          })}
-        </div>
-      </div>
+        {adminOpen ? (
+          <div className="rail-admin-list" id={`${railId}-admin`} role="region" aria-label="Admin settings" tabIndex={0}>
+            {ADMIN_CATS.map((group, groupIndex) => {
+              const expanded = Boolean(adminCatOpen[group.cat]);
+              const categoryId = `${railId}-admin-${groupIndex}`;
+              return (
+                <Fragment key={group.cat}>
+                  <button
+                    className="rail-disclosure rail-category-button"
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-controls={categoryId}
+                    onClick={() => setAdminCatOpen((current) => ({ ...current, [group.cat]: !current[group.cat] }))}
+                  >
+                    <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+                    {group.cat}
+                  </button>
+                  {expanded ? (
+                    <div id={categoryId}>
+                      {group.items
+                        .filter((label) => godTier || !GOD_TIER_ONLY[label])
+                        .map((label) => (
+                          <button
+                            key={`${group.cat}:${label}`}
+                            className="rail-page-button"
+                            type="button"
+                            onClick={() => onOpenPage("admin", label.replace(/\s+/g, "-"), label)}
+                          >
+                            <span className="rail-page-marker" aria-hidden="true" />
+                            {label}
+                          </button>
+                        ))}
+                    </div>
+                  ) : null}
+                </Fragment>
+              );
+            })}
+          </div>
+        ) : null}
+      </section>
 
-      {/* 7. user settings */}
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        style={css(
-          `display:flex;align-items:center;gap:7px;width:100%;flex:0 0 auto;padding:9px 11px;border:0;border-top:1px solid var(--border-soft);background:var(--surface-chrome);color:var(--text-muted);font-family:var(--font-display);font-weight:400;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;cursor:pointer;`,
-        )}
-      >
-        <span style={css(`color:var(--accent);`)}>{"\u2699"}</span>
-        user settings
+      <button className="rail-settings" type="button" onClick={onOpenSettings}>
+        <svg
+          className="rail-settings-icon"
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" />
+        </svg>
+        User settings
       </button>
     </aside>
   );

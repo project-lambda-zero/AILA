@@ -1,68 +1,153 @@
 /** The sandbox Recent Runs tab: the recent execution history table. */
 
+import { useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { useSandboxHistory } from "../../../api/sandbox";
 import type { SandboxHistoryRow } from "../../../api/sandbox";
-import { css } from "../../css";
+import { Panel, QueryState } from "../../ui";
+import { RowTable } from "../data/RowTable";
+import type { DataRow, PageColumn, SortState } from "../data/types";
 import { fmtDuration } from "./helpers";
-import { btnGhost, chipOk, chipWarn } from "./styles";
+
+const EMPTY_SELECTION = new Set<string>();
+const NUMERIC_FIELDS = new Set(["exit_code", "duration_s"]);
+const COLUMNS: PageColumn[] = [
+  {
+    field: "command",
+    label: "Command",
+    essential: true,
+    minWidth: 280,
+    render: (value) => <code>{String(value)}</code>,
+  },
+  {
+    field: "created_at",
+    label: "Time",
+    kind: "time",
+    minWidth: 180,
+    render: (value) => new Date(String(value)).toLocaleString(),
+  },
+  {
+    field: "exit_code",
+    label: "Exit code",
+    numeric: true,
+    minWidth: 100,
+    render: (value) => value == null ? "No exit code" : Number(value) === 0 ? "0 (success)" : `${String(value)} (failed)`,
+  },
+  {
+    field: "duration_s",
+    label: "Duration",
+    numeric: true,
+    minWidth: 100,
+    render: (value) => fmtDuration(Number(value)),
+  },
+];
+
+function sortedRows(rows: DataRow[], sort: SortState): DataRow[] {
+  const direction = sort.direction === "ascending" ? 1 : -1;
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const av = a.row[sort.field];
+      const bv = b.row[sort.field];
+      const nullA = av == null || av === "";
+      const nullB = bv == null || bv === "";
+      if (nullA !== nullB) return nullA ? 1 : -1;
+      const compared = typeof av === "number" && typeof bv === "number"
+        ? av - bv
+        : String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true });
+      return compared === 0 ? a.index - b.index : compared * direction;
+    })
+    .map(({ row }) => row);
+}
 
 export function SandboxHistoryTab(): JSX.Element {
   const q = useSandboxHistory();
   const rows: SandboxHistoryRow[] = q.data ?? [];
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sort, setSort] = useState<SortState>({ field: "created_at", direction: "descending" });
+  const tableRegionRef = useRef<HTMLDivElement>(null);
+  const tableRows = useMemo<DataRow[]>(
+    () => sortedRows(rows.map((row) => ({ ...row, command: row.argv.join(" ") })), sort),
+    [rows, sort],
+  );
+  const selectedRow = tableRows.find((row) => String(row["id"]) === selectedId) ?? null;
+  const selected = rows.find((row) => row.id === selectedId) ?? null;
+
+  const toggleSort = (field: string): void => {
+    setSort((current) => ({
+      field,
+      direction: current.field === field && current.direction === "ascending" ? "descending" : "ascending",
+    }));
+  };
 
   return (
-    <div style={css("flex:1;min-height:0;overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;")}>
-        <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
-          Recent executions dispatched across the platform ({rows.length} records):
-        </span>
-        <button type="button" onClick={() => void q.refetch()} style={btnGhost}>
-          refresh
-        </button>
-      </div>
-
-      <div style={css("border:1px solid var(--border);border-radius:3px;background:var(--surface-card);overflow:hidden;")}>
-        <table style={css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px;")}>
-          <thead>
-            <tr style={css("background:var(--surface-chrome);border-bottom:1px solid var(--border);text-align:left;color:var(--text-muted);font-size:11px;text-transform:uppercase;letter-spacing:0.06em;")}>
-              <th style={css("padding:8px 12px;")}>Time</th>
-              <th style={css("padding:8px 12px;")}>Command (argv)</th>
-              <th style={css("padding:8px 12px;")}>Exit</th>
-              <th style={css("padding:8px 12px;")}>Duration</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={4} style={css("padding:24px;text-align:center;color:var(--text-faint);")}>
-                  No recent execution records found.
-                </td>
-              </tr>
-            ) : (
-              rows.map((r) => (
-                <tr key={r.id} style={css("border-bottom:1px solid var(--border-soft);")}>
-                  <td style={css("padding:8px 12px;color:var(--text-faint);white-space:nowrap;")}>
-                    {new Date(r.created_at).toLocaleTimeString()}
-                  </td>
-                  <td style={css("padding:8px 12px;color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>
-                    <code>{r.argv.join(" ")}</code>
-                  </td>
-                  <td style={css("padding:8px 12px;")}>
-                    <span style={r.exit_code === 0 ? chipOk : chipWarn}>
-                      exit {r.exit_code ?? "\u2014"}
-                    </span>
-                  </td>
-                  <td style={css("padding:8px 12px;color:var(--text-muted);white-space:nowrap;")}>
-                    {fmtDuration(r.duration_s)}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+    <div className="sandbox-stack">
+      <Panel
+        className="sandbox-panel"
+        title="Recent runs"
+        status={`${rows.length} records`}
+        padding="none"
+        actions={<button type="button" className="sandbox-button" onClick={() => void q.refetch()}>Refresh</button>}
+      >
+        <QueryState
+          loading={q.isLoading}
+          error={q.isError ? q.error : null}
+          empty={!q.isLoading && !q.isError && rows.length === 0}
+          emptyTitle="No recent executions"
+          emptyText="Commands run in the terminal will appear here with their outcome and duration."
+          onRetry={() => void q.refetch()}
+        >
+          <RowTable
+            rows={tableRows}
+            columns={COLUMNS}
+            numericFields={NUMERIC_FIELDS}
+            idField="id"
+            caption="Recent sandbox executions"
+            preferenceKey="sandbox-history"
+            sort={sort}
+            onSort={toggleSort}
+            orderNeedsRefresh={false}
+            onReapplySort={() => setSort((current) => ({ ...current }))}
+            regionRef={tableRegionRef}
+            sel={selectedRow}
+            setSel={(row) => setSelectedId(row ? String(row["id"]) : null)}
+            selected={EMPTY_SELECTION}
+            toggleRow={(row) => setSelectedId(String(row["id"]))}
+            toggleAll={() => setSelectedId(null)}
+            bulkEnabled={false}
+          />
+        </QueryState>
+      </Panel>
+      {selected ? <HistoryDetail row={selected} onClose={() => {
+        setSelectedId(null);
+        tableRegionRef.current?.focus();
+      }} /> : null}
     </div>
+  );
+}
+
+function HistoryDetail({ row, onClose }: { row: SandboxHistoryRow; onClose: () => void }): JSX.Element {
+  const flags = [
+    row.timed_out ? "Timed out" : null,
+    row.oom ? "Out of memory" : null,
+    row.truncated ? "Output truncated" : null,
+  ].filter(Boolean);
+  return (
+    <Panel
+      title="Execution detail"
+      eyebrow={<code>{row.id}</code>}
+      actions={<button type="button" className="sandbox-button" onClick={onClose}>Close</button>}
+    >
+      <dl className="sandbox-detail-grid">
+        <dt className="sandbox-detail-wide">Command</dt>
+        <dd className="sandbox-detail-wide"><pre className="sandbox-detail-command">{row.argv.join(" ")}</pre></dd>
+        <dt>Executed</dt><dd>{new Date(row.created_at).toLocaleString()}</dd>
+        <dt>Actor user ID</dt><dd>{row.actor_user_id ?? "—"}</dd>
+        <dt>Exit code</dt><dd>{row.exit_code ?? "No exit code"}</dd>
+        <dt>Duration</dt><dd>{fmtDuration(row.duration_s)}</dd>
+        <dt>Execution flags</dt><dd>{flags.length ? flags.join(", ") : "None"}</dd>
+      </dl>
+    </Panel>
   );
 }

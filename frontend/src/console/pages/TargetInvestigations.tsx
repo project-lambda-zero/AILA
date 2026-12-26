@@ -5,12 +5,14 @@
  * module's X-Ray window bound to that investigation -- same scene to X-Ray,
  * no intermediate list hops.
  */
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
 import type { Investigation } from "../../api/types";
 import { css } from "../css";
+import { QueryState } from "../ui";
+import { StatusBadge } from "./badges";
 
 export interface TargetInvestigationsProps {
   targetId: string;
@@ -20,11 +22,14 @@ export interface TargetInvestigationsProps {
   onOpenXray: (inv: Investigation) => void;
 }
 
-function invRowCss(): CSSProperties {
-  return css(
-    "display:flex;align-items:center;gap:8px;padding:6px 9px;border:0;border-bottom:1px solid var(--border-faint);background:transparent;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;text-align:left;cursor:pointer;width:100%;",
-  );
-}
+const rootStyle = css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-2);min-width:0;font-family:var(--font-sans);font-size:var(--text-body);");
+const listStyle = css("display:flex;flex-direction:column;gap:var(--space-2);margin:0;padding:0;list-style:none;");
+const invRowStyle = css(
+  "display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);width:100%;min-height:40px;padding:var(--space-2) var(--space-3);border:1px solid var(--border-faint);border-radius:var(--radius-sm);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);text-align:left;cursor:pointer;",
+);
+const identityStyle = css("flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:var(--space-1);overflow-wrap:anywhere;");
+const idStyle = css("font-family:var(--font-mono);font-size:var(--text-body);color:var(--text-muted);overflow-wrap:anywhere;");
+const metaStyle = css("font-size:var(--text-meta);color:var(--text-muted);");
 
 export default function TargetInvestigations({ targetId, endpoint, onOpenXray }: TargetInvestigationsProps): JSX.Element {
   const q = useQuery({
@@ -34,43 +39,50 @@ export default function TargetInvestigations({ targetId, endpoint, onOpenXray }:
     retry: false,
     refetchInterval: 15000,
   });
-
-  if (q.isLoading) {
-    return <div style={css("grid-column:1/-1;color:var(--text-faint);font-size:11px;")}>loading investigations&#8230;</div>;
-  }
-  if (q.isError) {
-    return (
-      <div style={css("grid-column:1/-1;color:var(--status-warn);font-size:11px;")}>
-        could not load investigations &mdash; {q.error instanceof Error ? q.error.message : "request failed"}
-      </div>
-    );
-  }
   const invs = q.data ?? [];
-  if (invs.length === 0) {
-    return <div style={css("grid-column:1/-1;color:var(--text-faint);font-size:11px;")}>no investigation is running for this target.</div>;
-  }
 
   return (
-    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:2px;min-width:0;")}>
-      <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:2px;")}>
-        investigations ({invs.length})
+    <section style={rootStyle} aria-label="Target investigations">
+      <div style={css("display:flex;align-items:baseline;gap:var(--space-2);")}>
+        <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Investigations</h3>
+        {q.isSuccess ? <span style={metaStyle}>{invs.length} total</span> : null}
       </div>
-      {invs.map((inv) => {
-        const st = (inv.status ?? "").toLowerCase();
-        const tone = st === "running" ? "var(--status-ok)" : st === "paused" ? "var(--status-warn)" : "var(--text-faint)";
-        return (
-          <button key={inv.id} type="button" title={`open x-ray for ${inv.title}`} onClick={() => onOpenXray(inv)} style={invRowCss()}>
-            <span style={css(`flex:0 0 auto;width:6px;height:6px;border-radius:1px;background:${tone};`)} />
-            <span style={css("flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{inv.title}</span>
-            <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{inv.kind ?? "\u2014"}</span>
-            <span style={css("flex:0 0 auto;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{inv.status ?? "\u2014"}</span>
-            {typeof inv.branch_count === "number" ? (
-              <span style={css("flex:0 0 auto;font-size:11px;color:var(--text-faint);")}>{inv.branch_count} br</span>
-            ) : null}
-            <span style={css("flex:0 0 auto;font-size:11px;color:var(--text-muted);")}>{"\u25b8"}</span>
-          </button>
-        );
-      })}
-    </div>
+      {q.isLoading && !q.data ? <QueryState loading /> : null}
+      {q.isError ? <QueryState error={q.error} onRetry={() => { void q.refetch(); }} /> : null}
+      {q.isError && invs.length > 0 ? <p style={{ ...metaStyle, margin: 0, fontSize: "var(--text-body)", color: "var(--text-primary)" }}>Showing the last loaded investigations.</p> : null}
+      {!q.isLoading && !q.isError && invs.length === 0 ? (
+        <QueryState
+          empty
+          emptyTitle="No investigations yet"
+          emptyText="No investigation has been started for this target."
+        />
+      ) : null}
+      {invs.length > 0 ? (
+        <ul style={listStyle}>
+          {invs.map((inv) => {
+            const title = inv.title || "Untitled investigation";
+            return (
+              <li key={inv.id}>
+                <button
+                  type="button"
+                  aria-label={`Open X-Ray for ${title}`}
+                  onClick={() => onOpenXray(inv)}
+                  style={invRowStyle}
+                >
+                  <span style={identityStyle}>
+                    <span>{title}</span>
+                    <code style={idStyle}>{inv.id}</code>
+                  </span>
+                  <span style={metaStyle}>Kind: {inv.kind ?? "Not specified"}</span>
+                  <StatusBadge value={inv.status ?? "Unknown"} />
+                  {typeof inv.branch_count === "number" ? <span style={metaStyle}>{inv.branch_count} branches</span> : null}
+                  <span aria-hidden="true" style={{ whiteSpace: "nowrap" }}>Open X-Ray</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
   );
 }

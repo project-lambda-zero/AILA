@@ -5,6 +5,7 @@ import { parseFinding, parseRows, useForensicsQuery } from "../../../../api/fore
 import type { ForensicsFinding } from "../../../../api/forensics";
 import { legalNextStates, useFindingWorkflowStates, useTransitionFinding } from "../../../../api/findingWorkflow";
 import { css } from "../../../css";
+import { QueryState } from "../../../ui/QueryState";
 import { WorkflowStateBadge } from "../../badges";
 import { SuppressFindingForm } from "../forms";
 import { CtlBtn, DataTable, DictPanel, H, KV } from "../panels";
@@ -26,32 +27,39 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
 
   if (!row.fingerprint) {
     return (
-      <div style={css("border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;padding:10px 12px;font-size:11px;color:var(--text-muted);")}>
-        no fingerprint on this row {"\u2014"} workflow transitions unavailable.
+      <div style={css("border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;padding:10px 12px;font-size:var(--text-body,0.875rem);color:var(--text-muted);")}>
+        No fingerprint on this row. Workflow transitions unavailable.
       </div>
     );
   }
   return (
     <div style={css("border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;padding:11px 12px;display:flex;flex-direction:column;gap:8px;")}>
       <div style={css("display:flex;align-items:center;gap:9px;")}>
-        <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-          workflow transition
+        <span style={css("font-size:var(--text-meta,0.75rem);font-weight:600;color:var(--text-muted);")}>
+          Workflow transition
         </span>
         <span style={css("flex:1;")} />
         <WorkflowStateBadge value={current} />
       </div>
       {machineQ.isLoading ? (
-        <div style={css("font-size:11px;color:var(--text-faint);")}>loading state machine {"\u2026"}</div>
+        <QueryState loading />
+      ) : machineQ.isError ? (
+        <QueryState
+          error={new Error(`Could not load workflow states: ${machineQ.error instanceof Error ? machineQ.error.message : "Request failed"}`)}
+          onRetry={() => { void machineQ.refetch(); }}
+        />
       ) : allowed.length === 0 ? (
-        <div style={css("font-size:11px;color:var(--text-muted);")}>
+        <div style={css("font-size:var(--text-body,0.875rem);color:var(--text-muted);")}>
           no valid transitions from {"\u201c" + current + "\u201d"}.
         </div>
       ) : (
         <div style={css("display:flex;flex-wrap:wrap;gap:6px;")}>
           {allowed.map((target) => (
-            <button
+            <CtlBtn
               key={target}
-              type="button"
+              label={target}
+              ariaLabel={`Transition ${row.fingerprint} to ${target}`}
+              tone="accent"
               disabled={transitionM.isPending}
               onClick={() => {
                 if (transitionM.isPending) return;
@@ -61,21 +69,16 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
                   target_state: target,
                 });
               }}
-              style={css(
-                "padding:0 11px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--accent);border:1px solid " + H.acc + "59;background:" + H.acc + "1c;border-radius:3px;cursor:" + (transitionM.isPending ? "not-allowed" : "pointer") + ";",
-              )}
-            >
-              {"\u2192 " + target}
-            </button>
+            />
           ))}
         </div>
       )}
       {transitionM.isSuccess ? (
-        <div style={css("font-size:11px;color:" + H.mint + ";")}>transition applied.</div>
+        <div role="status" style={css("font-size:var(--text-body,0.875rem);color:" + H.mint + ";")}>Transition applied.</div>
       ) : null}
       {transitionM.isError ? (
-        <div style={css("font-size:11px;color:var(--status-warn);")}>
-          {"transition failed \u2014 " + (transitionM.error instanceof Error ? transitionM.error.message : "unknown")}
+        <div role="alert" style={css("font-size:var(--text-body,0.875rem);color:var(--status-err);")}>
+          {"Transition failed: " + (transitionM.error instanceof Error ? transitionM.error.message : "Unknown error")}
         </div>
       ) : null}
     </div>
@@ -83,26 +86,27 @@ function ForensicsFindingTransition({ row }: { row: ForensicsFinding }): JSX.Ele
 }
 
 const COLS: TableColumn<ForensicsFinding>[] = [
-  { field: "artifact_type", label: "type", width: 150 },
-  { field: "executable", label: "executable" },
-  { field: "path", label: "path" },
-  { field: "name", label: "name" },
-  { field: "user", label: "user", width: 120 },
+  { field: "artifact_type", label: "Type", width: 150 },
+  { field: "executable", label: "Executable" },
+  { field: "path", label: "Path" },
+  { field: "name", label: "Name" },
+  { field: "user", label: "User", width: 120 },
   {
     field: "suspicious_reasons",
-    label: "reasons",
-    render: (r) => (r.suspicious_reasons.length ? r.suspicious_reasons.join(", ") : "\u2014"),
+    label: "Reasons",
+    render: (r) => (r.suspicious_reasons.length ? r.suspicious_reasons.join(", ") : "Unavailable"),
   },
   {
     field: "workflow_state",
-    label: "state",
+    label: "State",
     width: 140,
     render: (r) => <WorkflowStateBadge value={r.workflow_state} />,
   },
   {
     field: "occurrences",
-    label: "count",
+    label: "Count",
     width: 70,
+    numeric: true,
     render: (r) => String(r.occurrences),
   },
 ];
@@ -125,7 +129,7 @@ export function FindingsTab({ projectId }: TabProps): JSX.Element {
               columns={COLS}
               selected={sel}
               onSelect={(r) => setSel((c) => (c === r ? null : r))}
-              rowActions={(r) => <CtlBtn label="suppress" tone="warn" onClick={() => setSuppress(r)} />}
+              rowActions={(r) => <CtlBtn label="Suppress" ariaLabel={`Suppress finding ${r.fingerprint || r.path || r.name || r.artifact_type}`} tone="warn" onClick={() => setSuppress(r)} />}
             />
           )
         }
@@ -135,14 +139,14 @@ export function FindingsTab({ projectId }: TabProps): JSX.Element {
           <div style={css("padding:11px 13px;display:flex;flex-direction:column;gap:12px;")}>
             <KV
               entries={[
-                ["fingerprint", row.fingerprint || "\u2014"],
-                ["artifact type", row.artifact_type || "\u2014"],
+                ["fingerprint", row.fingerprint || "Unavailable"],
+                ["artifact type", row.artifact_type || "Unavailable"],
                 ["artifact family", row.artifact_family],
                 ["source tool", row.source_tool],
-                ["executable", row.executable ?? "\u2014"],
-                ["path", row.path ?? "\u2014"],
-                ["name", row.name ?? "\u2014"],
-                ["user", row.user ?? "\u2014"],
+                ["executable", row.executable ?? "Unavailable"],
+                ["path", row.path ?? "Unavailable"],
+                ["name", row.name ?? "Unavailable"],
+                ["user", row.user ?? "Unavailable"],
                 ["reasons", row.suspicious_reasons],
                 ["last run", row.last_run],
                 ["run count", row.run_count],

@@ -1,24 +1,25 @@
-/** WidgetHost -- docks visible widgets around the chat panel as always-on-top
- * floaters (req 32). The host owns per-session close/minimize/fullscreen/focus
- * for each widget window; drag/resize is owned by the ConsoleWindow primitive
- * (its rect is seeded once from initialRect). Layout is read from
- * `useWidgetLayout` and NOT mutated here -- the editor page owns persistence.
- *
- * Geometry: the center column hosts the ~820px chat panel; we place `left`
- * widgets in the region between the 216px left rail (0 in basic mode) and the
- * chat's left edge, `right` widgets between the chat's right edge and the
- * viewport, and `bottom`/`top` widgets right-aligned against the viewport
- * edge. A viewport-resize listener updates a coarse geometry signature that is
- * mixed into every widget's React key so a resize remounts the floater with a
- * fresh initialRect (ConsoleWindow's internal rect is seeded once). */
+/** WidgetHost measures the real center column and chat surface, then docks
+ * widgets only where their persisted side has readable room. When docking
+ * would clip or cover the chat, the same mounted widgets reflow into a
+ * scrollable list. Stable React keys preserve every body across resize and
+ * fullscreen transitions. Layout persistence remains owned by the editor. */
 
-import { useEffect, useMemo, useState, type CSSProperties, type JSX } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type CSSProperties,
+  type JSX,
+} from "react";
 
-import { css } from "../css";
-import { ConsoleWindow, type WindowRect } from "../window";
+import { Panel } from "../ui";
+import type { WindowRect } from "../window";
 import { WIDGET_CATALOG } from "./catalog";
 import { DEFAULT_LAYOUT, useWidgetLayout } from "./useWidgetLayout";
-import type { WidgetLayoutEntry, WidgetSide } from "./types";
+import type { WidgetCatalogEntry, WidgetLayoutEntry, WidgetProps } from "./types";
+import "./widgets.css";
 
 interface WidgetHostProps {
   moduleId: string;
@@ -28,233 +29,423 @@ interface WidgetHostProps {
   onUnbind?: () => void;
 }
 
-const MENU_BAR_H = 40; // 32px bar + 8px breathing room
-const STATUS_BAR_H = 30; // 24px bar + 6px breathing room
-const GAP_PAD = 12;
-const CHAT_HALF = 410; // ~820px chat panel
-const MIN_WIDGET_W = 160;
+interface HostMetrics {
+  width: number;
+  height: number;
+  chat: { left: number; right: number } | null;
+}
 
 interface Region {
   x: number;
+  y: number;
   w: number;
+  h: number;
 }
 
-function computeRects(
+const GAP = 12;
+const MIN_DOCK_W = 240;
+const MIN_DOCK_H = 160;
+const FOCUSABLE = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+
+function byOrder(a: WidgetLayoutEntry, b: WidgetLayoutEntry): number {
+  return a.order - b.order;
+}
+
+function allocateSizes(desired: number[], available: number, minimum: number): number[] | null {
+  const gaps = GAP * Math.max(0, desired.length - 1);
+  const minimumTotal = minimum * desired.length + gaps;
+  if (available < minimumTotal) return null;
+  const desiredTotal = desired.reduce((sum, size) => sum + size, 0) + gaps;
+  if (desiredTotal <= available) return desired;
+
+  const distributable = available - minimumTotal;
+  const weights = desired.map((size) => Math.max(0, size - minimum));
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  return desired.map((_, index) =>
+    minimum + (weightTotal > 0 ? (weights[index] / weightTotal) * distributable : distributable / desired.length),
+  );
+}
+
+function stackVertical(
   entries: WidgetLayoutEntry[],
-  vpW: number,
-  vpH: number,
-  railW: number,
-): Record<string, WindowRect> {
-  const top = MENU_BAR_H;
-  const bottomLimit = Math.max(top + 120, vpH - STATUS_BAR_H);
-  const sectionCenter = railW + (vpW - railW) / 2;
-  const chatLeft = sectionCenter - CHAT_HALF;
-  const chatRight = sectionCenter + CHAT_HALF;
+  region: Region,
+  align: "left" | "right",
+): Record<string, WindowRect> | null {
+  if (entries.length === 0) return {};
+  const availableWidth = region.w - GAP * 2;
+  const availableHeight = region.h - GAP * 2;
+  if (availableWidth < MIN_DOCK_W) return null;
+  const heights = allocateSizes(
+    entries.map((entry) => WIDGET_CATALOG[entry.kind].defaultSize.h),
+    availableHeight,
+    MIN_DOCK_H,
+  );
+  if (!heights) return null;
 
-  const leftStart = railW + GAP_PAD;
-  const leftEnd = chatLeft - GAP_PAD;
-  const rightStart = chatRight + GAP_PAD;
-  const rightEnd = vpW - GAP_PAD;
-
-  const leftRegion: Region = { x: leftStart, w: Math.max(0, leftEnd - leftStart) };
-  const rightRegion: Region = { x: rightStart, w: Math.max(0, rightEnd - rightStart) };
-
-  // Per-side cursors so entries stack top-to-bottom in their declared order.
-  const cursor: Record<WidgetSide, number> = {
-    left: top,
-    right: top,
-    top: top,
-    bottom: bottomLimit,
-  };
-
-  const sorted = [...entries].sort((a, b) => a.order - b.order);
+  const width = Math.min(availableWidth, Math.max(...entries.map((entry) => WIDGET_CATALOG[entry.kind].defaultSize.w)));
+  const x = align === "left" ? region.x + GAP : region.x + region.w - GAP - width;
   const out: Record<string, WindowRect> = {};
-
-  for (const entry of sorted) {
-    const cat = WIDGET_CATALOG[entry.kind];
-    if (!cat) continue;
-    const { w: baseW, h } = cat.defaultSize;
-
-    let x = 0;
-    let w = baseW;
-    if (entry.side === "left") {
-      // Clamp to the real gap so a floater never crosses into the chat panel.
-      // At 1280 with the rail the gap is ~98px, so the widget reads narrow
-      // rather than overlapping; below ~30px there is no usable room at all.
-      if (leftRegion.w < 30) continue;
-      w = Math.min(baseW, leftRegion.w);
-      x = leftRegion.x;
-    } else if (entry.side === "right") {
-      if (rightRegion.w < 30) continue;
-      w = Math.min(baseW, rightRegion.w);
-      x = rightStart + Math.max(0, rightRegion.w - w);
-    } else {
-      // top / bottom: right-align near the viewport edge (clock bottom-right)
-      w = Math.min(baseW, Math.max(MIN_WIDGET_W, vpW - GAP_PAD - railW - GAP_PAD));
-      x = Math.max(railW + GAP_PAD, vpW - GAP_PAD - w);
-    }
-
-    let y: number;
-    if (entry.side === "bottom") {
-      const nextTop = cursor.bottom - h;
-      y = Math.max(top, nextTop);
-      cursor.bottom = y - 10;
-    } else {
-      const startY = cursor[entry.side];
-      const maxY = bottomLimit - h;
-      y = Math.min(Math.max(top, startY), Math.max(top, maxY));
-      cursor[entry.side] = y + h + 10;
-    }
-
-    out[entry.id] = { x, y, w, h };
-  }
-
+  let y = region.y + GAP;
+  entries.forEach((entry, index) => {
+    out[entry.id] = { x, y, w: width, h: heights[index] };
+    y += heights[index] + GAP;
+  });
   return out;
 }
 
-const chipStripStyle: CSSProperties = css(
-  "position:fixed;right:10px;top:42px;z-index:41;display:flex;flex-direction:column;gap:6px;pointer-events:none;",
-);
-const chipRowStyle: CSSProperties = css(
-  "pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;box-shadow:0 4px 14px rgba(0,0,0,0.35);",
-);
-const chipDotStyle: CSSProperties = css(
-  "width:7px;height:7px;background:var(--accent);box-shadow:0 0 7px var(--accent);flex:0 0 auto;",
-);
-const chipBtnStyle: CSSProperties = css(
-  "background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:180px;",
-);
-const chipCloseStyle: CSSProperties = css(
-  "background:transparent;border:0;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;cursor:pointer;padding:0 3px;flex:0 0 auto;",
-);
+/** The chat fills the shell vertically, so top/bottom layouts use the list
+ * presentation rather than treating list-shrunk chat geometry as free dock
+ * space. Left/right docking is measured against the full center column. */
+function computeDockedRects(
+  entries: WidgetLayoutEntry[],
+  metrics: HostMetrics,
+): Record<string, WindowRect> | null {
+  const chat = metrics.chat;
+  if (!chat || metrics.width < 640 || metrics.height < 280) return null;
+  if (entries.some((entry) => entry.side === "top" || entry.side === "bottom")) return null;
+  const regions = {
+    left: { x: 0, y: 0, w: chat.left, h: metrics.height },
+    right: { x: chat.right, y: 0, w: metrics.width - chat.right, h: metrics.height },
+  };
+  const out: Record<string, WindowRect> = {};
+  for (const side of ["left", "right"] as const) {
+    const sideEntries = entries.filter((entry) => entry.side === side).sort(byOrder);
+    const placed = stackVertical(sideEntries, regions[side], side);
+    if (!placed) return null;
+    Object.assign(out, placed);
+  }
+  return out;
+}
+
+interface WidgetSurfaceProps {
+  entry: WidgetLayoutEntry;
+  catalog: WidgetCatalogEntry;
+  rect: WindowRect | undefined;
+  docked: boolean;
+  focused: boolean;
+  fullscreen: boolean;
+  fullscreenActive: boolean;
+  widgetProps: WidgetProps;
+  onFocus: () => void;
+  onMinimize: () => void;
+  onClose: () => void;
+  onToggleFullscreen: () => void;
+}
+
+function WidgetSurface({
+  entry,
+  catalog,
+  rect,
+  docked,
+  focused,
+  fullscreen,
+  fullscreenActive,
+  widgetProps,
+  onFocus,
+  onMinimize,
+  onClose,
+  onToggleFullscreen,
+}: WidgetSurfaceProps): JSX.Element {
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasFullscreenRef = useRef(false);
+
+  useEffect(() => {
+    if (fullscreen) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      fullscreenButtonRef.current?.focus();
+    } else if (wasFullscreenRef.current) {
+      const previous = previousFocusRef.current;
+      if (previous?.isConnected) previous.focus();
+      else fullscreenButtonRef.current?.focus();
+      previousFocusRef.current = null;
+    }
+    wasFullscreenRef.current = fullscreen;
+  }, [fullscreen]);
+
+  const itemStyle: CSSProperties | undefined = docked && !fullscreen && rect
+    ? {
+        left: rect.x,
+        top: rect.y,
+        width: rect.w,
+        height: rect.h,
+        zIndex: focused ? 2 : 1,
+      }
+    : undefined;
+
+  function onSurfaceKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (!fullscreen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggleFullscreen();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const controls = Array.from(surface.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (element) => element.getClientRects().length > 0 && element.getAttribute("aria-hidden") !== "true",
+    );
+    if (controls.length === 0) {
+      event.preventDefault();
+      fullscreenButtonRef.current?.focus();
+      return;
+    }
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || !surface.contains(active))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !surface.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  return (
+    <li
+      className={`widget-host__item${fullscreen ? " widget-host__item--fullscreen" : ""}`}
+      style={itemStyle}
+      onMouseDownCapture={onFocus}
+      onFocusCapture={onFocus}
+    >
+      <div
+        ref={surfaceRef}
+        className="widget-host__surface"
+        role={fullscreen ? "dialog" : "region"}
+        aria-label={`${catalog.title} widget`}
+        aria-modal={fullscreen ? true : undefined}
+        aria-hidden={fullscreenActive && !fullscreen ? true : undefined}
+        onKeyDown={onSurfaceKeyDown}
+      >
+        <Panel
+          title={catalog.title}
+          eyebrow={`${entry.side} dock`}
+          padding="none"
+          className="widget-host__panel"
+          actions={(
+            <div className="widget-host__actions">
+              {catalog.canFullscreen ? (
+                <button
+                  ref={fullscreenButtonRef}
+                  type="button"
+                  className="widget-button"
+                  onClick={onToggleFullscreen}
+                  aria-label={fullscreen ? `Exit fullscreen for ${catalog.title}` : `Open ${catalog.title} fullscreen`}
+                >
+                  {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="widget-button"
+                onClick={onMinimize}
+                aria-label={`Minimize ${catalog.title}`}
+              >
+                Minimize
+              </button>
+              <button
+                type="button"
+                className="widget-button"
+                onClick={onClose}
+                aria-label={`Close ${catalog.title}`}
+              >
+                Close
+              </button>
+            </div>
+          )}
+        >
+          {catalog.render(widgetProps)}
+        </Panel>
+      </div>
+    </li>
+  );
+}
 
 export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
-  const { moduleId, boundId, adv, onOpenPage } = props;
+  const { moduleId, boundId, onOpenPage } = props;
   const { data: layout } = useWidgetLayout();
   const effective = layout ?? DEFAULT_LAYOUT;
+  const hostRef = useRef<HTMLElement>(null);
 
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const [minimized, setMinimized] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [fullscreenId, setFullscreenId] = useState<string | null>(null);
-  const [vp, setVp] = useState(() => ({
-    w: typeof window !== "undefined" ? window.innerWidth : 1440,
-    h: typeof window !== "undefined" ? window.innerHeight : 900,
-  }));
+  const [metrics, setMetrics] = useState<HostMetrics>({ width: 0, height: 0, chat: null });
 
   useEffect(() => {
-    const onResize = () => setVp({ w: window.innerWidth, h: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const host = hostRef.current;
+    const center = host?.parentElement;
+    if (!host || !center) return undefined;
+    const chat = center.querySelector<HTMLElement>(".chat-console");
+    const measure = (): void => {
+      const centerRect = center.getBoundingClientRect();
+      const chatRect = chat?.getBoundingClientRect();
+      setMetrics({
+        width: centerRect.width,
+        height: centerRect.height,
+        chat: chatRect
+          ? {
+              left: chatRect.left - centerRect.left,
+              right: chatRect.right - centerRect.left,
+            }
+          : null,
+      });
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(center);
+    if (chat) observer?.observe(chat);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
 
-  const railW = adv ? 216 : 0;
-  const geoSig = `${railW}:${Math.round(vp.w / 80)}:${Math.round(vp.h / 80)}`;
-
   const visible = useMemo(
-    () => effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && !minimized.has(e.id)),
+    () => effective.widgets
+      .filter((entry) => !entry.hidden && !closed.has(entry.id) && !minimized.has(entry.id))
+      .sort(byOrder),
     [effective, closed, minimized],
   );
-  const rects = useMemo(() => computeRects(visible, vp.w, vp.h, railW), [visible, vp.w, vp.h, railW]);
+  const rects = useMemo(() => computeDockedRects(visible, metrics), [visible, metrics]);
+  const docked = rects !== null;
+  const minimizedEntries = effective.widgets
+    .filter((entry) => !entry.hidden && !closed.has(entry.id) && minimized.has(entry.id))
+    .sort(byOrder);
 
-  const minimizedEntries = effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && minimized.has(e.id));
+  const restoreHostFocus = (): void => {
+    requestAnimationFrame(() => {
+      if (hostRef.current) {
+        hostRef.current.focus();
+        return;
+      }
+      document.querySelector<HTMLElement>(".chat-console__input")?.focus();
+    });
+  };
 
-  const handleClose = (id: string) => {
-    setClosed((prev) => {
-      const next = new Set(prev);
+  const handleClose = (id: string): void => {
+    const shouldRestoreFocus = hostRef.current?.contains(document.activeElement) ?? false;
+    setClosed((previous) => {
+      const next = new Set(previous);
       next.add(id);
       return next;
     });
-    setMinimized((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
+    setMinimized((previous) => {
+      if (!previous.has(id)) return previous;
+      const next = new Set(previous);
       next.delete(id);
       return next;
     });
     if (focusedId === id) setFocusedId(null);
     if (fullscreenId === id) setFullscreenId(null);
+    if (shouldRestoreFocus) restoreHostFocus();
   };
 
-  const handleMinimize = (id: string) => {
-    setMinimized((prev) => {
-      const next = new Set(prev);
+  const handleMinimize = (id: string): void => {
+    const shouldRestoreFocus = hostRef.current?.contains(document.activeElement) ?? false;
+    setMinimized((previous) => {
+      const next = new Set(previous);
       next.add(id);
       return next;
     });
     if (focusedId === id) setFocusedId(null);
     if (fullscreenId === id) setFullscreenId(null);
+    if (shouldRestoreFocus) restoreHostFocus();
   };
 
-  const restore = (id: string) => {
-    setMinimized((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
+  const restore = (id: string): void => {
+    setMinimized((previous) => {
+      if (!previous.has(id)) return previous;
+      const next = new Set(previous);
       next.delete(id);
       return next;
     });
     setFocusedId(id);
+    restoreHostFocus();
   };
 
+  const widgetProps: WidgetProps = { moduleId, boundId, onOpenPage, onUnbind: props.onUnbind };
+  if (visible.length === 0 && minimizedEntries.length === 0) return null;
+
   return (
-    <>
-      {visible.map((entry) => {
-        const cat = WIDGET_CATALOG[entry.kind];
-        if (!cat) return null;
-        const rect = rects[entry.id];
-        if (!rect) return null;
-        return (
-          <ConsoleWindow
-            key={`${entry.id}:${geoSig}`}
-            id={entry.id}
-            title={cat.title}
-            kind="floater"
-            initialRect={rect}
-            minSize={{ w: Math.min(160, rect.w), h: Math.min(110, rect.h) }}
-            canFullscreen={cat.canFullscreen}
-            isFocused={focusedId === entry.id}
-            isFullscreen={fullscreenId === entry.id}
-            onFocus={() => setFocusedId(entry.id)}
-            onClose={() => handleClose(entry.id)}
-            onMinimize={() => handleMinimize(entry.id)}
-            onToggleFullscreen={
-              cat.canFullscreen
-                ? () => setFullscreenId((cur) => (cur === entry.id ? null : entry.id))
-                : undefined
-            }
-          >
-            {cat.render({ moduleId, boundId, onOpenPage, onUnbind: props.onUnbind })}
-          </ConsoleWindow>
-        );
-      })}
+    <section
+      ref={hostRef}
+      className={`widget-host ${docked ? "widget-host--docked" : "widget-host--list"}`}
+      aria-label="Chat widgets"
+      tabIndex={-1}
+    >
+      {!docked ? (
+        <header className="widget-host__header">
+          <h2>Widgets</h2>
+          <p>
+            {visible.length} shown · {minimizedEntries.length} minimized. Scroll for all widget content.
+          </p>
+        </header>
+      ) : null}
+      <ul className="widget-host__list">
+        {visible.map((entry) => {
+          const catalog = WIDGET_CATALOG[entry.kind];
+          return (
+            <WidgetSurface
+              key={entry.id}
+              entry={entry}
+              catalog={catalog}
+              rect={rects?.[entry.id]}
+              docked={docked}
+              focused={focusedId === entry.id}
+              fullscreen={fullscreenId === entry.id}
+              fullscreenActive={fullscreenId !== null}
+              widgetProps={widgetProps}
+              onFocus={() => setFocusedId(entry.id)}
+              onMinimize={() => handleMinimize(entry.id)}
+              onClose={() => handleClose(entry.id)}
+              onToggleFullscreen={() => {
+                if (catalog.canFullscreen) {
+                  setFullscreenId((current) => (current === entry.id ? null : entry.id));
+                }
+              }}
+            />
+          );
+        })}
+      </ul>
       {minimizedEntries.length > 0 ? (
-        <div style={chipStripStyle}>
-          {minimizedEntries.map((entry) => {
-            const cat = WIDGET_CATALOG[entry.kind];
-            const title = cat?.title ?? entry.kind;
-            return (
-              <div key={entry.id} style={chipRowStyle}>
-                <span style={chipDotStyle} />
-                <button
-                  type="button"
-                  onClick={() => restore(entry.id)}
-                  title={`restore ${title}`}
-                  style={chipBtnStyle}
-                >
-                  {title}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleClose(entry.id)}
-                  title={`close ${title}`}
-                  style={chipCloseStyle}
-                >
-                  {"\u2715"}
-                </button>
-              </div>
-            );
-          })}
+        <div className="widget-host__minimized">
+          <h3 className="widget-host__minimized-title">Minimized widgets</h3>
+          <ul className="widget-host__minimized-list">
+            {minimizedEntries.map((entry) => {
+              const title = WIDGET_CATALOG[entry.kind]?.title ?? entry.kind;
+              return (
+                <li key={entry.id}>
+                  <button type="button" className="widget-host__restore" onClick={() => restore(entry.id)}>
+                    Restore {title}
+                  </button>
+                  <button
+                    type="button"
+                    className="widget-button"
+                    onClick={() => handleClose(entry.id)}
+                    aria-label={`Close ${title}`}
+                  >
+                    Close
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       ) : null}
-    </>
+    </section>
   );
 }

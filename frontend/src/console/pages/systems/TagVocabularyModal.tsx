@@ -12,7 +12,7 @@
  * primary control adds a new tag key; the issues list enforces the tag_key
  * format rule before the add can fire.
  */
-import { useState, type JSX } from "react";
+import { useRef, useState, type JSX } from "react";
 
 import { apiErrDetail } from "../../../api/parse";
 import {
@@ -20,16 +20,19 @@ import {
   useDeleteVocabEntry,
   useTagVocabulary,
 } from "../../../api/systems";
-import { css } from "../../css";
+import { Dialog, QueryState } from "../../ui";
 import { WizardShell, type WizardFieldIssue } from "../../wizards";
+import "../vulnerability/styles.css";
 
 const TAG_KEY_RE = /^[a-z0-9_-]+$/;
 
 /** Validate the pending tag key. Empty or off-pattern keys block the add. */
 function computeIssues(tagKey: string): WizardFieldIssue[] {
   const key = tagKey.trim();
-  if (!key) return [{ label: "tag key", reason: "required" }];
-  if (!TAG_KEY_RE.test(key)) return [{ label: "tag key", reason: "must match ^[a-z0-9_-]+$" }];
+  if (!key) return [{ label: "Tag key", reason: "Enter a tag key.", fieldId: "vocabulary-tag-key" }];
+  if (!TAG_KEY_RE.test(key)) {
+    return [{ label: "Tag key", reason: "Use only lowercase letters, numbers, underscores, and hyphens.", fieldId: "vocabulary-tag-key" }];
+  }
   return [];
 }
 
@@ -43,6 +46,8 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
   const del = useDeleteVocabEntry();
   const [tagKey, setTagKey] = useState<string>("");
   const [description, setDescription] = useState<string>("");
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const removeRefs = useRef(new Map<string, HTMLButtonElement>());
 
   const entries = vocabQ.data ?? [];
   const issues = computeIssues(tagKey);
@@ -61,117 +66,152 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
   };
 
   return (
-    <div
-      style={css(
-        "position:fixed;inset:0;z-index:64;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:24px;",
-      )}
-      onClick={props.onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={css(
-          "width:100%;max-width:560px;height:min(640px,calc(100vh - 48px));background:var(--surface-card);border:1px solid var(--border);border-radius:4px;box-shadow:0 12px 60px rgba(0,0,0,0.6);display:flex;flex-direction:column;position:relative;",
-        )}
+    <Dialog title="Tag vocabulary" onClose={props.onClose} wide>
+      <WizardShell
+        steps={[{
+          id: "vocab",
+          title: "Manage tag keys",
+          purpose: "Manage the keys operators may assign to systems. Unknown keys are rejected at assignment time.",
+        }]}
+        current={0}
+        issues={issues}
+        onBack={props.onClose}
+        onNext={doAdd}
+        onFinish={doAdd}
+        finishLabel="Add tag key"
+        busy={create.isPending}
+        error={create.isError ? apiErrDetail(create.error) : null}
+        onRetry={create.isError ? doAdd : undefined}
+        retryLabel="Retry add"
       >
-        <button
-          type="button"
-          onClick={props.onClose}
-          aria-label="close"
-          style={{
-            ...css("width:24px;height:28px;display:flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-size:12px;"),
-            position: "absolute",
-            top: 8,
-            right: 8,
-            zIndex: 2,
-          }}
-        >
-          {"\u2715"}
-        </button>
-        <WizardShell
-          heading="tag vocabulary"
-          steps={[{
-            id: "vocab",
-            title: "manage tag keys",
-            purpose: "tag keys an operator may assign to a system; an unknown key is rejected at assignment time.",
-          }]}
-          current={0}
-          issues={issues}
-          onBack={() => {}}
-          onNext={() => {}}
-          onFinish={doAdd}
-          finishLabel="add tag key"
-          busy={create.isPending}
-          error={create.isError ? "server: " + apiErrDetail(create.error) : null}
-        >
-          <div>
-            <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;")}>
-              vocabulary {entries.length ? "(" + entries.length + ")" : ""}
-            </div>
-            <div style={css("border:1px solid var(--border-soft);border-radius:4px;overflow:hidden;")}>
-              {vocabQ.isLoading ? (
-                <div style={css("padding:18px;text-align:center;font-size:11px;color:var(--text-faint);")}>loading {"\u2026"}</div>
-              ) : vocabQ.isError ? (
-                <div style={css("padding:18px;text-align:center;font-size:11px;color:var(--status-warn);")}>
-                  could not load vocabulary {"\u2014"} {apiErrDetail(vocabQ.error)}
-                </div>
-              ) : entries.length === 0 ? (
-                <div style={css("padding:20px;text-align:center;font-size:11px;color:var(--text-muted);")}>
-                  no tag keys yet {"\u2014"} add one below.
-                </div>
-              ) : entries.map((v) => (
-                <div
-                  key={v.id}
-                  style={css("display:grid;grid-template-columns:150px 1fr auto;gap:10px;align-items:center;padding:7px 11px;border-bottom:1px solid var(--border-faint);")}
-                >
-                  <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{v.tag_key}</span>
-                  <span style={css("font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{v.description || "\u2014"}</span>
-                  {v.is_system_default ? (
-                    <span style={css("font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);border-radius:2px;padding:2px 6px;")}>default</span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => del.mutate(v.tag_key)}
-                      disabled={del.isPending}
-                      style={css("padding:0 8px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:#ff5f87;background:transparent;border:1px solid #ff5f8759;border-radius:2px;cursor:pointer;")}
-                    >
-                      remove
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            {del.isError ? (
-              <div style={css("margin-top:6px;font-size:11px;color:var(--status-warn);")}>
-                remove failed {"\u2014"} {apiErrDetail(del.error)}
-              </div>
-            ) : null}
-          </div>
+        <section className="vuln-stack" aria-labelledby="vocabulary-list-heading">
+          <h3 id="vocabulary-list-heading" className="vuln-field-label" style={{ margin: 0 }}>
+            Vocabulary{entries.length ? ` (${entries.length})` : ""}
+          </h3>
+          {vocabQ.isError && vocabQ.data !== undefined ? (
+            <QueryState error={vocabQ.error} onRetry={() => void vocabQ.refetch()} />
+          ) : null}
+          <QueryState
+            loading={vocabQ.isLoading}
+            error={vocabQ.isError && vocabQ.data === undefined ? vocabQ.error : null}
+            empty={!vocabQ.isError && entries.length === 0}
+            emptyTitle="No tag keys yet"
+            emptyText="Add a key below to make it available for assignment to systems."
+            onRetry={() => void vocabQ.refetch()}
+          >
+            <ul className="vuln-event-list" aria-label="Tag vocabulary entries">
+              {entries.map((entry) => {
+                const isPendingDelete = pendingDelete === entry.tag_key;
+                const deleteHelpId = `vocabulary-delete-${entry.id}`;
+                return (
+                  <li key={entry.id} className="vuln-tag-row">
+                    <div className="vuln-code">{entry.tag_key}</div>
+                    <p className="vuln-prose" style={{ margin: 0 }}>{entry.description || "No description provided."}</p>
+                    {entry.is_system_default ? (
+                      <span className="vuln-chip">System default</span>
+                    ) : isPendingDelete ? (
+                      <div className="vuln-actions">
+                        <button
+                          type="button"
+                          className="vuln-btn vuln-btn--danger"
+                          aria-label={`Confirm removal of ${entry.tag_key} from the vocabulary`}
+                          aria-describedby={deleteHelpId}
+                          onClick={() => del.mutate(entry.tag_key, {
+                            onSuccess: () => {
+                              setPendingDelete((current) => current === entry.tag_key ? null : current);
+                              requestAnimationFrame(() => document.getElementById("vocabulary-tag-key")?.focus());
+                            },
+                          })}
+                          disabled={del.isPending}
+                        >
+                          {del.isPending ? "Removing…" : "Confirm removal"}
+                        </button>
+                        <button
+                          type="button"
+                          className="vuln-btn"
+                          onClick={() => {
+                            setPendingDelete(null);
+                            requestAnimationFrame(() => removeRefs.current.get(entry.tag_key)?.focus());
+                          }}
+                          disabled={del.isPending}
+                          autoFocus
+                        >
+                          Keep key
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        ref={(element) => {
+                          if (element) removeRefs.current.set(entry.tag_key, element);
+                          else removeRefs.current.delete(entry.tag_key);
+                        }}
+                        type="button"
+                        className="vuln-btn vuln-btn--danger"
+                        aria-label={`Remove ${entry.tag_key} from the vocabulary`}
+                        onClick={() => { del.reset(); setPendingDelete(entry.tag_key); }}
+                        disabled={del.isPending}
+                      >
+                        Remove
+                      </button>
+                    )}
+                    {isPendingDelete ? (
+                      <div style={{ gridColumn: "1 / -1" }}>
+                        <p id={deleteHelpId} className="vuln-error" style={{ margin: 0 }}>
+                          Remove {entry.tag_key}? New assignments using this key will be rejected until the key is added again.
+                        </p>
+                        {del.isError ? (
+                          <p className="vuln-error" role="alert">
+                            Remove failed: {apiErrDetail(del.error)} The key remains in the vocabulary; retry when ready.
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </QueryState>
+        </section>
 
-          <div style={css("border-top:1px solid var(--border-soft);padding-top:12px;display:flex;flex-direction:column;gap:9px;")}>
-            <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>new tag key</span>
-            <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-              <span style={css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);")}>tag key</span>
+        <section className="vuln-stack" aria-labelledby="new-vocabulary-key-heading">
+          <h3 id="new-vocabulary-key-heading" className="vuln-field-label" style={{ margin: 0 }}>New tag key</h3>
+          <div className="vuln-form-grid">
+            <div className="vuln-field">
+              <label className="vuln-field-label" htmlFor="vocabulary-tag-key">Tag key (required)</label>
               <input
+                id="vocabulary-tag-key"
+                className="vuln-input vuln-input--code"
                 type="text"
                 value={tagKey}
-                onChange={(e) => setTagKey(e.target.value)}
-                placeholder="lowercase alphanumeric + underscore/hyphen"
-                style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:3px;")}
+                onChange={(event) => setTagKey(event.target.value)}
+                placeholder="For example, production-eu"
+                required
+                aria-invalid={issues.length > 0}
+                aria-describedby={`vocabulary-tag-key-help${issues.length ? " vocabulary-tag-key-error" : ""}`}
+                data-dialog-initial-focus
               />
-              <span style={css("font-size:11px;color:var(--text-faint);")}>pattern ^[a-z0-9_-]+$</span>
-            </label>
-            <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-              <span style={css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);")}>description</span>
+              <span id="vocabulary-tag-key-help" className="vuln-help">
+                Use lowercase letters, numbers, underscores, and hyphens. Matching pattern: ^[a-z0-9_-]+$.
+              </span>
+              {issues[0] ? <span id="vocabulary-tag-key-error" className="vuln-error">{issues[0].reason}</span> : null}
+            </div>
+            <div className="vuln-field">
+              <label className="vuln-field-label" htmlFor="vocabulary-description">Description</label>
               <textarea
+                id="vocabulary-description"
+                className="vuln-textarea"
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                rows={2}
-                style={css("resize:vertical;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;line-height:1.45;border-radius:3px;")}
+                onChange={(event) => setDescription(event.target.value)}
+                rows={3}
+                aria-describedby="vocabulary-description-help"
               />
-            </label>
+              <span id="vocabulary-description-help" className="vuln-help">
+                Explain the key’s purpose so operators can choose it correctly. Long descriptions remain fully visible in the vocabulary list.
+              </span>
+            </div>
           </div>
-        </WizardShell>
-      </div>
-    </div>
+        </section>
+      </WizardShell>
+    </Dialog>
   );
 }

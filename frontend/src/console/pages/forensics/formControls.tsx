@@ -6,27 +6,45 @@
  * ad-hoc styling.
  */
 import type { ChangeEvent, JSX, KeyboardEvent, ReactNode } from "react";
-import { useState } from "react";
+import { createContext, useContext, useId, useState } from "react";
 
 import { css } from "../../css";
-import { CtlBtn, H, dotStyle } from "./panels";
+import { Dialog } from "../../ui/Dialog";
+import { CtlBtn, H } from "./panels";
 
-/* --- typed form primitives -------------------------------------------- */
+interface FieldA11y {
+  labelId: string;
+  hintId?: string;
+}
+
+const FieldA11yContext = createContext<FieldA11y | null>(null);
+
+function useFieldA11yProps(): { "aria-labelledby"?: string; "aria-describedby"?: string } {
+  const field = useContext(FieldA11yContext);
+  return {
+    "aria-labelledby": field?.labelId,
+    "aria-describedby": field?.hintId,
+  };
+}
 
 const inputBase =
-  "width:100%;box-sizing:border-box;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);";
+  "width:100%;box-sizing:border-box;min-height:32px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);padding:6px 8px;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.4;color:var(--text-primary);";
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }): JSX.Element {
+  const labelId = useId();
+  const hintId = useId();
   return (
-    <label style={css("display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);")}>
-      <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>
-        {label}
-      </span>
-      {children}
-      {hint ? (
-        <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.03em;")}>{hint}</span>
-      ) : null}
-    </label>
+    <FieldA11yContext.Provider value={{ labelId, hintId: hint ? hintId : undefined }}>
+      <div style={css("display:flex;flex-direction:column;gap:6px;min-width:0;font-family:var(--font-sans,system-ui);")}>
+        <span id={labelId} style={css("font-size:var(--text-body,0.875rem);font-weight:600;line-height:1.4;color:var(--text-primary);")}>
+          {label}
+        </span>
+        {children}
+        {hint ? (
+          <span id={hintId} style={css("font-size:var(--text-meta,0.75rem);line-height:1.4;color:var(--text-muted);")}>{hint}</span>
+        ) : null}
+      </div>
+    </FieldA11yContext.Provider>
   );
 }
 
@@ -35,18 +53,22 @@ export function TextInput({
   onChange,
   placeholder,
   onEnter,
+  readOnly,
 }: {
   value: string;
-  onChange: (v: string) => void;
+  onChange?: (v: string) => void;
   placeholder?: string;
   onEnter?: () => void;
+  readOnly?: boolean;
 }): JSX.Element {
   return (
     <input
       type="text"
       value={value}
       placeholder={placeholder}
-      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
+      readOnly={readOnly}
+      {...useFieldA11yProps()}
+      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange?.(e.target.value)}
       onKeyDown={
         onEnter
           ? (e: KeyboardEvent<HTMLInputElement>) => {
@@ -79,6 +101,7 @@ export function NumberInput({
       value={value}
       min={min}
       max={max}
+      {...useFieldA11yProps()}
       onChange={(e: ChangeEvent<HTMLInputElement>) => {
         const n = Number(e.target.value);
         if (Number.isFinite(n)) onChange(n);
@@ -104,6 +127,7 @@ export function TextArea({
       value={value}
       rows={rows ?? 4}
       placeholder={placeholder}
+      {...useFieldA11yProps()}
       onChange={(e: ChangeEvent<HTMLTextAreaElement>) => onChange(e.target.value)}
       style={css(inputBase + "resize:vertical;font-family:var(--font-mono);line-height:1.5;")}
     />
@@ -114,14 +138,18 @@ export function Select<T extends string>({
   value,
   onChange,
   options,
+  ariaLabel,
 }: {
   value: T | "";
   onChange: (v: T | "") => void;
   options: { value: T | ""; label: string }[];
+  ariaLabel?: string;
 }): JSX.Element {
   return (
     <select
       value={value}
+      aria-label={ariaLabel}
+      {...useFieldA11yProps()}
       onChange={(e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value as T | "")}
       style={css(inputBase + "cursor:pointer;")}
     >
@@ -146,7 +174,7 @@ export function Checkbox({
   return (
     <label
       style={css(
-        "display:inline-flex;align-items:center;gap:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);cursor:pointer;",
+        "display:inline-flex;align-items:center;gap:8px;min-height:32px;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);color:var(--text-primary);cursor:pointer;",
       )}
     >
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
@@ -183,14 +211,15 @@ export function ChipInput({
         <span
           key={v + i}
           style={css(
-            "display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;color:var(--text-primary);background:var(--surface-chrome);",
+            "display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border:1px solid var(--border-soft);border-radius:2px;font-size:var(--text-body,0.875rem);color:var(--text-primary);background:var(--surface-chrome);",
           )}
         >
           {v}
           <button
             type="button"
+            aria-label={`Remove ${v}`}
             onClick={() => onChange(values.filter((_, j) => j !== i))}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:11px;line-height:1;")}
+            style={css("min-width:24px;min-height:24px;background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-size:var(--text-body,0.875rem);line-height:1;")}
           >
             {"\u2715"}
           </button>
@@ -200,6 +229,8 @@ export function ChipInput({
         type="text"
         value={text}
         placeholder={placeholder}
+        aria-label={placeholder ?? "Add value"}
+        {...useFieldA11yProps()}
         onChange={(e: ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
         onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
           if (e.key === "Enter" || e.key === ",") {
@@ -210,7 +241,7 @@ export function ChipInput({
           }
         }}
         style={css(
-          "flex:1;min-width:60px;border:0;background:transparent;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;outline:none;",
+          "flex:1;min-width:8rem;min-height:28px;border:0;background:transparent;color:var(--text-primary);font-family:var(--font-mono);font-size:var(--text-body,0.875rem);",
         )}
       />
     </div>
@@ -227,11 +258,12 @@ export function Radio<T extends string>({
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
 }): JSX.Element {
+  const name = useId();
   return (
-    <div style={css("display:flex;gap:14px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>
+    <div role="radiogroup" {...useFieldA11yProps()} style={css("display:flex;flex-wrap:wrap;gap:12px;font-size:var(--text-body,0.875rem);color:var(--text-primary);")}>
       {options.map((o) => (
         <label key={o.value} style={css("display:inline-flex;align-items:center;gap:6px;cursor:pointer;")}>
-          <input type="radio" checked={value === o.value} onChange={() => onChange(o.value)} />
+          <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
           {o.label}
         </label>
       ))}
@@ -256,52 +288,44 @@ export function FormBox({
   error?: string | null;
   children: ReactNode;
 }): JSX.Element {
+  const formId = useId();
   return (
-    <div
-      style={css(
-        "position:absolute;inset:0;background:color-mix(in srgb,var(--surface-page) 78%,transparent);display:flex;align-items:center;justify-content:center;z-index:10;padding:32px;",
-      )}
+    <Dialog
+      title={title}
+      onClose={onCancel}
+      footer={
+        <>
+          <CtlBtn label="Cancel" tone="muted" onClick={onCancel} />
+          <CtlBtn
+            label={submitting ? "Submitting\u2026" : submitLabel}
+            tone="accent"
+            type="submit"
+            form={formId}
+            disabled={submitting}
+          />
+        </>
+      }
     >
-      <div
-        style={css(
-          "width:min(540px,100%);max-height:100%;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:var(--surface-card);box-shadow:0 12px 36px rgba(0,0,0,0.55);display:flex;flex-direction:column;",
-        )}
+      <form
+        id={formId}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!submitting) onSubmit();
+        }}
+        style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}
       >
-        <div
-          style={css(
-            "display:flex;align-items:center;gap:10px;padding:9px 13px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);",
-          )}
-        >
-          <span style={dotStyle} />
-          <span>{title}</span>
-          <span style={css("flex:1;")} />
-          <button
-            type="button"
-            onClick={onCancel}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:14px;")}
-          >
-            {"\u2715"}
-          </button>
-        </div>
-        <div style={css("padding:16px 18px;display:flex;flex-direction:column;gap:14px;")}>{children}</div>
+        {children}
         {error ? (
           <div
+            role="alert"
             style={css(
-              `margin:0 18px 10px;padding:8px 10px;border:1px solid ${H.danger}66;border-radius:2px;background:${H.danger}11;color:${H.danger};font-family:var(--font-mono);font-size:11px;`,
+              `padding:10px 12px;border:1px solid ${H.danger};border-radius:var(--radius-md,3px);color:var(--text-primary);background:color-mix(in srgb,${H.danger} 12%,transparent);font-size:var(--text-body,0.875rem);line-height:1.5;overflow-wrap:anywhere;`,
             )}
           >
             {error}
           </div>
         ) : null}
-        <div
-          style={css(
-            "display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border);background:var(--surface-chrome);",
-          )}
-        >
-          <CtlBtn label="cancel" tone="muted" onClick={onCancel} />
-          <CtlBtn label={submitting ? "submitting\u2026" : submitLabel} tone="accent" onClick={onSubmit} disabled={submitting} />
-        </div>
-      </div>
-    </div>
+      </form>
+    </Dialog>
   );
 }

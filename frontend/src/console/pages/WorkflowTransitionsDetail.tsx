@@ -5,6 +5,8 @@ import type { JSX } from "react";
 import { useWorkflowTransition } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { css } from "../css";
+import { Panel, QueryState } from "../ui";
+import StructuredValue from "./StructuredValue";
 
 /** One row of GET /admin/workflows/runs/{run_id}/transitions
  * (schemas/transitions.py TransitionView). `input_hash`/`output_hash` are
@@ -23,11 +25,6 @@ interface Transition {
   task_id: string | null;
 }
 
-// The detail panel body is a `140px 1fr` CSS grid (DataPage.tsx ~1158); a
-// bespoke detail body must span both tracks or it collapses into the 140px
-// label column. Mirrors the grid-column span TeamCrossDetail / WorkspaceTargets
-// use.
-const SPAN = "grid-column:1/-1;";
 const FAINT = "color:var(--text-faint);";
 const MONO = "font-family:var(--font-mono);";
 
@@ -63,41 +60,41 @@ function fmtDuration(ms: number | null): string {
 /** One transition rendered as a card: seq gutter, from -> to, timestamp, the
  * triggering event, duration, and (when present) the redacted error class +
  * message. */
-function TransitionCard({ t, selected, onSelect }: { t: Transition; selected?: boolean; onSelect?: (t: Transition) => void }): JSX.Element {
+function TransitionCard({ t, selected, onSelect }: { t: Transition; selected: boolean; onSelect: (t: Transition) => void }): JSX.Element {
   return (
-    <div
-      onClick={onSelect ? () => onSelect(t) : undefined}
+    <button
+      type="button"
+      onClick={() => onSelect(t)}
+      aria-pressed={selected}
       style={css(
-        `border:1px solid ${selected ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;padding:6px 8px;display:flex;flex-direction:column;gap:3px;min-width:0;${onSelect ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : ""}`,
+        `width:100%;min-height:44px;text-align:left;border:1px solid ${selected ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;padding:8px 12px;display:flex;flex-direction:column;gap:4px;min-width:0;cursor:pointer;font-family:var(--font-sans);font-size:0.875rem;color:var(--text-primary);${selected ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : "background:transparent;"}`,
       )}
     >
-      <div style={css("display:flex;align-items:baseline;gap:8px;min-width:0;")}>
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
-        <span style={css(MONO + "font-size:11px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
+      <span style={css("display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0;")}>
+        <span style={css(MONO + "font-size:0.75rem;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
+        <span style={css(MONO + "font-size:0.875rem;color:var(--text-primary);min-width:0;overflow-wrap:anywhere;")}>
           {t.from_state ?? "\u2205"} {"\u2192"} {t.to_state}
         </span>
         <span style={css("flex:1;")} />
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>{t.happened_at}</span>
-      </div>
-      <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;")}>
-        <span style={css(FAINT)}>event</span>
+        <time style={css(MONO + "font-size:0.75rem;" + FAINT)}>{t.happened_at}</time>
+      </span>
+      <span style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.875rem;")}>
+        <span style={css(FAINT)}>Event</span>
         <span style={css(MONO + "color:var(--text-muted);")}>{t.event}</span>
         {t.duration_ms != null ? (
           <>
-            <span style={css(FAINT)}>took</span>
+            <span style={css(FAINT)}>Duration</span>
             <span style={css(MONO + "color:var(--text-muted);")}>{fmtDuration(t.duration_ms)}</span>
           </>
         ) : null}
-        {t.error_class ? (
-          <span style={css(MONO + "color:var(--status-warn);")}>{t.error_class}</span>
-        ) : null}
-      </div>
+        {t.error_class ? <span style={css(MONO + "color:var(--status-warn);")}>{t.error_class}</span> : null}
+      </span>
       {t.error_message ? (
-        <div style={css(MONO + "font-size:11px;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
+        <span style={css("font-size:0.875rem;color:var(--status-warn);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
           {t.error_message}
-        </div>
+        </span>
       ) : null}
-    </div>
+    </button>
   );
 }
 
@@ -115,16 +112,16 @@ function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq:
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        style={css("text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:6px 8px;background:transparent;cursor:pointer;display:flex;align-items:baseline;gap:8px;min-width:0;")}
+        style={css("width:100%;min-height:44px;text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:8px 12px;background:transparent;color:var(--text-primary);cursor:pointer;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0;font-family:var(--font-sans);")}
       >
-        <span style={css(MONO + "font-size:11px;flex:0 0 auto;" + FAINT)}>
+        <span style={css(MONO + "font-size:0.875rem;flex:0 0 auto;" + FAINT)}>
           {open ? "\u25be" : "\u25b8"} #{first.seq}{"\u2013"}{last.seq}
         </span>
-        <span style={css(MONO + "font-size:11px;color:var(--text-primary);min-width:0;word-break:break-word;")}>
+        <span style={css(MONO + "font-size:0.875rem;color:var(--text-primary);min-width:0;word-break:break-word;")}>
           {first.from_state ?? "\u2205"} {"\u2192"} {first.to_state}
         </span>
         <span style={css("flex:1;")} />
-        <span style={css(MONO + "font-size:11px;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
+        <span style={css(MONO + "font-size:0.875rem;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
       </button>
       {open ? (
         <div style={css("display:flex;flex-direction:column;gap:4px;padding-left:10px;margin-left:4px;border-left:1px solid var(--border-soft);")}>
@@ -168,9 +165,9 @@ function buildStateMachine(rows: Transition[]): { nodes: StateNode[]; edges: Sta
   return { nodes, edges: [...edgeCounts.values()] };
 }
 
-const NODE_W = 150;
-const NODE_H = 30;
-const DIAGRAM_W = 480;
+const NODE_W = 190;
+const NODE_H = 32;
+const DIAGRAM_W = 560;
 const NODE_X = 24;
 
 function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
@@ -183,10 +180,10 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
   return (
     <svg
       role="img"
-      aria-label="observed state machine"
+      aria-label={`Observed state machine with states: ${nodes.map((node) => node.state).join(", ")}`}
       width={DIAGRAM_W}
       height={height}
-      style={{ maxWidth: "100%", display: "block" }}
+      style={{ maxWidth: "none", display: "block" }}
     >
       <defs>
         <marker id="wfd-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
@@ -209,7 +206,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
                 opacity={0.75}
                 markerEnd="url(#wfd-arrow)"
               />
-              <text x={cx + 30} y={y1 + 4} fontSize={9} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+              <text x={cx + 30} y={y1 + 4} fontSize={12} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
                 {"×"}{e.count}
               </text>
             </g>
@@ -234,7 +231,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
               opacity={0.75}
               markerEnd="url(#wfd-arrow)"
             />
-            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={9} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={12} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
               {"×"}{e.count}
             </text>
           </g>
@@ -243,7 +240,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
       {nodes.map((n) => (
         <g key={n.state}>
           <rect x={NODE_X} y={n.y - NODE_H / 2} width={NODE_W} height={NODE_H} rx={2} style={{ fill: "var(--surface-card)", stroke: "var(--border)" }} />
-          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={10} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
+          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={14} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
             {n.state}
           </text>
         </g>
@@ -276,15 +273,11 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
 
   let body: JSX.Element;
   if (q.isLoading) {
-    body = <div style={css(FAINT + MONO + "font-size:11px;")}>loading transitions{"\u2026"}</div>;
+    body = <QueryState loading />;
   } else if (q.error) {
-    body = (
-      <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>
-        could not load transitions {"\u2014"} {(q.error as Error).message}
-      </div>
-    );
+    body = <QueryState error={q.error} onRetry={() => void q.refetch()} />;
   } else if (rows.length === 0) {
-    body = <div style={css(FAINT + MONO + "font-size:11px;")}>no transitions recorded</div>;
+    body = <QueryState empty emptyTitle="No transitions recorded" emptyText="This workflow run has not emitted any transition history." />;
   } else {
     body = (
       <div style={css("display:flex;flex-direction:column;gap:4px;")}>
@@ -298,73 +291,45 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
   const selected = seqQ.data ?? null;
 
   return (
-    <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
-        <span style={css(FAINT)}>run</span>
-        <span style={css("color:var(--text-primary);word-break:break-all;" + MONO)}>{runId || "\u2014"}</span>
-        <span style={css(FAINT)}>state</span>
-        <span style={css("color:var(--text-primary);word-break:break-word;")}>{String(row["current_state"] ?? "\u2014")}</span>
-        <span style={css(FAINT)}>definition</span>
-        <span style={css("color:var(--text-primary);" + MONO)}>
-          {String(row["definition_id"] ?? "\u2014")} {"\u00b7"} v{String(row["version"] ?? "?")}
-        </span>
-        <span style={css(FAINT)}>retries</span>
-        <span style={css("color:var(--text-primary);")}>{String(row["retries_in_state"] ?? "0")}</span>
-        <span style={css(FAINT)}>updated</span>
-        <span style={css("color:var(--text-primary);" + MONO)}>{String(row["updated_at"] ?? "\u2014")}</span>
-      </div>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
-          transitions{rows.length > 0 ? ` (${rows.length})` : ""}
-        </div>
-        {body}
-      </div>
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
+      <Panel title="Workflow run">
+        <StructuredValue
+          value={{
+            run_id: runId || null,
+            current_state: row["current_state"] ?? null,
+            definition_id: row["definition_id"] ?? null,
+            version: row["version"] ?? null,
+            retries_in_state: row["retries_in_state"] ?? 0,
+            updated_at: row["updated_at"] ?? null,
+          }}
+        />
+      </Panel>
+      <Panel title={`Transitions${rows.length > 0 ? ` (${rows.length})` : ""}`}>{body}</Panel>
       {selectedSeq !== null ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>
-            transition #{selectedSeq}
-          </div>
-          {seqQ.isLoading ? (
-            <div style={css(FAINT + MONO + "font-size:11px;")}>loading{"\u2026"}</div>
-          ) : seqQ.error ? (
-            <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>
-              could not load transition {"\u2014"} {(seqQ.error as Error).message}
-            </div>
-          ) : selected ? (
-            <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline;")}>
-              <span style={css(FAINT)}>from</span>
-              <span style={css("color:var(--text-primary);" + MONO)}>{selected.from_state ?? "\u2205"}</span>
-              <span style={css(FAINT)}>to</span>
-              <span style={css("color:var(--text-primary);" + MONO)}>{selected.to_state}</span>
-              <span style={css(FAINT)}>event</span>
-              <span style={css("color:var(--text-primary);" + MONO)}>{selected.event}</span>
-              <span style={css(FAINT)}>duration</span>
-              <span style={css("color:var(--text-primary);" + MONO)}>{fmtDuration(selected.duration_ms) || "\u2014"}</span>
-              <span style={css(FAINT)}>task</span>
-              <span style={css("color:var(--text-primary);word-break:break-all;" + MONO)}>{selected.task_id ?? "\u2014"}</span>
-              <span style={css(FAINT)}>happened</span>
-              <span style={css("color:var(--text-primary);" + MONO)}>{selected.happened_at}</span>
-              {selected.error_class ? (
-                <>
-                  <span style={css(FAINT)}>error</span>
-                  <span style={css("color:var(--status-warn);" + MONO)}>{selected.error_class}</span>
-                </>
-              ) : null}
-              {selected.error_message ? (
-                <>
-                  <span style={css(FAINT)}>detail</span>
-                  <span style={css("color:var(--status-warn);white-space:pre-wrap;word-break:break-word;" + MONO)}>{selected.error_message}</span>
-                </>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
+        <Panel title={`Transition #${selectedSeq}`}>
+          <QueryState
+            loading={seqQ.isLoading}
+            error={seqQ.error}
+            empty={!selected}
+            emptyTitle="Transition unavailable"
+            emptyText="The selected transition could not be found."
+            onRetry={() => void seqQ.refetch()}
+          >
+            {selected ? <StructuredValue value={selected} /> : null}
+          </QueryState>
+        </Panel>
       ) : null}
       {rows.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;" + FAINT)}>state machine</div>
-          <StateMachineDiagram rows={rows} />
-        </div>
+        <Panel title="Observed state machine">
+          <div
+            role="region"
+            aria-label="Observed state machine diagram"
+            tabIndex={0}
+            style={css("max-width:100%;overflow:auto;overscroll-behavior:contain;")}
+          >
+            <StateMachineDiagram rows={rows} />
+          </div>
+        </Panel>
       ) : null}
     </div>
   );

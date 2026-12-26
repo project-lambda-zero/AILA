@@ -86,6 +86,7 @@ class McpBridgeTool(Tool):
                 env_var=middleware.env_var,
                 config_key=middleware.config_key,
                 default_url=middleware.default_url,
+                config_namespace=getattr(middleware, "config_namespace", None),
             ),
             timeout=middleware.default_timeout,
             recorder=recorder,
@@ -162,6 +163,9 @@ class McpBridgeTool(Tool):
         platform transport, so a module can probe reachability without
         constructing its own HTTP client.
         """
+        health = getattr(self._mw, "health", None)
+        if callable(health):
+            return await health(self._client)
         return await self._client.health()
 
     def invalidate_base_url(self) -> None:

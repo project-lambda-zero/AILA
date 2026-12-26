@@ -1,336 +1,290 @@
-/** The forensics intake flow: configure -> readiness -> confirm. The backend
- * creates the project and runs a real readiness check before the confirm
- * summary; the operator never opens a case the backend did not clear. */
+/** Forensics intake: configure, review, create and check readiness, then open. */
 
 import { useEffect, useState } from "react";
 import type { JSX } from "react";
 
-import type { ApiError } from "../../api/client";
 import { apiFetch } from "../../api/client";
 import type { IntakeWizardProps } from "../contract";
 import { css } from "../css";
-import { WizardShell } from "../wizards";
-import type { WizardFieldIssue, WizardStepDef } from "../wizards";
+import {
+  FieldError,
+  WizardShell,
+  WizardSummaryList,
+  apiErrMessage,
+  fieldCol,
+  helpText,
+  inputStyle,
+  inputStyleRaw,
+  labelStyle,
+  selectStyle,
+} from "../wizards";
+import type { WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 import type { ForensicsCfg } from "./config";
 import { INTAKE } from "./config";
 
+interface SystemOption { id: number; name: string; host: string; distro: string }
+interface ReadinessTool { tool_name: string; required: boolean; status: string; version: string | null; message: string | null }
+interface ReadinessResult {
+  ready: boolean;
+  system_name: string;
+  analyzer_os: string;
+  tools: ReadinessTool[];
+  message: string;
+}
+
+const choiceButton = (active: boolean): string =>
+  `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"};border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:4px;cursor:pointer;`;
+
+function ToolChecks({ tools }: { tools: ReadinessTool[] }): JSX.Element {
+  return (
+    <section aria-label="Analyzer tool checks" style={css("display:flex;flex-direction:column;gap:8px;")}>
+      <h4 style={css("margin:0;font-size:14px;")}>Tool checks</h4>
+      {tools.map((tool) => {
+        const available = tool.status === "ok" || tool.status === "present" || tool.status === "available";
+        return (
+          <div key={tool.tool_name} style={css("display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:10px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:4px;")}>
+            <span style={css("display:flex;flex-direction:column;flex:1 1 220px;min-width:0;gap:4px;")}>
+              <span style={css("font-size:14px;color:var(--text-primary);")}>{tool.tool_name}{tool.required ? "" : " (optional)"}</span>
+              <span style={css("font-size:12px;color:var(--text-muted);overflow-wrap:anywhere;")}>{tool.version || tool.message || "No version detail"}</span>
+            </span>
+            <span style={css(`font-size:14px;color:${available ? "var(--status-ok)" : "var(--status-warn)"};`)}>{tool.status}</span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"] }): JSX.Element {
   const cfg: ForensicsCfg = INTAKE.forensics;
-
-  const [step, setStep] = useState<number>(0);
-  const [kind, setKind] = useState<string | null>("disk_evidence");
+  const [step, setStep] = useState(0);
+  const [kind, setKind] = useState("disk_evidence");
   const [desc, setDesc] = useState<Record<string, string>>({ analyzer_os: "linux" });
+  const [systems, setSystems] = useState<SystemOption[]>([]);
+  const [systemsLoading, setSystemsLoading] = useState(true);
+  const [systemsError, setSystemsError] = useState<string | null>(null);
+  const [systemsReload, setSystemsReload] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [result, setResult] = useState<ReadinessResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  // Real system registry rows for the analyzer select, plus the live create +
-  // readiness-check result. `fxBusy` gates the launch button; the readiness
-  // stages come from the backend result, not a local animation.
-  const [fxSystems, setFxSystems] = useState<Array<{ id: number; name: string; host: string; distro: string }>>([]);
-  const [fxBusy, setFxBusy] = useState<boolean>(false);
-  const [fxProjectId, setFxProjectId] = useState<string | null>(null);
-  const [fxResult, setFxResult] = useState<{
-    ready: boolean;
-    system_name: string;
-    analyzer_os: string;
-    tools: Array<{ tool_name: string; required: boolean; status: string; version: string | null; message: string | null }>;
-    message: string;
-  } | null>(null);
-  const [fxError, setFxError] = useState<string | null>(null);
-
-  // The analyzer select needs real registered systems (the backend requires a
-  // numeric system_id, not a display label). Fetch once on mount.
   useEffect(() => {
     let live = true;
-    apiFetch<{ items?: Array<{ id: number; name: string; host: string; distro: string }> }>("/systems?page_size=100")
-      .then((data) => {
-        if (live) setFxSystems(data.items ?? []);
+    setSystemsLoading(true);
+    setSystemsError(null);
+    apiFetch<{ items?: SystemOption[] }>("/systems?page_size=100")
+      .then((data) => { if (live) setSystems(data.items ?? []); })
+      .catch((requestError: unknown) => {
+        if (live) setSystemsError(apiErrMessage(requestError));
       })
-      .catch(() => {
-        if (live) setFxSystems([]);
-      });
-    return () => {
-      live = false;
-    };
-  }, []);
+      .finally(() => { if (live) setSystemsLoading(false); });
+    return () => { live = false; };
+  }, [systemsReload]);
+
+  const clearCreatedAttempt = (): void => {
+    if (projectId === null) return;
+    setProjectId(null);
+    setResult(null);
+    setError(null);
+  };
 
   const setDescField = (name: string, value: string): void => {
-    setDesc((d) => ({ ...d, [name]: value }));
+    clearCreatedAttempt();
+    setDesc((current) => ({ ...current, [name]: value }));
   };
 
   const projectName = desc["project_name"] ?? "";
   const description = desc["description"] ?? "";
   const machineId = desc["analyzer_machine"] ?? "";
-  const evdir = desc["evidence_directory"] ?? "";
+  const evidenceDirectory = desc["evidence_directory"] ?? "";
   const analyzerOs = desc["analyzer_os"] ?? "linux";
   const currentKind = kind ?? "disk_evidence";
-  const fxReady = projectName.trim() !== "" && machineId.trim() !== "" && evdir.trim() !== "";
+  const activeKind = cfg.projectKinds.find((item) => item.k === currentKind) ?? cfg.projectKinds[0];
+  const activeOs = cfg.osKinds.find((item) => item.k === analyzerOs) ?? cfg.osKinds[0];
+  const readyToCheck = projectName.trim() !== "" && machineId.trim() !== "" && evidenceDirectory.trim() !== "";
 
-  const activePk = cfg.projectKinds.find((p) => p.k === currentKind) ?? cfg.projectKinds[0];
-  const activeOs = cfg.osKinds.find((o) => o.k === analyzerOs) ?? cfg.osKinds[0];
-
-  const onCheck = (): void => {
-    if (!fxReady || fxBusy) return;
+  const onCheck = async (): Promise<void> => {
+    if (!readyToCheck || busy) return;
     const systemId = Number(machineId);
     if (!Number.isFinite(systemId) || systemId <= 0) {
-      setFxError("pick an analyzer machine first");
+      setError("Choose a valid analyzer system before running the readiness check.");
       return;
     }
-    setFxBusy(true);
-    setFxError(null);
-    setStep(1);
-    // Real create, then a real readiness check. The readiness stages the
-    // wizard used to animate are replaced by the backend's tool checks.
-    // apiFetch already strips the {data:...} DataEnvelope, so read the
-    // unwrapped object directly -- NOT `.data.id` / `.data`.
-    apiFetch<{ id: string; name: string }>("/forensics/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: projectName,
-        description,
-        system_id: systemId,
-        evidence_directory: evdir,
-        analyzer_os: analyzerOs,
-        project_kind: currentKind,
-      }),
-    })
-      .then(async (created) => {
-        const projectId = created.id;
-        setFxProjectId(projectId);
-        const res = await apiFetch<{
-          ready: boolean;
-          system_name: string;
-          analyzer_os: string;
-          tools: Array<{ tool_name: string; required: boolean; status: string; version: string | null; message: string | null }>;
-          message: string;
-        }>(`/forensics/projects/${projectId}/readiness-check`, { method: "POST" });
-        setFxResult(res);
-        // AC6: advance to confirm ONLY when the backend confirms the
-        // analyzer is ready. A not-ready result keeps the operator on the
-        // readiness step with the backend message surfaced as fxError and
-        // Retry (WizardShell's error row) re-runs onCheck.
-        if (res.ready) {
-          setStep(2);
-        } else {
-          setFxError(res.message || "analyzer not ready");
-          setStep(1);
-        }
-      })
-      .catch((err: unknown) => {
-        setFxError(
-          (err && typeof err === "object" && "message" in err
-            ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
-            : "") || "create failed",
-        );
-        // Stay on the readiness step so the shell's Retry rerun applies
-        // without bouncing the operator back to the configure form.
-        setStep(1);
-      })
-      .finally(() => setFxBusy(false));
-  };
-  const onConfirm = (): void => {
-    if (!fxProjectId) return;
-    // AC6: never open the case unless the backend confirmed readiness.
-    if (fxResult?.ready !== true) return;
-    onBind({ id: fxProjectId, title: projectName });
+    setBusy(true);
+    setError(null);
+    setStep(2);
+    const existingProjectId = projectId;
+    try {
+      let checkedProjectId = existingProjectId;
+      if (checkedProjectId === null) {
+        const created = await apiFetch<{ id: string; name: string }>("/forensics/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: projectName,
+            description,
+            system_id: systemId,
+            evidence_directory: evidenceDirectory,
+            analyzer_os: analyzerOs,
+            project_kind: currentKind,
+          }),
+        });
+        checkedProjectId = created.id;
+        setProjectId(created.id);
+      }
+      const readiness = await apiFetch<ReadinessResult>(`/forensics/projects/${checkedProjectId}/readiness-check`, { method: "POST" });
+      setResult(readiness);
+      if (readiness.ready) {
+        setStep(3);
+      } else {
+        setError(`Analyzer readiness check failed: ${readiness.message || "a required tool is unavailable"}. Fix the analyzer and retry the check.`);
+        setStep(2);
+      }
+    } catch (requestError) {
+      const operation = existingProjectId ? "check analyzer readiness" : "create the project and check readiness";
+      setError(`Could not ${operation}: ${apiErrMessage(requestError)}. Your entries are preserved.`);
+      setStep(2);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  // Steps + issue lists that drive WizardShell. AC4: any disabled primary
-  // is accompanied by a named field+reason list; no silent disables.
-  const fxSteps: WizardStepDef[] = [
-    { id: "configure", title: "configure evidence", purpose: "pick the analyzer machine, evidence directory, and project kind." },
-    { id: "readiness", title: "check analyzer readiness", purpose: "the backend creates the project and confirms every required tool is online." },
-    { id: "confirm", title: "confirm + open", purpose: "review the summary and open the case." },
+  const onConfirm = (): void => {
+    if (projectId && result?.ready === true) onBind({ id: projectId, title: projectName });
+  };
+
+  const steps: WizardStepDef[] = [
+    { id: "configure", title: "Configure evidence", purpose: "Choose the project, analyzer system, evidence directory, and operating system." },
+    { id: "review", title: "Review configuration", purpose: "Check every value before the backend creates the project." },
+    { id: "readiness", title: "Check analyzer readiness", purpose: "The backend creates the project once and checks every required tool." },
+    { id: "confirm", title: "Review and open", purpose: "Confirm the readiness result and open the case." },
   ];
-  const machineNum = Number(machineId);
-  const machineIsPositive = machineId.trim() !== "" && Number.isFinite(machineNum) && machineNum > 0;
-  const fxIssues: WizardFieldIssue[] = [];
+
+  const issues: WizardFieldIssue[] = [];
   if (step === 0) {
-    if (projectName.trim() === "") fxIssues.push({ label: "project name", reason: "required" });
-    if (evdir.trim() === "") fxIssues.push({ label: "evidence directory", reason: "required" });
-    if (machineId.trim() === "") {
-      fxIssues.push({ label: "analyzer machine", reason: "pick a registered system" });
-    } else if (!machineIsPositive) {
-      fxIssues.push({ label: "analyzer machine", reason: "must be a positive number" });
-    }
-  } else if (step === 2 && fxResult?.ready !== true) {
-    fxIssues.push({ label: "readiness", reason: "analyzer not ready" });
+    if (projectName.trim() === "") issues.push({ label: "Project name", reason: "enter a project name", fieldId: "fx-project-name" });
+    if (evidenceDirectory.trim() === "") issues.push({ label: "Evidence directory", reason: "enter an absolute path on the analyzer", fieldId: "fx-evidence-directory" });
+    if (machineId.trim() === "") issues.push({ label: "Analyzer system", reason: "choose a registered system", fieldId: "fx-analyzer-system" });
+    else if (!Number.isFinite(Number(machineId)) || Number(machineId) <= 0) issues.push({ label: "Analyzer system", reason: "choose a valid registered system", fieldId: "fx-analyzer-system" });
+  } else if (step === 3 && result?.ready !== true) {
+    issues.push({ label: "Readiness", reason: "go back and run a successful analyzer check" });
   }
-  const fxCurrent = Math.max(0, Math.min(step, 2));
+
+  const summary: WizardSummaryItem[] = [];
+  if (step >= 1) {
+    summary.push(
+      { label: "Project", value: projectName },
+      { label: "Project kind", value: activeKind?.l ?? currentKind },
+      { label: "Analyzer", value: systems.find((system) => String(system.id) === machineId)?.name ?? machineId },
+      { label: "Analyzer OS", value: activeOs?.l ?? analyzerOs },
+      { label: "Evidence directory", value: evidenceDirectory },
+    );
+  }
+  if (step >= 3) summary.push({ label: "Readiness", value: result?.ready ? "Passed" : "Not passed" });
+
+  const issueFor = (fieldId: string): string | undefined => issues.find((issue) => issue.fieldId === fieldId)?.reason;
+  const configure = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <div style={fieldCol}>
+        <label htmlFor="fx-project-name" style={labelStyle}>Project name</label>
+        <input id="fx-project-name" value={projectName} onChange={(event) => setDescField("project_name", event.target.value)} placeholder="Project name" aria-invalid={Boolean(issueFor("fx-project-name"))} aria-describedby={issueFor("fx-project-name") ? "fx-project-name-error" : undefined} style={inputStyle} />
+        <FieldError fieldId="fx-project-name" message={issueFor("fx-project-name")} />
+      </div>
+      <div style={fieldCol}>
+        <label htmlFor="fx-description" style={labelStyle}>Description (optional)</label>
+        <textarea id="fx-description" value={description} onChange={(event) => setDescField("description", event.target.value)} placeholder="Brief description of the investigation" rows={3} style={css(`${inputStyleRaw}min-height:88px;resize:vertical;`)} />
+      </div>
+      <div style={fieldCol}>
+        <label htmlFor="fx-analyzer-system" style={labelStyle}>Analyzer system</label>
+        <select id="fx-analyzer-system" value={machineId} disabled={systemsLoading || systemsError !== null} onChange={(event) => setDescField("analyzer_machine", event.target.value)} aria-invalid={Boolean(issueFor("fx-analyzer-system"))} aria-describedby={issueFor("fx-analyzer-system") ? "fx-analyzer-system-error" : undefined} style={selectStyle}>
+          <option value="">Select a system…</option>
+          {systems.map((system) => <option key={system.id} value={String(system.id)}>{system.name} · {system.distro || system.host}</option>)}
+        </select>
+        {systemsLoading ? <span role="status" style={helpText}>Loading registered systems…</span> : null}
+        {systemsError ? (
+          <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load analyzer systems: {systemsError}. <button type="button" onClick={() => setSystemsReload((value) => value + 1)} style={css("min-height:32px;font-size:14px;text-decoration:underline;background:transparent;border:0;color:inherit;cursor:pointer;")}>Retry loading systems</button></span>
+        ) : null}
+        {!systemsLoading && !systemsError && systems.length === 0 ? <span style={helpText}>No systems are registered. Add one on the Systems page first.</span> : null}
+        <FieldError fieldId="fx-analyzer-system" message={issueFor("fx-analyzer-system")} />
+      </div>
+      <fieldset style={css("margin:0;padding:0;border:0;")}>
+        <legend style={labelStyle}>Project kind</legend>
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:8px;margin-top:8px;")}>
+          {cfg.projectKinds.map((projectKind) => (
+            <button key={projectKind.k} type="button" aria-pressed={currentKind === projectKind.k} onClick={() => { clearCreatedAttempt(); setKind(projectKind.k); }} style={css(`${choiceButton(currentKind === projectKind.k)}display:flex;flex-direction:column;gap:6px;`)}>
+              <span>{projectKind.l}</span><span style={css("font-size:12px;color:var(--text-muted);")}>{projectKind.sub}</span>
+            </button>
+          ))}
+        </div>
+        <p style={helpText}>{activeKind?.explain ?? ""}</p>
+      </fieldset>
+      <fieldset style={css("margin:0;padding:0;border:0;")}>
+        <legend style={labelStyle}>Analyzer operating system</legend>
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:8px;margin-top:8px;")}>
+          {cfg.osKinds.map((os) => <button key={os.k} type="button" aria-pressed={analyzerOs === os.k} onClick={() => setDescField("analyzer_os", os.k)} style={css(choiceButton(analyzerOs === os.k))}>{os.l}</button>)}
+        </div>
+        <p style={helpText}>{activeOs?.explain ?? ""}</p>
+      </fieldset>
+      <div style={fieldCol}>
+        <label htmlFor="fx-evidence-directory" style={labelStyle}>Evidence directory</label>
+        <input id="fx-evidence-directory" value={evidenceDirectory} onChange={(event) => setDescField("evidence_directory", event.target.value)} placeholder="Absolute path on the analyzer" aria-invalid={Boolean(issueFor("fx-evidence-directory"))} aria-describedby={issueFor("fx-evidence-directory") ? "fx-evidence-directory-error" : undefined} style={inputStyle} />
+        <FieldError fieldId="fx-evidence-directory" message={issueFor("fx-evidence-directory")} />
+      </div>
+    </div>
+  );
+
+  const reviewItems: WizardSummaryItem[] = [
+    { label: "Project name", value: projectName },
+    { label: "Description", value: description || "None" },
+    { label: "Project kind", value: activeKind?.l ?? currentKind },
+    { label: "Analyzer system", value: systems.find((system) => String(system.id) === machineId)?.name ?? machineId },
+    { label: "Analyzer OS", value: activeOs?.l ?? analyzerOs },
+    { label: "Evidence directory", value: evidenceDirectory },
+  ];
+
+  let body: JSX.Element;
+  if (step === 0) body = configure;
+  else if (step === 1) body = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <p style={helpText}>The next step creates this project and runs its readiness check. Use Back to change any value.</p>
+      <WizardSummaryList title="Forensics project review" items={reviewItems} />
+    </div>
+  );
+  else if (step === 2) body = (
+    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+      <p role="status" style={css("margin:0;font-size:14px;color:var(--text-muted);")}>{busy ? `Creating the project if needed and checking ${evidenceDirectory} on the selected analyzer.` : "The readiness check has stopped. Review the result and use the specific retry action below."}</p>
+      {result?.message ? <p style={css("margin:0;font-size:14px;")}>{result.message}</p> : null}
+      {result ? <ToolChecks tools={result.tools} /> : null}
+    </div>
+  );
+  else body = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <p style={css("margin:0;padding:12px;border:1px solid var(--status-ok);font-size:14px;color:var(--text-primary);")}>{result?.message || "The analyzer is ready. Open the case to continue."}</p>
+      <WizardSummaryList title="Ready case" items={[...reviewItems, { label: "Readiness", value: "Passed" }]} />
+      {result ? <ToolChecks tools={result.tools} /> : null}
+    </div>
+  );
 
   return (
     <WizardShell
       heading={cfg.title}
-      steps={fxSteps}
-      current={fxCurrent}
-      issues={fxIssues}
-      onBack={(): void => setStep((s) => Math.max(0, s - 1))}
-      onNext={onCheck}
+      steps={steps}
+      current={step}
+      issues={issues}
+      summary={summary}
+      onBack={() => setStep((current) => Math.max(0, current - 1))}
+      onNext={() => { if (step === 0) setStep(1); else if (step === 1) void onCheck(); }}
       onFinish={onConfirm}
-      nextLabel={"create & check \u25b8"}
-      finishLabel={"open case \u25b8"}
-      busy={fxBusy}
-      error={step === 1 ? fxError : null}
-      onRetry={onCheck}
-      showPrimary={step !== 1}
+      nextLabel={step === 0 ? "Review configuration" : "Create and check"}
+      finishLabel="Open case"
+      busy={busy}
+      error={step === 2 ? error : null}
+      onRetry={() => void onCheck()}
+      retryLabel={projectId ? "Retry readiness check" : "Retry create and check"}
+      showPrimary={step !== 2}
     >
-      {step === 0 && (
-        <div style={css("display:flex;flex-direction:column;gap:14px;")}>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Name</span>
-            <input
-              value={projectName}
-              onChange={(e): void => setDescField("project_name", e.target.value)}
-              placeholder="Project name"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
-            />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Description</span>
-            <textarea
-              value={description}
-              onChange={(e): void => setDescField("description", e.target.value)}
-              placeholder={"Brief description of the investigation\u2026"}
-              rows={3}
-              style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:12.5px;line-height:1.45;border-radius:3px;")}
-            />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer Machine</span>
-            <select
-              value={machineId}
-              onChange={(e): void => setDescField("analyzer_machine", e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
-            >
-              <option value="">{"Select a system\u2026"}</option>
-              {fxSystems.map((s) => (
-                <option key={s.id} value={String(s.id)}>{s.name}{" \u00b7 "}{s.distro || s.host}</option>
-              ))}
-            </select>
-            {fxSystems.length === 0 ? (
-              <span style={css("font-size:11px;color:var(--text-faint);")}>no systems registered {"\u2014"} add one on the systems page first</span>
-            ) : null}
-          </label>
-          <div>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Project Kind</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
-              {cfg.projectKinds.map((p) => {
-                const on = currentKind === p.k;
-                return (
-                  <button
-                    key={p.k}
-                    type="button"
-                    onClick={(): void => setKind(p.k)}
-                    style={css(
-                      `flex:1;display:flex;flex-direction:column;gap:4px;padding:11px 12px;text-align:left;cursor:pointer;border-radius:3px;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };background:${
-                        on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "var(--surface-card)"
-                      };`,
-                    )}
-                  >
-                    <span style={css(`font-family:var(--font-sans,system-ui);font-size:13px;color:${on ? "var(--accent)" : "var(--text-primary)"};`)}>{p.l}</span>
-                    <span style={css("font-size:11px;color:var(--text-faint);")}>{p.sub}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div style={css("margin-top:7px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
-              {activePk?.l ?? ""}: {activePk?.explain ?? ""}
-            </div>
-          </div>
-          <div>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Analyzer OS</span>
-            <div style={css("display:flex;gap:8px;margin-top:6px;")}>
-              {cfg.osKinds.map((o) => {
-                const on = analyzerOs === o.k;
-                return (
-                  <button
-                    key={o.k}
-                    type="button"
-                    onClick={(): void => setDescField("analyzer_os", o.k)}
-                    style={css(
-                      `flex:1;display:flex;align-items:center;justify-content:center;padding:16px;cursor:pointer;border-radius:3px;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };background:${
-                        on ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "var(--surface-card)"
-                      };color:${on ? "var(--accent)" : "var(--text-muted)"};font-family:var(--font-sans,system-ui);font-size:13px;`,
-                    )}
-                  >
-                    {o.l}
-                  </button>
-                );
-              })}
-            </div>
-            <div style={css("margin-top:7px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
-              {activeOs?.explain ?? ""}
-            </div>
-          </div>
-          <label style={css("display:flex;flex-direction:column;gap:5px;")}>
-            <span style={css("font-size:12px;color:var(--text-primary);font-family:var(--font-sans,system-ui);")}>Evidence Directory</span>
-            <input
-              value={evdir}
-              onChange={(e): void => setDescField("evidence_directory", e.target.value)}
-              placeholder="Absolute path on the analyzer"
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:12px;border-radius:3px;")}
-            />
-          </label>
-        </div>
-      )}
-
-      {step === 1 && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css("font-size:11px;color:var(--text-muted);")}>
-            {fxBusy ? `creating project + checking readiness on system ${machineId} \u2014 ${evdir}` : ""}
-          </div>
-          {fxError ? (
-            <div style={css("padding:9px 11px;border:1px solid var(--status-err, #d64545);background:color-mix(in srgb,var(--status-err, #d64545) 8%,transparent);border-radius:3px;font-size:11px;color:var(--text-primary);")}>
-              {fxError}
-            </div>
-          ) : null}
-        </div>
-      )}
-
-      {step === 2 && fxResult && (
-        <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-          <div style={css(`padding:10px 12px;border:1px solid ${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};background:color-mix(in srgb,${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"} 7%,transparent);border-radius:3px;`)}>
-            <div style={css(`font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:${fxResult.ready ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)}>
-              {fxResult.ready ? "readiness passed \u00b7 case ready" : "readiness failed \u2014 project created, fix the analyzer and re-check"}
-            </div>
-            <div style={css("margin-top:7px;display:grid;grid-template-columns:96px 1fr;gap:5px 10px;font-size:11px;")}>
-              <span style={css("color:var(--text-faint);")}>project</span>
-              <span style={css("color:var(--text-primary);")}>{projectName}</span>
-              <span style={css("color:var(--text-faint);")}>kind</span>
-              <span style={css("color:var(--text-primary);")}>{activePk?.l ?? ""}</span>
-              <span style={css("color:var(--text-faint);")}>analyzer</span>
-              <span style={css("color:var(--text-primary);")}>
-                {fxResult.system_name} {"\u00b7"} {activeOs?.l ?? ""}
-              </span>
-              <span style={css("color:var(--text-faint);")}>evidence</span>
-              <span style={css("color:var(--text-primary);word-break:break-all;")}>{evdir}</span>
-            </div>
-            {fxResult.message ? (
-              <div style={css("margin-top:7px;font-size:11px;color:var(--text-muted);line-height:1.45;")}>{fxResult.message}</div>
-            ) : null}
-          </div>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>tool checks</div>
-          {fxResult.tools.map((t) => {
-            const ok = t.status === "ok" || t.status === "present" || t.status === "available";
-            const stStyle = css(
-              `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${ok ? "var(--status-ok)" : t.status === "missing" || t.status === "absent" ? "var(--status-err, #d64545)" : "var(--text-muted)"};`,
-            );
-            return (
-              <div key={t.tool_name} style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;")}>
-                <span style={css(`width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${ok ? "var(--status-ok)" : "var(--status-err, #d64545)"};`)} />
-                <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
-                  <span style={css("font-size:11.5px;color:var(--text-primary);")}>{t.tool_name}{t.required ? "" : " (opt)"}</span>
-                  <span style={css("font-size:11px;color:var(--text-faint);")}>{t.version || t.message || ""}</span>
-                </span>
-                <span style={stStyle}>{t.status}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      {body}
     </WizardShell>
   );
 }

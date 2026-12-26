@@ -7,6 +7,7 @@
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "tsc --noEmit && vite build",
     "type-check": "tsc --noEmit",
+    "test": "vitest run",
     "lint": "oxlint -c .oxlintrc.json src",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "clean": "rm -rf dist node_modules .vite"
@@ -21,12 +22,19 @@
   },
   "devDependencies": {
     "@aila/typescript-config": "workspace:*",
+    "@testing-library/dom": "catalog:test",
+    "@testing-library/jest-dom": "catalog:test",
+    "@testing-library/react": "catalog:test",
+    "@testing-library/user-event": "catalog:test",
     "@types/node": "catalog:types",
     "@types/react": "catalog:react19",
     "@types/react-dom": "catalog:react19",
     "@vitejs/plugin-react": "catalog:vite",
+    "axe-core": "catalog:test",
+    "jsdom": "catalog:test",
     "oxlint": "catalog:lint",
     "typescript": "catalog:",
-    "vite": "catalog:vite"
+    "vite": "catalog:vite",
+    "vitest": "catalog:test"
   }
 }

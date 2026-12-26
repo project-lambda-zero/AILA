@@ -1,4 +1,4 @@
-"""Safely extract uploaded source archives into a shared staging volume."""
+"""Safely extract source archives into a shared staging volume."""
 from __future__ import annotations
 
 import os
@@ -22,7 +22,7 @@ _TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar")
 
 
 class SourceArchiveError(ValueError):
-    """An uploaded source archive is unsupported, unsafe, or malformed."""
+    """A source archive is unsupported, unsafe, or malformed."""
 
 
 def is_supported_source_archive(file_name: str) -> bool:
@@ -194,7 +194,7 @@ def extract_source_archive(
     max_uncompressed_bytes: int,
     max_members: int,
 ) -> Path:
-    """Extract an uploaded archive and return its effective source root.
+    """Extract a source archive and return its effective source root.
 
     Extraction happens in a fresh sibling temporary directory. The requested
     destination is replaced only after every member has passed validation and

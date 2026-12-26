@@ -1,0 +1,51 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: AILA brand (kept) · redesign: polish · built: the project · signature: focused forensic evidence panels and tabs */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: S, the existing investigation panel composition stays specific to forensic work */
+/* Forensics-only composition glue; visual contracts remain in console/ui. */
+.forensics-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.forensics-panel > .ui-panel__body {
+  min-height: 0;
+}
+
+.forensics-tabs-frame {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.forensics-tabs-frame > .ui-tabs {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.forensics-tabs-frame > .ui-tabs > .ui-tabs__panel:not([hidden]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 48px 12px;
+}
+
+.forensics-record-inspection:focus,
+.forensics-table:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .forensics-control,
+  .forensics-table button,
+  .forensics-table summary {
+    min-height: 44px;
+  }
+}

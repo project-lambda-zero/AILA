@@ -7,27 +7,28 @@ import { apiFetch } from "../../../../api/client";
 import { parseDirective, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { Directive } from "../../../../api/forensics";
 import { apiErrDetail } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
+import { Panel } from "../../../ui/Panel";
 import { DirectiveCreateForm } from "../forms";
-import { CtlBtn, DataTable, Panel, VerdictBadge } from "../panels";
+import { Checkbox } from "../formControls";
+import { CtlBtn, DataTable, VerdictBadge } from "../panels";
 import type { TableColumn } from "../panels";
 import { DownloadBtn, queryState } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<Directive>[] = [
-  { field: "text", label: "directive" },
+  { field: "text", label: "Directive" },
   {
     field: "investigation_id",
-    label: "scope",
+    label: "Scope",
     width: 130,
-    render: (r) => (r.investigation_id ? `inv ${r.investigation_id.slice(0, 8)}` : "project-wide"),
+    render: (r) => (r.investigation_id ? `Investigation ${r.investigation_id.slice(0, 8)}` : "Project-wide"),
   },
-  { field: "active", label: "active", width: 70, render: (r) => (r.active ? "yes" : "no") },
-  { field: "verdict", label: "verdict", width: 110, render: (r) => <VerdictBadge verdict={r.verdict} /> },
-  { field: "strategy_family", label: "strategy", width: 140 },
-  { field: "created_by", label: "by", width: 130 },
-  { field: "created_at", label: "created", width: 170 },
+  { field: "active", label: "Active", width: 70, render: (r) => (r.active ? "Yes" : "No") },
+  { field: "verdict", label: "Verdict", width: 110, render: (r) => <VerdictBadge verdict={r.verdict} /> },
+  { field: "strategy_family", label: "Strategy", width: 140 },
+  { field: "created_by", label: "Created by", width: 130 },
+  { field: "created_at", label: "Created", width: 170 },
 ];
 
 export function DirectivesTab({ projectId }: TabProps): JSX.Element {
@@ -52,20 +53,18 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
   return (
     <>
       <Panel
-        title="directives"
-        tag={`${rows.length}`}
-        right={
+        title="Directives"
+        eyebrow={`${rows.length}`}
+        className="forensics-panel"
+        actions={
           <>
-            <label style={css("display:inline-flex;gap:6px;align-items:center;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);")}>
-              <input type="checkbox" checked={includeInactive} onChange={(e) => setIncludeInactive(e.target.checked)} />
-              include inactive
-            </label>
+            <Checkbox checked={includeInactive} onChange={setIncludeInactive} label="Include inactive" />
             <DownloadBtn
               path={`/forensics/projects/${projectId}/directives.md`}
               filename={`directives-${projectId.slice(0, 8)}.md`}
-              label="download .md"
+              label="Download Markdown"
             />
-            <CtlBtn label="+ new" tone="accent" onClick={() => setOpenForm(true)} />
+            <CtlBtn label="New directive" tone="accent" onClick={() => setOpenForm(true)} />
           </>
         }
       >
@@ -76,7 +75,8 @@ export function DirectivesTab({ projectId }: TabProps): JSX.Element {
             rowActions={(r) =>
               r.active ? (
                 <CtlBtn
-                  label={del.isPending && del.variables === r.id ? "deactivating\u2026" : "deactivate"}
+                  label={del.isPending && del.variables === r.id ? "Deactivating\u2026" : "Deactivate"}
+                  ariaLabel={`Deactivate directive ${r.text}`}
                   tone="danger"
                   disabled={del.isPending}
                   onClick={() => window.confirm("Soft-delete this directive?") && del.mutate(r.id)}

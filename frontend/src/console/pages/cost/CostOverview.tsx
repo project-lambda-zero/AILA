@@ -7,53 +7,23 @@
  * at 200 rows.
  */
 import { useMemo, useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
+import { useCostHistory, useCostRoi, useLlmLog } from "../../../api/cost";
+import { Panel, QueryState } from "../../ui";
 import {
   BreakdownBars,
   SpendChart,
   StatCard,
-  apiErrMessage,
-  btnGhost,
-  chipFaint,
-  emptyNote,
   fmtInt,
   fmtPct,
   fmtUsd,
   moduleOf,
   monthShort,
-  pad,
-  panelBox,
-  panelTitle,
-  dot,
-  scroll,
-  segButton,
-  stack,
 } from "./kit";
 import type { BreakdownItem, CostOverviewProps, Dim } from "./kit";
-import { useCostHistory, useCostRoi, useLlmLog } from "../../../api/cost";
 
 const WINDOWS: readonly number[] = [3, 6, 12, 24];
-
-const headerRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 12,
-  flexWrap: "wrap",
-};
-const segStrip: CSSProperties = { display: "flex", gap: 6, alignItems: "center" };
-const dimChipRow: CSSProperties = { display: "flex", gap: 8, alignItems: "center" };
-const roiRow: CSSProperties = { display: "flex", gap: 12, flexWrap: "wrap" };
-const gridRow: CSSProperties = { display: "flex", gap: 12, flexWrap: "wrap" };
-const gridCell: CSSProperties = { flex: "1 1 260px", minWidth: 240, display: "flex" };
-const noteLine: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  color: "var(--text-faint)",
-  letterSpacing: "0.03em",
-  padding: "6px 14px 10px",
-};
 
 export default function CostOverview(props: CostOverviewProps): JSX.Element {
   const [months, setMonths] = useState<number>(6);
@@ -171,117 +141,116 @@ export default function CostOverview(props: CostOverviewProps): JSX.Element {
       : "from /cost/history";
 
   return (
-    <div style={{ ...stack, ...scroll, ...pad }}>
-      <div style={headerRow}>
-        <div style={segStrip}>
-          {WINDOWS.map((w) => (
+    <div className="cost-stack">
+      <div className="cost-toolbar">
+        <div className="cost-inline-actions" role="group" aria-label="Cost history window">
+          {WINDOWS.map((windowMonths) => (
             <button
-              key={w}
+              key={windowMonths}
               type="button"
-              style={segButton(w === months)}
-              onClick={() => setMonths(w)}
+              className="cost-button"
+              aria-label={`${windowMonths} months`}
+              aria-pressed={windowMonths === months}
+              onClick={() => setMonths(windowMonths)}
             >
-              {w}m
+              {windowMonths}m
             </button>
           ))}
         </div>
         {dim ? (
-          <div style={dimChipRow}>
-            <span style={chipFaint}>
-              filtered: {dim.kind} = {dim.value}
+          <div className="cost-inline-actions">
+            <span className="cost-chip">
+              Filter: {dim.kind} = {dim.value}
             </span>
-            <button type="button" style={btnGhost} onClick={() => props.onDim(null)}>
-              clear
+            <button type="button" className="cost-button" onClick={() => props.onDim(null)}>
+              Clear filter
             </button>
           </div>
         ) : null}
       </div>
 
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span>spend over time ({months}m)</span>
-        </div>
-        {hist.isLoading ? (
-          <div style={emptyNote}>loading cost history…</div>
-        ) : hist.isError ? (
-          <div style={emptyNote}>{apiErrMessage(hist.error)}</div>
-        ) : (
-          <>
-            <div style={{ padding: "12px 14px 4px" }}>
-              <SpendChart points={points} />
+      <Panel title={`Spend over time (${months} months)`}>
+        <QueryState
+          loading={hist.isLoading}
+          error={hist.isError ? hist.error : null}
+          empty={!hist.isLoading && !hist.isError && points.length === 0}
+          emptyTitle="No spend recorded"
+          emptyText="There is no LLM spend in this history window."
+          onRetry={() => void hist.refetch()}
+        >
+          <SpendChart points={points} />
+          <p className="cost-note cost-note--metadata">{chartSourceNote}</p>
+        </QueryState>
+      </Panel>
+
+      <Panel title={`Return on investment (${months} months)`}>
+        <QueryState
+          loading={roi.isLoading}
+          error={roi.isError ? roi.error : null}
+          empty={!roi.isLoading && !roi.isError && !roi.data}
+          emptyTitle="No return-on-investment data"
+          emptyText="ROI appears when completed runs have human-equivalent estimates."
+          onRetry={() => void roi.refetch()}
+        >
+          {roi.data ? (
+            <div className="cost-stat-grid">
+              <StatCard label="LLM cost" value={fmtUsd(roi.data.llm_cost_usd)} tone="accent" />
+              <StatCard
+                label="Human-equivalent cost"
+                value={fmtUsd(roi.data.human_equivalent_cost_usd)}
+                sub={`${fmtInt(roi.data.run_count)} runs`}
+              />
+              <StatCard
+                label="ROI"
+                value={fmtPct(roi.data.roi_percentage)}
+                tone={roi.data.roi_percentage >= 0 ? "ok" : "warn"}
+                sub={`${roi.data.human_equivalent_hours.toFixed(1)} hours human-equivalent`}
+              />
             </div>
-            <div style={noteLine}>{chartSourceNote}</div>
-          </>
-        )}
-      </div>
+          ) : null}
+        </QueryState>
+      </Panel>
 
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span>roi ({months}m)</span>
-        </div>
-        {roi.isLoading ? (
-          <div style={emptyNote}>loading roi…</div>
-        ) : roi.isError ? (
-          <div style={emptyNote}>{apiErrMessage(roi.error)}</div>
-        ) : roi.data ? (
-          <div style={{ ...roiRow, padding: "12px 14px" }}>
-            <StatCard label="llm cost" value={fmtUsd(roi.data.llm_cost_usd)} tone="accent" />
-            <StatCard
-              label="human-equiv cost"
-              value={fmtUsd(roi.data.human_equivalent_cost_usd)}
-              sub={`${fmtInt(roi.data.run_count)} runs`}
-            />
-            <StatCard
-              label="roi"
-              value={fmtPct(roi.data.roi_percentage)}
-              tone={roi.data.roi_percentage >= 0 ? "ok" : "warn"}
-              sub={`${roi.data.human_equivalent_hours.toFixed(1)}h human-equivalent`}
-            />
-          </div>
-        ) : (
-          <div style={emptyNote}>no roi data</div>
-        )}
-      </div>
-
-      <div style={gridRow}>
-        <div style={gridCell}>
-          <BreakdownBars
-            title="by model"
-            items={modelItems}
-            activeKey={dim?.kind === "model" ? dim.value : null}
-            onPick={(k) => props.onDim({ kind: "model", value: k, taskTypes: [] })}
-            empty={hist.isLoading ? "loading…" : hist.isError ? apiErrMessage(hist.error) : "no model activity"}
-            foot="from /cost/history"
-          />
-        </div>
-        <div style={gridCell}>
-          <BreakdownBars
-            title="by task type"
-            items={taskItems}
-            activeKey={dim?.kind === "task_type" ? dim.value : null}
-            onPick={(k) => props.onDim({ kind: "task_type", value: k, taskTypes: [k] })}
-            empty={win.isLoading ? "loading…" : win.isError ? apiErrMessage(win.error) : "no recent calls"}
-            foot={`top ${taskItems.length} of ${win.data?.total ?? 0} recent calls (200-row window)`}
-          />
-        </div>
-        <div style={gridCell}>
-          <BreakdownBars
-            title="by module"
-            items={moduleItems}
-            activeKey={dim?.kind === "module" ? dim.value : null}
-            onPick={(k) =>
-              props.onDim({
-                kind: "module",
-                value: k,
-                taskTypes: moduleMap[k] ?? [],
-              } satisfies Dim)
-            }
-            empty={win.isLoading ? "loading…" : win.isError ? apiErrMessage(win.error) : "no recent calls"}
-            foot={`grouped by task_type prefix; top ${moduleItems.length} of ${win.data?.total ?? 0} recent calls (200-row window)`}
-          />
-        </div>
+      <div className="cost-breakdown-grid">
+        <BreakdownBars
+          title="By model"
+          items={modelItems}
+          activeKey={dim?.kind === "model" ? dim.value : null}
+          onPick={(key) => props.onDim({ kind: "model", value: key, taskTypes: [] })}
+          loading={hist.isLoading}
+          error={hist.isError ? hist.error : null}
+          onRetry={() => void hist.refetch()}
+          empty="No model activity in this window."
+          foot="Source: /cost/history"
+        />
+        <BreakdownBars
+          title="By task type"
+          items={taskItems}
+          activeKey={dim?.kind === "task_type" ? dim.value : null}
+          onPick={(key) => props.onDim({ kind: "task_type", value: key, taskTypes: [key] })}
+          loading={win.isLoading}
+          error={win.isError ? win.error : null}
+          onRetry={() => void win.refetch()}
+          empty="No recent calls in this window."
+          foot={`Top ${taskItems.length} task types in the 200-row activity window.`}
+        />
+        <BreakdownBars
+          title="By module"
+          items={moduleItems}
+          activeKey={dim?.kind === "module" ? dim.value : null}
+          onPick={(key) =>
+            props.onDim({
+              kind: "module",
+              value: key,
+              taskTypes: moduleMap[key] ?? [],
+            } satisfies Dim)
+          }
+          loading={win.isLoading}
+          error={win.isError ? win.error : null}
+          onRetry={() => void win.refetch()}
+          empty="No recent calls in this window."
+          foot={`Grouped by task type prefix; ${moduleItems.length} modules in the 200-row activity window.`}
+        />
       </div>
     </div>
   );

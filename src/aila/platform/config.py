@@ -163,6 +163,34 @@ class PlatformConfigSchema(BaseModel):
     http_proxy: str = ""
     https_proxy: str = ""
 
+    # Standalone ICUHUB consumer. The bearer credential is deliberately absent:
+    # it is stored through SecretStore, never in plaintext ConfigEntryRecord rows.
+    icuhub_enabled: bool = False
+    icuhub_mcp_enabled: bool = False
+    icuhub_mcp_allow_writes: bool = False
+    icuhub_base_url: str = "http://127.0.0.1:8080"
+    icuhub_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    icuhub_source_archive_max_bytes: int = Field(
+        default=512 * 1024 * 1024,
+        ge=1024,
+        le=16 * 1024 * 1024 * 1024,
+        description="Maximum compressed bytes downloaded from an ICUHUB source-archive endpoint.",
+    )
+    icuhub_source_archive_max_uncompressed_bytes: int = Field(
+        default=2 * 1024 * 1024 * 1024,
+        ge=1024 * 1024,
+        le=16 * 1024 * 1024 * 1024,
+        description="Maximum total uncompressed bytes extracted from an ICUHUB source archive.",
+    )
+    icuhub_source_archive_max_members: int = Field(
+        default=200_000,
+        ge=1,
+        le=5_000_000,
+        description="Maximum file and directory members accepted in an ICUHUB source archive.",
+    )
+    icuhub_verify_tls: bool = True
+    icuhub_ca_bundle: str = ""
+
     # Redis connection URL for task queue (INFRA-02/D-23) -- empty string means not configured.
     # Set to redis://localhost:6379 or a Redis Cloud URL to enable async task execution.
     # When empty, TaskQueue falls back to synchronous in-process execution (TASK-11/D-19).

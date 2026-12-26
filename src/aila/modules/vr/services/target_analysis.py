@@ -8,7 +8,8 @@ and stores the resulting internal handles in
 
 Per-kind dispatch:
 
-  source_repo:      audit_mcp.index_codebase(repo_url, ref) → poll_index → store index_id
+  source_repo:      repo_url clone or ICUHUB archive extraction ->
+                    audit_mcp.index_codebase -> poll_index -> store index_id
   native_binary:    rea.open_binary(binary_path) → store target_path
   kernel_image:     rea.open_binary(image_path) → store target_path
   kernel_module:    rea.open_binary(ko_path) → store target_path
@@ -53,6 +54,7 @@ from aila.platform.contracts.target_stages import (
     StageStatus,
 )
 from aila.platform.mcp.factory import make_bridge
+from aila.platform.services.icuhub_source import materialize_icuhub_source_archive
 from aila.platform.uow import UnitOfWork
 
 __all__ = [
@@ -676,7 +678,7 @@ class TargetAnalysisService:
                 language: str | None
                 secondaries: list[str]
                 if kind == TargetKind.SOURCE_REPO:
-                    handles, language, secondaries = await self._ingest_source_repo(descriptor)
+                    handles, language, secondaries = await self._ingest_source_repo(target_id, descriptor)
                 elif kind in {
                     TargetKind.NATIVE_BINARY,
                     TargetKind.KERNEL_IMAGE,
@@ -1308,38 +1310,61 @@ class TargetAnalysisService:
     # ─── per-kind ingestion ─────────────────────────────────────────────
 
     async def _ingest_source_repo(
-        self, descriptor: dict[str, Any],
+        self,
+        target_id: str,
+        descriptor: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None, list[str]]:
+        materialized = None
+        if "icuhub_connection_id" in descriptor or "icuhub_repository" in descriptor:
+            try:
+                materialized = await materialize_icuhub_source_archive(
+                    descriptor,
+                    staging_dir=(await _resolve_artifact_root()) / target_id / "icuhub-source",
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise TargetAnalysisError(f"ICUHUB source ingestion failed: {exc}") from exc
+
         repo_url = descriptor.get("repo_url")
-        if not repo_url:
+        if materialized is None and (not isinstance(repo_url, str) or not repo_url):
             raise TargetAnalysisError(
-                "source_repo target requires repo_url in descriptor",
+                "source_repo target requires repo_url or icuhub_connection_id in descriptor",
             )
         ref_explicit = descriptor.get("ref") or descriptor.get("branch")
         ref = ref_explicit or "main"
         # Architecture: AILA does NOT shell out -- it orchestrates remote
         # MCP servers (D-33). For URLs, ask audit-mcp to clone on its own
         # workstation; for local paths, pass straight through (operator on
-        # the same box is allowed for dev).
-        looks_like_url = "://" in repo_url or repo_url.startswith("git@")
-        if looks_like_url:
-            clone_resp = await self._audit_mcp.forward(
-                action="clone_repo",
-                repo_url=repo_url,
-                ref=ref_explicit or "",
+        # the same box is allowed for dev). ICUHUB archives are already
+        # materialized locally and enter the same index_codebase path.
+        if materialized is not None:
+            mcp_path = str(materialized.source_root)
+            ref = materialized.resolved_ref
+            _log.info(
+                "vr.icuhub_source repository=%s resolved_ref=%s mcp_path=%s",
+                materialized.repository,
+                materialized.resolved_ref,
+                mcp_path,
             )
-            if clone_resp.get("status") != "ready":
-                raise TargetAnalysisError(
-                    f"audit_mcp.clone_repo failed: {clone_resp.get('error') or clone_resp!r}",
-                )
-            mcp_path = clone_resp.get("path")
-            if not mcp_path:
-                raise TargetAnalysisError(
-                    f"audit_mcp.clone_repo returned no path: {clone_resp!r}",
-                )
-            _log.info("vr.mcp_clone repo_url=%s ref=%s mcp_path=%s", repo_url, ref, mcp_path)
         else:
-            mcp_path = repo_url
+            looks_like_url = "://" in repo_url or repo_url.startswith("git@")
+            if looks_like_url:
+                clone_resp = await self._audit_mcp.forward(
+                    action="clone_repo",
+                    repo_url=repo_url,
+                    ref=ref_explicit or "",
+                )
+                if clone_resp.get("status") != "ready":
+                    raise TargetAnalysisError(
+                        f"audit_mcp.clone_repo failed: {clone_resp.get('error') or clone_resp!r}",
+                    )
+                mcp_path = clone_resp.get("path")
+                if not mcp_path:
+                    raise TargetAnalysisError(
+                        f"audit_mcp.clone_repo returned no path: {clone_resp!r}",
+                    )
+                _log.info("vr.mcp_clone repo_url=%s ref=%s mcp_path=%s", repo_url, ref, mcp_path)
+            else:
+                mcp_path = repo_url
 
         kickoff = await self._audit_mcp.forward(
             action="index_codebase", path=mcp_path,
@@ -1410,10 +1435,21 @@ class TargetAnalysisService:
         # Never assume AILA can read it.
         handles: dict[str, Any] = {
             "audit_mcp_index_id": index_id,
-            "repo_url": repo_url,
             "ref": ref,
             "mcp_path": mcp_path,
         }
+        if materialized is not None:
+            handles.update({
+                "source_origin": "icuhub",
+                "icuhub_connection_id": materialized.connection_id,
+                "icuhub_repository": materialized.repository,
+                "icuhub_requested_ref": materialized.requested_ref,
+                "icuhub_resolved_ref": materialized.resolved_ref,
+                "icuhub_archive_sha256": materialized.archive_sha256,
+                "icuhub_archive_size_bytes": materialized.archive_size_bytes,
+            })
+        else:
+            handles["repo_url"] = repo_url
         return handles, language, secondaries
 
     async def _ingest_binary(

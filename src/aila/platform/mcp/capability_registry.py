@@ -237,6 +237,7 @@ class McpCapabilityRegistry:
                 env_var=descriptor.env_var,
                 config_key=descriptor.config_key,
                 default_url=descriptor.default_url,
+                config_namespace="platform" if descriptor.name == "icuhub" else None,
                 catalog=catalog,
                 registry=registry,
             )
@@ -246,6 +247,7 @@ class McpCapabilityRegistry:
             resolver=_resolver,
             timeout=descriptor.timeout_s,
             recorder=recorder,
+            transport=descriptor.transport,
         )
 
     def clear(self) -> None:

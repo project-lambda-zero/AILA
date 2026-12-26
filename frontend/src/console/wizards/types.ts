@@ -25,10 +25,19 @@ export interface WizardStepDef {
 /** One invalid field on the current step. Both fields render in the disabled-
  * Next summary so the operator sees exactly what blocks advancing. */
 export interface WizardFieldIssue {
-  /** Human-readable field label, e.g. "analyzer machine". */
+  /** Human-readable field label, e.g. "Analyzer machine". */
   label: string;
-  /** Why it is invalid, e.g. "required" / "must be a positive number". */
+  /** Why it is invalid and how to correct it. */
   reason: string;
+  /** Optional DOM id for the source control. The shell's issue summary moves
+   * focus to this control; the control should reference `${fieldId}-error`. */
+  fieldId?: string;
+}
+
+/** A retained choice shown beside the current step and in final reviews. */
+export interface WizardSummaryItem {
+  label: string;
+  value: ReactNode;
 }
 
 export interface WizardShellProps {
@@ -60,6 +69,10 @@ export interface WizardShellProps {
    * on the current step -- it never throws the operator back to step one. */
   error?: string | null;
   onRetry?: () => void;
+  retryLabel?: string;
+  /** Choices from earlier steps. The shell keeps these visible beside the
+   * active step; consumers retain ownership of the underlying form state. */
+  summary?: WizardSummaryItem[];
   /** Hide the primary (Next/Finish) control; used by terminal progress steps
    * that own no advance. Back still renders when applicable. Default true. */
   showPrimary?: boolean;

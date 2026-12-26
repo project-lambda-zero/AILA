@@ -6,85 +6,15 @@
  * calls PUT /widgets/layout and primes the query cache so the host reflects
  * the change immediately. Loading, saving, and error states are all live. */
 
-import { useEffect, useMemo, useState, type CSSProperties, type JSX } from "react";
+import { useEffect, useMemo, useState, type JSX } from "react";
 
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
+import { Dialog, Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 import { WIDGET_CATALOG } from "../widgets/catalog";
 import { DEFAULT_LAYOUT, useSaveWidgetLayout, useWidgetLayout } from "../widgets/useWidgetLayout";
 import type { WidgetLayout, WidgetLayoutEntry } from "../widgets/types";
-
-const bodyStyle: CSSProperties = css(
-  "position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface-page);font-family:var(--font-mono);color:var(--text-primary);overflow:hidden;",
-);
-const headerStyle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
-);
-const dotStyle: CSSProperties = css(
-  "width:9px;height:9px;border-radius:1px;background:var(--accent);box-shadow:0 0 7px var(--accent);",
-);
-const titleStyle: CSSProperties = css(
-  "color:var(--text-primary);font-weight:700;letter-spacing:0.16em;",
-);
-const subtitleStyle: CSSProperties = css(
-  "color:var(--text-faint);text-transform:none;letter-spacing:0.04em;",
-);
-const scrollStyle: CSSProperties = css("flex:1;min-height:0;overflow:auto;padding:14px 16px;");
-const blurbStyle: CSSProperties = css(
-  "margin:0 0 14px 0;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);line-height:1.55;max-width:640px;",
-);
-const listStyle: CSSProperties = css(
-  "display:flex;flex-direction:column;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-card);max-width:720px;",
-);
-const rowStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--border-faint);font-family:var(--font-mono);font-size:11px;",
-);
-const rowLastStyle: CSSProperties = css(
-  "display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;padding:9px 12px;font-family:var(--font-mono);font-size:11px;",
-);
-const nameStyle: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:3px;min-width:0;",
-);
-const nameTitleStyle: CSSProperties = css(
-  "color:var(--text-primary);font-size:11.5px;letter-spacing:0.04em;",
-);
-const nameMetaStyle: CSSProperties = css(
-  "color:var(--text-faint);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;",
-);
-const checkStyle: CSSProperties = css(
-  "width:14px;height:14px;accent-color:var(--accent);cursor:pointer;",
-);
-const arrowBtnStyle: CSSProperties = css(
-  "background:transparent;border:1px solid var(--border-soft);border-radius:2px;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;cursor:pointer;width:24px;height:28px;display:inline-flex;align-items:center;justify-content:center;",
-);
-const arrowBtnDisabled: CSSProperties = css(
-  "background:transparent;border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;cursor:not-allowed;width:24px;height:28px;display:inline-flex;align-items:center;justify-content:center;",
-);
-const actionsRowStyle: CSSProperties = css(
-  "display:flex;align-items:center;gap:10px;margin-top:14px;max-width:720px;",
-);
-const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-);
-const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;cursor:not-allowed;",
-);
-const btnGhost: CSSProperties = css(
-  "padding:6px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-);
-const statusOk: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);",
-);
-const statusErr: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-signal);",
-);
-const statusMuted: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
-);
-const loadingBox: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;",
-);
+import "../widgets/widgets.css";
 
 function cloneDefault(): WidgetLayout {
   return { version: 1, widgets: DEFAULT_LAYOUT.widgets.map((w) => ({ ...w })) };
@@ -102,24 +32,26 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
   const [draft, setDraft] = useState<WidgetLayout | null>(null);
   const [seeded, setSeeded] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
 
   useEffect(() => {
     if (seeded || !query.data) return;
-    setDraft({ version: 1, widgets: query.data.widgets.map((w) => ({ ...w })) });
+    setDraft({ version: 1, widgets: query.data.widgets.map((widget) => ({ ...widget })) });
     setSeeded(true);
   }, [query.data, seeded]);
 
   const rows = useMemo(() => draft?.widgets ?? [], [draft]);
 
-  const toggleHidden = (id: string) => {
+  const toggleHidden = (id: string): void => {
     if (!draft) return;
     setDraft({
       version: 1,
-      widgets: draft.widgets.map((w) => (w.id === id ? { ...w, hidden: !w.hidden } : w)),
+      widgets: draft.widgets.map((widget) => (widget.id === id ? { ...widget, hidden: !widget.hidden } : widget)),
     });
+    setSavedAt(null);
   };
 
-  const move = (index: number, delta: number) => {
+  const move = (index: number, delta: number): void => {
     if (!draft) return;
     const next = draft.widgets.slice();
     const target = index + delta;
@@ -127,14 +59,16 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
     const [row] = next.splice(index, 1);
     next.splice(target, 0, row);
     setDraft({ version: 1, widgets: reindex(next) });
-  };
-
-  const onReset = () => {
-    setDraft(cloneDefault());
     setSavedAt(null);
   };
 
-  const onSave = () => {
+  const confirmReset = (): void => {
+    setDraft(cloneDefault());
+    setSavedAt(null);
+    setResetOpen(false);
+  };
+
+  const onSave = (): void => {
     if (!draft) return;
     save.mutate(reindexLayout(draft), {
       onSuccess: () => setSavedAt(Date.now()),
@@ -146,85 +80,11 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
     return JSON.stringify(draft) !== JSON.stringify(query.data);
   }, [draft, query.data]);
 
-  const body = (() => {
-    if (query.isLoading && !draft) {
-      return <div style={loadingBox}>loading layout&hellip;</div>;
-    }
-    if (query.isError && !draft) {
-      return <div style={loadingBox}>failed to load widget layout</div>;
-    }
-    if (!draft) {
-      return <div style={loadingBox}>&nbsp;</div>;
-    }
-    return (
-      <div style={scrollStyle}>
-        <div style={listStyle}>
-          {rows.map((entry, i) => {
-            const cat = WIDGET_CATALOG[entry.kind];
-            const cellStyle = i === rows.length - 1 ? rowLastStyle : rowStyle;
-            const upDisabled = i === 0;
-            const downDisabled = i === rows.length - 1;
-            return (
-              <div key={entry.id} style={cellStyle}>
-                <input
-                  type="checkbox"
-                  checked={!entry.hidden}
-                  onChange={() => toggleHidden(entry.id)}
-                  style={checkStyle}
-                  aria-label={`show ${cat?.title ?? entry.kind}`}
-                />
-                <div style={nameStyle}>
-                  <span style={nameTitleStyle}>{cat?.title ?? entry.kind}</span>
-                  <span style={nameMetaStyle}>
-                    {entry.kind} &middot; {entry.side}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => move(i, -1)}
-                  disabled={upDisabled}
-                  style={upDisabled ? arrowBtnDisabled : arrowBtnStyle}
-                  title="move up"
-                  aria-label="move up"
-                >
-                  {"\u2191"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => move(i, 1)}
-                  disabled={downDisabled}
-                  style={downDisabled ? arrowBtnDisabled : arrowBtnStyle}
-                  title="move down"
-                  aria-label="move down"
-                >
-                  {"\u2193"}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-        <div style={actionsRowStyle}>
-          <button
-            type="button"
-            onClick={onSave}
-            disabled={save.isPending || !dirty}
-            style={save.isPending || !dirty ? btnPrimaryDisabled : btnPrimary}
-          >
-            {save.isPending ? "saving\u2026" : "save"}
-          </button>
-          <button type="button" onClick={onReset} style={btnGhost}>
-            reset to default
-          </button>
-          <span style={{ flex: 1 }} />
-          {save.isError ? <span style={statusErr}>save failed</span> : null}
-          {savedAt && !save.isPending && !save.isError ? <span style={statusOk}>saved</span> : null}
-          {dirty && !save.isPending && !save.isError && !savedAt ? (
-            <span style={statusMuted}>unsaved changes</span>
-          ) : null}
-        </div>
-      </div>
-    );
-  })();
+  let status = "Layout matches the saved configuration.";
+  if (dirty) status = "Unsaved changes. Select Save layout to apply this draft.";
+  if (save.isPending) status = "Saving widget layout…";
+  if (savedAt && !dirty && !save.isPending) status = `Saved at ${new Date(savedAt).toLocaleTimeString()}.`;
+  if (save.isError) status = "The layout was not saved. Your draft is unchanged; select Retry save to try again.";
 
   return (
     <ConsoleWindow
@@ -238,13 +98,129 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <div style={bodyStyle}>
-        <header style={headerStyle}>
-          <span style={dotStyle} />
-          <span style={titleStyle}>admin &middot; widget layout</span>
-          <span style={subtitleStyle}>chat-panel floaters &mdash; visibility and order</span>
+      <div className="widget-layout">
+        <header className="widget-layout__header">
+          <div>
+            <p className="widget-layout__eyebrow">Admin</p>
+            <h1 data-page-heading>Widget layout</h1>
+          </div>
+          <p className="widget-layout__meta">Chat widget visibility and order</p>
         </header>
-        {body}
+        <div className="widget-layout__scroll">
+          <p className="widget-layout__intro">
+            Choose which widgets are visible and change their order with the Move up and Move down buttons.
+            Narrow console widths show the same widgets in a scrollable list instead of removing side widgets.
+            Changes remain a draft until you save them.
+          </p>
+          <QueryState
+            loading={query.isLoading && !draft}
+            error={query.isError && !draft ? "Could not load the saved widget layout. Retry to fetch it again." : null}
+            empty={!!draft && rows.length === 0}
+            emptyTitle="No widgets in this layout"
+            emptyText="Reset the draft to restore the seven catalogued widgets."
+            onRetry={() => void query.refetch()}
+          >
+            {draft && rows.length > 0 ? (
+              <Panel title="Widget order" status={`${rows.length} widgets`} className="widget-layout__panel">
+                <ol className="widget-layout__list">
+                  {rows.map((entry, index) => {
+                    const catalog = WIDGET_CATALOG[entry.kind];
+                    const widgetTitle = catalog?.title ?? entry.kind;
+                    const upDisabled = index === 0 || save.isPending;
+                    const downDisabled = index === rows.length - 1 || save.isPending;
+                    return (
+                      <li key={entry.id} className="widget-layout__row">
+                        <div className="widget-layout__identity">
+                          <p className="widget-layout__name">{widgetTitle}</p>
+                          <p className="widget-layout__meta">
+                            {entry.kind} · {entry.side} dock · Position {index + 1} of {rows.length}
+                          </p>
+                        </div>
+                        <label className="widget-layout__visibility">
+                          <input
+                            type="checkbox"
+                            checked={!entry.hidden}
+                            disabled={save.isPending}
+                            onChange={() => toggleHidden(entry.id)}
+                            aria-label={`Show ${widgetTitle}`}
+                          />
+                          <span>Visible</span>
+                        </label>
+                        <div className="widget-layout__reorder" role="group" aria-label={`Reorder ${widgetTitle}`}>
+                          <button
+                            type="button"
+                            className="widget-button"
+                            onClick={() => move(index, -1)}
+                            disabled={upDisabled}
+                            aria-label={`Move ${widgetTitle} up`}
+                          >
+                            Move up
+                          </button>
+                          <button
+                            type="button"
+                            className="widget-button"
+                            onClick={() => move(index, 1)}
+                            disabled={downDisabled}
+                            aria-label={`Move ${widgetTitle} down`}
+                          >
+                            Move down
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </Panel>
+            ) : null}
+          </QueryState>
+          {draft ? (
+            <div className="widget-layout__actions">
+              <button
+                type="button"
+                className="widget-button widget-layout__save"
+                onClick={onSave}
+                disabled={save.isPending || !dirty}
+              >
+                {save.isPending ? "Saving…" : save.isError ? "Retry save" : "Save layout"}
+              </button>
+              <button
+                type="button"
+                className="widget-button"
+                onClick={() => setResetOpen(true)}
+                disabled={save.isPending}
+              >
+                Reset to defaults
+              </button>
+              <p
+                className={`widget-layout__status${save.isError ? " widget-layout__status--error" : ""}`}
+                role={save.isError ? "alert" : "status"}
+              >
+                {status}
+              </p>
+            </div>
+          ) : null}
+        </div>
+        {resetOpen ? (
+          <Dialog
+            title="Reset widget layout draft?"
+            onClose={() => setResetOpen(false)}
+            footer={(
+              <>
+                <button type="button" className="widget-button" data-dialog-initial-focus onClick={() => setResetOpen(false)}>
+                  Keep current draft
+                </button>
+                <button type="button" className="widget-button" onClick={confirmReset}>
+                  Reset draft to defaults
+                </button>
+              </>
+            )}
+          >
+            <p className="widget-layout__confirmation">
+              This replaces the current draft with the default visibility and order for all seven widgets.
+              It does not change the console until you select Save layout.
+            </p>
+          </Dialog>
+        ) : null}
       </div>
     </ConsoleWindow>
   );

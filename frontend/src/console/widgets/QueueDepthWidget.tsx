@@ -8,7 +8,7 @@ import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
+import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 const CANONICAL: readonly string[] = [
@@ -29,73 +29,44 @@ function toneFor(status: string): string {
   return "var(--text-muted)";
 }
 
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;",
-);
-
-const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
-);
-
-const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:11px;line-height:1.4;",
-);
-
-const EMPTY = css("font-size:11px;color:var(--text-faint);padding:6px 0;");
-
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
   const q = useQuery({
     queryKey: ["tasks", "queue-depth"],
     queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
     staleTime: 15000,
   });
-
-  if (q.isLoading) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={EMPTY}>loading...</div>
-      </div>
-    );
-  }
-  if (q.isError) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>failed to load</div>
-      </div>
-    );
-  }
-
+  const hasData = q.data !== undefined;
   const map = q.data ?? {};
-  const present = CANONICAL.filter((s) => Object.prototype.hasOwnProperty.call(map, s));
-
-  if (present.length === 0) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>task queue by status</div>
-        <div style={EMPTY}>no active tasks</div>
-      </div>
-    );
-  }
+  const present = [
+    ...CANONICAL.filter((status) => Object.prototype.hasOwnProperty.call(map, status)),
+    ...Object.keys(map).filter((status) => !CANONICAL.includes(status)).sort(),
+  ];
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>task queue by status</div>
-      {present.map((s) => (
-        <div key={s} style={ROW}>
-          <span style={{ color: toneFor(s), textTransform: "uppercase", letterSpacing: "0.06em" }}>
-            {s}
-          </span>
-          <span style={{ color: "var(--text-primary)", fontVariantNumeric: "tabular-nums" }}>
-            {map[s]}
-          </span>
+    <div className="widget-body" role="region" aria-label="Queue depth content" tabIndex={0}>
+      {q.isError && hasData ? (
+        <div className="widget-body__notice" role="alert">
+          <p>Refresh failed. Showing the last loaded queue counts.</p>
+          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry</button>
         </div>
-      ))}
+      ) : null}
+      <QueryState
+        loading={q.isLoading && !hasData}
+        error={q.isError && !hasData ? "Could not load task queue counts. Check the connection and try again." : null}
+        empty={hasData && present.length === 0}
+        emptyTitle="No active tasks"
+        emptyText="The queue did not report any task statuses."
+        onRetry={() => void q.refetch()}
+      >
+        <dl className="widget-body__rows">
+          {present.map((status) => (
+            <div key={status} className="widget-body__row">
+              <dt><span className="widget-status" style={{ color: toneFor(status) }}>{status.replaceAll("_", " ")}</span></dt>
+              <dd>{map[status]}</dd>
+            </div>
+          ))}
+        </dl>
+      </QueryState>
     </div>
   );
 }

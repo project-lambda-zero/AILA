@@ -23,14 +23,17 @@ import { parseOne, parseProjectSummary } from "../../../api/forensics";
 import type { ProjectSummary } from "../../../api/forensics";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../../contract";
 import { css } from "../../css";
+import { Dialog } from "../../ui/Dialog";
+import { QueryState } from "../../ui/QueryState";
+import { Tabs } from "../../ui/Tabs";
+import { StatusBadge } from "../badges";
 
 import {
   CtlBtn,
+  DataTable,
   KV,
-  StatusBadge,
-  emptyNote,
-  H,
 } from "./panels";
+import type { TableColumn } from "./panels";
 import { InvestigateForm } from "./forms";
 import { AnswersTab } from "./tabs/answers";
 import { ArtifactsTab } from "./tabs/artifacts";
@@ -51,21 +54,21 @@ import { InvestigationSubView } from "./InvestigationSubView";
 import { ConsoleWindow } from "../../window";
 
 const TAB_DEFS: { id: string; label: string }[] = [
-  { id: "overview", label: "overview" },
-  { id: "evidence", label: "evidence" },
-  { id: "artifacts", label: "artifacts" },
-  { id: "leads", label: "leads" },
-  { id: "investigations", label: "investigations" },
-  { id: "answers", label: "answers" },
-  { id: "writeups", label: "write-ups" },
-  { id: "timeline", label: "timeline" },
-  { id: "occurrences", label: "occurrences" },
-  { id: "directives", label: "directives" },
-  { id: "solid-evidence", label: "solid evidence" },
-  { id: "findings", label: "findings" },
-  { id: "suppressions", label: "suppressions" },
-  { id: "network-analysis", label: "network" },
-  { id: "registry-analysis", label: "registry" },
+  { id: "overview", label: "Overview" },
+  { id: "evidence", label: "Evidence" },
+  { id: "artifacts", label: "Artifacts" },
+  { id: "leads", label: "Leads" },
+  { id: "investigations", label: "Investigations" },
+  { id: "answers", label: "Answers" },
+  { id: "writeups", label: "Write-ups" },
+  { id: "timeline", label: "Timeline" },
+  { id: "occurrences", label: "Occurrences" },
+  { id: "directives", label: "Directives" },
+  { id: "solid-evidence", label: "Solid evidence" },
+  { id: "findings", label: "Findings" },
+  { id: "suppressions", label: "Suppressions" },
+  { id: "network-analysis", label: "Network analysis" },
+  { id: "registry-analysis", label: "Registry analysis" },
 ];
 
 const TAB_IDS: Record<string, true> = Object.fromEntries(TAB_DEFS.map((t) => [t.id, true as const]));
@@ -138,9 +141,11 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   let body: JSX.Element;
   if (!projectId) {
     body = (
-      <div style={emptyNote}>
-        {"no project selected. open one from the forensics \u00b7 projects list."}
-      </div>
+      <QueryState
+        empty
+        emptyTitle="No project selected"
+        emptyText="Open a project from Forensics projects to inspect its evidence and investigations."
+      />
     );
   } else if (invSubId) {
     body = (
@@ -174,7 +179,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           letterSpacing: "0.14em",
         }}
       >
-        {"forensics \u00b7 project"}
+        {"forensics project"}
       </span>
       <span
         style={{
@@ -186,7 +191,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
           color: "var(--text-muted)",
         }}
       >
-        {invSubId ? `investigation ${invSubId.slice(0, 12)}` : `tab \u00b7 ${activeTab}`}
+        {invSubId ? `investigation ${invSubId.slice(0, 12)}` : `tab ${activeTab}`}
       </span>
       <span style={{ flex: 1 }} />
     </>
@@ -208,37 +213,27 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       {/* HEADER BAND ------------------------------------------------- */}
       <div
         style={css(
-          "flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--surface-chrome);border-bottom:1px solid var(--border);",
+          "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 16px;background:var(--surface-chrome);border-bottom:1px solid var(--border);min-width:0;",
         )}
       >
-        {invSubId ? (
-          <button
-            type="button"
-            onClick={backToTabs}
-            style={css(
-              "background:transparent;border:1px solid var(--border-soft);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:2px 8px;border-radius:2px;cursor:pointer;",
-            )}
-          >
-            {"\u2039 project"}
-          </button>
-        ) : null}
-        <div style={css("display:flex;align-items:center;gap:9px;min-width:0;")}>
-          <span style={css("width:9px;height:9px;background:var(--accent);border-radius:1px;box-shadow:0 0 8px var(--accent);flex:0 0 auto;")} />
-          <span style={css("font-family:var(--font-mono);font-size:12.5px;letter-spacing:0.06em;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;")}>
+        {invSubId ? <CtlBtn label="Back to project" onClick={backToTabs} /> : null}
+        <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;max-width:100%;")}>
+          <span aria-hidden="true" style={css("width:9px;height:9px;background:var(--accent);border-radius:1px;box-shadow:0 0 8px var(--accent);flex:0 0 auto;")} />
+          <span style={css("font-family:var(--font-sans,system-ui);font-size:var(--text-section,1rem);font-weight:600;line-height:1.4;color:var(--text-primary);white-space:normal;overflow-wrap:anywhere;min-width:0;")}>
             {title}
           </span>
           {project.data ? <StatusBadge value={project.data.status} /> : null}
           {kind ? (
-            <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.08em;text-transform:uppercase;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;")}>{kind}</span>
+            <span style={css("font-family:var(--font-sans,system-ui);font-size:var(--text-meta,0.75rem);line-height:1.4;color:var(--text-muted);padding:2px 6px;border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);overflow-wrap:anywhere;")}>{kind}</span>
           ) : null}
         </div>
         <span style={css("flex:1;")} />
         {project.data ? (
-          <div style={css("display:flex;gap:14px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.05em;")}>
-            <Counter label="evidence" n={project.data.evidence_count} />
-            <Counter label="artifacts" n={project.data.artifact_count} />
-            <Counter label="leads" n={project.data.lead_count} />
-            <Counter label="investigations" n={project.data.investigation_count} />
+          <div style={css("display:flex;flex-wrap:wrap;gap:8px 16px;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.4;color:var(--text-muted);")}>
+            <Counter label="Evidence" n={project.data.evidence_count} />
+            <Counter label="Artifacts" n={project.data.artifact_count} />
+            <Counter label="Leads" n={project.data.lead_count} />
+            <Counter label="Investigations" n={project.data.investigation_count} />
           </div>
         ) : null}
       </div>
@@ -246,23 +241,23 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
       {/* PROJECT ACTION TOOLBAR ------------------------------------ */}
       <div
         style={css(
-          "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 14px;background:color-mix(in srgb,var(--surface-card) 60%,transparent);border-bottom:1px solid var(--border);",
+          "flex:0 0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 16px;background:var(--surface-card);border-bottom:1px solid var(--border);",
         )}
       >
         <CtlBtn
-          label="readiness check"
+          label="Run readiness check"
           tone="accent"
           onClick={() => readiness.mutate()}
           disabled={projectMissing || busy}
         />
         <CtlBtn
-          label={isDiskEvidence ? "full analysis" : "full analysis (disk_evidence only)"}
+          label={isDiskEvidence ? "Run full analysis" : "Full analysis (disk evidence only)"}
           tone={isDiskEvidence ? "accent" : "muted"}
           onClick={() => fullAnalysis.mutate()}
           disabled={projectMissing || busy || !isDiskEvidence}
         />
         <CtlBtn
-          label="+ new investigation"
+          label="New investigation"
           tone="accent"
           onClick={() => setInvestigateOpen(true)}
           disabled={projectMissing}
@@ -270,56 +265,47 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
         <DownloadBtn
           path={`/forensics/projects/${projectId}/writeups.md`}
           filename={`writeups-${(projectId ?? "").slice(0, 8)}.md`}
-          label="download writeups.md"
+          label="Download write-ups"
           disabled={projectMissing}
         />
         <DownloadBtn
           path={`/forensics/projects/${projectId}/directives.md`}
           filename={`directives-${(projectId ?? "").slice(0, 8)}.md`}
-          label="download directives.md"
+          label="Download directives"
           disabled={projectMissing}
         />
         <span style={css("flex:1;")} />
         {fullAnalysisResult ? (
-          <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.05em;")}>
+          <span style={css("font-size:var(--text-body,0.875rem);color:var(--text-faint);letter-spacing:0.05em;")}>
             last full-analysis task: {fullAnalysisResult.task_id} ({fullAnalysisResult.status})
           </span>
         ) : null}
         {notice ? (
-          <div style={css(`width:100%;display:flex;align-items:center;gap:8px;padding:4px 10px;margin-top:4px;border-radius:2px;font-size:11px;background:color-mix(in srgb,${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"} 12%,transparent);border:1px solid ${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"}55;color:${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-warn)" : "var(--accent)"};`)}>
-            <span>{notice.msg}</span>
+          <div role={notice.tone === "err" ? "alert" : "status"} style={css(`width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;margin-top:4px;border-radius:var(--radius-md,3px);font-size:var(--text-body,0.875rem);line-height:1.5;background:color-mix(in srgb,${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-err)" : "var(--accent)"} 12%,transparent);border:1px solid ${notice.tone === "ok" ? "var(--status-ok)" : notice.tone === "err" ? "var(--status-err)" : "var(--accent)"};color:var(--text-primary);`)}>
+            <span style={css("min-width:0;overflow-wrap:anywhere;")}>{notice.msg}</span>
             <span style={css("flex:1;")} />
-            <button type="button" onClick={() => setNotice(null)} style={css("background:transparent;border:0;color:inherit;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:11px;")}>{"\u2715"}</button>
+            <button type="button" aria-label="Dismiss notification" onClick={() => setNotice(null)} style={css("background:transparent;border:0;color:inherit;cursor:pointer;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center;font-size:var(--text-body,0.875rem);")}>{"\u2715"}</button>
           </div>
         ) : null}
       </div>
 
-      {/* HORIZONTAL TAB STRIP -------------------------------------- */}
-      <div
-        style={css(
-          "flex:0 0 auto;display:flex;gap:4px;overflow-x:auto;padding:6px 14px;background:color-mix(in srgb,var(--surface-card) 40%,transparent);border-bottom:1px solid var(--border);",
-        )}
-      >
-        {TAB_DEFS.map((t) => {
-          const on = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => onNavigate(t.id)}
-              disabled={projectMissing}
-              style={css(
-                `background:${on ? "var(--accent)" : "transparent"};color:${on ? "var(--text-on-accent)" : projectMissing ? "var(--text-faint)" : "var(--text-muted)"};border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:3px 10px;cursor:${projectMissing ? "default" : "pointer"};white-space:nowrap;${projectMissing ? "opacity:0.5;" : ""}`,
-              )}
-            >
-              {t.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* BODY ------------------------------------------------------- */}
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", padding: 12, gap: 10 }}>{body}</main>
+      {/* Accessible, manually activated tab strip. Every route id is retained. */}
+      {invSubId || projectMissing ? (
+        <main style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", padding: 12, overflow: "auto" }}>{body}</main>
+      ) : (
+        <div className="forensics-tabs-frame">
+          <Tabs
+            idPrefix={`forensics-${projectId ?? "none"}`}
+            items={TAB_DEFS}
+            activeId={activeTab}
+            onChange={onNavigate}
+            ariaLabel="Forensics project sections"
+            activation="manual"
+          >
+            <main style={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", padding: 12, gap: 12 }}>{body}</main>
+          </Tabs>
+        </div>
+      )}
 
       {/* Investigation form modal (opened from toolbar) ------------ */}
       {investigateOpen && projectId ? (
@@ -341,7 +327,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
 function Counter({ label, n }: { label: string; n: number }): JSX.Element {
   return (
     <span style={css("display:inline-flex;gap:5px;")}>
-      <span style={css("color:var(--text-faint);text-transform:uppercase;")}>{label}</span>
+      <span style={css("color:var(--text-muted);")}>{label}</span>
       <span style={css("color:var(--text-primary);font-weight:700;")}>{n}</span>
     </span>
   );
@@ -401,94 +387,38 @@ function renderTab(
 
 function ReadinessModal({ result, onClose }: { result: ReadinessResult; onClose: () => void }): JSX.Element {
   return (
-    <div
-      style={css(
-        "position:absolute;inset:0;background:color-mix(in srgb,var(--surface-page) 78%,transparent);display:flex;align-items:center;justify-content:center;z-index:10;padding:32px;",
-      )}
-    >
-      <div
-        style={css(
-          "width:min(720px,100%);max-height:100%;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:var(--surface-card);box-shadow:0 12px 36px rgba(0,0,0,0.55);display:flex;flex-direction:column;",
-        )}
-      >
-        <div
-          style={css(
-            "display:flex;align-items:center;gap:10px;padding:9px 13px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);",
-          )}
-        >
-          <span style={css(`width:9px;height:9px;border-radius:1px;background:${result.ready ? H.mint : H.warn};box-shadow:0 0 8px ${result.ready ? H.mint : H.warn};`)} />
-          <span>machine readiness</span>
-          <span style={css("flex:1;")} />
-          <button
-            type="button"
-            onClick={onClose}
-            style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;font-size:14px;")}
-          >
-            {"\u2715"}
-          </button>
-        </div>
-        <div style={css("padding:12px 14px;")}>
-          <KV
-            entries={[
-              ["ready", result.ready ? "yes" : "no"],
-              ["system", `${result.system_name} (#${result.system_id})`],
-              ["os", result.analyzer_os],
-              ["message", result.message || "\u2014"],
-              ["already queued", result.already_queued ? `yes (task ${result.existing_task_id ?? "?"})` : "no"],
-            ]}
-          />
-        </div>
-        <div style={css("padding:0 14px 12px;")}>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>tool checks ({result.tools.length})</div>
-          <ToolsTable tools={result.tools} />
-        </div>
-      </div>
-    </div>
+    <Dialog title="Machine readiness" onClose={onClose} wide>
+      <KV
+        entries={[
+          ["Ready", result.ready ? "Yes" : "No"],
+          ["System", `${result.system_name} (#${result.system_id})`],
+          ["Analyzer OS", result.analyzer_os],
+          ["Message", result.message || "Unavailable"],
+          ["Already queued", result.already_queued ? `Yes (task ${result.existing_task_id ?? "unknown"})` : "No"],
+        ]}
+      />
+      <section aria-labelledby="readiness-tools-heading" style={css("margin-top:16px;min-width:0;")}>
+        <h2 id="readiness-tools-heading" style={css("margin:0 0 8px;font-size:var(--text-body,0.875rem);color:var(--text-primary);")}>
+          Tool checks ({result.tools.length})
+        </h2>
+        <ToolsTable tools={result.tools} />
+      </section>
+    </Dialog>
   );
 }
 
+type ReadinessTool = ReadinessResult["tools"][number];
+
+const TOOL_COLUMNS: TableColumn<ReadinessTool>[] = [
+  { field: "tool_name", label: "Tool" },
+  { field: "required", label: "Required", render: (tool) => tool.required ? "Yes" : "No" },
+  { field: "status", label: "Status", render: (tool) => <StatusBadge value={tool.status} /> },
+  { field: "version", label: "Version" },
+  { field: "install_method", label: "Install method" },
+  { field: "message", label: "Message" },
+];
+
 function ToolsTable({ tools }: { tools: ReadinessResult["tools"] }): JSX.Element {
-  if (tools.length === 0) return <div style={emptyNote}>no tool checks recorded.</div>;
-  return (
-    <div style={css("border:1px solid var(--border-soft);border-radius:2px;overflow:hidden;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
-        <thead>
-          <tr>
-            {["tool", "required", "status", "version", "install method", "message"].map((c) => (
-              <th
-                key={c}
-                style={css(
-                  "text-align:left;padding:6px 9px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
-                )}
-              >
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {tools.map((t) => {
-            const tone =
-              t.status === "installed" || t.status === "installed_online" || t.status === "installed_offline"
-                ? H.mint
-                : t.status === "missing" || t.status === "install_failed"
-                ? H.danger
-                : t.status === "skipped"
-                ? "var(--text-faint)"
-                : H.warn;
-            return (
-              <tr key={t.tool_name} style={css("border-bottom:1px solid var(--border-faint);")}>
-                <td style={css("padding:5px 9px;color:var(--text-primary);")}>{t.tool_name}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.required ? "yes" : "no"}</td>
-                <td style={css(`padding:5px 9px;color:${tone};`)}>{t.status}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.version ?? "\u2014"}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);")}>{t.install_method ?? "\u2014"}</td>
-                <td style={css("padding:5px 9px;color:var(--text-muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;")}>{t.message ?? "\u2014"}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
+  if (tools.length === 0) return <QueryState empty emptyTitle="No tool checks recorded" />;
+  return <DataTable rows={tools} columns={TOOL_COLUMNS} idOf={(tool) => tool.tool_name} />;
 }

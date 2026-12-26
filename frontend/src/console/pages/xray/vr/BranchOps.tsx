@@ -1,5 +1,5 @@
 import type { UseMutationResult } from "@tanstack/react-query";
-import { useState, type JSX } from "react";
+import { useId, useState, type JSX } from "react";
 
 import { useSpawnStrategyBranch, type BranchOpRequest } from "../../../../api/hooks";
 import type { Branch } from "../../../../api/types";
@@ -13,12 +13,12 @@ type BranchOp = BranchOpRequest["op"];
 export type BranchOpMutation = UseMutationResult<unknown, Error, BranchOpRequest>;
 
 const OP_DONE = {
-  fork: "branch forked",
-  merge: "branches merged",
-  promote: "branch promoted; active siblings abandoned",
-  abandon: "branch abandoned",
-  pause: "branch paused",
-  resume: "branch resumed",
+  fork: "Branch forked",
+  merge: "Branches merged",
+  promote: "Branch promoted; active siblings abandoned",
+  abandon: "Branch abandoned",
+  pause: "Branch paused",
+  resume: "Branch resumed",
 } as const satisfies Record<BranchOp, string>;
 
 // Per-branch operator controls. Server-side preconditions: fork, merge,
@@ -54,7 +54,7 @@ export function BranchActions({
         setForm(null);
         setReason("");
       },
-      onError: (err) => toast.fail(`${req.op} branch`, err),
+      onError: (err) => toast.fail(`Branch ${req.op}`, err),
     });
   };
 
@@ -67,28 +67,35 @@ export function BranchActions({
       <div style={actionRow}>
         {active ? (
           <>
-            <ActButton label="fork" tone={form === "fork" ? "accent" : "neutral"} disabled={op.isPending} onClick={() => setForm(form === "fork" ? null : "fork")} />
-            <ActButton label="merge" tone={form === "merge" ? "accent" : "neutral"} disabled={op.isPending || mergeTargets.length === 0} title={mergeTargets.length === 0 ? "needs another active branch" : undefined} onClick={() => setForm(form === "merge" ? null : "merge")} />
-            <ConfirmButton label="promote" confirmLabel="confirm promote" tone="ok" disabled={op.isPending} pending={pendingOp === "promote"} onConfirm={() => simple("promote")} />
-            <ActButton label="pause" disabled={op.isPending} pending={pendingOp === "pause"} onClick={() => simple("pause")} />
+            <ActButton label="Fork" tone={form === "fork" ? "accent" : "neutral"} disabled={op.isPending} onClick={() => setForm(form === "fork" ? null : "fork")} />
+            <ActButton label="Merge" tone={form === "merge" ? "accent" : "neutral"} disabled={op.isPending || mergeTargets.length === 0} title={mergeTargets.length === 0 ? "Needs another active branch" : undefined} onClick={() => setForm(form === "merge" ? null : "merge")} />
+            <ConfirmButton label="Promote" confirmLabel="Confirm promote" tone="ok" disabled={op.isPending} pending={pendingOp === "promote"} onConfirm={() => simple("promote")} />
+            <ActButton label="Pause" disabled={op.isPending} pending={pendingOp === "pause"} onClick={() => simple("pause")} />
           </>
         ) : (
-          <ActButton label="resume" tone="ok" disabled={op.isPending} pending={pendingOp === "resume"} onClick={() => simple("resume")} />
+          <ActButton label="Resume" tone="ok" disabled={op.isPending} pending={pendingOp === "resume"} onClick={() => simple("resume")} />
         )}
-        <ConfirmButton label="abandon" confirmLabel="confirm abandon" disabled={op.isPending} pending={pendingOp === "abandon"} onConfirm={() => simple("abandon")} />
-        <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" style={{ ...fieldStyle, flex: "1 1 160px" }} />
+        <ConfirmButton label="Abandon" confirmLabel="Confirm abandon" disabled={op.isPending} pending={pendingOp === "abandon"} onConfirm={() => simple("abandon")} />
+        <label style={{ ...formLabel, flex: "1 1 12rem", display: "flex", flexDirection: "column", gap: 4 }}>
+          Operation reason (optional)
+          <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} style={{ ...fieldStyle, width: "100%", boxSizing: "border-box", minHeight: 40, fontSize: 14 }} />
+        </label>
       </div>
       {form === "fork" ? (
         <div style={actionRow}>
-          <span style={formLabel}>fork as</span>
-          <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="fork persona" style={fieldStyle}>
-            <option value="">inherit voice</option>
-            {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
-          </select>
-          <span style={formLabel}>at turn</span>
-          <input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="latest" aria-label="fork at turn" style={{ ...fieldStyle, width: 80 }} />
+          <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+            Fork persona
+            <select value={voice} onChange={(e) => setVoice(e.target.value)} style={{ ...fieldStyle, minHeight: 40, fontSize: 14 }}>
+              <option value="">Inherit voice</option>
+              {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          </label>
+          <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+            At turn
+            <input value={atTurn} onChange={(e) => setAtTurn(e.target.value)} inputMode="numeric" placeholder="Latest" style={{ ...fieldStyle, width: "8rem", maxWidth: "100%", minHeight: 40, fontSize: 14 }} />
+          </label>
           <ActButton
-            label="fork branch"
+            label="Fork branch"
             tone="accent"
             disabled={!turnValid}
             pending={pendingOp === "fork"}
@@ -98,14 +105,16 @@ export function BranchActions({
       ) : null}
       {form === "merge" ? (
         <div style={actionRow}>
-          <span style={formLabel}>merge with</span>
-          <select value={other} onChange={(e) => setOther(e.target.value)} aria-label="merge target branch" style={fieldStyle}>
-            <option value="">choose branch</option>
-            {mergeTargets.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
-          </select>
+          <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+            Merge with
+            <select value={other} onChange={(e) => setOther(e.target.value)} style={{ ...fieldStyle, minHeight: 40, fontSize: 14 }}>
+              <option value="">Choose branch</option>
+              {mergeTargets.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
+            </select>
+          </label>
           <ConfirmButton
-            label="merge branches"
-            confirmLabel="confirm merge"
+            label="Merge branches"
+            confirmLabel="Confirm merge"
             disabled={!other}
             pending={pendingOp === "merge"}
             onConfirm={() => run({ op: "merge", branchId: branch.id, reason: reason.trim(), other_branch_id: other })}
@@ -119,20 +128,21 @@ export function BranchActions({
 // Spawn a new strategy-tagged branch, fresh or inheriting a parent's case state.
 export function StrategySpawnForm({ invId, branchList }: { invId: string | null; branchList: readonly Branch[] }): JSX.Element {
   const spawn = useSpawnStrategyBranch(invId);
+  const listId = useId();
 
   return (
     <SpawnBranchForm
-      listId="vr-strategy-families"
+      listId={listId}
       branchList={branchList}
       disabled={!invId}
       pending={spawn.isPending}
       onSpawn={(req, done) =>
         spawn.mutate(req, {
           onSuccess: (res) => {
-            toast.success(`spawned ${res.strategy_family} branch ${res.new_branch_id.slice(0, 8)}`);
+            toast.success(`Spawned ${res.strategy_family} branch ${res.new_branch_id}`);
             done();
           },
-          onError: (err) => toast.fail("spawn strategy branch", err),
+          onError: (err) => toast.fail("Spawn strategy branch", err),
         })
       }
     />

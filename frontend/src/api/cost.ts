@@ -3,11 +3,13 @@
  *
  * Backs the bespoke `admin:cost` console page: the overview timeseries +
  * breakdowns (`/cost/history`), the ROI trio (`/cost/roi`), the per-run
- * drill-in (`/cost/runs/{id}`), the detail interaction log (`/admin/llm-log`),
- * and the cost-family config editors (`/config/platform`). No new backend
- * endpoint -- every field maps 1:1 to an existing response model:
+ * drill-in (`/cost/runs/{id}`), pre-scan and human-cost estimates
+ * (`/cost/estimate`, `/cost/estimate-human`), the detail interaction log
+ * (`/admin/llm-log`), and the cost-family config editors (`/config/platform`).
+ * No new backend endpoint -- every field maps 1:1 to an existing response model:
  *   - CostHistoryResponse / MonthlyCostEntry / ModelCostEntry (schemas/cost.py)
  *   - ROIResponse, CostBreakdownResponse (schemas/cost.py)
+ *   - CostEstimateRequest/Response, HumanEstimateRequest/Response (schemas/cost.py)
  *   - LLMLogResponse / LLMLogEntry (schemas/llm_log.py)
  *   - the platform ConfigRegistry rows (routers/config.py)
  *
@@ -64,6 +66,42 @@ export interface CostBreakdown {
   cache_hit_rate: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
+}
+
+/** POST /cost/estimate request (CostEstimateRequest). Team scope comes from auth. */
+export interface CostEstimateRequest {
+  target_count: number;
+  task_types: string[];
+}
+
+export interface TaskTypeEstimate {
+  task_type: string;
+  avg_cost_usd: number;
+  sample_count: number;
+}
+
+/** POST /cost/estimate response (CostEstimateResponse). */
+export interface CostEstimate {
+  estimated_cost_usd: number;
+  confidence: "historical" | "worst_case";
+  breakdown: TaskTypeEstimate[];
+}
+
+/** POST /cost/estimate-human request (HumanEstimateRequest). */
+export interface HumanEstimateRequest {
+  run_id: string;
+  target_count: number;
+  finding_count: number;
+  task_types_performed: string[];
+  scan_duration_minutes: number;
+}
+
+/** POST /cost/estimate-human response (HumanEstimateResponse). */
+export interface HumanEstimate {
+  estimated_hours: number;
+  human_cost_usd: number;
+  confidence: "high" | "medium" | "low";
+  reasoning: string;
 }
 
 /* ---------------------------- llm-log shapes ----------------------------- */
@@ -170,6 +208,32 @@ export function useRunBreakdown(runId: string | null): UseQueryResult<CostBreakd
     enabled: runId != null && runId !== "",
     staleTime: 30_000,
     refetchOnWindowFocus: false,
+  });
+}
+
+/** Pre-scan estimate using only the authenticated team's task-type history. */
+export function useCostEstimate(): UseMutationResult<CostEstimate, Error, CostEstimateRequest> {
+  return useMutation<CostEstimate, Error, CostEstimateRequest>({
+    mutationFn: (body) =>
+      apiFetch<CostEstimate>("/cost/estimate", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+  });
+}
+
+/** Human-equivalent estimate for a completed run; fresh values feed ROI. */
+export function useHumanCostEstimate(): UseMutationResult<HumanEstimate, Error, HumanEstimateRequest> {
+  const qc = useQueryClient();
+  return useMutation<HumanEstimate, Error, HumanEstimateRequest>({
+    mutationFn: (body) =>
+      apiFetch<HumanEstimate>("/cost/estimate-human", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["cost", "roi"] });
+    },
   });
 }
 

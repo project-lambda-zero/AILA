@@ -1,0 +1,603 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: AILA brand (kept) · redesign: polish · built: the project · signature: operational cost records and usage analytics */
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: S, live cost data remains the visual subject inside the established console hierarchy */
+.cost-page-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-chrome);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+}
+
+.cost-page-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.cost-page-header p {
+  max-width: var(--content-measure);
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.cost-status-label,
+.cost-status-item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.cost-status-label {
+  background: var(--status-ok);
+  color: var(--text-on-accent);
+  font-weight: var(--weight-bold);
+}
+
+.cost-status-item {
+  border-left: 1px solid var(--border-soft);
+  color: var(--text-muted);
+}
+
+.cost-sections,
+.cost-segment {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.cost-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+.cost-section-nav {
+  flex: 0 0 auto;
+  display: flex;
+  gap: var(--space-1);
+  overflow-x: auto;
+  padding: var(--space-2) var(--space-3) 0;
+  overscroll-behavior-x: contain;
+}
+
+.cost-section-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cost-section-link:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.cost-section-link[aria-current="page"] {
+  border-color: var(--border-soft);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.cost-section-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cost-segment {
+  overflow: hidden;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+
+.cost-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.cost-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.cost-toolbar,
+.cost-filter-actions,
+.cost-pager,
+.cost-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cost-toolbar {
+  justify-content: space-between;
+}
+
+.cost-button {
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cost-button[aria-pressed="true"],
+.cost-button--primary {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.cost-button:disabled {
+  border-color: var(--border-faint);
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+.cost-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  background: var(--surface-sunk);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+.cost-chip--ok {
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
+.cost-chip--warn {
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+.cost-config-row .cost-chip {
+  font-size: var(--text-body);
+}
+
+.cost-toolbar .cost-chip {
+  font-size: var(--text-body);
+}
+
+.cost-filter-actions button.cost-chip {
+  min-height: 32px;
+  font-size: var(--text-body);
+  cursor: pointer;
+}
+
+.cost-filter-actions {
+  margin-top: var(--space-3);
+}
+
+.cost-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--space-3);
+}
+
+.cost-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+}
+
+.cost-field > span {
+  font-weight: 600;
+}
+
+.cost-input,
+.cost-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunk);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+
+.cost-input:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+.cost-note {
+  max-width: var(--content-measure);
+  margin: 0;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cost-note--metadata {
+  font-size: var(--text-meta);
+}
+
+.cost-error {
+  margin: 0;
+  color: var(--status-err);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cost-success {
+  color: var(--status-ok);
+  font-size: var(--text-body);
+}
+
+.cost-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: var(--space-3);
+}
+
+.cost-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+  border-left: 2px solid var(--border);
+  background: var(--surface-sunk);
+}
+
+.cost-stat-card__label {
+  color: var(--text-muted);
+  font-size: var(--text-body);
+}
+
+.cost-stat-card__value {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.cost-stat-card__sub {
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+}
+
+.cost-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.cost-breakdown-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.cost-breakdown-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) minmax(80px, 1.4fr) minmax(110px, auto);
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cost-breakdown-row[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.cost-breakdown-row:disabled {
+  cursor: default;
+}
+
+.cost-breakdown-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cost-breakdown-row .cost-numeric {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  white-space: normal;
+}
+
+.cost-breakdown-count {
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-meta);
+}
+
+.cost-bar-track {
+  display: block;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunk);
+}
+
+.cost-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.cost-numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cost-chart-region,
+.cost-table-region {
+  max-width: 100%;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.cost-chart-region {
+  padding: var(--space-1) 0;
+}
+
+.cost-chart-details {
+  margin-top: var(--space-2);
+  font-size: var(--text-body);
+}
+
+.cost-chart-details summary {
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.cost-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+}
+
+.cost-table th,
+.cost-table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-faint);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.cost-table thead th {
+  background: var(--surface-chrome);
+  color: var(--text-muted);
+}
+
+.cost-table .cost-numeric {
+  text-align: right;
+}
+
+.cost-detail-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  gap: var(--space-3);
+  align-items: stretch;
+}
+
+.cost-detail-list,
+.cost-run-detail,
+.cost-config-panel {
+  min-width: 0;
+  min-height: 0;
+}
+
+.cost-detail-list .ui-panel__body,
+.cost-run-detail .ui-panel__body,
+.cost-config-panel .ui-panel__body {
+  min-height: 0;
+}
+
+.cost-run-detail {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.cost-pager {
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-body);
+}
+
+.cost-pager .cost-field {
+  flex-direction: row;
+  align-items: center;
+}
+
+.cost-pager .cost-select {
+  width: auto;
+}
+
+.cost-kv {
+  display: grid;
+  grid-template-columns: minmax(130px, auto) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-body);
+}
+
+.cost-kv dt {
+  color: var(--text-muted);
+}
+
+.cost-kv dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.cost-config-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.cost-config-family {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cost-config-family > header {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.cost-config-family h3 {
+  margin: 0 0 var(--space-1);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  text-wrap: balance;
+}
+
+.cost-config-family p {
+  max-width: var(--content-measure);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  line-height: 1.5;
+}
+
+.cost-config-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) minmax(160px, 1fr) auto auto;
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-faint);
+}
+
+.cost-config-key {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-body);
+  overflow-wrap: anywhere;
+}
+
+.cost-config-meta,
+.cost-config-status {
+  grid-column: 1 / -1;
+}
+
+.cost-config-meta {
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 800px) {
+  .cost-detail-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cost-run-detail {
+    max-height: none;
+  }
+
+  .cost-config-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .cost-config-row > .cost-field,
+  .cost-config-row > input,
+  .cost-config-row > select {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (max-width: 520px) {
+  .cost-breakdown-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .cost-bar-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .cost-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cost-kv dd {
+    text-align: left;
+  }
+}
+
+@media (pointer: coarse) {
+  .cost-button,
+  .cost-input,
+  .cost-select {
+    min-height: 44px;
+  }
+}

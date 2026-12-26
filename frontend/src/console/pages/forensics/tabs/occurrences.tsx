@@ -11,10 +11,10 @@ import { CONF_OPTIONS, FilterField, TableWithDetail, detailCaption, queryState }
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<Occurrence>[] = [
-  { field: "source", label: "source", width: 130 },
-  { field: "event_type", label: "event", width: 130 },
-  { field: "description", label: "description" },
-  { field: "recorded_at", label: "recorded", width: 200 },
+  { field: "source", label: "Source", width: 130 },
+  { field: "event_type", label: "Event", width: 130 },
+  { field: "description", label: "Description" },
+  { field: "recorded_at", label: "Recorded", width: 200 },
 ];
 
 export function OccurrencesTab({ projectId }: TabProps): JSX.Element {

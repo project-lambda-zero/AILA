@@ -3,14 +3,12 @@
  * input bar. Commands run through the host's shell so PATH lookup, pipes,
  * and redirections execute naturally. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent } from "react";
 
 import { useSandboxExec } from "../../../api/sandbox";
 import type { SandboxResult, SandboxStatus } from "../../../api/sandbox";
-import { css } from "../../css";
 import { apiErrMessage, fmtDuration } from "./helpers";
-import { btnGhost, btnPrimary, btnPrimaryDisabled, H_WARN, inputStyle } from "./styles";
 
 interface TerminalEntry {
   id: string;
@@ -41,6 +39,8 @@ export function InteractiveSandboxTerminal({
   const [networkEgress, setNetworkEgress] = useState<boolean>(false);
   const [timeoutS] = useState<number>(30);
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
+  const [wrapOutput, setWrapOutput] = useState(true);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
 
   const execMut = useSandboxExec();
 
@@ -54,6 +54,7 @@ export function InteractiveSandboxTerminal({
     const trimmed = cmd.trim();
     if (!trimmed) return;
 
+    setCopyStatus("idle");
     const inputId = `cmd-${Date.now()}`;
     setEntries((prev) => [
       ...prev,
@@ -152,199 +153,138 @@ export function InteractiveSandboxTerminal({
 
   const handleClear = () => {
     setEntries([]);
+    setCopyStatus("idle");
+  };
+
+  const transcript = useMemo(
+    () => entries.map((entry) => entry.kind === "input" ? `$ ${entry.text}` : entry.text).join("\n"),
+    [entries],
+  );
+  const copyTranscript = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(transcript);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("error");
+    }
   };
 
   const targetTool = status?.backend === "firecracker" ? "firecracker" : "nsjail";
 
   return (
-    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;background:#080808;overflow:hidden;")}>
-      {/* Quick Action Preset Chips */}
-      <div
-        style={css(
-          "flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#0d0d0d;border-bottom:1px solid #1a1a1a;flex-wrap:wrap;",
-        )}
-      >
-        <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);text-transform:uppercase;letter-spacing:0.06em;")}>
-            quick exec:
-          </span>
-          <button type="button" onClick={() => void runCommand("uname -a")} style={btnGhost} disabled={execMut.isPending}>
-            uname -a
-          </button>
-          <button type="button" onClick={() => void runCommand("id && whoami")} style={btnGhost} disabled={execMut.isPending}>
-            id &amp; whoami
-          </button>
-          <button type="button" onClick={() => void runCommand("nsjail --help")} style={btnGhost} disabled={execMut.isPending}>
-            nsjail --help
-          </button>
-          <button type="button" onClick={() => void runCommand("gcc --version || clang --version")} style={btnGhost} disabled={execMut.isPending}>
-            compiler check
-          </button>
-          <button type="button" onClick={() => void runCommand("cat /etc/os-release")} style={btnGhost} disabled={execMut.isPending}>
-            os-release
-          </button>
+    <div className="sandbox-terminal">
+      <div className="sandbox-terminal__toolbar">
+        <div className="sandbox-control-group" role="group" aria-label="Quick commands">
+          <span className="sandbox-note">Quick exec</span>
+          <button type="button" className="sandbox-button" onClick={() => void runCommand("uname -a")} disabled={execMut.isPending}>uname -a</button>
+          <button type="button" className="sandbox-button" onClick={() => void runCommand("id && whoami")} disabled={execMut.isPending}>id &amp; whoami</button>
+          <button type="button" className="sandbox-button" onClick={() => void runCommand("nsjail --help")} disabled={execMut.isPending}>nsjail --help</button>
+          <button type="button" className="sandbox-button" onClick={() => void runCommand("gcc --version || clang --version")} disabled={execMut.isPending}>Compiler check</button>
+          <button type="button" className="sandbox-button" onClick={() => void runCommand("cat /etc/os-release")} disabled={execMut.isPending}>os-release</button>
         </div>
 
-        <div style={css("display:flex;align-items:center;gap:10px;")}>
-          <label style={css("display:flex;align-items:center;gap:4px;font-family:var(--font-mono);font-size:11px;color:var(--text-muted);cursor:pointer;")}>
-            <input
-              type="checkbox"
-              checked={networkEgress}
-              onChange={(e) => setNetworkEgress(e.target.checked)}
-            />
-            enable network egress
+        <div className="sandbox-log-actions">
+          <label className="sandbox-checkbox">
+            <input type="checkbox" checked={networkEgress} onChange={(event) => setNetworkEgress(event.target.checked)} />
+            Enable network egress
           </label>
-          <button type="button" onClick={handleClear} style={btnGhost}>
-            clear
-          </button>
+          <button type="button" className="sandbox-button" aria-pressed={wrapOutput} onClick={() => setWrapOutput((current) => !current)}>Wrap output</button>
+          <button type="button" className="sandbox-button" onClick={() => void copyTranscript()} disabled={!transcript}>Copy output</button>
+          <button type="button" className="sandbox-button" onClick={handleClear}>Clear</button>
+          {copyStatus !== "idle" ? (
+            <span className={copyStatus === "copied" ? "sandbox-copy-status" : "sandbox-error"} role="status">{copyStatus === "copied" ? "Output copied." : "Copy failed. Select the output and copy it manually."}</span>
+          ) : null}
         </div>
       </div>
 
-      {/* Main Terminal Output View */}
       <div
         ref={terminalScrollRef}
-        style={css(
-          "flex:1;min-height:0;padding:12px 14px;overflow-y:auto;font-family:var(--font-mono, monospace);font-size:12px;line-height:1.45;color:#d4d4d4;",
-        )}
+        className={`sandbox-terminal-output${wrapOutput ? "" : " is-nowrap"}`}
+        role="log"
+        aria-live="off"
+        aria-label="Sandbox terminal output"
+        aria-busy={execMut.isPending}
+        tabIndex={0}
       >
-        {/* Dynamic Reactive Banner Header */}
-        <div style={css("color:#50fa7b;font-weight:700;padding-bottom:2px;")}>
-          AILA Platform Sandbox Isolation Terminal
-        </div>
-        <div style={css("color:#888;font-size:11px;padding-bottom:8px;border-bottom:1px solid #1a1a1a;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;")}>
-          <div>
-            Backend: <span style={css("color:#fff;font-weight:600;")}>{status?.backend || "none"}</span>
-            {" \u00b7 "}
-            Target: <span style={css("color:#00ffff;font-weight:600;")}>{status?.ssh_host || "not selected"}</span>
-            {" \u00b7 "}
-            Status: <span style={css(`color:${status?.provisioned ? "#50fa7b" : H_WARN};font-weight:600;`)}>
-              {status?.provisioned ? "READY" : "NOT PROVISIONED"}
-            </span>
-          </div>
-
+        <div className="sandbox-terminal-banner">
+          <strong>AILA platform sandbox isolation terminal</strong>
+          <dl className="sandbox-terminal-metadata">
+            <div><dt>Backend</dt><dd><code>{status?.backend || "none"}</code></dd></div>
+            <div><dt>Target</dt><dd><code>{status?.ssh_host || "not selected"}</code></dd></div>
+            <div><dt>Status</dt><dd>{status?.provisioned ? "Ready" : "Not provisioned"}</dd></div>
+          </dl>
           {!status?.provisioned && status?.ssh_host ? (
             <button
               type="button"
+              className="sandbox-button sandbox-button--primary"
               onClick={() => void onInstallTooling?.()}
               disabled={isInstalling}
-              style={isInstalling ? btnPrimaryDisabled : btnPrimary}
             >
-              {isInstalling ? "installing tooling over ssh..." : `\u26a1 install ${targetTool} on host`}
+              {isInstalling ? "Installing tooling over SSH…" : `Install ${targetTool} on host`}
             </button>
           ) : null}
         </div>
 
         {entries.map((entry) => {
-          if (entry.kind === "system") {
-            return (
-              <div key={entry.id} style={css("color:#50fa7b;font-weight:700;padding-bottom:2px;")}>
-                {entry.text}
-              </div>
-            );
-          }
+          if (entry.kind === "system") return <div key={entry.id}>{entry.text}</div>;
           if (entry.kind === "input") {
             return (
-              <div key={entry.id} style={css("padding:6px 0 2px;color:#f8f8f2;display:flex;gap:6px;")}>
-                <span style={css("color:#00ffff;font-weight:700;")}>$</span>
-                <span style={css("font-weight:600;word-break:break-all;")}>{entry.text}</span>
+              <div key={entry.id} className="sandbox-terminal-input">
+                <span aria-hidden="true">$</span>
+                <span>{entry.text}</span>
               </div>
             );
           }
-          if (entry.kind === "stdout") {
-            return (
-              <pre
-                key={entry.id}
-                style={{
-                  margin: 0,
-                  padding: 0,
-                  fontFamily: "inherit",
-                  fontSize: "inherit",
-                  color: "#d4d4d4",
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                }}
-              >
-                {entry.text}
-              </pre>
-            );
-          }
+          if (entry.kind === "stdout") return <pre key={entry.id} className="sandbox-terminal-stdout">{entry.text}</pre>;
           if (entry.kind === "stderr") {
             return (
-              <div key={entry.id} style={css("display:flex;flex-direction:column;gap:6px;")}>
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: 0,
-                    fontFamily: "inherit",
-                    fontSize: "inherit",
-                    color: "#ff5555",
-                    whiteSpace: "pre-wrap",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  {entry.text}
-                </pre>
+              <div key={entry.id}>
+                <pre className="sandbox-terminal-stderr">{entry.text}</pre>
                 {entry.showInstallButton ? (
-                  <div style={css("padding:4px 0 6px;")}>
+                  <div className="sandbox-actions">
                     <button
                       type="button"
+                      className="sandbox-button sandbox-button--primary"
                       onClick={() => void onInstallTooling?.()}
                       disabled={isInstalling}
-                      style={isInstalling ? btnPrimaryDisabled : btnPrimary}
                     >
-                      {isInstalling
-                        ? "installing tooling over ssh..."
-                        : `\u26a1 1-Click: Install ${targetTool} on ${status?.ssh_host || "host"}`}
+                      {isInstalling ? "Installing tooling over SSH…" : `Install ${targetTool} on ${status?.ssh_host || "host"}`}
                     </button>
                   </div>
                 ) : null}
               </div>
             );
           }
-          return (
-            <div
-              key={entry.id}
-              style={css(
-                `color:${entry.exitCode === 0 ? "#50fa7b" : entry.exitCode !== undefined ? "#ff5555" : "#666"};font-size:11px;padding:2px 0 6px;`,
-              )}
-            >
-              {entry.text}
-            </div>
-          );
+          const metaClass = entry.exitCode === 0
+            ? "sandbox-terminal-meta sandbox-terminal-meta--ok"
+            : entry.exitCode !== undefined
+              ? "sandbox-terminal-meta sandbox-terminal-meta--error"
+              : "sandbox-terminal-meta";
+          return <div key={entry.id} className={metaClass}>{entry.text}</div>;
         })}
       </div>
 
-      {/* Terminal Input Bar */}
-      <form
-        onSubmit={handleFormSubmit}
-        style={css(
-          "flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 12px;background:#0d0d0d;border-top:1px solid #1a1a1a;",
-        )}
-      >
-        <span style={css("font-family:var(--font-mono);font-size:13px;font-weight:700;color:var(--accent);")}>
-          $
-        </span>
-        <input
-          ref={inputRef}
-          type="text"
-          value={commandInput}
-          onChange={(e) => setCommandInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={
-            status?.provisioned
-              ? "Type command to execute inside sandbox (e.g. gcc -O2 poc.c -o poc && ./poc)..."
-              : "Sandbox not provisioned \u2014 select a fleet host or click install above."
-          }
-          style={inputStyle}
-          disabled={execMut.isPending}
-          autoFocus
-        />
+      <form onSubmit={handleFormSubmit} className="sandbox-command-form">
+        <label className="sandbox-field">
+          <span>Command</span>
+          <input
+            ref={inputRef}
+            className="sandbox-input sandbox-command-input"
+            type="text"
+            value={commandInput}
+            onChange={(event) => setCommandInput(event.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={status?.provisioned ? "For example: gcc -O2 poc.c -o poc && ./poc" : "Select a fleet host or install the sandbox tooling first."}
+            disabled={execMut.isPending}
+            autoFocus
+          />
+        </label>
         <button
           type="submit"
+          className="sandbox-button sandbox-button--primary"
           disabled={execMut.isPending || !commandInput.trim() || !status?.provisioned}
-          style={execMut.isPending || !commandInput.trim() || !status?.provisioned ? btnPrimaryDisabled : btnPrimary}
         >
-          {execMut.isPending ? "executing\u2026" : "run \u23ce"}
+          {execMut.isPending ? "Executing…" : "Run command"}
         </button>
       </form>
     </div>

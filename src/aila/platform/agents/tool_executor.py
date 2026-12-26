@@ -1296,8 +1296,17 @@ class ToolExecutorHelpersBase:
                     branch_id=branch_id,
                     turn_number=at_turn,
                 ):
+                    dispatch_args = args
+                    if server_id == "icuhub":
+                        dispatch_args = {
+                            **args,
+                            "_aila_call_id": call_id,
+                            "_aila_investigation_id": investigation_id,
+                            "_aila_branch_id": branch_id,
+                            "_aila_turn": at_turn,
+                        }
                     raw = await self._dispatch_via_router(
-                        bridge, server_id, tool_name, args,
+                        bridge, server_id, tool_name, dispatch_args,
                     )
         except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError) as exc:
             # fix §197 -- broadened from (OSError, TimeoutError,
@@ -1328,7 +1337,7 @@ class ToolExecutorHelpersBase:
         # "no payload yet", and any unknown/malformed status string the
         # bridge let slip through.
         _status = raw.get("status")
-        if _status not in _SUCCESS_STATUSES:
+        if _status not in _SUCCESS_STATUSES and _status != "pending_approval":
             # Error detail is not carried in a single canonical key across
             # servers: audit_mcp / build_call_tree use ``error``, while
             # reverser tools such as ``call_chain`` put the actionable
@@ -1576,6 +1585,15 @@ class ToolExecutorHelpersBase:
             observables_delta=sanitized_delta,
             at_turn=at_turn,
         )
+        if _status == "pending_approval":
+            action_id = raw.get("action_id") or (raw.get("_mcp_structured") or {}).get("action_id")
+            correlation_id = raw.get("correlation_id") or (raw.get("_mcp_structured") or {}).get("correlation_id")
+            detail = f"ICUHUB action {action_id or '<unknown>'} is pending approval (correlation_id={correlation_id or '<unknown>'})"
+            _log.info("tool_executor ICUHUB PENDING server=%s tool=%s action_id=%s", server_id, tool_name, action_id)
+            return ToolExecutionResult(
+                server_id=server_id, tool_name=tool_name,
+                message_id=msg_id, success=False, error=detail,
+            )
 
         # Module hook: durable cross-investigation observation for
         # the subset of tools whose results are lasting facts about

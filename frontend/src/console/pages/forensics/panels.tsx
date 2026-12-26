@@ -1,94 +1,36 @@
 /**
- * Shared primitives for the forensics project-detail UI: WindowPanel chrome
- * (mirrors XRayPage's Panel), the generic Table + KV + DictPanel renderers,
- * status/verdict badges, and action buttons. Form controls live in
- * ./formControls.
+ * Forensics adapters over the canonical console primitives. Panels, tabs,
+ * dialogs, query states, badges, structured values, and code output are owned
+ * by shared UI; this module retains only the family's button, KV/disclosure,
+ * verdict, and RowTable column-shape adapters.
  *
- * Every dict-valued field surfaces through DictPanel (recursive expandable
- * key/value); NEVER as a raw JSON blob.
+ * Structured payloads always render through StructuredValue, never raw JSON.
  */
-import type { CSSProperties, JSX, ReactNode } from "react";
-import { useMemo, useState } from "react";
+import type { JSX, ReactNode } from "react";
+import { isValidElement, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { css } from "../../css";
+import "../../ui/ui.css";
+import "./forensics.css";
+import { QueryState } from "../../ui/QueryState";
+import { StatusBadge as SharedStatusBadge } from "../badges";
+import { RowTable } from "../data/RowTable";
+import type { DataRow, PageColumn, SortState } from "../data/types";
 import StructuredValue from "../StructuredValue";
 
-/* --- palette + shared style tokens (mirrors XRayPage.tsx) --------------- */
+/* Semantic colors stay on the global theme rather than a local palette. */
 export const H = {
-  acc: "#ff5f87",
-  mint: "#97dbbe",
-  amber: "#ffb85f",
-  lav: "#af87d7",
-  sig: "#f0a8c7",
-  cream: "#ffd7af",
-  warn: "#ffb85f",
-  danger: "#ff5f5f",
+  acc: "var(--accent)",
+  mint: "var(--status-ok)",
+  amber: "var(--status-warn)",
+  lav: "var(--status-info)",
+  sig: "var(--status-info)",
+  cream: "var(--text-primary)",
+  warn: "var(--status-warn)",
+  danger: "var(--status-err)",
 } as const;
 
-export const panelBoxRaw =
-  ";min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));";
-
-export const panelHatch =
-  "height:2px;background-image:repeating-linear-gradient(135deg,var(--border) 0 1px,transparent 1px 3px);";
-
-export const panelTitleStyle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,28px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-
-export const dotStyle = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-
-export const emptyNote = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-
-export const inlineNote = css(
-  "padding:16px 20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-
-/* --- WindowPanel primitive --------------------------------------------- */
-
-export function Panel({
-  title,
-  tag,
-  right,
-  children,
-  style,
-  focused,
-}: {
-  title: string;
-  tag?: string;
-  right?: ReactNode;
-  children: ReactNode;
-  style?: CSSProperties;
-  focused?: boolean;
-}): JSX.Element {
-  return (
-    <section
-      style={{
-        ...css(
-          "position:relative;" + panelBoxRaw + (focused ? "outline:1px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:-1px;" : ""),
-        ),
-        ...style,
-      }}
-    >
-      <header style={panelTitleStyle}>
-        <span style={dotStyle} />
-        <span style={css("color:var(--text-primary);")}>{title}</span>
-        {tag ? (
-          <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.08em;")}>{tag}</span>
-        ) : null}
-        <span style={css("flex:1;")} />
-        {right}
-      </header>
-      <div style={css(panelHatch)} />
-      <div style={css("flex:1;min-height:0;overflow:auto;")}>{children}</div>
-    </section>
-  );
-}
-
-/* --- button primitives ------------------------------------------------- */
+/* --- buttons ----------------------------------------------------------- */
 
 export function CtlBtn({
   label,
@@ -96,29 +38,38 @@ export function CtlBtn({
   onClick,
   tone,
   disabled,
+  type = "button",
+  form,
+  ariaLabel,
 }: {
   label: string;
   title?: string;
-  onClick: () => void;
+  onClick?: () => void;
   tone?: "accent" | "danger" | "warn" | "muted";
   disabled?: boolean;
+  type?: "button" | "submit";
+  form?: string;
+  ariaLabel?: string;
 }): JSX.Element {
   const c =
     tone === "danger"
       ? H.danger
       : tone === "warn"
-      ? H.warn
-      : tone === "accent"
-      ? "var(--accent)"
-      : "var(--text-muted)";
+        ? H.warn
+        : tone === "accent"
+          ? "var(--accent)"
+          : "var(--text-muted)";
   return (
     <button
-      type="button"
+      className="forensics-control"
+      type={type}
+      form={form}
       title={title}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={disabled ? undefined : onClick}
       style={css(
-        `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;height:28px;border:1px solid ${c}66;border-radius:2px;background:transparent;color:${c};cursor:${disabled ? "default" : "pointer"};${disabled ? "opacity:0.4;" : ""}`,
+        `flex:0 0 auto;min-height:32px;max-width:100%;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.3;padding:4px 12px;border:1px solid color-mix(in srgb,${c} 45%,transparent);border-radius:var(--radius-md,3px);background:transparent;color:${c};cursor:${disabled ? "default" : "pointer"};white-space:normal;${disabled ? "opacity:0.55;" : ""}`,
       )}
     >
       {label}
@@ -126,241 +77,109 @@ export function CtlBtn({
   );
 }
 
-/** Small square icon-button for footer/window controls (matches DataPage). */
-export function IconBtn({ label, title, onClick }: { label: string; title: string; onClick: () => void }): JSX.Element {
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      style={css(
-        "width:30px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border:0;border-left:1px solid var(--border-soft);background:transparent;color:var(--text-muted);cursor:pointer;font-family:inherit;font-size:12px;",
-      )}
-    >
-      {label}
-    </button>
-  );
-}
-
-/* --- badges ------------------------------------------------------------ */
-
-type ForensicsStatus =
-  | "created"
-  | "ready"
-  | "analyzing"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "pending"
-  | "running"
-  | "exhausted"
-  | "paused";
-
-const STATUS_TONE = {
-  created: "var(--text-muted)",
-  ready: H.mint,
-  analyzing: H.amber,
-  completed: H.mint,
-  failed: H.danger,
-  cancelled: H.warn,
-  pending: "var(--text-muted)",
-  running: H.amber,
-  exhausted: H.warn,
-  paused: H.warn,
-} satisfies Record<ForensicsStatus, string>;
-
-function isForensicsStatus(v: string): v is ForensicsStatus {
-  return Object.hasOwn(STATUS_TONE, v);
-}
-
-export function StatusBadge({ value }: { value: string | null | undefined }): JSX.Element {
-  const v = (value ?? "").toLowerCase();
-  const tone = isForensicsStatus(v) ? STATUS_TONE[v] : "var(--text-faint)";
-  return (
-    <span
-      style={css(
-        `display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border:1px solid ${tone}66;border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${tone};background:color-mix(in srgb,${tone} 8%,transparent);`,
-      )}
-    >
-      <span style={css(`width:6px;height:6px;border-radius:50%;background:${tone};`)} />
-      {value ?? "\u2014"}
-    </span>
-  );
-}
+/* --- verdicts ---------------------------------------------------------- */
 
 export function VerdictBadge({ verdict }: { verdict: string | null | undefined }): JSX.Element {
-  const v = (verdict ?? "").toLowerCase();
-  const tone = v === "true" ? H.mint : v === "false" ? H.danger : "var(--text-faint)";
+  const value = (verdict ?? "").toLowerCase();
   return (
-    <span
-      style={css(
-        `display:inline-flex;align-items:center;padding:2px 8px;border:1px solid ${tone}66;border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${tone};background:color-mix(in srgb,${tone} 8%,transparent);`,
-      )}
-    >
-      {verdict ?? "\u2014"}
-    </span>
+    <SharedStatusBadge
+      value={verdict ?? "Unrated"}
+      tone={value === "true" ? "ok" : value === "false" ? "err" : "muted"}
+    />
   );
 }
 
-/* --- KV + Dict renderers ---------------------------------------------- */
+/* --- KV + structured-value adapters ------------------------------------ */
 
-export const kvStyle = css(
-  "padding:11px 13px;display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:11px;align-content:start;",
+const kvStyle = css(
+  "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:12px 20px;padding:12px;min-width:0;font-size:var(--text-body,0.875rem);line-height:1.5;",
 );
-export const kLabel = css(
-  "color:var(--text-faint);letter-spacing:0.06em;word-break:break-word;",
-);
-export const kVal = css(
-  "color:var(--text-primary);word-break:break-word;white-space:pre-wrap;",
+const kLabel = css("display:block;color:var(--text-muted);font-weight:600;overflow-wrap:anywhere;");
+const kVal = css(
+  "margin:4px 0 0;color:var(--text-primary);overflow-wrap:anywhere;white-space:pre-wrap;min-width:0;",
 );
 
-/** Compact one-row KV strip. Values may be strings, numbers, booleans, or
- *  arrays/objects; complex values render through the shared
- *  <StructuredValue> renderer -- never a raw JSON blob. */
+/** Semantic key/value pairs backed by the canonical structured renderer. */
 export function KV({ entries }: { entries: [string, unknown][] }): JSX.Element {
   return (
-    <div style={kvStyle}>
-      {entries.map(([k, v]) => (
-        <span key={k} style={{ display: "contents" }}>
-          <span style={kLabel}>{k}</span>
-          <span style={kVal}>
-            {renderValue(v)}
-          </span>
-        </span>
+    <dl style={kvStyle}>
+      {entries.map(([key, value]) => (
+        <div key={key} style={css("min-width:0;")}>
+          <dt style={kLabel}>{key}</dt>
+          <dd style={kVal}>{renderValue(value)}</dd>
+        </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
-/** Recursively render a value: primitives as inline text, everything
- *  structural (arrays, objects) via the shared <StructuredValue>. NEVER
- *  emits a raw JSON textarea. */
-export function renderValue(v: unknown): ReactNode {
-  if (v === null || v === undefined || v === "") return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (typeof v === "number") return String(v);
-  if (typeof v === "string") return v;
-  return <StructuredValue value={v} />;
-}
-
-/** A tucked-in table when a value is a list of objects (Network/Registry). */
-export function SubTable({ rows }: { rows: unknown[] }): JSX.Element {
-  const first = rows.find((r): r is Record<string, unknown> => r !== null && typeof r === "object");
-  const cols = useMemo<string[]>(() => {
-    if (!first) return [];
-    const keys = new Set<string>();
-    for (const r of rows.slice(0, 40)) {
-      if (r && typeof r === "object") for (const k of Object.keys(r as Record<string, unknown>)) keys.add(k);
-    }
-    return Array.from(keys).slice(0, 8);
-  }, [first, rows]);
-  if (!first) return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
-  return (
-    <div style={css("overflow:auto;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th
-                key={c}
-                style={css(
-                  "text-align:left;padding:5px 8px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
-                )}
-              >
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.slice(0, 250).map((r, i) => {
-            const row = (r && typeof r === "object" ? (r as Record<string, unknown>) : { value: r });
-            return (
-              <tr key={i} style={css("border-bottom:1px solid var(--border-faint);")}>
-                {cols.map((c) => {
-                  const cell = row[c];
-                  const complex = cell !== null && typeof cell === "object";
-                  return (
-                    <td
-                      key={c}
-                      style={css(
-                        complex
-                          ? "padding:4px 8px;color:var(--text-primary);max-width:280px;vertical-align:top;word-break:break-word;"
-                          : "padding:4px 8px;color:var(--text-primary);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-                      )}
-                    >
-                      {complex ? <StructuredValue value={cell} /> : primText(cell)}
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function primText(v: unknown): string {
-  if (v === null || v === undefined) return "\u2014";
-  if (Array.isArray(v)) return v.length === 0 ? "\u2014" : `[${v.length}]`;
-  if (typeof v === "object") {
-    // Compact inline summary for narrow table cells; the detail view
-    // renders the actual shape through <StructuredValue>. Never a raw
-    // JSON blob dumped into an ellipsized cell.
-    const n = Object.keys(v as Record<string, unknown>).length;
-    return n === 0 ? "\u2014" : `{${n} field${n === 1 ? "" : "s"}}`;
+export function renderValue(value: unknown): ReactNode {
+  if (isValidElement(value)) return value;
+  if (value === null || value === undefined || value === "") {
+    return <span style={css("color:var(--text-muted);")}>{"Unavailable"}</span>;
   }
-  return String(v);
+  if (typeof value === "string") return value;
+  return <StructuredValue value={value} />;
 }
 
-/** Expandable key/value panel for dict-valued fields. Collapsed shows
- *  only the top-level keys; expanded recurses. NEVER renders raw JSON. */
+function primText(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "Unavailable";
+  if (Array.isArray(value)) return value.length === 0 ? "Unavailable" : `${value.length} items`;
+  if (typeof value === "object") {
+    const count = Object.keys(value as Record<string, unknown>).length;
+    return count === 0 ? "Unavailable" : `${count} fields`;
+  }
+  return String(value);
+}
+
+/** Accessible progressive disclosure around StructuredValue. */
 export function DictPanel({ data, initialOpen }: { data: Record<string, unknown>; initialOpen?: boolean }): JSX.Element {
   const [open, setOpen] = useState<boolean>(initialOpen ?? false);
+  const contentId = useId();
   const keys = Object.keys(data);
-  if (keys.length === 0) return <span style={css("color:var(--text-faint);")}>{"{}"}</span>;
+  if (keys.length === 0) return <span style={css("color:var(--text-muted);")}>No fields</span>;
   return (
-    <div style={css("border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);")}>
+    <div style={css("max-width:100%;border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);background:var(--surface-sunk);")}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={() => setOpen((current) => !current)}
         style={css(
-          `width:100%;text-align:left;display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--surface-chrome);border:0;border-bottom:${open ? "1px solid var(--border-soft)" : "0"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);cursor:pointer;`,
+          "width:100%;min-height:32px;text-align:left;display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;background:var(--surface-chrome);border:0;color:var(--text-primary);cursor:pointer;font-size:var(--text-body,0.875rem);",
         )}
       >
-        <span>{open ? "\u25be" : "\u25b8"}</span>
-        <span>
-          {keys.length} key{keys.length === 1 ? "" : "s"}
-        </span>
-        <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
+        <span aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
+        <span>{keys.length} field{keys.length === 1 ? "" : "s"}</span>
+        <span style={css("color:var(--text-muted);overflow-wrap:anywhere;")}>
           {keys.slice(0, 5).join(", ")}{keys.length > 5 ? "\u2026" : ""}
         </span>
       </button>
       {open ? (
-        <div style={css("padding:7px 10px;display:grid;grid-template-columns:150px 1fr;gap:5px 10px;font-size:11px;")}>
-          {keys.map((k) => (
-            <span key={k} style={{ display: "contents" }}>
-              <span style={kLabel}>{k}</span>
-              <span style={kVal}>{renderValue(data[k])}</span>
-            </span>
-          ))}
+        <div id={contentId} style={css("padding:10px 12px;border-top:1px solid var(--border-soft);min-width:0;overflow-wrap:anywhere;")}>
+          <StructuredValue value={data} />
         </div>
       ) : null}
     </div>
   );
 }
 
-/* --- Table primitive --------------------------------------------------- */
+/* --- Canonical RowTable adapter --------------------------------------- */
 
 export interface TableColumn<R> {
   field: Extract<keyof R, string>;
   label: string;
   width?: number;
+  numeric?: boolean;
   render?: (row: R) => ReactNode;
 }
 
+const ROW_ID = "__forensics_row_id";
+
+/** Thin adapter from the forensics column shape to the canonical RowTable.
+ * Explicit action cells keep inspection available without a row click; row
+ * activation, row headers, wrapping, and keyboard behavior remain owned by
+ * RowTable. */
 export function DataTable<R extends object>({
   rows,
   columns,
@@ -369,6 +188,7 @@ export function DataTable<R extends object>({
   rowActions,
   idOf,
   empty,
+  caption = "Forensics records",
 }: {
   rows: R[];
   columns: TableColumn<R>[];
@@ -377,69 +197,157 @@ export function DataTable<R extends object>({
   rowActions?: (row: R) => ReactNode;
   idOf?: (row: R) => string;
   empty?: string;
+  caption?: string;
 }): JSX.Element {
-  if (rows.length === 0) return <div style={emptyNote}>{empty ?? "no records."}</div>;
+  const preferenceKey = `forensics-${useId()}`;
+  const [sort, setSort] = useState<SortState>(() => ({
+    field: columns[0]?.field ?? ROW_ID,
+    direction: columns[0]?.numeric ? "descending" : "ascending",
+  }));
+  const [internalSelection, setInternalSelection] = useState<DataRow | null>(null);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const inspectionRef = useRef<HTMLElement>(null);
+  const hadInternalSelection = useRef(false);
+
+  useEffect(() => {
+    if (internalSelection && !hadInternalSelection.current) inspectionRef.current?.focus();
+    if (!internalSelection && hadInternalSelection.current) tableRef.current?.focus();
+    hadInternalSelection.current = internalSelection !== null;
+  }, [internalSelection]);
+  const mapped = useMemo(() => {
+    const byId = new Map<string, R>();
+    const dataRows: DataRow[] = rows.map((row, index): DataRow => {
+      const id = `${idOf?.(row) ?? String(index)}:${index}`;
+      byId.set(id, row);
+      const actionSortValue = rowActions && columns[0] ? primText(row[columns[0].field]) : null;
+      return { ...(row as DataRow), [ROW_ID]: id, __forensics_row_actions: actionSortValue };
+    });
+    return { byId, dataRows };
+  }, [columns, idOf, rowActions, rows]);
+
+  const sourceRow = (row: DataRow): R | undefined => mapped.byId.get(String(row[ROW_ID] ?? ""));
+  useEffect(() => {
+    if (internalSelection && !mapped.byId.has(String(internalSelection[ROW_ID] ?? ""))) setInternalSelection(null);
+  }, [internalSelection, mapped]);
+
+  const pageColumns = useMemo<PageColumn[]>(() => {
+    const result: PageColumn[] = columns.map((column, index) => ({
+      field: column.field,
+      label: column.label,
+      width: column.width,
+      numeric: column.numeric,
+      essential: index === 0,
+      render: (_value, dataRow) => {
+        const row = sourceRow(dataRow);
+        if (!row) return "Unavailable";
+        return column.render ? column.render(row) : primText(row[column.field]);
+      },
+    }));
+    if (rowActions) {
+      result.push({
+        field: "__forensics_row_actions",
+        label: "Record actions",
+        minWidth: 120,
+        essential: true,
+        render: (_value, dataRow) => {
+          const row = sourceRow(dataRow);
+          if (!row) return null;
+          return (
+            <span
+              role="presentation"
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+              style={css("display:inline-flex;flex-wrap:wrap;gap:4px;max-width:100%;")}
+            >
+              {rowActions(row)}
+            </span>
+          );
+        },
+      });
+    }
+    return result;
+  }, [columns, mapped, rowActions]);
+
+  const sortedRows = useMemo(() => {
+    const direction = sort.direction === "ascending" ? 1 : -1;
+    const numeric = columns.some((column) => column.field === sort.field && column.numeric);
+    return [...mapped.dataRows].sort((left, right) => {
+      const a = left[sort.field];
+      const b = right[sort.field];
+      const aNull = a === null || a === undefined || a === "";
+      const bNull = b === null || b === undefined || b === "";
+      if (aNull || bNull) {
+        if (aNull !== bNull) return aNull ? 1 : -1;
+        return String(left[ROW_ID]).localeCompare(String(right[ROW_ID]));
+      }
+      let comparison: number;
+      if (numeric || (typeof a === "number" && typeof b === "number")) {
+        comparison = Number(a) - Number(b);
+        if (Number.isNaN(comparison)) comparison = 0;
+      } else {
+        comparison = primText(a).localeCompare(primText(b), undefined, { numeric: true, sensitivity: "base" });
+      }
+      if (comparison !== 0) return comparison * direction;
+      return String(left[ROW_ID]).localeCompare(String(right[ROW_ID]));
+    });
+  }, [columns, mapped, sort]);
+
+  if (rows.length === 0) {
+    return <QueryState empty emptyTitle={empty ?? "No records"} emptyText="Adjust the filters or check back after collection completes." />;
+  }
+
+  const selectedIndex = selected ? rows.indexOf(selected) : -1;
+  const internalSource = internalSelection ? sourceRow(internalSelection) : undefined;
+
+  if (!onSelect && internalSelection && internalSource) {
+    const titleId = `${preferenceKey}-inspection-title`;
+    return (
+      <section
+        ref={inspectionRef}
+        className="forensics-record-inspection"
+        tabIndex={-1}
+        aria-labelledby={titleId}
+        style={css("min-width:0;padding:16px;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);")}
+      >
+        <div style={css("display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;")}>
+          <h2 id={titleId} style={css("margin:0;font-size:var(--text-section,1rem);color:var(--text-primary);")}>Record details</h2>
+          <CtlBtn label="Back to table" onClick={() => setInternalSelection(null)} />
+        </div>
+        <StructuredValue value={internalSource} />
+      </section>
+    );
+  }
+
   return (
-    <div style={css("overflow:auto;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th
-                key={c.field}
-                style={css(
-                  `position:sticky;top:0;text-align:left;padding:7px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;z-index:1;${c.width ? `width:${c.width}px;` : ""}`,
-                )}
-              >
-                {c.label}
-              </th>
-            ))}
-            {rowActions ? (
-              <th
-                style={css(
-                  "position:sticky;top:0;text-align:right;padding:7px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;z-index:1;",
-                )}
-              >
-                actions
-              </th>
-            ) : null}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => {
-            const key = idOf ? `${idOf(row)}:${i}` : String(i);
-            const active = selected === row;
-            return (
-              <tr
-                key={key}
-                onClick={onSelect ? () => onSelect(row) : undefined}
-                style={css(
-                  `${onSelect ? "cursor:pointer;" : ""}border-bottom:1px solid var(--border-faint);${active ? "background:color-mix(in srgb,var(--accent) 12%,transparent);" : ""}`,
-                )}
-              >
-                {columns.map((c) => (
-                  <td
-                    key={c.field}
-                    style={css(
-                      "padding:6px 10px;color:var(--text-primary);max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-                    )}
-                  >
-                    {c.render ? c.render(row) : primText(row[c.field])}
-                  </td>
-                ))}
-                {rowActions ? (
-                  <td
-                    onClick={(e) => e.stopPropagation()}
-                    style={css("padding:4px 10px;text-align:right;white-space:nowrap;")}
-                  >
-                    {rowActions(row)}
-                  </td>
-                ) : null}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div ref={tableRef} className="forensics-table" tabIndex={-1} style={css("max-width:100%;min-width:0;min-height:0;")}>
+      <RowTable
+        rows={sortedRows}
+        columns={pageColumns}
+        numericFields={new Set(columns.filter((column) => column.numeric).map((column) => column.field))}
+        idField={ROW_ID}
+        caption={caption}
+        preferenceKey={preferenceKey}
+        sort={sort}
+        onSort={(field) => setSort((current) => ({
+          field,
+          direction: current.field === field && current.direction === "ascending" ? "descending" : "ascending",
+        }))}
+        orderNeedsRefresh={false}
+        onReapplySort={() => undefined}
+        sel={onSelect ? (selectedIndex >= 0 ? mapped.dataRows[selectedIndex] : null) : internalSelection}
+        setSel={(dataRow) => {
+          if (!onSelect) {
+            setInternalSelection(dataRow);
+            return;
+          }
+          const row = dataRow ? sourceRow(dataRow) : selected ?? undefined;
+          if (row) onSelect(row);
+        }}
+        selected={new Set<string>()}
+        toggleRow={() => undefined}
+        toggleAll={() => undefined}
+        bulkEnabled={false}
+      />
     </div>
   );
 }

@@ -1,10 +1,10 @@
+import { useEffect, useState } from "react";
 import type { JSX, ReactNode } from "react";
-import { useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
+import { QueryState } from "../ui";
 
 export interface PromptDetailPayload {
   key: string;
@@ -27,50 +27,60 @@ export function usePromptBody(key: string | null) {
   });
 }
 
-const wrapStyle = css(
-  "display:flex;flex-direction:column;gap:12px;padding:16px;height:100%;min-height:0;box-sizing:border-box;font-family:var(--font-mono);color:var(--text-primary);"
-);
+interface MetadataItem {
+  label: string;
+  value: ReactNode;
+}
 
-const chipStrip = css(
-  "display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-size:11px;"
-);
-
-const chip = css(
-  "display:inline-flex;align-items:center;gap:5px;padding:2px 7px;background:var(--surface-subtle);border:1px solid var(--border-soft);border-radius:2px;"
-);
-
-const labelText = css("color:var(--text-faint);text-transform:uppercase;font-size:11px;letter-spacing:0.06em;");
-const valueText = css("color:var(--text-primary);font-weight:500;");
-
-const btnStyle = css(
-  "padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;display:inline-flex;align-items:center;gap:6px;"
-);
-
-const bodyBox = css(
-  "flex:1;min-height:0;overflow:auto;margin:0;padding:12px 14px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;"
-);
-
-function Chip({ label, value }: { label: string; value: ReactNode }): JSX.Element {
+function Metadata({ items }: { items: MetadataItem[] }): JSX.Element {
   return (
-    <span style={chip}>
-      <span style={labelText}>{label}</span>
-      <span style={valueText}>{value}</span>
-    </span>
+    <dl className="ui-metadata">
+      {items.map((item) => (
+        <div className="ui-metadata__item" key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>{item.value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
-export function CopyButton({ text }: { text: string }): JSX.Element {
-  const [copied, setCopied] = useState(false);
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  };
+export function CopyButton({ text, label = "Copy prompt" }: { text: string; label?: string }): JSX.Element {
+  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
+
+  useEffect(() => {
+    if (status === "idle") return;
+    const timeout = window.setTimeout(() => setStatus("idle"), 2500);
+    return () => window.clearTimeout(timeout);
+  }, [status]);
+
+  async function copy(): Promise<void> {
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard access is unavailable");
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("error");
+    }
+  }
+
   return (
-    <button type="button" onClick={handleCopy} style={btnStyle}>
-      {copied ? "✓ copied" : "copy prompt"}
-    </button>
+    <>
+      <button className="ui-button" type="button" onClick={() => void copy()}>
+        {status === "copied" ? "Copied" : status === "error" ? "Copy failed" : label}
+      </button>
+      <span className="ui-sr-only" role="status">
+        {status === "copied" ? "Copied to clipboard." : status === "error" ? "Could not copy to the clipboard." : ""}
+      </span>
+    </>
+  );
+}
+
+function PromptDocument({ text, label }: { text: string; label: string }): JSX.Element {
+  return (
+    <section className="ui-prompt-document" aria-label={label}>
+      <div className="ui-prompt-document__content">{text}</div>
+    </section>
   );
 }
 
@@ -87,44 +97,45 @@ export function AgentPromptViewer({
   const modelRole = String(row["model_role"] || "default");
   const strategyFamily = String(row["strategy_family"] || "default");
   const description = String(row["description"] || "");
-
-  const { data, isLoading, isError, error } = usePromptBody(promptKey);
-
+  const { data, isLoading, isError, error, refetch } = usePromptBody(promptKey);
   const promptText = data?.body || description || "";
+  const retry = promptKey ? () => { void refetch(); } : undefined;
 
   return (
-    <div style={wrapStyle}>
-      <div style={chipStrip}>
-        <Chip label="agent" value={agentName} />
-        <Chip label="model role" value={modelRole} />
-        <Chip label="strategy" value={strategyFamily} />
-        <Chip label="key" value={promptKey || "custom"} />
-        {data?.version ? <Chip label="version" value={data.version} /> : null}
-        {data?.aliases && data.aliases.length > 0 ? (
-          <Chip label="alias" value={data.aliases.join(", ")} />
-        ) : null}
-        <span style={css("flex:1;")} />
+    <div className="ui-prompt-viewer">
+      <div className="ui-prompt-toolbar">
+        <Metadata items={[
+          { label: "Agent", value: agentName },
+          { label: "Model role", value: modelRole },
+          { label: "Strategy", value: strategyFamily },
+          { label: "Key", value: promptKey || "Custom" },
+          ...(data?.version ? [{ label: "Version", value: data.version }] : []),
+          ...(data?.aliases?.length ? [{ label: "Aliases", value: data.aliases.join(", ") }] : []),
+        ]} />
         {promptText ? <CopyButton text={promptText} /> : null}
       </div>
 
-      {isLoading ? (
-        <div style={css("padding:24px;text-align:center;color:var(--text-muted);font-size:11px;")}>
-          loading prompt body from store...
-        </div>
+      {isLoading && promptText ? <p className="ui-inline-status" role="status">Loading stored prompt…</p> : null}
+      {isLoading && !promptText ? (
+        <QueryState loading />
       ) : isError ? (
-        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
-          <div style={css("padding:8px 12px;background:color-mix(in srgb,#d64545 10%,transparent);border:1px solid #d6454566;border-radius:2px;color:#d64545;font-size:11px;")}>
-            {error instanceof Error ? error.message : "prompt body not found in version store"}
-          </div>
-          {description ? (
-            <div style={css("display:flex;flex-direction:column;gap:4px;")}>
-              <span style={labelText}>fallback agent instruction description:</span>
-              <pre style={bodyBox}>{description}</pre>
-            </div>
+        <>
+          <QueryState error={error} onRetry={retry} />
+          {promptText ? (
+            <PromptDocument
+              text={promptText}
+              label={data?.body ? "Stored prompt body" : "Fallback agent instructions"}
+            />
           ) : null}
-        </div>
+        </>
       ) : (
-        <pre style={bodyBox}>{promptText || "no prompt body registered"}</pre>
+        <QueryState
+          empty={!promptText}
+          emptyTitle="No prompt registered"
+          emptyText="This agent has no stored prompt body or fallback instructions."
+        >
+          <PromptDocument text={promptText} label="Prompt body" />
+        </QueryState>
       )}
     </div>
   );
@@ -143,37 +154,51 @@ export function PromptFullViewer({
   const version = String(row["version"] || "");
   const prodVersion = row["production_version"] ? String(row["production_version"]) : null;
   const author = String(row["author"] || "system");
-
-  const { data } = usePromptBody(key);
+  const { data, isLoading, isError, error, refetch } = usePromptBody(key);
   const fullText = data?.body || body;
 
   return (
-    <div style={wrapStyle}>
-      <div style={chipStrip}>
-        <Chip label="key" value={key} />
-        {version ? <Chip label="version" value={version} /> : null}
-        {prodVersion ? <Chip label="production" value={prodVersion} /> : null}
-        <Chip label="author" value={author} />
-        <Chip label="chars" value={fullText.length} />
-        <span style={css("flex:1;")} />
+    <div className="ui-prompt-viewer">
+      <div className="ui-prompt-toolbar">
+        <Metadata items={[
+          { label: "Key", value: key },
+          ...(version ? [{ label: "Version", value: version }] : []),
+          ...(prodVersion ? [{ label: "Production", value: prodVersion }] : []),
+          { label: "Author", value: author },
+          { label: "Characters", value: fullText.length.toLocaleString() },
+        ]} />
         {fullText ? <CopyButton text={fullText} /> : null}
       </div>
-
-      <pre style={bodyBox}>{fullText || "no prompt text"}</pre>
+      {isLoading && fullText ? <p className="ui-inline-status" role="status">Loading stored prompt…</p> : null}
+      {isLoading && !fullText ? (
+        <QueryState loading />
+      ) : isError ? (
+        <>
+          <QueryState error={error} onRetry={() => { void refetch(); }} />
+          {fullText ? <PromptDocument text={fullText} label="Available prompt text" /> : null}
+        </>
+      ) : (
+        <QueryState
+          empty={!fullText}
+          emptyTitle="No prompt text"
+          emptyText="This prompt version does not contain a body."
+        >
+          <PromptDocument text={fullText} label="Prompt body" />
+        </QueryState>
+      )}
     </div>
   );
 }
 
 /** Detail renderer for prompt text in DataPage detail grids. */
 export function PromptBodyDetail({ body }: { body: string }): JSX.Element {
+  if (!body) {
+    return <QueryState empty emptyTitle="No prompt text" emptyText="This prompt version does not contain a body." />;
+  }
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;width:100%;min-width:0;")}>
-      <div style={css("display:flex;justify-content:flex-end;")}>
-        <CopyButton text={body} />
-      </div>
-      <pre style={css("margin:0;padding:8px 12px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.45;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;")}>
-        {body}
-      </pre>
+    <div className="ui-prompt-detail">
+      <div className="ui-prompt-detail__actions"><CopyButton text={body} /></div>
+      <PromptDocument text={body} label="Prompt body" />
     </div>
   );
 }

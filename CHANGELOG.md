@@ -5,6 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- Added a platform-owned standalone ICUHUB consumer with typed coverage of all 37 current REST method/path pairs and native streamable-HTTP MCP lifecycle support.
+- Added god-tier ICUHUB administration for non-secret settings, encrypted bearer replacement/clear, authenticated REST/MCP probes, connections, and discovered tool schemas and annotations.
+- Added GitHub, GitHub Enterprise, GitLab, self-managed GitLab, and generic HTTPS Git connection creation and target-level SCM selection. VR and malware source workers now stream verified ICUHUB source archives into bounded safe extraction and the existing audit-mcp indexing pipeline without exposing vendor credentials.
+- Added dynamic ICUHUB MCP authority and correlation/idempotency propagation to VR, malware, and the module template. Governed writes are opt-in and pending approval is never treated as successful execution.
+
 ## [0.6.6] - 2026-11-03 -- shared researcher prompt sections and submit gate
 
 ### Changed

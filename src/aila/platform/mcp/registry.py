@@ -48,6 +48,7 @@ from aila.platform.mcp.client import (
     ResolvedInstance,
     resolve_instance,
 )
+from aila.platform.mcp.factory import make_bridge
 from aila.platform.mcp.instance_catalog import (
     McpInstanceCatalog,
     decode_capability_tags,
@@ -192,6 +193,7 @@ class McpRegistryServiceBase:
             env_var=spec["env_var"],
             config_key=spec["config_key"],
             default_url=spec["default_url"],
+            config_namespace=spec.get("config_namespace"),
             catalog=self._catalog,
             registry=self._registry,
         )
@@ -220,7 +222,10 @@ class McpRegistryServiceBase:
         if env_value:
             return env_value.rstrip("/"), "env"
         try:
-            cfg_value = await self._registry.get(self._module_id, spec["config_key"])
+            cfg_value = await self._registry.get(
+                spec.get("config_namespace") or self._module_id,
+                spec["config_key"],
+            )
         except (ValueError, RuntimeError) as exc:
             _log.warning(
                 "ConfigRegistry get failed for %s/%s: %s",
@@ -287,6 +292,19 @@ class McpRegistryServiceBase:
         }
 
         start = asyncio.get_event_loop().time()
+        if spec.get("transport") == "mcp-http":
+            try:
+                specs = await make_bridge(
+                    spec["id"], module_id=self._module_id,
+                ).list_tool_specs()
+            except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+                result["error"] = f"{type(exc).__name__}: {exc}"
+                return result
+            result["status"] = "reachable"
+            result["latency_ms"] = int((asyncio.get_event_loop().time() - start) * 1000)
+            result["tools"] = sorted(str(item.get("name")) for item in specs if item.get("name"))
+            result["tool_count"] = len(result["tools"])
+            return result
         try:
             async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_SECONDS) as client:
                 # The in-repo HTTP servers expose /openapi.json.

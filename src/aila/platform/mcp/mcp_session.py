@@ -50,15 +50,18 @@ import json
 import logging
 import uuid
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 __all__ = [
     "MCP_PROTOCOL_VERSION",
     "McpHttpError",
     "McpHttpSession",
+    "McpRequestContext",
     "McpSession",
     "McpStdioError",
     "McpStdioSession",
@@ -92,6 +95,21 @@ class McpStdioError(RuntimeError):
     """The stdio MCP child failed to handshake, respond, or stay up."""
 
 
+@dataclass(frozen=True, slots=True)
+class McpRequestContext:
+    """Per-call HTTP authentication, correlation, and MCP ``_meta``.
+
+    The guarded client is borrowed for the duration of a call and is never
+    closed by an ordinary session request. A close-context factory may mark it
+    for closure after session termination.
+    """
+
+    headers: dict[str, str] = field(default_factory=dict)
+    meta: dict[str, Any] = field(default_factory=dict)
+    http_client: httpx.AsyncClient | None = None
+    close_http_client: bool = False
+
+
 class McpSession(abc.ABC):
     """Transport-agnostic MCP session surface.
 
@@ -106,9 +124,11 @@ class McpSession(abc.ABC):
         self.state: dict[str, Any] = {}
         self.affinity = asyncio.Condition()
 
-    async def list_tools(self, *, timeout: float) -> list[dict[str, Any]]:
+    async def list_tools(
+        self, *, timeout: float, context: McpRequestContext | None = None,
+    ) -> list[dict[str, Any]]:
         """Return the server's ``tools/list`` entries."""
-        result = await self.request("tools/list", {}, timeout=timeout)
+        result = await self.request("tools/list", {}, timeout=timeout, context=context)
         tools = result.get("tools") if isinstance(result, dict) else None
         return [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
 
@@ -118,16 +138,21 @@ class McpSession(abc.ABC):
         arguments: dict[str, Any],
         *,
         timeout: float,
+        context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Invoke ``tools/call`` and return the raw JSON-RPC result."""
+        params: dict[str, Any] = {"name": name, "arguments": arguments}
+        if context is not None and context.meta:
+            params["_meta"] = context.meta
         result = await self.request(
-            "tools/call", {"name": name, "arguments": arguments}, timeout=timeout,
+            "tools/call", params, timeout=timeout, context=context,
         )
         return result if isinstance(result, dict) else {"result": result}
 
     @abc.abstractmethod
     async def request(
         self, method: str, params: dict[str, Any], *, timeout: float,
+        context: McpRequestContext | None = None,
     ) -> Any:
         """Send one JSON-RPC request and return the decoded result."""
 
@@ -174,8 +199,11 @@ class McpHttpSession(McpSession):
         self._protocol_version = MCP_PROTOCOL_VERSION
         self._initialized = False
         self._lock = asyncio.Lock()
+        self._close_context_factory: Callable[[], Awaitable[McpRequestContext]] | None = None
 
-    async def _client(self) -> httpx.AsyncClient:
+    async def _client(self, context: McpRequestContext | None = None) -> httpx.AsyncClient:
+        if context is not None and context.http_client is not None:
+            return context.http_client
         if self._http is None or self._http.is_closed:
             self._http = httpx.AsyncClient()
         return self._http
@@ -185,13 +213,14 @@ class McpHttpSession(McpSession):
         self._session_id = None
         self.state.clear()
 
-    async def _ensure_initialized(self) -> None:
+    async def _ensure_initialized(self, context: McpRequestContext | None = None) -> None:
         if self._initialized:
             return
         result, headers = await self._post_rpc(
             "initialize",
             self._initialize_params(self._client_name, self._client_version),
             timeout=30.0,
+            context=context,
         )
         session_id = headers.get("mcp-session-id")
         if session_id:
@@ -200,22 +229,20 @@ class McpHttpSession(McpSession):
             negotiated = result.get("protocolVersion")
             if isinstance(negotiated, str) and negotiated:
                 self._protocol_version = negotiated
-        # The streamable-HTTP transport REQUIRES the initialized
-        # notification after a successful handshake; servers acknowledge
-        # it with 202. It carries no JSON-RPC id.
-        await self._post_notification("notifications/initialized", {})
+        await self._post_notification("notifications/initialized", {}, context=context)
         self._initialized = True
 
     async def _post_notification(
         self, method: str, params: dict[str, Any],
+        *, context: McpRequestContext | None = None,
     ) -> None:
         message = {"jsonrpc": "2.0", "method": method, "params": params}
-        client = await self._client()
+        client = await self._client(context)
         try:
             await client.post(
                 self._endpoint(),
                 json=message,
-                headers=self._request_headers(),
+                headers=self._request_headers(context),
                 timeout=30.0,
             )
         except httpx.HTTPError as exc:
@@ -226,11 +253,12 @@ class McpHttpSession(McpSession):
     def _endpoint(self) -> str:
         return f"{self._base}{_MCP_ENDPOINT_PATH}"
 
-    def _request_headers(self) -> dict[str, str]:
+    def _request_headers(self, context: McpRequestContext | None = None) -> dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             **self._extra_headers,
+            **(context.headers if context is not None else {}),
         }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
@@ -239,6 +267,7 @@ class McpHttpSession(McpSession):
 
     async def _post_rpc(
         self, method: str, params: dict[str, Any], *, timeout: float,
+        context: McpRequestContext | None = None,
     ) -> tuple[Any, httpx.Headers]:
         """POST one JSON-RPC request; return (result, response headers).
 
@@ -253,11 +282,11 @@ class McpHttpSession(McpSession):
             "method": method,
             "params": params,
         }
-        client = await self._client()
+        client = await self._client(context)
         resp = await client.post(
             self._endpoint(),
             json=message,
-            headers=self._request_headers(),
+            headers=self._request_headers(context),
             timeout=timeout,
         )
         if resp.status_code >= 400:
@@ -310,34 +339,79 @@ class McpHttpSession(McpSession):
 
     async def request(
         self, method: str, params: dict[str, Any], *, timeout: float,
+        context: McpRequestContext | None = None,
     ) -> Any:
         async with self._lock:
-            await self._ensure_initialized()
+            await self._ensure_initialized(context)
             try:
                 result, headers = await self._post_rpc(
-                    method, params, timeout=timeout,
+                    method, params, timeout=timeout, context=context,
                 )
             except McpHttpError as exc:
                 if exc.status_code not in _SESSION_REFUSED_STATUSES or not self._session_id:
                     raise
-                # Another client replaced our session (or the server
-                # restarted): re-handshake once and retry. Server-side
-                # session state (an opened target) is gone with it.
                 _log.info(
                     "mcp_http %s: session refused (HTTP %s) -- re-initializing",
                     self._base, exc.status_code,
                 )
                 self._reset_session()
-                await self._ensure_initialized()
+                await self._ensure_initialized(context)
                 result, headers = await self._post_rpc(
-                    method, params, timeout=timeout,
+                    method, params, timeout=timeout, context=context,
                 )
             session_id = headers.get("mcp-session-id")
             if session_id:
                 self._session_id = session_id
             return result
 
+    async def listen(
+        self, *, timeout: float = 30.0, context: McpRequestContext | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield server-initiated JSON-RPC messages from standalone GET SSE."""
+
+        async with self._lock:
+            await self._ensure_initialized(context)
+        client = await self._client(context)
+        async with client.stream(
+            "GET", self._endpoint(), headers=self._request_headers(context), timeout=timeout,
+        ) as response:
+            if response.status_code >= 400:
+                raise McpHttpError(
+                    f"HTTP {response.status_code} from MCP event stream",
+                    status_code=response.status_code,
+                )
+            async for line in response.aiter_lines():
+                if not line.startswith(_SSE_DATA_PREFIX):
+                    continue
+                data = line[len(_SSE_DATA_PREFIX):].strip()
+                if not data:
+                    continue
+                try:
+                    message = json.loads(data)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    yield message
+
     async def aclose(self) -> None:
+        context: McpRequestContext | None = None
+        if self._close_context_factory is not None:
+            try:
+                context = await self._close_context_factory()
+            except (OSError, RuntimeError, ValueError, SQLAlchemyError) as exc:
+                _log.debug("mcp_http close context unavailable: %s", type(exc).__name__)
+        if self._session_id:
+            try:
+                client = await self._client(context)
+                response = await client.delete(
+                    self._endpoint(), headers=self._request_headers(context), timeout=10.0,
+                )
+                if response.status_code >= 400 and response.status_code != 405:
+                    _log.debug("mcp_http DELETE returned HTTP %s", response.status_code)
+            except (httpx.HTTPError, OSError, RuntimeError) as exc:
+                _log.debug("mcp_http DELETE failed: %s", type(exc).__name__)
+        if context is not None and context.close_http_client and context.http_client is not None:
+            await context.http_client.aclose()
         if self._http is not None and not self._http.is_closed:
             await self._http.aclose()
         self._http = None
@@ -505,7 +579,11 @@ class McpStdioSession(McpSession):
 
     async def request(
         self, method: str, params: dict[str, Any], *, timeout: float,
+        context: McpRequestContext | None = None,
     ) -> Any:
+        # Stdio authenticates at process launch; HTTP-only per-call context is
+        # intentionally not serialized onto the child's wire protocol.
+        _ = context
         await self._ensure_started()
         return await self._send_request(method, params, timeout=timeout)
 

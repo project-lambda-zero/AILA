@@ -22,7 +22,11 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from aila.platform.mcp.instance_catalog import TRANSPORT_HTTP, TRANSPORT_STDIO
+from aila.platform.mcp.instance_catalog import (
+    TRANSPORT_HTTP,
+    TRANSPORT_MCP_HTTP,
+    TRANSPORT_STDIO,
+)
 
 __all__ = ["ServerSpec", "SERVER_SPECS", "spec_for"]
 
@@ -76,6 +80,16 @@ SERVER_SPECS: dict[str, ServerSpec] = {
         default_url="http://127.0.0.1:18823",
         default_timeout=1800.0,
         persistent_pool=True,
+    ),
+    "icuhub": ServerSpec(
+        server_id="icuhub",
+        tool_name="icuhub_bridge",
+        env_var="ICUHUB_URL",
+        config_key="icuhub_base_url",
+        default_url="http://127.0.0.1:8080",
+        default_timeout=60.0,
+        persistent_pool=False,
+        transport=TRANSPORT_MCP_HTTP,
     ),
     # REA (morluto/rea, npm ``rea-agents``) -- the first external,
     # MCP-native server. Serves the core binary reverse-engineering

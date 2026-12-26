@@ -9,28 +9,32 @@ import {
 } from "../../../../api/forensics";
 import type { Artifact, InvestigationSummary, Lead, ProjectSummary } from "../../../../api/forensics";
 import { css } from "../../../css";
-import { DataTable, KV, Panel, StatusBadge, emptyNote } from "../panels";
+import { QueryState } from "../../../ui/QueryState";
+import { Panel } from "../../../ui/Panel";
+import { StatusBadge } from "../../badges";
+import { DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
+import { queryState } from "./shared";
 
 const LEAD_COLS: TableColumn<Lead>[] = [
-  { field: "score", label: "score", width: 64, render: (r) => r.score.toFixed(1) },
-  { field: "artifact_family", label: "family", width: 90 },
-  { field: "artifact_type", label: "type", width: 130 },
-  { field: "reason", label: "reason" },
+  { field: "score", label: "Score", width: 64, numeric: true, render: (r) => r.score.toFixed(1) },
+  { field: "artifact_family", label: "Family", width: 90 },
+  { field: "artifact_type", label: "Type", width: 130 },
+  { field: "reason", label: "Reason" },
 ];
 
 const INV_COLS: TableColumn<InvestigationSummary>[] = [
-  { field: "question", label: "question" },
-  { field: "status", label: "status", width: 120, render: (r) => <StatusBadge value={r.status} /> },
-  { field: "attempts_used", label: "turns", width: 70, render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}` },
-  { field: "confidence", label: "confidence", width: 100 },
+  { field: "question", label: "Question" },
+  { field: "status", label: "Status", width: 120, render: (r) => <StatusBadge value={r.status} /> },
+  { field: "attempts_used", label: "Turns", width: 70, numeric: true, render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}` },
+  { field: "confidence", label: "Confidence", width: 100 },
 ];
 
 const ART_COLS: TableColumn<Artifact>[] = [
-  { field: "artifact_family", label: "family", width: 90 },
-  { field: "artifact_type", label: "type" },
-  { field: "source_tool", label: "tool", width: 130 },
-  { field: "lead_score", label: "score", width: 70, render: (r) => (r.lead_score == null ? "\u2014" : r.lead_score.toFixed(2)) },
+  { field: "artifact_family", label: "Family", width: 90 },
+  { field: "artifact_type", label: "Type" },
+  { field: "source_tool", label: "Tool", width: 130 },
+  { field: "lead_score", label: "Score", width: 70, numeric: true, render: (r) => (r.lead_score == null ? "Unavailable" : r.lead_score.toFixed(2)) },
 ];
 
 export function OverviewTab({
@@ -55,13 +59,16 @@ export function OverviewTab({
   const leads = leadsQ.data ?? [];
   const invs = invQ.data ?? [];
   const arts = artQ.data?.items ?? [];
+  const leadsState = queryState(leadsQ, "No leads yet", "/leads", leads.length === 0);
+  const investigationsState = queryState(invQ, "No investigations yet", "/investigations", invs.length === 0);
+  const artifactsState = queryState(artQ, "No artifacts yet", "/artifacts", arts.length === 0);
 
   return (
     <div style={css("display:flex;flex-direction:column;gap:10px;padding:10px;min-height:0;overflow:auto;")}>
       {/* metadata row */}
-      <Panel title="project" tag={project ? `#${projectId.slice(0, 8)}` : ""}>
+      <Panel title="project" eyebrow={project ? `#${projectId.slice(0, 8)}` : ""}>
         {project ? (
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:0;")}>
+          <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:12px;min-width:0;")}>
             <KV
               entries={[
                 ["name", project.name],
@@ -78,48 +85,30 @@ export function OverviewTab({
                 ["artifacts", project.artifact_count],
                 ["leads", project.lead_count],
                 ["investigations", project.investigation_count],
-                ["created", project.created_at ?? "\u2014"],
-                ["description", project.description || "\u2014"],
+                ["created", project.created_at ?? "Unavailable"],
+                ["description", project.description || "Unavailable"],
               ]}
             />
           </div>
         ) : (
-          <div style={emptyNote}>project not loaded.</div>
+          <QueryState empty emptyTitle="Project not loaded" emptyText="Return to the project list and reopen this project." />
         )}
       </Panel>
 
       {/* leads + investigations row */}
-      <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:10px;min-height:180px;")}>
-        <Panel title="top leads" tag={`${leads.length}`}>
-          {leadsQ.isLoading ? (
-            <div style={emptyNote}>{"loading\u2026"}</div>
-          ) : leads.length === 0 ? (
-            <div style={emptyNote}>no leads yet.</div>
-          ) : (
-            <DataTable rows={leads} columns={LEAD_COLS} />
-          )}
+      <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:12px;min-height:180px;min-width:0;")}>
+        <Panel title="top leads" eyebrow={`${leads.length}`}>
+          {leadsState ?? <DataTable rows={leads} columns={LEAD_COLS} />}
         </Panel>
 
-        <Panel title="investigations" tag={`${invs.length}`}>
-          {invQ.isLoading ? (
-            <div style={emptyNote}>{"loading\u2026"}</div>
-          ) : invs.length === 0 ? (
-            <div style={emptyNote}>no investigations yet.</div>
-          ) : (
-            <DataTable rows={invs} columns={INV_COLS} onSelect={(r) => onOpenInvestigation(r.id)} />
-          )}
+        <Panel title="investigations" eyebrow={`${invs.length}`}>
+          {investigationsState ?? <DataTable rows={invs} columns={INV_COLS} onSelect={(r) => onOpenInvestigation(r.id)} caption="Project investigations" />}
         </Panel>
       </div>
 
       {/* artifacts row */}
-      <Panel title="recent artifacts" tag={`${arts.length}`} style={{ minHeight: 140 }}>
-        {artQ.isLoading ? (
-          <div style={emptyNote}>{"loading\u2026"}</div>
-        ) : arts.length === 0 ? (
-          <div style={emptyNote}>no artifacts yet.</div>
-        ) : (
-          <DataTable rows={arts} columns={ART_COLS} />
-        )}
+      <Panel title="recent artifacts" eyebrow={`${arts.length}`}>
+        {artifactsState ?? <DataTable rows={arts} columns={ART_COLS} />}
       </Panel>
     </div>
   );

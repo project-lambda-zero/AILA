@@ -4,8 +4,10 @@ import { useState } from "react";
 import { parseLead, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { Lead } from "../../../../api/forensics";
 import { css } from "../../../css";
+import { QueryState } from "../../../ui/QueryState";
+import CodeBlock from "../../CodeBlock";
 import { Select } from "../formControls";
-import { DataTable, KV, emptyNote } from "../panels";
+import { DataTable, KV } from "../panels";
 import type { TableColumn } from "../panels";
 import { FilterField, TableWithDetail, queryState } from "./shared";
 import type { TabProps } from "./shared";
@@ -13,14 +15,15 @@ import type { TabProps } from "./shared";
 const LEAD_COLS: TableColumn<Lead>[] = [
   {
     field: "score",
-    label: "score",
+    label: "Score",
     width: 70,
+    numeric: true,
     render: (r) => r.score.toFixed(1),
   },
-  { field: "artifact_family", label: "family", width: 100 },
-  { field: "artifact_type", label: "type", width: 140 },
-  { field: "source_tool", label: "tool", width: 130 },
-  { field: "reason", label: "reason" },
+  { field: "artifact_family", label: "Family", width: 100 },
+  { field: "artifact_type", label: "Type", width: 140 },
+  { field: "source_tool", label: "Tool", width: 130 },
+  { field: "reason", label: "Reason" },
 ];
 
 export function LeadsTab({ projectId }: TabProps): JSX.Element {
@@ -66,23 +69,25 @@ export function LeadsTab({ projectId }: TabProps): JSX.Element {
             ]}
           />
           <div>
-            <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin:8px 0 5px;")}>evidence</div>
+            <div style={css("font-size:var(--text-meta,0.75rem);font-weight:600;color:var(--text-muted);margin:8px 0 5px;")}>Evidence</div>
             {row.evidence.length === 0 ? (
-              <div style={emptyNote}>none.</div>
+              <QueryState empty emptyTitle="No supporting excerpts" />
             ) : (
               <div style={css("display:flex;flex-direction:column;gap:6px;")}>
                 {row.evidence.map((e, i) => (
                   <div
                     key={i}
                     style={css(
-                      "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);padding:7px 9px;font-size:11px;color:var(--text-primary);",
+                      "border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);background:var(--surface-sunk);padding:8px;font-size:var(--text-body,0.875rem);line-height:1.4;color:var(--text-primary);min-width:0;",
                     )}
                   >
-                    <div style={css("display:flex;gap:9px;font-size:11px;color:var(--text-muted);margin-bottom:4px;")}>
-                      <span style={css("color:var(--accent);")}>{e.keyword}</span>
-                      <span>{e.path}</span>
+                    <div style={css("display:flex;flex-wrap:wrap;gap:8px;color:var(--text-muted);margin-bottom:8px;")}>
+                      <span style={css("color:var(--accent);font-weight:600;overflow-wrap:anywhere;")}>{e.keyword}</span>
+                      <span style={css("font-family:var(--font-mono);overflow-wrap:anywhere;")}>{e.path}</span>
                     </div>
-                    <div style={css("white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>{e.excerpt}</div>
+                    <div role="region" aria-label={`Evidence excerpt for ${e.keyword}`} tabIndex={0} style={css("max-width:100%;overflow:auto;")}>
+                      <CodeBlock code={e.excerpt} language="plaintext" />
+                    </div>
                   </div>
                 ))}
               </div>

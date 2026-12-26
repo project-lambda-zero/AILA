@@ -10,8 +10,8 @@ import { useIsGodTierAdmin, useReconcileTask } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
 import { css } from "../../css";
 import { toast } from "../../toast";
-import { ActButton, actionRow, fieldStyle } from "../xray/actions";
-import { AdminWindow, FAINT, KvGrid, QueryState, Section, fmtTime } from "./kit";
+import { Panel, QueryState } from "../../ui";
+import { ActionButton, AdminWindow, FAINT, Field, KvGrid, actionRow, controlStyle, fmtTime } from "./kit";
 
 export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   const godTier = useIsGodTierAdmin();
@@ -22,7 +22,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   if (!godTier) {
     return (
       <AdminWindow page={props}>
-        <div style={css(FAINT + "font-size:11px;")}>Reconcile is restricted to god-tier admins (admin with no team).</div>
+        <div style={css(FAINT + "font-size:0.875rem;")}>Reconcile is restricted to god-tier admins (admin with no team).</div>
       </AdminWindow>
     );
   }
@@ -31,10 +31,12 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
 
   return (
     <AdminWindow page={props}>
-      <Section title="reconcile task" aside={<span style={css(FAINT + "font-size:11px;")}>POST /admin/reconcile · 30/min</span>}>
+      <Panel title="Reconcile task" actions={<span style={css(FAINT + "font-size:0.875rem;")}>POST /admin/reconcile · 30/min</span>}>
         <div style={actionRow}>
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} placeholder="task id" maxLength={64} style={{ ...fieldStyle, width: 340 }} />
-          <ActButton
+          <Field label="Task ID">
+            <input value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} placeholder="Task identifier" maxLength={64} style={{ ...controlStyle, maxWidth: 560 }} />
+          </Field>
+          <ActionButton
             label="run reconcile"
             tone="accent"
             pending={reconcile.isPending}
@@ -59,10 +61,10 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
             ]}
           />
         ) : null}
-      </Section>
+      </Panel>
 
       {report ? (
-        <Section title="pre-heal signals">
+        <Panel title="Pre-heal signals">
           <KvGrid
             rows={[
               ["task status", report.signals.task_status ?? "—"],
@@ -72,20 +74,20 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
               ["heartbeat", fmtTime(report.signals.task_heartbeat_at)],
             ]}
           />
-        </Section>
+        </Panel>
       ) : null}
 
       {report && report.actions.length > 0 ? (
-        <Section title={`actions (${report.actions.length})`}>
-          <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+        <Panel title={`Actions (${report.actions.length})`}>
+          <ul style={css("list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;")}>
             {report.actions.map((a, idx) => (
-              <div key={idx} style={css("display:flex;gap:10px;align-items:baseline;font-size:11.5px;border-bottom:1px solid var(--border-soft);padding:5px 0;")}>
-                <span style={css("font-family:var(--font-mono);color:var(--accent);flex:0 0 160px;")}>{a.kind}</span>
-                <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-word;")}>{a.reason}</span>
-              </div>
+              <li key={idx} style={css("display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;font-size:0.875rem;border-bottom:1px solid var(--border-soft);padding:8px 0;")}>
+                <span style={css("font-family:var(--font-mono);color:var(--accent);flex:1 1 180px;overflow-wrap:anywhere;")}>{a.kind}</span>
+                <span style={css("color:var(--text-primary);flex:2 1 280px;overflow-wrap:anywhere;")}>{a.reason}</span>
+              </li>
             ))}
-          </div>
-        </Section>
+          </ul>
+        </Panel>
       ) : null}
     </AdminWindow>
   );

@@ -11,18 +11,18 @@
 export type Theme = readonly [name: string, sub: string, mode: string, gradient: string];
 
 export const THEMES: readonly Theme[] = [
-  ["Midnight Cloud 8", "istanbul at dusk. cream on charcoal.", "dark", "linear-gradient(135deg,#0d0d0d,#2a1a20)"],
-  ["Frutiger Aero", "bliss sky + wet glass. 2006 is back.", "light", "linear-gradient(135deg,#bfe6ff,#e9f7e0)"],
-  ["Synthwave", "1984 neon grid. chromatic horizon.", "dark", "linear-gradient(160deg,#1a0a2a 30%,#ff5f87)"],
-  ["Vaporwave", "win95 pastel mall.", "dark", "linear-gradient(135deg,#2a1a40,#a0d8d0)"],
-  ["PlayStation 1", "console-gray chassis. rgby logo.", "light", "linear-gradient(135deg,#cfcfcf,#9aa0b0)"],
-  ["PlayStation 2", "black + cyan. rising boot cubes.", "dark", "linear-gradient(160deg,#050510,#1a6cff)"],
-  ["Cyberpunk 2077", "ncpo yellow / cyan / red.", "dark", "linear-gradient(135deg,#0a0a0a,#f5e000)"],
-  ["The Matrix", "phosphor green rain on black.", "dark", "linear-gradient(160deg,#000,#00d000)"],
-  ["Truman Show", "pastel dome. hidden-camera vignette.", "light", "linear-gradient(135deg,#cfe0d8,#eef0e0)"],
-  ["Half-Life 1", "hev orange. black mesa hazard bay.", "dark", "linear-gradient(135deg,#0d0d0d,#ff8a00)"],
-  ["Y2K Fever", "holographic chrome. imac blueberry.", "light", "linear-gradient(135deg,#e8d0ff,#bfe6ff)"],
-  ["Vendetta", "blood-red on black. remember.", "dark", "linear-gradient(160deg,#0a0000,#c00018)"],
+  ["Midnight Cloud 8", "istanbul at dusk. cream on charcoal.", "dark", "var(--theme-preview-midnight-cloud-8)"],
+  ["Frutiger Aero", "bliss sky + wet glass. 2006 is back.", "light", "var(--theme-preview-frutiger-aero)"],
+  ["Synthwave", "1984 neon grid. chromatic horizon.", "dark", "var(--theme-preview-synthwave)"],
+  ["Vaporwave", "win95 pastel mall.", "dark", "var(--theme-preview-vaporwave)"],
+  ["PlayStation 1", "console-gray chassis. rgby logo.", "light", "var(--theme-preview-playstation-1)"],
+  ["PlayStation 2", "black + cyan. rising boot cubes.", "dark", "var(--theme-preview-playstation-2)"],
+  ["Cyberpunk 2077", "ncpo yellow / cyan / red.", "dark", "var(--theme-preview-cyberpunk-2077)"],
+  ["The Matrix", "phosphor green rain on black.", "dark", "var(--theme-preview-the-matrix)"],
+  ["Truman Show", "pastel dome. hidden-camera vignette.", "light", "var(--theme-preview-truman-show)"],
+  ["Half-Life 1", "hev orange. black mesa hazard bay.", "dark", "var(--theme-preview-half-life-1)"],
+  ["Y2K Fever", "holographic chrome. imac blueberry.", "light", "var(--theme-preview-y2k-fever)"],
+  ["Vendetta", "blood-red on black. remember.", "dark", "var(--theme-preview-vendetta)"],
 ];
 
 export const THEME_NAMES: readonly string[] = THEMES.map((t) => t[0]);

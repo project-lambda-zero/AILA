@@ -1,18 +1,26 @@
 /** The DataPage row table: header row, bulk-selection column, semantic cell
  * rendering, status rail, and optional groupBy sectioning. */
 
-import type { CSSProperties, JSX } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { CSSProperties, JSX, KeyboardEvent, Ref } from "react";
 
 import { css } from "../../css";
 import { semanticCell, statusRailColor } from "../badges";
-import { cellText, groupRows } from "./rows";
-import type { DataRow, PageColumn } from "./types";
+import { cellText, groupRows, recordName, rowIdentifier, sentenceCase } from "./rows";
+import type { DataRow, PageColumn, SortState } from "./types";
 
 export interface RowTableProps {
   rows: DataRow[];
   columns: PageColumn[];
   numericFields: Set<string>;
   idField: string;
+  caption: string;
+  preferenceKey: string;
+  sort: SortState;
+  onSort: (field: string) => void;
+  orderNeedsRefresh: boolean;
+  onReapplySort: () => void;
+  regionRef?: Ref<HTMLDivElement>;
   sel: DataRow | null;
   setSel: (row: DataRow | null) => void;
   selected: Set<string>;
@@ -23,123 +31,268 @@ export interface RowTableProps {
   onRowActivate?: (row: DataRow) => void;
 }
 
-export function RowTable(props: RowTableProps): JSX.Element {
-  const { rows, columns, numericFields, idField, sel, setSel, selected, toggleRow, toggleAll, bulkEnabled, groupBy, onRowActivate } = props;
-  const headerCell = (numeric: boolean): CSSProperties =>
-    css(
-      `position:sticky;top:0;text-align:${numeric ? "right" : "left"};padding:8px 12px;background:var(--surface-chrome);border-bottom:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));font-family:var(--font-mono);font-size:11px;font-weight:500;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);white-space:nowrap;z-index:1;`,
-    );
+function readHiddenColumns(key: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(`aila:datapage:${key}:hidden-columns`) ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
 
-  const renderRow = (row: DataRow, i: number): JSX.Element => {
-    const key = cellText(row[idField]) + i;
-    const active = sel === row;
-    // Status-toned left ribbon: a continuous vertical rail the eye follows
-    // down the table, encoding each row's state at the left edge. Rendered as
-    // an inset box-shadow (no layout shift) so hover/active are free to use a
-    // background tint. Active wins the ribbon in accent so the selected row
-    // still reads.
+function dimension(value: number | string | undefined): string | undefined {
+  return typeof value === "number" ? `${value}px` : value;
+}
+
+export function RowTable(props: RowTableProps): JSX.Element {
+  const {
+    rows, columns, numericFields, idField, caption, preferenceKey, sort, onSort,
+    orderNeedsRefresh, onReapplySort, regionRef, sel, setSel, selected, toggleRow,
+    toggleAll, bulkEnabled, groupBy, onRowActivate,
+  } = props;
+  const [hidden, setHidden] = useState<Set<string>>(() => readHiddenColumns(preferenceKey));
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const tableInstance = useId().replace(/[^a-zA-Z0-9]/g, "");
+
+  useEffect(() => {
+    setHidden(readHiddenColumns(preferenceKey));
+  }, [preferenceKey]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(`aila:datapage:${preferenceKey}:hidden-columns`, JSON.stringify([...hidden]));
+    } catch {
+      // Column visibility remains usable when storage is unavailable.
+    }
+  }, [preferenceKey, hidden]);
+
+  const identityField = (columns.find((column) => column.essential) ?? columns[0])?.field;
+  const essentialFields = useMemo(
+    () => new Set(columns.filter((column) => column.essential || column.field === identityField).map((column) => column.field)),
+    [columns, identityField],
+  );
+  const visibleColumns = useMemo(
+    () => columns.filter((column) => essentialFields.has(column.field) || !hidden.has(column.field)),
+    [columns, essentialFields, hidden],
+  );
+  const selectedId = sel ? rowIdentifier(sel, idField) : "";
+
+  const closeColumnMenu = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    if (menuRef.current) {
+      menuRef.current.open = false;
+      menuRef.current.querySelector("summary")?.focus();
+    }
+  };
+
+  const headerCell = (column: PageColumn, numeric: boolean): CSSProperties => {
+    const stickyIdentity = column.field === identityField;
+    return css(
+      `position:sticky;top:0;${stickyIdentity ? `left:${bulkEnabled ? 42 : 0}px;z-index:5;` : "z-index:3;"}text-align:${numeric ? "right" : "left"};padding:0;background:var(--surface-chrome);border-bottom:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));font-family:var(--font-sans);font-size:var(--text-body,14px);font-weight:600;color:var(--text-muted);white-space:normal;min-width:${dimension(column.minWidth) ?? (stickyIdentity ? "20ch" : "10ch")};width:${dimension(column.width) ?? "auto"};`,
+    );
+  };
+
+  const renderRow = (row: DataRow, index: number): JSX.Element => {
+    const id = rowIdentifier(row, idField);
+    const key = id || `row-${index}`;
+    const active = id && selectedId ? id === selectedId : sel === row;
+    const name = recordName(row, columns, idField);
     const rail = active ? "var(--accent)" : statusRailColor(row["status"]) ?? "transparent";
+    const rowBackground = active ? "color-mix(in srgb,var(--accent) 16%,var(--surface-card))" : "var(--surface-card)";
+    const actionLabel = onRowActivate ? "Open" : active ? "Hide" : "Inspect";
     return (
       <tr
         key={key}
-        onClick={(e) => {
-          // SAFETY: the click target is a DOM element inside the row's own tree.
-          const target = e.target as HTMLElement;
-          if (target.tagName === "INPUT") return; // checkbox click handled by its own onChange
-          if (onRowActivate) onRowActivate(row);
-          else setSel(sel === row ? null : row);
-        }}
-        style={css(
-          `cursor:pointer;border-bottom:1px solid var(--border-faint);box-shadow:inset 3px 0 0 ${rail};${active ? "background:color-mix(in srgb,var(--accent) 16%,transparent);" : ""}`,
-        )}
+        style={css(`border-bottom:1px solid var(--border-faint);box-shadow:inset 3px 0 0 ${rail};${active ? `background:${rowBackground};` : ""}`)}
       >
         {bulkEnabled ? (
-          <td style={css("padding:6px 8px;width:28px;")}>
+          <td style={css(`position:sticky;left:0;z-index:2;padding:6px 8px;width:42px;min-width:42px;background:${rowBackground};vertical-align:top;`)}>
             <input
               type="checkbox"
-              checked={selected.has(String(row[idField] ?? ""))}
+              checked={selected.has(id)}
               onChange={() => toggleRow(row)}
-              onClick={(e) => e.stopPropagation()}
+              aria-label={`Select ${name}`}
+              style={css("width:24px;height:24px;margin:0;accent-color:var(--accent);")}
             />
           </td>
         ) : null}
-        {columns.map((c, ci) => {
-          const isNum = numericFields.has(c.field);
-          const isTitle = ci === 0 && !c.kind;
-          // Title column anchors the row (bright, semibold); numeric columns
-          // get mono tabular figures; everything else recedes to muted so the
-          // eye lands on the anchor and the status color, not a wall of even
-          // text.
-          const emphasis = isTitle
-            ? "color:var(--text-primary);font-weight:600;"
-            : isNum
-              ? "color:var(--text-muted);font-family:var(--font-mono);font-variant-numeric:tabular-nums;"
-              : "color:var(--text-muted);";
-          return (
-            <td
-              key={c.field}
-              style={css(
-                `padding:7px 12px;max-width:${isTitle ? 460 : 320}px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:${isNum ? "right" : "left"};${emphasis}`,
-              )}
-            >
-              {c.render ? c.render(row[c.field], row) : c.kind ? semanticCell(c.kind, row[c.field]) : cellText(row[c.field])}
-            </td>
+        {visibleColumns.map((column) => {
+          const numeric = numericFields.has(column.field);
+          const isIdentity = column.field === identityField;
+          const content = column.render
+            ? column.render(row[column.field], row)
+            : column.kind
+              ? semanticCell(column.kind, row[column.field])
+              : cellText(row[column.field]);
+          const wrapping = numeric
+            ? "white-space:nowrap;overflow-wrap:normal;word-break:normal;"
+            : isIdentity
+              ? "white-space:normal;overflow-wrap:anywhere;word-break:break-word;"
+              : "white-space:normal;overflow-wrap:normal;word-break:normal;";
+          const cellStyle = css(
+            `position:${isIdentity ? "sticky" : "static"};${isIdentity ? `left:${bulkEnabled ? 42 : 0}px;z-index:2;background:${rowBackground};` : ""}padding:8px 12px;min-width:${dimension(column.minWidth) ?? (isIdentity ? "20ch" : "10ch")};width:${dimension(column.width) ?? "auto"};${column.maxWidth !== undefined ? `max-width:${dimension(column.maxWidth)};` : ""}vertical-align:top;${wrapping}text-align:${numeric ? "right" : "left"};font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);${numeric ? "font-family:var(--font-mono);font-variant-numeric:tabular-nums;" : ""}${isIdentity ? "color:var(--text-primary);font-weight:600;" : "color:var(--text-muted);"}`,
+          );
+          return isIdentity ? (
+            <th key={column.field} scope="row" style={cellStyle}>{content}</th>
+          ) : (
+            <td key={column.field} style={cellStyle}>{content}</td>
           );
         })}
+        <td style={css("padding:8px 12px;vertical-align:top;text-align:right;white-space:nowrap;")}>
+          <button
+            type="button"
+            onClick={() => {
+              if (onRowActivate) onRowActivate(row);
+              else setSel(active ? null : row);
+            }}
+            aria-label={`${actionLabel} ${name}`}
+            aria-expanded={onRowActivate ? undefined : active}
+            style={css("min-height:32px;padding:4px 10px;border:1px solid var(--border);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;")}
+          >
+            {actionLabel}
+          </button>
+        </td>
       </tr>
     );
   };
 
-  // groupBy: partition the visible rows into sections keyed by row[groupBy].
-  // The row key index runs across all groups (rows are siblings in one tbody).
-  const groupField = groupBy;
-  let idx = 0;
-  const body = !groupField
+  let rowIndex = 0;
+  const body = !groupBy
     ? rows.map(renderRow)
-    : groupRows(rows, groupField).map(([gk, bucket]) => {
-        const colSpan = columns.length + (bulkEnabled ? 1 : 0);
+    : groupRows(rows, groupBy).map(([group, bucket]) => {
         const section = (
-          <tr key={`__group_${gk}`} style={css("background:var(--surface-chrome);")}>
-            <td
-              colSpan={colSpan}
-              style={css("padding:6px 12px;border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);")}
+          <tr key={`__group_${group}`} style={css("background:var(--surface-chrome);")}>
+            <th
+              scope="rowgroup"
+              colSpan={visibleColumns.length + 1 + (bulkEnabled ? 1 : 0)}
+              style={css("padding:8px 12px;border-bottom:1px solid var(--border);font-family:var(--font-sans);font-size:var(--text-body,14px);font-weight:600;text-align:left;color:var(--text-muted);")}
             >
-              {gk || "\u2014"}
-            </td>
+              {group || "\u2014"}
+            </th>
           </tr>
         );
         const out: JSX.Element[] = [section];
         for (const row of bucket) {
-          out.push(renderRow(row, idx));
-          idx += 1;
+          out.push(renderRow(row, rowIndex));
+          rowIndex += 1;
         }
         return out;
       });
 
   return (
-    <table className="dp-table" style={css("width:100%;border-collapse:collapse;font-size:11px;")}>
-      <thead>
-        <tr>
-          {bulkEnabled ? (
-            <th
-              style={css("position:sticky;top:0;z-index:1;background:var(--surface-sunk);padding:6px 8px;text-align:left;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);font-weight:400;width:28px;")}
-            >
-              <input
-                type="checkbox"
-                checked={rows.length > 0 && rows.every((r) => selected.has(String(r[idField] ?? "")))}
-                onChange={toggleAll}
-                title="select all rows on this page"
-              />
-            </th>
-          ) : null}
-          {columns.map((c) => (
-            <th key={c.field} style={headerCell(numericFields.has(c.field))}>
-              {c.label}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>{body}</tbody>
-    </table>
+    <div style={css("flex:1;min-width:0;width:100%;max-width:100%;min-height:0;display:flex;flex-direction:column;")}>
+      <div style={css("flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:6px 12px;border-bottom:1px solid var(--border-soft);")}>
+        {orderNeedsRefresh ? (
+          <button
+            type="button"
+            onClick={onReapplySort}
+            style={css("min-height:32px;padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-size:var(--text-body,14px);cursor:pointer;")}
+          >
+            Reapply sort
+          </button>
+        ) : null}
+        <details
+          ref={menuRef}
+          onKeyDown={closeColumnMenu}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.open = false;
+          }}
+          style={css("position:relative;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);")}
+        >
+          <summary style={css("min-height:32px;display:inline-flex;align-items:center;padding:4px 10px;border:1px solid var(--border);border-radius:2px;cursor:pointer;list-style:none;")}>
+            Columns
+          </summary>
+          <div style={css("position:absolute;right:0;top:40px;z-index:12;min-width:240px;max-width:min(320px,90vw);max-height:320px;overflow:auto;padding:8px;background:var(--surface-card);border:1px solid var(--border);border-radius:3px;box-shadow:var(--shadow-panel);")}>
+            <div style={css("font-weight:600;padding:4px 8px 8px;")}>Visible columns</div>
+            {columns.map((column) => {
+              const essential = essentialFields.has(column.field);
+              return (
+                <label key={column.field} style={css("display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 8px;cursor:pointer;")}>
+                  <input
+                    type="checkbox"
+                    checked={essential || !hidden.has(column.field)}
+                    disabled={essential}
+                    onChange={() => {
+                      if (!hidden.has(column.field) && sort.field === column.field && identityField && identityField !== column.field) {
+                        onSort(identityField);
+                      }
+                      setHidden((current) => {
+                        const next = new Set(current);
+                        if (next.has(column.field)) next.delete(column.field);
+                        else next.add(column.field);
+                        return next;
+                      });
+                    }}
+                    style={css("width:24px;height:24px;margin:0;accent-color:var(--accent);")}
+                  />
+                  <span>{sentenceCase(column.label)}</span>
+                  {essential ? <span style={css("font-size:var(--text-meta,12px);color:var(--text-faint);")}>(identity)</span> : null}
+                </label>
+              );
+            })}
+          </div>
+        </details>
+      </div>
+      <div
+        ref={regionRef}
+        role="region"
+        aria-label={`${caption} table, instance ${tableInstance}`}
+        tabIndex={0}
+        style={css("flex:1;min-width:0;width:100%;max-width:100%;min-height:240px;overflow:auto;overscroll-behavior:contain;scroll-padding:48px;")}
+      >
+        <table className="dp-table" style={css("width:100%;border-collapse:separate;border-spacing:0;table-layout:auto;font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);")}>
+          <caption style={css("position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;")}>
+            {caption}. {rows.length} records shown. Sorted by {sentenceCase(columns.find((column) => column.field === sort.field)?.label ?? sort.field)}, {sort.direction}.
+          </caption>
+          <thead>
+            <tr>
+              {bulkEnabled ? (
+                <th
+                  scope="col"
+                  style={css("position:sticky;top:0;left:0;z-index:5;background:var(--surface-chrome);padding:6px 8px;text-align:left;width:42px;min-width:42px;border-bottom:1px solid var(--border);")}
+                >
+                  <input
+                    type="checkbox"
+                    checked={rows.length > 0 && rows.every((row) => selected.has(rowIdentifier(row, idField)))}
+                    onChange={toggleAll}
+                    aria-label="Select all rows on this page"
+                    style={css("width:24px;height:24px;margin:0;accent-color:var(--accent);")}
+                  />
+                </th>
+              ) : null}
+              {visibleColumns.map((column) => {
+                const active = sort.field === column.field;
+                const nextDirection = active && sort.direction === "ascending" ? "descending" : "ascending";
+                return (
+                  <th
+                    key={column.field}
+                    scope="col"
+                    aria-sort={active ? sort.direction : "none"}
+                    style={headerCell(column, numericFields.has(column.field))}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSort(column.field)}
+                      aria-label={`Sort by ${sentenceCase(column.label)}, ${nextDirection}`}
+                      style={css("width:100%;min-height:40px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;text-align:inherit;cursor:pointer;white-space:normal;")}
+                    >
+                      <span>{sentenceCase(column.label)}</span>
+                      <span aria-hidden="true" style={css("font-size:var(--text-meta,12px);color:var(--accent);")}>
+                        {active ? (sort.direction === "ascending" ? "\u25b2" : "\u25bc") : "\u2195"}
+                      </span>
+                    </button>
+                  </th>
+                );
+              })}
+              <th scope="col" style={css("position:sticky;top:0;z-index:3;padding:8px 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-sans);font-size:var(--text-body,14px);font-weight:600;text-align:right;color:var(--text-muted);")}>
+                Actions
+              </th>
+            </tr>
+          </thead>
+          <tbody>{body}</tbody>
+        </table>
+      </div>
+    </div>
   );
 }

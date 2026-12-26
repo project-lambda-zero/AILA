@@ -1,15 +1,33 @@
-/** Shared chrome for the admin console pages: the window frame, a titled
- * section card, a key/value grid, query-state lines, and a compact table. */
-import type { JSX, ReactNode } from "react";
+/** Shared window, form, and detail helpers for independent admin pages.
+ * Panels and query states come from console/ui; tables delegate to RowTable. */
+import { isValidElement, useState } from "react";
+import type { CSSProperties, JSX, ReactNode } from "react";
 
-import { apiErrDetail } from "../../../api/parse";
 import type { ModulePageProps } from "../../contract";
 import { css } from "../../css";
+import { Panel } from "../../ui";
 import { ConsoleWindow } from "../../window";
-import { fieldStyle, formLabel } from "../xray/actions";
+import StructuredValue from "../StructuredValue";
+import { RowTable } from "../data/RowTable";
+import type { DataRow, PageColumn, SortState } from "../data/types";
+import { fieldStyle } from "../xray/actions";
+import type { ActTone } from "../xray/actions";
 
 export const MONO = "font-family:var(--font-mono);";
 export const FAINT = "color:var(--text-faint);";
+
+export const controlStyle: CSSProperties = {
+  ...fieldStyle,
+  width: "100%",
+  height: "auto",
+  minHeight: "max(40px, var(--control-h))",
+  padding: "8px 12px",
+  fontFamily: "var(--font-sans)",
+  fontSize: "0.875rem",
+  lineHeight: 1.4,
+};
+
+export const actionRow: CSSProperties = css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;");
 
 export function AdminWindow({ page, children }: { page: ModulePageProps; children: ReactNode }): JSX.Element {
   return (
@@ -24,119 +42,215 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
       isFullscreen={page.isFullscreen}
       onToggleFullscreen={page.onToggleFullscreen}
     >
-      <div style={css("position:absolute;inset:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;font-size:12px;")}>
+      <div style={css("position:absolute;inset:0;min-width:0;overflow:auto;padding:clamp(12px,2vw,24px);display:flex;flex-direction:column;gap:16px;font-size:0.875rem;line-height:1.5;color:var(--text-primary);")}>
         {children}
       </div>
     </ConsoleWindow>
   );
 }
 
-export function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }): JSX.Element {
-  return (
-    <section style={css("border:1px solid var(--border);background:var(--surface-card);border-radius:4px;box-shadow:var(--bevel-raised);padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0;")}>
-      <header style={css("display:flex;align-items:center;gap:9px;")}>
-        <span style={css("width:8px;height:8px;background:var(--accent);flex:0 0 auto;")} />
-        <span style={css(MONO + "font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{title}</span>
-        <span style={css("flex:1;")} />
-        {aside}
-      </header>
-      {children}
-    </section>
-  );
-}
-
-/** Loading / error / empty line for a query; renders nothing once data is ready. */
-export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
-  if (loading) return <div style={css(FAINT + MONO + "font-size:11px;")}>loading{"…"}</div>;
-  if (error) return <div style={css("color:var(--status-warn);font-size:11px;" + MONO)}>{apiErrDetail(error)}</div>;
-  if (empty) return <div style={css(FAINT + "font-size:11px;font-style:italic;")}>{emptyText}</div>;
-  return null;
-}
-
 export function KvGrid({ rows }: { rows: readonly (readonly [label: string, value: ReactNode])[] }): JSX.Element {
   return (
-    <div style={css("display:grid;grid-template-columns:150px 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline;")}>
+    <dl style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px 24px;margin:0;font-size:0.875rem;")}>
       {rows.map(([label, value]) => (
-        <div key={label} style={css("display:contents;")}>
-          <span style={css(FAINT)}>{label}</span>
-          <span style={css("color:var(--text-primary);word-break:break-word;" + MONO)}>{value}</span>
+        <div key={label} style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
+          <dt style={css("color:var(--text-muted);font-weight:600;overflow-wrap:anywhere;")}>{label.charAt(0).toUpperCase() + label.slice(1)}</dt>
+          <dd style={css("color:var(--text-primary);overflow-wrap:anywhere;margin:0;min-width:0;")}>{value}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
 export interface Column<T> {
   label: string;
   cell: (row: T) => ReactNode;
+  numeric?: boolean;
+  sortValue?: (row: T) => unknown;
 }
 
-export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey }: {
+function sortableText(value: ReactNode): string {
+  if (value === null || value === undefined || typeof value === "boolean") return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") return String(value);
+  if (Array.isArray(value)) return value.map(sortableText).filter(Boolean).join(" ");
+  if (isValidElement<{ children?: ReactNode; value?: unknown }>(value)) {
+    if (value.props.children !== undefined) return sortableText(value.props.children);
+    if (value.props.value !== null && value.props.value !== undefined) {
+      return typeof value.props.value === "object" ? (JSON.stringify(value.props.value) ?? "") : String(value.props.value);
+    }
+  }
+  return "";
+}
+
+/** Translate the established admin column shape into the canonical RowTable.
+ * Bulk selection stays disabled; row inspection/activation is owned by the
+ * caller and inherits RowTable's pointer and keyboard behavior. */
+export function Table<T extends object>({ rows, columns, rowKey, onRowClick, selectedKey, caption }: {
   rows: readonly T[];
   columns: readonly Column<T>[];
   rowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   selectedKey?: string | null;
+  caption: string;
 }): JSX.Element {
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const tableRows = rows.map((row, index) => ({
+    ...row,
+    __adminTableIndex: index,
+    __adminTableKey: rowKey(row),
+    __adminTableColumn0: rowKey(row),
+  })) as DataRow[];
+  const tableColumns: PageColumn[] = columns.map((column, index) => ({
+    field: `__adminTableColumn${index}`,
+    label: column.label,
+    numeric: column.numeric,
+    essential: index === 0,
+    render: (_value, row) => column.cell(rows[Number(row["__adminTableIndex"])]),
+  }));
+  const sortRows = (nextSort: SortState): DataRow[] => {
+    const columnIndex = Number(nextSort.field.replace("__adminTableColumn", ""));
+    const column = columns[columnIndex];
+    if (!column) return tableRows;
+    const direction = nextSort.direction === "ascending" ? 1 : -1;
+    const decorated = tableRows.map((row) => {
+      const source = rows[Number(row["__adminTableIndex"])];
+      const value = column.sortValue?.(source);
+      const text = (value === undefined ? sortableText(column.cell(source)) : value === null ? "" : String(value)).trim();
+      return { row, text };
+    });
+    decorated.sort((a, b) => {
+      if (!a.text && b.text) return 1;
+      if (a.text && !b.text) return -1;
+      const compared = a.text.localeCompare(b.text, undefined, { numeric: true, sensitivity: "base" });
+      if (compared !== 0) return compared * direction;
+      return String(a.row["__adminTableKey"]).localeCompare(String(b.row["__adminTableKey"]), undefined, { numeric: true });
+    });
+    return decorated.map((entry) => entry.row);
+  };
+  const [sort, setSort] = useState<SortState>({ field: "__adminTableColumn0", direction: "ascending" });
+  const [appliedOrder, setAppliedOrder] = useState<string[]>(() => sortRows({ field: "__adminTableColumn0", direction: "ascending" }).map((row) => String(row["__adminTableKey"])));
+  const freshSortedRows = sortRows(sort);
+  const rowsByKey = new Map(tableRows.map((row) => [String(row["__adminTableKey"]), row]));
+  const appliedKeys = new Set(appliedOrder);
+  const orderedRows = [
+    ...appliedOrder.map((key) => rowsByKey.get(key)).filter((row): row is DataRow => row !== undefined),
+    ...freshSortedRows.filter((row) => !appliedKeys.has(String(row["__adminTableKey"]))),
+  ];
+  const orderNeedsRefresh = orderedRows.length !== freshSortedRows.length || orderedRows.some((row, index) => row["__adminTableKey"] !== freshSortedRows[index]?.["__adminTableKey"]);
+  const activeKey = selectedKey === undefined ? inspectedKey : selectedKey;
+  const activeRow = orderedRows.find((row) => row["__adminTableKey"] === activeKey) ?? null;
+  const numericFields = new Set(tableColumns.filter((column) => column.numeric).map((column) => column.field));
+
   return (
-    <div style={css("overflow:auto;border:1px solid var(--border-soft);border-radius:2px;")}>
-      <table style={css("width:100%;border-collapse:collapse;font-size:11px;" + MONO)}>
-        <thead>
-          <tr>
-            {columns.map((c) => (
-              <th key={c.label} style={css("text-align:left;padding:6px 8px;font-weight:400;letter-spacing:0.08em;text-transform:uppercase;background:var(--surface-sunk);border-bottom:1px solid var(--border-soft);white-space:nowrap;" + FAINT)}>
-                {c.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => {
-            const k = rowKey(r);
-            const selected = selectedKey === k;
-            return (
-              <tr
-                key={k}
-                onClick={onRowClick ? () => onRowClick(r) : undefined}
-                style={css(
-                  `border-bottom:1px solid var(--border-soft);${onRowClick ? "cursor:pointer;" : ""}${selected ? "background:color-mix(in srgb,var(--accent) 10%,transparent);" : ""}`,
-                )}
-              >
-                {columns.map((c) => (
-                  <td key={c.label} style={css("padding:6px 8px;color:var(--text-primary);vertical-align:top;word-break:break-word;")}>
-                    {c.cell(r)}
-                  </td>
-                ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div style={css("max-width:100%;min-width:0;border:1px solid var(--border-soft);border-radius:2px;")}>
+        <RowTable
+          rows={orderedRows}
+          columns={tableColumns}
+          numericFields={numericFields}
+          idField="__adminTableKey"
+          caption={caption}
+          preferenceKey={`admin:${caption}`}
+          sort={sort}
+          onSort={(field) => {
+            const nextSort: SortState = {
+              field,
+              direction: sort.field === field && sort.direction === "ascending" ? "descending" : "ascending",
+            };
+            setSort(nextSort);
+            setAppliedOrder(sortRows(nextSort).map((row) => String(row["__adminTableKey"])));
+          }}
+          orderNeedsRefresh={orderNeedsRefresh}
+          onReapplySort={() => setAppliedOrder(freshSortedRows.map((row) => String(row["__adminTableKey"])))}
+          sel={activeRow}
+          setSel={(row) => setInspectedKey(row ? String(row["__adminTableKey"]) : null)}
+          selected={new Set<string>()}
+          toggleRow={(row) => setInspectedKey(String(row["__adminTableKey"]))}
+          toggleAll={() => setInspectedKey(null)}
+          bulkEnabled={false}
+          onRowActivate={onRowClick ? (row) => onRowClick(rows[Number(row["__adminTableIndex"])]) : undefined}
+        />
+      </div>
+      {activeRow && !onRowClick ? (
+        <Panel title={`Inspected record: ${String(activeRow["__adminTableKey"])}`}>
+          <StructuredValue value={rows[Number(activeRow["__adminTableIndex"])]} />
+        </Panel>
+      ) : null}
+    </>
   );
 }
 
 /** Labelled form control: caption above the field. */
 export function Field({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex-direction:column;gap:3px;min-width:0;")}>
-      <span style={formLabel}>{label}</span>
+    <label style={css("display:flex;flex-direction:column;gap:4px;min-width:0;width:100%;font-size:0.875rem;color:var(--text-muted);")}>
+      <span style={css("font-weight:600;")}>{label.charAt(0).toUpperCase() + label.slice(1)}</span>
       {children}
     </label>
   );
 }
 
-/** Submit button for the lookup forms; 28px tall to match the action row. */
-export function SubmitButton({ label, disabled, pending = false }: { label: string; disabled: boolean; pending?: boolean }): JSX.Element {
+const ACTION_TONE_COLOR = {
+  neutral: "var(--text-muted)",
+  accent: "var(--accent)",
+  ok: "var(--status-ok)",
+  warn: "var(--status-warn)",
+} as const satisfies Record<ActTone, string>;
+
+export function ActionButton({ label, pendingLabel, onClick, disabled = false, pending = false, tone = "neutral", title, type = "button" }: {
+  label: string;
+  pendingLabel?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  pending?: boolean;
+  tone?: ActTone;
+  title?: string;
+  type?: "button" | "submit";
+}): JSX.Element {
+  const enabled = !disabled && !pending;
+  const color = ACTION_TONE_COLOR[tone];
+  const labelText = pending ? (pendingLabel ?? `${label}…`) : label;
+  const displayLabel = labelText.charAt(0).toUpperCase() + labelText.slice(1);
   return (
     <button
-      type="submit"
-      disabled={disabled || pending}
-      style={{ ...fieldStyle, cursor: disabled || pending ? "default" : "pointer", color: "var(--accent)", opacity: disabled || pending ? 0.45 : 1 }}
+      type={type}
+      title={title}
+      disabled={!enabled}
+      aria-busy={pending}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (enabled) onClick?.();
+      }}
+      style={css(`min-height:max(32px,var(--control-h));min-width:max(32px,var(--control-h));padding:8px 12px;border:1px solid ${tone === "neutral" ? "var(--border-soft)" : `color-mix(in srgb,${color} 55%,var(--border))`};border-radius:2px;background:transparent;color:${color};font-family:var(--font-sans);font-size:0.875rem;line-height:1.3;cursor:${enabled ? "pointer" : "default"};${enabled ? "" : "opacity:0.55;"}`)}
     >
-      {pending ? `${label}…` : label}
+      {displayLabel}
     </button>
   );
+}
+
+/** Two-step action preserves the existing destructive-operation contract. */
+export function ConfirmActionButton({ label, confirmLabel, onConfirm, disabled = false, pending = false, tone = "warn" }: {
+  label: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  disabled?: boolean;
+  pending?: boolean;
+  tone?: ActTone;
+}): JSX.Element {
+  const [armed, setArmed] = useState(false);
+  if (!armed || pending) {
+    return <ActionButton label={label} onClick={() => setArmed(true)} disabled={disabled} pending={pending} tone={tone} />;
+  }
+  return (
+    <span style={css("display:inline-flex;gap:4px;flex-wrap:wrap;")}>
+      <ActionButton label={confirmLabel} tone={tone} disabled={disabled} onClick={() => { setArmed(false); onConfirm(); }} />
+      <ActionButton label="Cancel" onClick={() => setArmed(false)} />
+    </span>
+  );
+}
+
+export function SubmitButton({ label, disabled, pending = false }: { label: string; disabled: boolean; pending?: boolean }): JSX.Element {
+  return <ActionButton type="submit" label={label} disabled={disabled} pending={pending} tone="accent" />;
 }
 
 export function fmtTime(iso: string | null): string {

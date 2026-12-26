@@ -18,6 +18,19 @@ run as `python -m reverser_belt_mcp.server`, overridable with
 and owns every analytic REA lacks. Every entry below is an external
 candidate, evaluated as a possible complement or replacement.
 
+`icuhub` is a separate built-in native MCP client registration for the
+standalone ICUHUB service. It uses transport `mcp-http` at the configured
+service root plus `/mcp`, authenticates every HTTP request with the current
+encrypted/env bearer, and discovers the live `<connection.slug>.<operation>`
+catalog after the initialize handshake. Tool schemas and read-only,
+destructive, idempotent, and open-world annotations come from ICUHUB.
+Discovery starts deny-all; unknown or absent tools are rejected. Reads are
+admitted by live annotation, while actions additionally require
+`platform.icuhub_mcp_allow_writes`. Actions send an idempotency key in
+`_meta` and preserve ICUHUB's `pending_approval` state. VR, malware, and the
+module template bind this surface; the current ICUHUB contract exposes MCP
+tools only, not resources or prompts.
+
 ## Registering an external server in AILA
 
 AILA speaks the real Model Context Protocol through two transports,

@@ -18,49 +18,49 @@ export const WIZARDS: readonly WizardDef[] = [
   {
     id: "vr-intake",
     module: "vr",
-    label: "new investigation",
+    label: "New investigation",
     purpose: "open a VR investigation against a target.",
     open: { kind: "intake" },
   },
   {
     id: "vr-upload",
     module: "vr",
-    label: "upload target",
+    label: "Upload target",
     purpose: "register a new source or binary target to investigate.",
     open: { kind: "page", moduleKey: "vr", section: "new-target" },
   },
   {
     id: "malware-intake",
     module: "malware",
-    label: "new investigation",
+    label: "New investigation",
     purpose: "open a malware investigation against a sample.",
     open: { kind: "intake" },
   },
   {
     id: "malware-upload",
     module: "malware",
-    label: "upload sample",
+    label: "Upload sample",
     purpose: "register a new sample target to analyze.",
     open: { kind: "page", moduleKey: "malware", section: "new-target" },
   },
   {
     id: "forensics-intake",
     module: "forensics",
-    label: "new case",
+    label: "New case",
     purpose: "configure an evidence project and check analyzer readiness.",
     open: { kind: "intake" },
   },
   {
     id: "vuln-scan",
     module: "vulnerability",
-    label: "launch scan",
+    label: "Launch scan",
     purpose: "run a vulnerability scan across selected systems.",
     open: { kind: "page", moduleKey: "vulnerability", section: "scan" },
   },
   {
     id: "vuln-system",
     module: "vulnerability",
-    label: "register system",
+    label: "Register system",
     purpose: "add an SSH-reachable system to the platform registry.",
     // The SSH host registry is platform-owned (system-registry-platform.md
     // req 11): this wizard raises the admin systems page, and the
@@ -75,7 +75,7 @@ export const WIZARDS: readonly WizardDef[] = [
     // console modules, never "platform", so wizardsForModule surfaces every
     // platform-scoped entry in every module's picker (additive).
     module: "platform",
-    label: "new automation",
+    label: "New automation",
     purpose: "schedule a recurring platform automation.",
     open: { kind: "page", moduleKey: "admin", section: "new-automation" },
   },
@@ -88,7 +88,7 @@ export const WIZARDS: readonly WizardDef[] = [
     // "systems:tags" on that page raises it (SystemsRegistryPage passes
     // it down as SystemsSection's initialVocabOpen).
     module: "platform",
-    label: "manage tag vocabulary",
+    label: "Manage tag vocabulary",
     purpose: "edit the asset-tag vocabulary that governs system tagging.",
     open: { kind: "page", moduleKey: "admin", section: "systems:tags" },
   },

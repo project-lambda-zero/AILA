@@ -13,20 +13,22 @@
  * every 5s while status is running/pending.
  */
 import type { JSX, ReactNode } from "react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "../../../api/client";
 import { useReasoningGraphs } from "../../../api/forensicsReasoning";
 import { css } from "../../css";
+import { QueryState } from "../../ui/QueryState";
+import { Panel } from "../../ui/Panel";
+import { Tabs } from "../../ui/Tabs";
+import { StatusBadge as SharedStatusBadge } from "../badges";
+import CodeBlock from "../CodeBlock";
 import {
   CtlBtn,
   DictPanel,
   KV,
-  Panel,
-  StatusBadge,
-  emptyNote,
   H,
 } from "./panels";
 import { RerunForm, TagInvestigationForm } from "./forms";
@@ -117,67 +119,54 @@ export function InvestigationSubView({
     },
   });
 
-  if (detail.isLoading) return <div style={emptyNote}>{"loading investigation\u2026"}</div>;
+  if (detail.isLoading) return <QueryState loading />;
   if (detail.isError) {
-    const msg = detail.error instanceof Error ? detail.error.message : "request failed";
+    const msg = detail.error instanceof Error ? detail.error.message : "Request failed";
     return (
-      <div style={emptyNote}>
-        could not load investigation {investigationId} &mdash; {msg}
-      </div>
+      <QueryState
+        error={new Error(`Could not load investigation ${investigationId}: ${msg}`)}
+        onRetry={() => { void detail.refetch(); }}
+      />
     );
   }
   const d = detail.data;
-  if (!d) return <div style={emptyNote}>investigation not found.</div>;
+  if (!d) return <QueryState empty emptyTitle="Investigation not found" emptyText="Return to investigations and refresh the list." />;
 
   const running = d.status === "running" || d.status === "pending";
-  const paneBtn = (id: "steps" | "graphs", label: string): JSX.Element => (
-    <button
-      key={id}
-      type="button"
-      onClick={() => setPane(id)}
-      style={css(
-        `background:${pane === id ? "var(--accent)" : "transparent"};color:${pane === id ? "var(--text-on-accent)" : "var(--text-muted)"};border:1px solid ${pane === id ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:2px 9px;cursor:pointer;`,
-      )}
-    >
-      {label}
-    </button>
-  );
+  const actionError = cancel.error ?? reap.error;
 
   return (
     <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;")}>
       {/* HEADER --------------------------------------------------- */}
       <Panel
-        title="investigation"
-        tag={`#${d.id.slice(0, 12)}`}
-        right={
-          <>
-            <CtlBtn label={"\u2190 back to tabs"} tone="muted" onClick={onBackToTabs} />
-          </>
-        }
+        title="Investigation"
+        eyebrow={`#${d.id.slice(0, 12)}`}
+        className="forensics-panel"
+        actions={<CtlBtn label="Back to investigations" tone="muted" onClick={onBackToTabs} />}
       >
-        <div style={css("padding:12px 14px;display:grid;grid-template-columns:1fr 1fr;gap:14px;")}>
+        <div style={css("padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:16px;min-width:0;")}>
           <div>
             <KV
               entries={[
                 ["question", d.question],
-                ["status", <StatusBadge value={d.status} key="s" />],
+                ["status", <SharedStatusBadge value={d.status} key="s" />],
                 ["attempts", `${d.attempts_used} / ${d.max_attempts}`],
-                ["confidence", d.confidence ?? "\u2014"],
-                ["parent inv", d.parent_investigation_id ?? "\u2014"],
+                ["confidence", d.confidence ?? "Unavailable"],
+                ["parent inv", d.parent_investigation_id ?? "Unavailable"],
               ]}
             />
           </div>
           <div>
             <KV
               entries={[
-                ["final answer", d.final_answer ?? "\u2014"],
+                ["final answer", d.final_answer ?? "Unavailable"],
                 ["step count", d.steps.length],
               ]}
             />
             {d.needs_reap ? (
               <div
                 style={css(
-                  `margin:10px 0 0;padding:8px 10px;border:1px solid ${H.warn}66;border-radius:2px;background:${H.warn}11;color:${H.warn};font-family:var(--font-mono);font-size:11px;`,
+                  `margin:12px 0 0;padding:10px 12px;border:1px solid ${H.warn};border-radius:var(--radius-md,3px);background:color-mix(in srgb,${H.warn} 12%,transparent);color:var(--text-primary);font-size:var(--text-body,0.875rem);line-height:1.5;overflow-wrap:anywhere;`,
                 )}
               >
                 zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
@@ -187,47 +176,66 @@ export function InvestigationSubView({
         </div>
         <div
           style={css(
-            "display:flex;flex-wrap:wrap;gap:6px;padding:6px 14px 14px;border-top:1px solid var(--border-soft);",
+            "display:flex;flex-wrap:wrap;gap:8px;padding:8px 14px 14px;border-top:1px solid var(--border-soft);",
           )}
         >
-          <CtlBtn label="rerun" tone="accent" onClick={() => setRerunOpen(true)} />
-          <CtlBtn label="cancel" tone="warn" onClick={() => window.confirm("Cancel this investigation?") && cancel.mutate()} disabled={!running} />
-          <CtlBtn label="reap" tone="danger" onClick={() => reap.mutate()} disabled={!d.needs_reap} />
-          <CtlBtn label="tag" tone="accent" onClick={() => setTagOpen(true)} />
-          <span style={css("flex:1;")} />
-          {paneBtn("steps", "steps")}
-          {paneBtn("graphs", `reasoning graphs${graphs.data ? ` \u00b7 ${graphs.data.length}` : ""}`)}
+          <CtlBtn label="Rerun" tone="accent" onClick={() => setRerunOpen(true)} />
+          <CtlBtn label="Cancel investigation" tone="warn" onClick={() => window.confirm("Cancel this investigation?") && cancel.mutate()} disabled={!running || cancel.isPending} />
+          <CtlBtn label={reap.isPending ? "Reaping\u2026" : "Reap"} tone="danger" onClick={() => reap.mutate()} disabled={!d.needs_reap || reap.isPending} />
+          <CtlBtn label="Tag as evidence" tone="accent" onClick={() => setTagOpen(true)} />
         </div>
+        {actionError ? (
+          <div role="alert" style={css("margin:0 14px 14px;color:var(--status-err);font-size:var(--text-body,0.875rem);")}>
+            {actionError instanceof Error ? actionError.message : "Request failed"}
+          </div>
+        ) : null}
       </Panel>
 
-      {/* BODY: STEPS or GRAPHS ------------------------------------- */}
-      {pane === "steps" ? (
-        <Panel title="agent steps" tag={`${d.steps.length}`}>
-          {d.steps.length === 0 ? (
-            <div style={emptyNote}>no steps recorded yet.</div>
-          ) : (
-            <div style={css("padding:10px 12px;display:flex;flex-direction:column;gap:9px;")}>
-              {d.steps.map((s) => (
-                <StepRow
-                  key={s.id}
-                  step={s}
-                  open={Boolean(openStepIds[s.id])}
-                  onToggle={() =>
-                    setOpenStepIds((cur) => {
-                      const next = { ...cur };
-                      if (next[s.id]) delete next[s.id];
-                      else next[s.id] = true;
-                      return next;
-                    })
-                  }
-                />
-              ))}
-            </div>
-          )}
-        </Panel>
-      ) : (
-        <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
-      )}
+      <div className="forensics-tabs-frame">
+        <Tabs
+          idPrefix={`forensics-investigation-${investigationId}`}
+        items={[
+          { id: "steps", label: "Agent steps", count: d.steps.length },
+          { id: "graphs", label: "Reasoning graphs", count: graphs.data?.length },
+        ]}
+        activeId={pane}
+        onChange={(id) => {
+          if (id === "steps" || id === "graphs") setPane(id);
+        }}
+        ariaLabel="Investigation details"
+        activation="manual"
+      >
+        {pane === "steps" ? (
+          <Panel title="Agent steps" eyebrow={`${d.steps.length}`} className="forensics-panel">
+            <QueryState
+              empty={d.steps.length === 0}
+              emptyTitle="No steps recorded yet"
+              emptyText="Steps appear after the investigation worker starts."
+            >
+              <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;")}>
+                {d.steps.map((s) => (
+                  <StepRow
+                    key={s.id}
+                    step={s}
+                    open={Boolean(openStepIds[s.id])}
+                    onToggle={() =>
+                      setOpenStepIds((cur) => {
+                        const next = { ...cur };
+                        if (next[s.id]) delete next[s.id];
+                        else next[s.id] = true;
+                        return next;
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            </QueryState>
+          </Panel>
+        ) : (
+          <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
+        )}
+        </Tabs>
+      </div>
 
       {rerunOpen ? (
         <RerunForm projectId={projectId} investigationId={investigationId} onClose={() => setRerunOpen(false)} />
@@ -240,6 +248,7 @@ export function InvestigationSubView({
 }
 
 function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onToggle: () => void }): JSX.Element {
+  const contentId = useId();
   const hyp = step.hypotheses ?? [];
   const rej = step.rejected ?? [];
   const observables = step.observables ?? null;
@@ -252,29 +261,31 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
       <button
         type="button"
         onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={contentId}
         style={css(
-          "width:100%;text-align:left;display:flex;align-items:center;gap:10px;padding:7px 10px;background:var(--surface-chrome);border:0;border-bottom:1px solid var(--border-soft);color:var(--text-primary);cursor:pointer;font-family:var(--font-mono);font-size:11px;",
+          "width:100%;min-height:40px;text-align:left;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--surface-chrome);border:0;color:var(--text-primary);cursor:pointer;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.4;",
         )}
       >
-        <span style={css("color:var(--accent);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;")}>{open ? "\u25be" : "\u25b8"}</span>
-        <span style={css("color:var(--text-faint);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;min-width:60px;")}>step {step.step_number}</span>
-        <span style={css("color:var(--accent);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;min-width:110px;")}>{step.action}</span>
-        <span style={css("flex:1;min-width:0;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>
-          {(step.reasoning || step.expected_observation || "").slice(0, 200)}
+        <span aria-hidden="true" style={css("color:var(--accent);")}>{open ? "\u25be" : "\u25b8"}</span>
+        <span style={css("color:var(--text-muted);font-weight:600;")}>Step {step.step_number}</span>
+        <span style={css("color:var(--accent);font-weight:600;overflow-wrap:anywhere;")}>{step.action}</span>
+        <span style={css("flex:1 1 16rem;min-width:0;color:var(--text-primary);white-space:normal;overflow-wrap:anywhere;")}>
+          {step.reasoning || step.expected_observation || "No step summary"}
         </span>
-        {step.submitted ? <BadgeTag tone={H.mint} label="submitted" /> : null}
+        {step.submitted ? <SharedStatusBadge value="Submitted" tone="ok" /> : null}
         {step.exit_code != null ? (
-          <BadgeTag tone={step.exit_code === 0 ? H.mint : H.danger} label={`exit ${step.exit_code}`} />
+          <SharedStatusBadge value={`Exit ${step.exit_code}`} tone={step.exit_code === 0 ? "ok" : "err"} />
         ) : null}
       </button>
       {open ? (
-        <div style={css("padding:11px 12px;display:flex;flex-direction:column;gap:12px;")}>
+        <div id={contentId} style={css("padding:12px;display:flex;flex-direction:column;gap:16px;border-top:1px solid var(--border-soft);")}>
           <StepSection label="reasoning" color={H.cream}>
-            <p style={css("margin:0;font-family:var(--font-sans,system-ui);font-size:12.5px;line-height:1.62;color:var(--text-primary);white-space:pre-wrap;text-wrap:pretty;max-width:80ch;")}>{step.reasoning || "\u2014"}</p>
+            <p style={css("margin:0;font-family:var(--font-sans,system-ui);font-size:var(--text-prose,1rem);line-height:1.5;color:var(--text-primary);white-space:pre-wrap;text-wrap:pretty;max-width:80ch;overflow-wrap:anywhere;")}>{step.reasoning || "Unavailable"}</p>
           </StepSection>
           {step.expected_observation ? (
             <StepSection label="expected observation" color={H.amber}>
-              <p style={css("margin:0;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);white-space:pre-wrap;")}>{step.expected_observation}</p>
+              <p style={css("margin:0;font-family:var(--font-sans,system-ui);font-size:var(--text-prose,1rem);line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;")}>{step.expected_observation}</p>
             </StepSection>
           ) : null}
           {step.contract ? (
@@ -315,7 +326,7 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
           {step.stdout ? <CodeSection label="stdout" body={step.stdout} /> : null}
           {step.stderr ? <CodeSection label="stderr" body={step.stderr} tone={H.danger} /> : null}
           {step.created_at ? (
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>{step.created_at}</div>
+            <div style={css("font-family:var(--font-mono);font-size:var(--text-meta,0.75rem);color:var(--text-muted);overflow-wrap:anywhere;")}>{step.created_at}</div>
           ) : null}
         </div>
       ) : null}
@@ -330,35 +341,23 @@ function StepSection({ label, color, children }: { label: string; color: string;
         `border-left:2px solid ${color}88;padding:2px 0 2px 10px;display:flex;flex-direction:column;gap:5px;`,
       )}
     >
-      <div style={css(`font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:${color};`)}>{label}</div>
+      <div style={css(`font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);font-weight:600;line-height:1.4;color:${color};`)}>{label}</div>
       {children}
     </div>
   );
 }
 
 function CodeSection({ label, body, tone }: { label: string; body: string; tone?: string }): JSX.Element {
-  const c = tone ?? H.mint;
   return (
-    <StepSection label={label} color={c}>
-      <pre
-        style={css(
-          "margin:0;padding:8px 10px;background:var(--surface-chrome);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
-        )}
+    <StepSection label={label} color={tone ?? H.mint}>
+      <div
+        role="region"
+        aria-label={`${label} output`}
+        tabIndex={0}
+        style={css("max-width:100%;min-width:0;overflow:auto;border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);")}
       >
-        {body}
-      </pre>
+        <CodeBlock code={body} language={label === "command" ? "shell" : "plaintext"} />
+      </div>
     </StepSection>
-  );
-}
-
-function BadgeTag({ tone, label }: { tone: string; label: string }): JSX.Element {
-  return (
-    <span
-      style={css(
-        `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border:1px solid ${tone}66;border-radius:2px;color:${tone};`,
-      )}
-    >
-      {label}
-    </span>
   );
 }

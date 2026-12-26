@@ -16,7 +16,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, JSX } from "react";
+import type { CSSProperties, JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
 
 import { useAuth } from "../../api/auth";
@@ -25,7 +25,9 @@ import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
 import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
 import type { SseConnectionState } from "../../api/sse";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
+import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
+import StructuredValue from "./StructuredValue";
 
 /* ------------------------------- data ------------------------------------ */
 
@@ -92,41 +94,135 @@ function useRunningInvestigations(module: "vr" | "malware") {
 
 /* ------------------------------ styling ---------------------------------- */
 
-const sectionCss: CSSProperties = {
-  border: "1px solid var(--border-soft)",
-  background: "var(--surface-chrome)",
-  padding: 12,
+const pageBody: CSSProperties = {
   display: "flex",
   flexDirection: "column",
-  gap: 8,
+  gap: "var(--space-4)",
+  padding: "var(--space-4)",
+  overflow: "auto",
+  height: "100%",
   minWidth: 0,
 };
 
-const headingCss: CSSProperties = {
-  fontFamily: "var(--font-display)",
-  fontSize: 11,
-  letterSpacing: "0.14em",
-  textTransform: "uppercase",
-  color: "var(--text-muted)",
-  margin: 0,
+const vitalsGrid: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
+  gap: "var(--space-4)",
+  minWidth: 0,
 };
 
-const mutedCss: CSSProperties = { fontSize: 11, color: "var(--text-faint)" };
+const mutedCss: CSSProperties = {
+  fontSize: "var(--text-meta)",
+  lineHeight: "var(--line-height-body)",
+  color: "var(--text-muted)",
+  overflowWrap: "anywhere",
+};
+
+const operationalCss: CSSProperties = {
+  fontSize: "var(--text-body)",
+  lineHeight: "var(--line-height-body)",
+  color: "var(--text-primary)",
+  overflowWrap: "anywhere",
+};
+
+const runGrid: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 18rem), 1fr))",
+  gap: "var(--space-4)",
+  minWidth: 0,
+};
+
+const runColumnCss: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "var(--space-2)",
+  minWidth: 0,
+};
+
+const runHeadingCss: CSSProperties = {
+  margin: 0,
+  fontSize: "var(--text-section)",
+  lineHeight: "var(--line-height-heading)",
+  color: "var(--text-primary)",
+};
+
+const runListCss: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "var(--space-2)",
+  minWidth: 0,
+};
 
 const rowButtonCss: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "70px 1fr auto",
-  gap: 8,
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 8rem), 1fr))",
+  gap: "var(--space-2)",
   alignItems: "center",
-  minHeight: 28,
+  minHeight: "var(--control-h)",
   width: "100%",
-  padding: "4px 8px",
+  minWidth: 0,
+  padding: "var(--space-2) var(--space-3)",
   border: "1px solid var(--border-soft)",
+  borderRadius: "var(--radius-sm)",
   background: "transparent",
   color: "var(--text-primary)",
-  fontSize: 12,
+  fontSize: "var(--text-body)",
+  lineHeight: "var(--line-height-body)",
   textAlign: "left",
   cursor: "pointer",
+};
+
+const filterRowCss: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: "var(--space-2)",
+  margin: 0,
+  padding: 0,
+  border: 0,
+  minWidth: 0,
+};
+
+const filterLegendCss: CSSProperties = {
+  width: "100%",
+  marginBottom: "var(--space-2)",
+  padding: 0,
+  color: "var(--text-muted)",
+  fontSize: "var(--text-body)",
+  fontWeight: "var(--weight-semibold)",
+};
+
+const eventListCss: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "var(--space-3)",
+  margin: 0,
+  padding: 0,
+  listStyle: "none",
+  minWidth: 0,
+};
+
+const eventItemCss: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: "var(--space-2)",
+  padding: "var(--space-3) 0",
+  borderTop: "1px solid var(--border-soft)",
+  minWidth: 0,
+};
+
+const eventHeaderCss: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "baseline",
+  gap: "var(--space-2) var(--space-3)",
+  minWidth: 0,
+};
+
+const eventTypeCss: CSSProperties = {
+  color: "var(--accent)",
+  fontSize: "var(--text-body)",
+  fontWeight: "var(--weight-semibold)",
+  overflowWrap: "anywhere",
 };
 
 const STATE_COLOR = {
@@ -138,12 +234,14 @@ const STATE_COLOR = {
 
 function chipCss(active: boolean): CSSProperties {
   return {
-    minHeight: 28,
-    padding: "4px 10px",
-    fontSize: 11,
+    minHeight: "var(--control-h)",
+    padding: "var(--space-1) var(--space-3)",
+    fontSize: "var(--text-body)",
+    lineHeight: "var(--line-height-body)",
     border: `1px solid ${active ? "var(--accent)" : "var(--border-soft)"}`,
+    borderRadius: "var(--radius-sm)",
     background: active ? "var(--surface-hover)" : "transparent",
-    color: active ? "var(--accent)" : "var(--text-muted)",
+    color: active ? "var(--accent)" : "var(--text-primary)",
     cursor: "pointer",
   };
 }
@@ -160,6 +258,29 @@ function since(iso: string | null): string {
 
 function errorLine(err: unknown): string {
   return err instanceof Error ? err.message : "request failed";
+}
+
+function eventTime(iso: string): string {
+  const parsed = new Date(iso);
+  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString();
+}
+
+/** LiveEvent retains a compact summary for non-investigation events. Parse it
+ * back into the structured payload instead of presenting that JSON as prose. */
+function eventValue(event: LiveEvent): unknown {
+  if (event.investigation) {
+    return {
+      Module: event.investigation.module,
+      "Investigation ID": event.investigation.investigationId,
+      "Previous status": event.investigation.previousStatus ?? "new",
+      Status: event.investigation.status,
+    };
+  }
+  try {
+    return JSON.parse(event.summary) as unknown;
+  } catch {
+    return event.summary;
+  }
 }
 
 /* ------------------------------- page ------------------------------------ */
@@ -182,7 +303,11 @@ export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): 
       {isAdmin ? (
         <WarRoomBody onOpenPage={props.onOpenPage} />
       ) : (
-        <div style={{ ...mutedCss, padding: 16 }}>The ops war room is available to admins only.</div>
+        <main style={pageBody}>
+          <Panel title="Operations war room">
+            <p style={operationalCss}>The operations war room is available to admins only.</p>
+          </Panel>
+        </main>
       )}
     </ConsoleWindow>
   );
@@ -214,80 +339,99 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
   const malwareRunning = useRunningInvestigations("malware");
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, padding: 12, overflow: "auto", height: "100%" }}>
-      <section style={sectionCss} aria-label="vitals">
-        <h3 style={headingCss}>vitals</h3>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "baseline" }}>
-          <Vital label="event stream">
-            <span style={{ color: STATE_COLOR[live.state] }}>{live.state}</span>
-            {live.reconnects > 0 ? <span style={mutedCss}>{` \u00b7 ${live.reconnects} reconnects`}</span> : null}
-            {live.error ? <span style={{ ...mutedCss, color: "var(--status-signal)" }}>{` \u00b7 ${live.error}`}</span> : null}
+    <main style={pageBody}>
+      <Panel title="Vitals" status={`Event stream: ${live.state}`}>
+        <div style={vitalsGrid}>
+          <Vital label="Event stream">
+            <span style={{ ...operationalCss, color: STATE_COLOR[live.state] }}>{live.state}</span>
+            {live.reconnects > 0 ? <span style={mutedCss}>{` · ${live.reconnects} reconnects`}</span> : null}
+            {live.error ? <span style={{ ...operationalCss, color: "var(--status-signal)" }}>{` · ${live.error}`}</span> : null}
           </Vital>
-          <Vital label="dead letter">
-            {deadLetter.isPending ? "\u2026" : deadLetter.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(deadLetter.error)}</span> : (
+          <Vital label="Dead-letter tasks">
+            <QueryState
+              loading={deadLetter.isPending}
+              error={deadLetter.isError ? deadLetter.error : null}
+              empty={deadLetter.data === undefined}
+              emptyTitle="No dead-letter count"
+              emptyText="The endpoint returned no count."
+              onRetry={() => void deadLetter.refetch()}
+            >
               <button
+                className="ui-button"
                 type="button"
-                onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
-                style={{ ...chipCss(deadLetter.data > 0), color: deadLetter.data > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
+                onClick={() => onOpenPage?.("admin", "dead-letter", "Dead letter")}
+                style={{ ...chipCss((deadLetter.data ?? 0) > 0), color: (deadLetter.data ?? 0) > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
+                aria-label={`Open dead-letter tasks (${deadLetter.data ?? 0})`}
               >
-                {deadLetter.data}
+                {deadLetter.data ?? "\u2014"}
               </button>
-            )}
+            </QueryState>
           </Vital>
-          <Vital label="queue depth">
-            {queueDepth.isPending ? "\u2026" : queueDepth.isError ? <span style={{ color: "var(--status-signal)" }}>{errorLine(queueDepth.error)}</span> : (
-              <span style={{ display: "inline-flex", gap: 10, flexWrap: "wrap" }}>
-                {queueDepth.data.map(([status, n]) => (
+          <Vital label="Queue depth">
+            <QueryState
+              loading={queueDepth.isPending}
+              error={queueDepth.isError ? queueDepth.error : null}
+              empty={!queueDepth.data || queueDepth.data.length === 0}
+              emptyTitle="No queue metrics"
+              emptyText="The queue-depth endpoint returned no statuses."
+              onRetry={() => void queueDepth.refetch()}
+            >
+              <span style={{ display: "inline-flex", gap: "var(--space-3)", flexWrap: "wrap", ...operationalCss }}>
+                {(queueDepth.data ?? []).map(([status, n]) => (
                   <span key={status}>
-                    <span style={mutedCss}>{status}</span> {n}
+                    <span style={{ ...operationalCss, color: "var(--text-muted)" }}>{status}</span> {n}
                   </span>
                 ))}
               </span>
-            )}
+            </QueryState>
           </Vital>
         </div>
-      </section>
+      </Panel>
 
-      <section style={sectionCss} aria-label="active runs">
-        <h3 style={headingCss}>active runs</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 12 }}>
+      <Panel title="Active runs">
+        <div style={runGrid}>
           <RunColumn
-            label="tasks"
+            label="Tasks"
             pending={tasks.isPending}
             error={tasks.isError ? errorLine(tasks.error) : null}
+            onRetry={() => void tasks.refetch()}
             rows={(tasks.data ?? []).map((t) => ({
               key: t.taskId,
-              tag: t.track,
+              tag: t.track || "Task",
               label: t.fnPath || t.taskId,
-              meta: `${since(t.startedAt)} \u00b7 beat ${since(t.heartbeatAt)}`,
-              onOpen: () => onOpenPage?.("admin", "task-queue", "task queue", t.taskId),
+              meta: `${since(t.startedAt)} · heartbeat ${since(t.heartbeatAt)}`,
+              onOpen: () => onOpenPage?.("admin", "task-queue", "Task queue", t.taskId),
             }))}
           />
           <RunColumn
-            label="investigations"
+            label="Investigations"
             pending={vrRunning.isPending || malwareRunning.isPending}
-            error={[vrRunning, malwareRunning].flatMap((q) => (q.isError ? [errorLine(q.error)] : [])).join("; ") || null}
+            error={[vrRunning, malwareRunning].flatMap((query) => (query.isError ? [errorLine(query.error)] : [])).join("; ") || null}
+            onRetry={() => {
+              void vrRunning.refetch();
+              void malwareRunning.refetch();
+            }}
             rows={[...(vrRunning.data ?? []), ...(malwareRunning.data ?? [])].map((inv) => ({
               key: `${inv.module}:${inv.id}`,
-              tag: inv.module,
+              tag: inv.module === "vr" ? "VR" : "Malware",
               label: inv.title,
               meta: since(inv.startedAt),
-              onOpen: () => onOpenPage?.(inv.module, "xray", "x-ray", inv.id),
+              onOpen: () => onOpenPage?.(inv.module, "xray", "X-Ray", inv.id),
             }))}
           />
         </div>
-      </section>
+      </Panel>
 
       <LiveFeed events={live.events} />
-    </div>
+    </main>
   );
 }
 
-function Vital({ label, children }: { label: string; children: JSX.Element | (JSX.Element | string | null)[] | string }): JSX.Element {
+function Vital({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-      <span style={mutedCss}>{label}</span>
-      <span>{children}</span>
+    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", minWidth: 0, ...operationalCss }}>
+      <span style={{ ...operationalCss, color: "var(--text-muted)", fontWeight: "var(--weight-semibold)" }}>{label}</span>
+      <div style={{ minWidth: 0 }}>{children}</div>
     </div>
   );
 }
@@ -300,21 +444,48 @@ interface RunRow {
   onOpen: () => void;
 }
 
-function RunColumn({ label, pending, error, rows }: { label: string; pending: boolean; error: string | null; rows: RunRow[] }): JSX.Element {
+function RunColumn({
+  label,
+  pending,
+  error,
+  rows,
+  onRetry,
+}: {
+  label: string;
+  pending: boolean;
+  error: string | null;
+  rows: RunRow[];
+  onRetry: () => void;
+}): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-      <span style={mutedCss}>{`${label} (${rows.length})`}</span>
-      {error ? <span style={{ fontSize: 11, color: "var(--status-signal)" }}>{error}</span> : null}
-      {pending ? <span style={mutedCss}>loading&#8230;</span> : null}
-      {!pending && !error && rows.length === 0 ? <span style={mutedCss}>{`no running ${label}.`}</span> : null}
-      {rows.map((r) => (
-        <button key={r.key} type="button" onClick={r.onOpen} style={rowButtonCss} title={r.label}>
-          <span style={{ ...mutedCss, overflow: "hidden", textOverflow: "ellipsis" }}>{r.tag}</span>
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.label}</span>
-          <span style={mutedCss}>{r.meta}</span>
-        </button>
-      ))}
-    </div>
+    <section style={runColumnCss} aria-label={`${label} active runs`}>
+      <h3 style={runHeadingCss}>{`${label} (${rows.length})`}</h3>
+      <QueryState
+        loading={pending}
+        error={error}
+        empty={rows.length === 0}
+        emptyTitle={`No running ${label.toLowerCase()}`}
+        emptyText={`There are no running ${label.toLowerCase()} to display.`}
+        onRetry={onRetry}
+      />
+      {rows.length > 0 ? (
+        <div style={runListCss}>
+          {rows.map((row) => (
+            <button
+              key={row.key}
+              type="button"
+              onClick={row.onOpen}
+              style={rowButtonCss}
+              aria-label={`Open ${label.toLowerCase()}: ${row.label}`}
+            >
+              <span style={mutedCss}>{row.tag}</span>
+              <span style={operationalCss}>{row.label}</span>
+              <span style={mutedCss}>{row.meta}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -337,31 +508,54 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
   };
 
   return (
-    <section style={{ ...sectionCss, flex: "1 1 auto", minHeight: 200 }} aria-label="live feed">
-      <h3 style={headingCss}>{`live feed (${events.length})`}</h3>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        <button type="button" style={chipCss(selected === null)} onClick={() => setSelected(null)}>
-          all
+    <Panel title="Live feed" status={`${events.length} received · ${shown.length} shown`}>
+      <fieldset style={filterRowCss}>
+        <legend style={filterLegendCss}>Event types</legend>
+        <button
+          className="ui-button"
+          type="button"
+          style={chipCss(selected === null)}
+          aria-pressed={selected === null}
+          onClick={() => setSelected(null)}
+        >
+          All events
         </button>
-        {types.map((t) => (
-          <button key={t} type="button" style={chipCss(selected?.has(t) ?? false)} onClick={() => toggle(t)}>
-            {t}
+        {types.map((type) => (
+          <button
+            key={type}
+            className="ui-button"
+            type="button"
+            style={chipCss(selected?.has(type) ?? false)}
+            aria-pressed={selected?.has(type) ?? false}
+            onClick={() => toggle(type)}
+          >
+            {type}
           </button>
         ))}
+      </fieldset>
+      <div style={{ marginTop: "var(--space-3)", minWidth: 0 }}>
+        <QueryState
+          empty={shown.length === 0}
+          emptyTitle={events.length === 0 ? "No events received" : "No matching events"}
+          emptyText={events.length === 0
+            ? "Events received during this session will appear here."
+            : "Clear or change the event-type filters to see other events."}
+        >
+          <ol style={eventListCss}>
+            {shown.map((event) => (
+              <li key={event.seq} style={eventItemCss}>
+                <div style={eventHeaderCss}>
+                  <time style={mutedCss} dateTime={event.timestamp}>{eventTime(event.timestamp)}</time>
+                  <span style={eventTypeCss}>{event.type}</span>
+                </div>
+                <div style={{ ...operationalCss, minWidth: 0 }}>
+                  <StructuredValue value={eventValue(event)} />
+                </div>
+              </li>
+            ))}
+          </ol>
+        </QueryState>
       </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 2, overflow: "auto" }}>
-        {shown.length === 0 ? (
-          <span style={mutedCss}>no events received on this session yet.</span>
-        ) : (
-          shown.map((e) => (
-            <div key={e.seq} style={{ display: "grid", gridTemplateColumns: "80px 220px 1fr", gap: 8, fontSize: 12, padding: "3px 0", borderBottom: "1px solid var(--border-soft)" }}>
-              <span style={mutedCss}>{new Date(e.timestamp).toLocaleTimeString()}</span>
-              <span style={{ color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis" }}>{e.type}</span>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={e.summary}>{e.summary}</span>
-            </div>
-          ))
-        )}
-      </div>
-    </section>
+    </Panel>
   );
 }

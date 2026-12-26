@@ -48,6 +48,47 @@ queues (default, vulnerability, forensics, vr) backed by
 Redis. Persistent state lives in PostgreSQL through SQLModel, with
 schema managed by Alembic and vector search backed by pgvector.
 
+### Standalone ICUHUB consumer
+
+ICUHUB remains a separate service and security boundary. AILA never imports
+ICUHUB connector or server implementation into its runtime. The platform
+owns a typed REST client covering the current 37 method/path pairs, including
+connections, findings, approvals, policies, routes, audit, sync, imports,
+webhook ingress, actions, evidence, source archives, health, readiness, and
+OpenAPI. The native `mcp-http` transport separately handles ICUHUB discovery,
+reads, governed actions, ping, SSE listening, and session termination.
+
+The browser calls only AILA. God-tier admins configure the service root,
+TLS, timeout, REST/MCP switches, and write admission under Admin settings >
+Operations > ICUHUB. AILA keeps non-secret values in ConfigRegistry and the
+bearer in encrypted SecretStore; neither settings nor generic config APIs
+return the bearer. Outbound HTTP uses AILA's pinned-client, timeout, TLS,
+and exact-origin SSRF controls.
+
+SCM connections are source inputs, not only agent metadata tools. God-tier
+operators can create GitHub, GitHub Enterprise, GitLab, self-managed GitLab,
+and generic HTTPS Git connections and select them when creating VR or malware
+`source_repo` targets. The target descriptor stores only
+`icuhub_connection_id`, an optional connector repository coordinate, and an
+optional ref. In the existing worker, AILA streams
+`POST /v1/connections/{id}/source-archive` to a bounded temporary file,
+verifies its commit/repository metadata and SHA-256, safely extracts it under
+configured compressed/uncompressed/member limits, and passes the local root
+to the existing audit-mcp index/poll pipeline. Vendor credentials remain in
+ICUHUB; archive bytes and authenticated vendor URLs never enter task kwargs,
+target descriptors, or the browser. Binary archive operations are REST-only;
+MCP exposes JSON-safe operations such as generic Git `resolve_ref`.
+
+ICUHUB MCP tool names are tenant- and policy-dependent, so authority is
+resolved from each authenticated live catalog rather than a guessed static
+list. Unknown tools are denied, reads follow `readOnlyHint`, and writes
+require an explicit platform switch. Correlation and idempotency metadata
+propagate to ICUHUB. `pending_approval` is retained as a pending result and
+never counted as a successful tool execution. Live route/schema tests and
+in-process ASGI checks establish contract compatibility; production
+acceptance still requires configured services, credentials, tenant policy,
+and vendor-specific connectivity.
+
 ## Platform Packages
 
 All platform packages live under `src/aila/platform/`. The platform is

@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "./api/auth";
 import { useCostRoi } from "./api/cost";
-import { useInvestigations } from "./api/hooks";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
 import type { BoundInvestigation, ModulePageProps } from "./console/contract";
@@ -20,8 +19,8 @@ import ChatConsole from "./console/ChatConsole";
 import CommandPalette from "./console/CommandPalette";
 import WidgetHost from "./console/widgets/WidgetHost";
 import { ConsoleWindow } from "./console/window";
+import { isEditableTarget, useModalFocus } from "./console/window/useModalFocus";
 import { resolveWizard } from "./console/wizards";
-import { FaultyTerminal } from "./desktop/FaultyTerminal";
 
 // Faithful port of the `AILA Console` design page. Two modes: basic (console
 // tab -- general assistant, rail collapsed) and advanced (workspace tab -- full
@@ -50,15 +49,14 @@ function Console() {
   const roiQ = useCostRoi(1);
   const roiBadge =
     roiQ.data && roiQ.data.run_count > 0 ? (
-      <span style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 11px", borderLeft: "1px solid var(--border-soft)", textTransform: "none", letterSpacing: "0.06em" }}>
-        <span style={{ color: "var(--text-faint)" }}>roi</span>
+      <span className="shell-roi">
+        <span>ROI</span>
         <span style={{ color: "var(--status-ok)", fontWeight: 700 }}>
           {roiQ.data.roi_percentage >= 0 ? "+" : ""}
           {roiQ.data.roi_percentage.toFixed(0)}%
         </span>
-        <span style={{ color: "var(--text-faint)" }}>
-          {"\u00b7"} {roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"} {"\u00b7"} ${roiQ.data.llm_cost_usd.toFixed(2)}
-        </span>
+        <span>{roiQ.data.run_count} run{roiQ.data.run_count === 1 ? "" : "s"}</span>
+        <span>${roiQ.data.llm_cost_usd.toFixed(2)}</span>
       </span>
     ) : null;
 
@@ -68,6 +66,29 @@ function Console() {
   const [pagesOpen, setPagesOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [narrowShell, setNarrowShell] = useState(() => window.matchMedia("(max-width: 899px)").matches);
+  const mainRef = useRef<HTMLElement>(null);
+  const navigationCloseRef = useRef<HTMLButtonElement>(null);
+  const navigationDialogRef = useModalFocus<HTMLDivElement>(
+    narrowShell && navigationOpen,
+    () => setNavigationOpen(false),
+    { initialFocus: navigationCloseRef },
+  );
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 899px)");
+    const update = () => {
+      setNarrowShell(query.matches);
+      if (!query.matches) setNavigationOpen(false);
+    };
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
+  const focusMain = () => {
+    window.requestAnimationFrame(() => mainRef.current?.focus());
+  };
   // Multi-window host: an ordered back-to-front stack plus the focused id.
   // `page`/`overlay` surfaces form the center-column drill stack (only the top
   // non-minimized one renders); `floater` surfaces (added by later reqs) render
@@ -75,6 +96,7 @@ function Console() {
   const [windows, setWindows] = useState<WindowState[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const winSeq = useRef(0);
+  const windowOpeners = useRef(new Map<string, { element: HTMLElement; id: string; ariaLabel: string | null }>());
   const [clock, setClock] = useState("");
 
   useEffect(() => {
@@ -104,9 +126,9 @@ function Console() {
   }, [activePage, adv, bound, moduleId, modDef.id]);
 
   const nav: { label: string; on: boolean; onClick: () => void }[] = [
-    { label: "console", on: !adv, onClick: () => setMode("basic") },
-    { label: "workspace", on: adv, onClick: () => setMode("advanced") },
-    { label: "docs", on: windows.some((w) => w.id === focusedId && w.registryKey === "platform:docs" && !w.minimized), onClick: () => openNamedPage("platform", "docs", "docs") },
+    { label: "Console", on: !adv, onClick: () => setMode("basic") },
+    { label: "Workspace", on: adv, onClick: () => setMode("advanced") },
+    { label: "Docs", on: windows.some((w) => w.id === focusedId && w.registryKey === "platform:docs" && !w.minimized), onClick: () => openNamedPage("platform", "docs", "docs") },
   ];
 
   // Open any registered page (left-rail page / admin item) as a window. An
@@ -141,6 +163,7 @@ function Console() {
   // so the event is left untouched.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
       if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.code !== "Backquote") return;
       const open = windows.filter((w) => !w.minimized);
       if (open.length < 2) return;
@@ -167,6 +190,10 @@ function Console() {
       return;
     }
     const id = `w${(winSeq.current += 1)}`;
+    const opener = document.activeElement;
+    if (opener instanceof HTMLElement) {
+      windowOpeners.current.set(id, { element: opener, id: opener.id, ariaLabel: opener.getAttribute("aria-label") });
+    }
     setWindows([...windows, { id, minimized: false, fullscreen: false, ...spec }]);
     setFocusedId(id);
   };
@@ -186,9 +213,9 @@ function Console() {
 
     let title: string;
     if (investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("\u00b7 x-ray"))) {
-      title = `${moduleKey} \u00b7 ${shortCaseId(moduleKey, investigationId)} \u00b7 x-ray`;
+      title = `${moduleKey}: ${shortCaseId(moduleKey, investigationId)} x-ray`;
     } else {
-      title = `${moduleKey} \u00b7 ${cleanLabel}`;
+      title = `${moduleKey}: ${cleanLabel}`;
     }
 
     openWindow({ kind: "page", module: moduleKey, registryKey: key, title, section, investigationId });
@@ -257,21 +284,32 @@ function Console() {
   const openInvestigation = (inv: BoundInvestigation) => {
     setBound(inv);
     if (moduleId === "vr") {
-      openWindow({ kind: "page", module: "vr", registryKey: "xray", title: `vr \u00b7 ${shortCaseId("vr", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
+      openWindow({ kind: "page", module: "vr", registryKey: "xray", title: `vr: ${shortCaseId("vr", inv.id)} x-ray`, section: "overview", investigationId: inv.id });
     } else if (moduleId === "malware") {
-      openWindow({ kind: "page", module: "malware", registryKey: "malware:xray", title: `malware \u00b7 ${shortCaseId("malware", inv.id)} \u00b7 x-ray`, section: "overview", investigationId: inv.id });
+      openWindow({ kind: "page", module: "malware", registryKey: "malware:xray", title: `malware: ${shortCaseId("malware", inv.id)} x-ray`, section: "overview", investigationId: inv.id });
     } else if (moduleId === "forensics") {
       openNamedPage("forensics", "project", inv.title, inv.id);
     }
   };
 
   const closeWindow = (id: string) => {
+    const opener = windowOpeners.current.get(id);
+    windowOpeners.current.delete(id);
     const remaining = windows.filter((w) => w.id !== id);
     setWindows(remaining);
     if (focusedId === id) {
       const next = [...remaining].reverse().find((w) => !w.minimized) ?? null;
       setFocusedId(next ? next.id : null);
     }
+    window.requestAnimationFrame(() => {
+      let target = opener?.element.isConnected ? opener.element : null;
+      if (!target && opener?.id) target = document.getElementById(opener.id);
+      if (!target && opener?.ariaLabel) {
+        target = Array.from(mainRef.current?.querySelectorAll<HTMLElement>("[aria-label]") ?? [])
+          .find((element) => element.getAttribute("aria-label") === opener.ariaLabel) ?? null;
+      }
+      (target ?? mainRef.current)?.focus();
+    });
   };
 
   const setMinimized = (id: string, minimized: boolean) => {
@@ -340,203 +378,113 @@ function Console() {
     };
     if (!entry) {
       return (
-        <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-faint)", fontFamily: "var(--font-mono)", fontSize: 12 }}>
-          page not available: {w.registryKey}
+        <div className="notifications-message" role="alert">
+          Page not available: <code>{w.registryKey}</code>
         </div>
       );
     }
     return entry.render(shared);
   };
 
-  return (
-    <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        display: "flex",
-        flexDirection: "column",
-        background: "var(--surface-page)",
-        fontFamily: "var(--font-mono)",
-        color: "var(--text-primary)",
+  const renderNavigationRail = (mobile: boolean) => (
+    <LeftRail
+      moduleId={moduleId}
+      onSelectModule={(selectedModule) => {
+        setModuleId(selectedModule);
+        setBound(null);
+        setNavigationOpen(false);
+        if (mobile) focusMain();
       }}
-    >
-      <FaultyTerminal opts={{ brightness: 0.55, scanlineIntensity: 0.5, glitchAmount: 1 }} />
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          pointerEvents: "none",
-          zIndex: 15,
-          background: "repeating-linear-gradient(0deg,rgba(0,0,0,0.16) 0 1px,transparent 1px 3px)",
-          opacity: 0.4,
-        }}
-      />
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          left: "50%",
-          top: "-12%",
-          width: "78%",
-          height: "60%",
-          transform: "translateX(-50%)",
-          pointerEvents: "none",
-          zIndex: 0,
-          background:
-            "radial-gradient(ellipse at center,color-mix(in srgb,var(--accent) 12%,transparent),transparent 68%)",
-        }}
-      />
+      bound={bound}
+      onBind={(investigation) => {
+        if (investigation) {
+          openInvestigation(investigation);
+        } else {
+          setBound(null);
+        }
+        setNavigationOpen(false);
+        if (mobile) focusMain();
+      }}
+      pagesOpen={pagesOpen}
+      onTogglePages={() => setPagesOpen((value) => !value)}
+      adminOpen={adminOpen}
+      onToggleAdmin={() => setAdminOpen((value) => !value)}
+      onOpenIntake={(options) => {
+        setNavigationOpen(false);
+        requestIntake(options);
+      }}
+      onOpenSettings={() => {
+        setNavigationOpen(false);
+        setSettingsOpen(true);
+      }}
+      onOpenPage={(moduleKey, section, label) => {
+        setNavigationOpen(false);
+        openNamedPage(moduleKey, section, label);
+        if (mobile) focusMain();
+      }}
+    />
+  );
 
-      {/* menu bar */}
-      <header
-        style={{
-          flex: "0 0 var(--menubar-h,32px)",
-          height: "var(--menubar-h,32px)",
-          display: "flex",
-          alignItems: "stretch",
-          background: "var(--surface-chrome)",
-          borderBottom: "2px solid var(--border)",
-          fontSize: 11,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          position: "relative",
-          zIndex: 20,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 12px", borderRight: "1px solid var(--border-soft)" }}>
-          <img src="/aila-monogram.svg" alt="" style={{ height: 16, width: "auto", display: "block" }} />
-          <span style={{ fontFamily: "var(--font-display)", letterSpacing: "0.2em" }}>AILA</span>
+  return (
+    <div className="console-shell">
+      <a className="skip-link" href="#console-content">Skip to main content</a>
+      <div className="console-scanlines" aria-hidden="true" />
+      <div className="console-glow" aria-hidden="true" />
+
+      <header className="shell-topbar">
+        {adv ? (
+          <button
+            className="shell-nav-open"
+            type="button"
+            aria-label="Open navigation"
+            aria-expanded={navigationOpen}
+            aria-controls={navigationOpen ? "workspace-navigation" : undefined}
+            onClick={() => setNavigationOpen(true)}
+          >
+            <span aria-hidden="true">☰</span>
+            Open navigation
+          </button>
+        ) : null}
+        <div className="shell-brand">
+          <img src="/aila-monogram.svg" alt="" />
+          <span className="shell-brand-name">AILA</span>
         </div>
-        <nav style={{ display: "flex", alignItems: "stretch" }}>
-          {nav.map((n) => (
+        <nav className="shell-mode-nav" aria-label="Console mode">
+          {nav.map((item) => (
             <button
-              key={n.label}
+              key={item.label}
+              className="shell-mode-button"
               type="button"
-              onClick={n.onClick}
-              style={{
-                padding: "0 12px",
-                background: n.on ? "var(--accent)" : "transparent",
-                color: n.on ? "var(--text-on-accent)" : "var(--text-muted)",
-                border: 0,
-                borderRight: "1px solid var(--border-soft)",
-                fontFamily: "var(--font-mono)",
-                fontSize: 11,
-                letterSpacing: "0.12em",
-                textTransform: "uppercase",
-                cursor: "pointer",
-                fontWeight: n.on ? 700 : 400,
-              }}
+              aria-current={item.on ? "page" : undefined}
+              onClick={item.onClick}
             >
-              {n.label}
+              {item.label}
             </button>
           ))}
         </nav>
         {activePage ? (
-          <button
-            type="button"
-            onClick={() => closeWindow(activePage.id)}
-            title="close this window"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "0 14px",
-              background: "transparent",
-              color: "var(--accent)",
-              border: 0,
-              borderRight: "1px solid var(--border-soft)",
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              letterSpacing: "0.12em",
-              textTransform: "uppercase",
-              cursor: "pointer",
-              fontWeight: 700,
-            }}
-          >
-            {"\u2039 back"}
+          <button className="shell-back-button" type="button" onClick={() => closeWindow(activePage.id)}>
+            ‹ Back
           </button>
         ) : null}
-        <div style={{ flex: 1 }} />
+        <div className="shell-topbar-spacer" />
         <NotificationsCenter />
-        <div
-          title={engineLabel}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-            padding: "0 12px",
-            borderLeft: "1px solid var(--border-soft)",
-            color: "var(--text-muted)",
-            textTransform: "none",
-            letterSpacing: "0.05em",
-            maxWidth: 380,
-            overflow: "hidden",
-          }}
-        >
-          <span
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: 1,
-              flex: "0 0 auto",
-              background: activePage || adv ? "var(--status-ok)" : "var(--text-muted)",
-              boxShadow: activePage || adv ? "0 0 7px var(--status-ok)" : "none",
-            }}
-          />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{engineLabel}</span>
+        <div className="shell-engine" role="status" aria-label="Current context">
+          <span className={`shell-status-dot${activePage || adv ? " shell-status-dot--active" : ""}`} aria-hidden="true" />
+          <span className="shell-engine-text">{engineLabel}</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", padding: "0 12px", borderLeft: "1px solid var(--border-soft)", color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.06em" }}>
-          {clock}
-        </div>
+        <time className="shell-clock" dateTime={clock}>{clock}</time>
       </header>
 
-      {/* body */}
-      <main style={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
-        <aside
-          style={{
-            flex: `0 0 ${adv ? "216px" : "0px"}`,
-            width: adv ? 216 : 0,
-            overflow: "hidden",
-            display: "flex",
-            flexDirection: "column",
-            borderRight: adv ? "1px solid var(--border-soft)" : "1px solid transparent",
-            background: "color-mix(in srgb,#131314 90%,transparent)",
-            transition: "flex-basis 260ms cubic-bezier(0.22,1,0.36,1),width 260ms cubic-bezier(0.22,1,0.36,1)",
-          }}
-        >
-          {adv ? (
-            <LeftRail
-              moduleId={moduleId}
-              onSelectModule={(m) => {
-                setModuleId(m);
-                setBound(null);
-              }}
-              bound={bound}
-              onBind={(inv) => {
-                if (inv) {
-                  openInvestigation(inv);
-                } else {
-                  setBound(null);
-                }
-              }}
-              pagesOpen={pagesOpen}
-              onTogglePages={() => setPagesOpen((v) => !v)}
-              adminOpen={adminOpen}
-              onToggleAdmin={() => setAdminOpen((v) => !v)}
-              onOpenIntake={requestIntake}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenPage={openNamedPage}
-            />
-          ) : null}
-        </aside>
+      <div className="shell-body">
+        {!narrowShell && adv ? <div className="shell-rail">{renderNavigationRail(false)}</div> : null}
 
-        <section style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", alignItems: "center", position: "relative" }}>
+        <main className="shell-content" id="console-content" ref={mainRef} tabIndex={-1}>
           {settingsOpen ? (
             <SettingsOverlay
               user={user}
               onClose={() => setSettingsOpen(false)}
-              onOpenPage={(mod, page, title) => openNamedPage(mod, page, title ?? page)}
+              onOpenPage={(moduleKey, page, title) => openNamedPage(moduleKey, page, title ?? page)}
             />
           ) : null}
           {!activePage ? (
@@ -561,134 +509,71 @@ function Console() {
               onUnbind={() => setBound(null)}
             />
           ) : null}
-
-          {/* Module page opens as a contained inner window inside the center
-              column -- the menu bar, left rail, and FaultyTerminal backdrop
-              stay visible around it (the mock's embedded look). The page's own
-              root is position:absolute;inset:0 with a transparent background, so
-              the animated terminal shows through its panels. No top nav. */}
           {activePage ? renderPage(activePage) : null}
+
           {minimizedWindows.length > 0 ? (
-            <div
-              style={{
-                position: "fixed",
-                left: 0,
-                right: 0,
-                bottom: 0,
-                zIndex: 31,
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                padding: "9px 14px",
-                background: "var(--surface-chrome)",
-                borderTop: "1px solid var(--border)",
-                boxShadow: "0 -8px 30px rgba(0,0,0,0.5)",
-                overflowX: "auto",
-              }}
-            >
-              <span style={{ fontSize: 11, color: "var(--text-faint)", letterSpacing: "0.1em", textTransform: "uppercase", flex: "0 0 auto" }}>
-                minimized
-              </span>
-              {minimizedWindows.map((w) => (
-                <div
-                  key={w.id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 7,
-                    padding: "3px 6px 3px 9px",
-                    background: "var(--surface-card)",
-                    border: "1px solid var(--border-soft)",
-                    borderRadius: 2,
-                    flex: "0 0 auto",
-                  }}
-                >
-                  <span style={{ width: 7, height: 7, background: "var(--accent)", boxShadow: "0 0 7px var(--accent)", flex: "0 0 auto" }} />
+            <div className="window-dock" role="region" aria-label="Minimized windows">
+              <span className="window-dock-label">Minimized</span>
+              {minimizedWindows.map((windowState) => (
+                <div className="window-dock-item" key={windowState.id}>
                   <button
+                    className="window-dock-restore"
                     type="button"
-                    onClick={() => setMinimized(w.id, false)}
-                    title="restore"
-                    style={{
-                      background: "transparent",
-                      border: 0,
-                      color: "var(--text-primary)",
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      maxWidth: 240,
-                    }}
+                    aria-label={`Restore ${windowState.title}`}
+                    onClick={() => setMinimized(windowState.id, false)}
                   >
-                    {w.title}
+                    {windowState.title}
                   </button>
                   <button
+                    className="window-dock-close"
                     type="button"
-                    onClick={() => closeWindow(w.id)}
-                    title="close"
-                    style={{
-                      background: "transparent",
-                      border: 0,
-                      color: "var(--text-muted)",
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      cursor: "pointer",
-                      padding: "0 3px",
-                      flex: "0 0 auto",
-                    }}
+                    aria-label={`Close ${windowState.title}`}
+                    onClick={() => closeWindow(windowState.id)}
                   >
-                    {"\u2715"}
+                    ✕
                   </button>
                 </div>
               ))}
             </div>
           ) : null}
-        </section>
+        </main>
+      </div>
 
-        <aside style={{ display: "none" }} />
-      </main>
+      {narrowShell && navigationOpen ? (
+        <>
+          <div className="shell-nav-backdrop" aria-hidden="true" onMouseDown={() => setNavigationOpen(false)} />
+          <div
+            className="shell-nav-drawer"
+            id="workspace-navigation"
+            ref={navigationDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="workspace-navigation-title"
+            tabIndex={-1}
+          >
+            <div className="shell-nav-drawer-header">
+              <h2 id="workspace-navigation-title">Workspace navigation</h2>
+              <button ref={navigationCloseRef} className="dialog-close" type="button" onClick={() => setNavigationOpen(false)}>
+                Close navigation
+              </button>
+            </div>
+            <div className="shell-nav-drawer-body">{renderNavigationRail(true)}</div>
+          </div>
+        </>
+      ) : null}
 
-      {/* status bar */}
-      <footer
-        style={{
-          flex: "0 0 var(--statusbar-h,24px)",
-          height: "var(--statusbar-h,24px)",
-          display: "flex",
-          alignItems: "center",
-          background: "var(--surface-chrome)",
-          borderTop: "2px solid var(--border)",
-          fontSize: 11,
-          letterSpacing: "0.1em",
-          textTransform: "uppercase",
-          color: "var(--text-faint)",
-          position: "relative",
-          zIndex: 20,
-        }}
-      >
-        <span
-          style={{
-            display: "flex",
-            alignItems: "center",
-            padding: "0 11px",
-            height: "100%",
-            background: adv ? "var(--accent)" : "var(--status-info)",
-            color: "var(--text-on-accent)",
-            fontWeight: 700,
-            letterSpacing: "0.14em",
-          }}
-        >
-          {adv ? "advanced" : "basic"}
+      <footer className="shell-statusbar">
+        <span className={`shell-statusbar-mode${adv ? "" : " shell-statusbar-mode--basic"}`}>
+          {adv ? "Advanced" : "Basic"}
         </span>
-        <div style={{ flex: 1 }} />
+        <div className="shell-statusbar-spacer" />
         {roiBadge}
-        <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "0 11px", borderLeft: "1px solid var(--border-soft)", textTransform: "none", letterSpacing: "0.06em" }}>
-          <span>aila.sh</span>
-        </div>
+        <span className="shell-statusbar-link">aila.sh</span>
       </footer>
-      <CommandPalette onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />
+      <CommandPalette
+        onOpen={() => setNavigationOpen(false)}
+        onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)}
+      />
       <ToastViewport />
     </div>
   );

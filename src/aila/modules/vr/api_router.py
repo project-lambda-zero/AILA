@@ -2148,7 +2148,7 @@ def create_vr_router() -> APIRouter:
                 team_id=auth.team_id,
                 display_name=body.display_name,
                 kind=body.kind.value,
-                descriptor_json=_json.dumps(body.descriptor),
+                descriptor_json=_json.dumps(descriptor),
                 primary_language=body.primary_language,
                 secondary_languages_json=_json.dumps(list(body.secondary_languages)),
                 tags_json=_json.dumps(
@@ -2162,11 +2162,15 @@ def create_vr_router() -> APIRouter:
             await uow.session.refresh(record)
             target_id = record.id
 
-        # A source_repo without repo_url is the archive-upload flow: the
-        # source does not exist yet, so ingestion would fail permanently and
-        # mark the target FAILED. POST /vr/targets/{id}/upload enqueues the
-        # run once the extracted archive is in place.
-        if body.kind == TargetKind.SOURCE_REPO and not body.descriptor.get("repo_url"):
+        has_icuhub_selection = bool(
+            body.descriptor.get("icuhub_connection_id")
+            or body.descriptor.get("icuhub_repository")
+        )
+        if (
+            body.kind == TargetKind.SOURCE_REPO
+            and not body.descriptor.get("repo_url")
+            and not has_icuhub_selection
+        ):
             return DataEnvelope(data=_target_summary(record))
 
         # Auto-enqueue backend ingestion (v0.4.5). Operator does not
@@ -2876,9 +2880,8 @@ def create_vr_router() -> APIRouter:
             "source archive (.zip, .tar.gz, .tgz, .tar) for a source_repo "
             "target. Binaries are staged on the local disk (REA opens targets "
             "by absolute local path). Source archives are extracted into the "
-            "shared staging volume and the extracted root becomes the target's "
-            "repo_url. Either way the staged path is stored and analysis "
-            "re-triggers."
+            "shared staging volume under a new source generation; provenance "
+            "replaces every prior Git/ICUHUB/resolved-ref selection."
         ),
     )
     @limiter.limit("10/minute")
@@ -2922,25 +2925,26 @@ def create_vr_router() -> APIRouter:
                 )
             is_source_archive = row.kind == TargetKind.SOURCE_REPO.value
 
-        # 2) Buffer + stage the bytes on the LOCAL disk. REA opens targets
-        #    by absolute local path, so unlike the retired HTTP-bridge flow
-        #    the uploaded artifact must exist where the REA child runs.
-        #    #57: buffer through the bounded reader so a chunked upload
-        #    without Content-Length cannot OOM the worker.
+        # 2) Buffer and validate before any target row or task mutation.
+        #    Binary artifacts remain on the REA host. Source archives use the
+        #    explicitly shared API/audit-mcp staging volume at the same path.
         if not file.filename:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="file.filename is required.",
             )
+        import hashlib as _hashlib
+        import shutil
         from pathlib import Path
+        from uuid import uuid4
 
         from aila.api.uploads import read_upload_bounded
-
-        from .services.source_archive import (
+        from aila.platform.services.source_archive import (
             SourceArchiveError,
             extract_source_archive,
             is_supported_source_archive,
         )
+
         from .services.target_staging import VR_UPLOAD_STAGING
 
         if is_source_archive and not is_supported_source_archive(file.filename):
@@ -2951,116 +2955,187 @@ def create_vr_router() -> APIRouter:
 
         upload_cap = await _cfg.get_int("upload_max_bytes")
         contents = await read_upload_bounded(file, upload_cap)
-
-        staging_dir = VR_UPLOAD_STAGING / target_id
-        try:
-            staging_dir.mkdir(parents=True, exist_ok=True)
-            staged_path = staging_dir / Path(file.filename).name
-            staged_path.write_bytes(contents)
-        except OSError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to stage upload on local disk: {exc}",
-            ) from exc
-
-        # 2b) Source archives are extracted under <staging>/<target>/src and
-        #     that directory becomes the target's repo_url. Extraction finishes
-        #     before any row is touched, so a rejected archive leaves the
-        #     target exactly as it was.
-        source_root: Path | None = None
+        upload_sha256 = _hashlib.sha256(contents).hexdigest()
+        staged_path: Path
+        source_staging_root: Path | None = None
+        candidate_dir: Path | None = None
+        candidate_extraction: Path | None = None
+        source_relative_root = Path()
         if is_source_archive:
-            try:
-                source_root = extract_source_archive(
+            configured_root = (await _cfg.get_str("source_staging_dir")).strip()
+            if not configured_root:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="vr.source_staging_dir is not configured.",
+                )
+            source_staging_root = Path(configured_root).expanduser()
+            candidate_dir = source_staging_root / target_id / f".upload-{uuid4().hex}"
+            candidate_extraction = candidate_dir / "src"
+            staged_path = candidate_dir / Path(file.filename).name
+        else:
+            staging_dir = VR_UPLOAD_STAGING / target_id
+            staged_path = staging_dir / Path(file.filename).name
+
+        try:
+            staged_path.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(staged_path.write_bytes, contents)
+            if is_source_archive:
+                assert candidate_extraction is not None
+                extracted_root = await asyncio.to_thread(
+                    extract_source_archive,
                     staged_path,
-                    staging_dir / "src",
+                    candidate_extraction,
                     max_uncompressed_bytes=await _cfg.get_int(
                         "source_archive_max_uncompressed_bytes",
                     ),
                     max_members=await _cfg.get_int("source_archive_max_members"),
                 )
-            except SourceArchiveError as exc:
-                staged_path.unlink(missing_ok=True)
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=str(exc),
-                ) from exc
-            except OSError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Failed to extract source archive on local disk: {exc}",
-                ) from exc
+                source_relative_root = extracted_root.relative_to(candidate_extraction)
+        except SourceArchiveError as exc:
+            if candidate_dir is not None:
+                shutil.rmtree(candidate_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+        except OSError as exc:
+            if candidate_dir is not None:
+                shutil.rmtree(candidate_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to stage upload on local disk: {exc}",
+            ) from exc
 
-        # 3) Persist the staged path + upload metadata into the internal
-        #    handles (operators only see "Ready" -- they don't see the path).
-        import hashlib as _hashlib
+        # 3) Atomically publish the new source generation and its provenance.
         import json as _json
 
-        from .services.stage_tracker import parse_stages, save_target_stages
+        from aila.platform.contracts.target_stages import StageState
+        from aila.platform.services.stage_tracker import _apply_stages_to_row
 
-        async with UnitOfWork() as uow:
-            row = (await uow.session.exec(
-                select(VRTargetRecord).where(VRTargetRecord.id == target_id),
-            )).first()
-            if row is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Target {target_id} vanished mid-upload.",
-                )
-            handles = _json.loads(row.mcp_handles_json or "{}")
-            handles.update({
-                "target_path": str(staged_path),
-                "uploaded_filename": file.filename,
-                "uploaded_sha256": _hashlib.sha256(contents).hexdigest(),
-            })
-            if source_root is not None:
-                # Ingestion handles describe the previous source; the re-run
-                # rewrites them, so drop them now to avoid stale reads.
-                for key in ("audit_mcp_index_id", "repo_url", "ref", "mcp_path"):
-                    handles.pop(key, None)
-                descriptor = _json.loads(row.descriptor_json or "{}")
-                descriptor["repo_url"] = str(source_root)
-                descriptor["source_archive"] = file.filename
-                row.descriptor_json = _json.dumps(descriptor)
-                row.analysis_state = AnalysisState.PENDING.value
-                row.analysis_state_message = None
-            previous_stages_json = row.analysis_stages_json
-            row.mcp_handles_json = _json.dumps(handles)
-            uow.session.add(row)
-            await uow.session.commit()
+        from .services.stage_tracker import parse_stages
 
-        if source_root is not None:
-            # Stage state is per-target and the new source invalidates every
-            # stage that ran against the old one. Reset each non-running stage
-            # to PENDING, leaving live workers' RUNNING stages alone (same
-            # rule as refresh_target_source).
-            from aila.platform.contracts.target_stages import StageState
+        active_source_ingestion = False
+        source_generation: int | None = None
+        final_generation_dir: Path | None = None
+        try:
+            async with UnitOfWork() as uow:
+                row = (await uow.session.exec(
+                    _team_filter(
+                        select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                        VRTargetRecord,
+                        auth,
+                    ).with_for_update(),
+                )).first()
+                if row is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=f"Target {target_id} vanished mid-upload.",
+                    )
 
-            stages = parse_stages(previous_stages_json)
-            for stage_name, status_obj in stages.all_stages():
-                if status_obj.state == StageState.RUNNING:
-                    continue
-                status_obj.state = StageState.PENDING
-                status_obj.error = None
-                status_obj.started_at = None
-                status_obj.completed_at = None
-                stages.set(stage_name, status_obj)
-            await save_target_stages(target_id, stages)
+                if is_source_archive:
+                    assert source_staging_root is not None
+                    assert candidate_extraction is not None
+                    current_descriptor = _json.loads(row.descriptor_json or "{}")
+                    source_generation = (
+                        int(current_descriptor.get("source_generation", 1)) + 1
+                    )
+                    final_generation_dir = (
+                        source_staging_root / target_id / str(source_generation)
+                    )
+                    while final_generation_dir.exists():
+                        source_generation += 1
+                        final_generation_dir = (
+                            source_staging_root / target_id / str(source_generation)
+                        )
+                    final_extraction = final_generation_dir / "src"
+                    source_root = final_extraction / source_relative_root
+                    descriptor = dict(current_descriptor)
+                    descriptor["repo_url"] = str(source_root)
+                    descriptor["source_archive"] = {
+                        "filename": Path(file.filename).name,
+                        "sha256": upload_sha256,
+                        "size_bytes": len(contents),
+                    }
+                    handles = _json.loads(row.mcp_handles_json or "{}")
+                    handles.update({
+                        "source_staging_path": str(source_root),
+                        "source_archive_filename": Path(file.filename).name,
+                        "source_archive_sha256": upload_sha256,
+                        "source_archive_size_bytes": len(contents),
+                    })
 
-        # 4) Re-enqueue analysis so capability profile + ranking refresh.
-        task_queue = get_task_queue("vr", request)
-        handle = await task_queue.submit(
-            track="vr",
-            fn=run_target_analysis,
-            kwargs={"target_id": target_id},
-            user_id=auth.user_id,
-            group_id=auth.role,
-            team_id=auth.team_id,
-        )
+                    stages = parse_stages(row.analysis_stages_json)
+                    active_source_ingestion = (
+                        stages.ingestion.state == StageState.RUNNING
+                    )
+                    for stage_name, status_obj in stages.all_stages():
+                        if status_obj.state == StageState.RUNNING:
+                            continue
+                        status_obj.state = StageState.PENDING
+                        status_obj.error = None
+                        status_obj.started_at = None
+                        status_obj.completed_at = None
+                        stages.set(stage_name, status_obj)
+                    if not any(
+                        status_obj.state == StageState.RUNNING
+                        for _name, status_obj in stages.all_stages()
+                    ):
+                        row.analysis_started_at = None
+                    row.analysis_completed_at = None
+
+                    final_generation_dir.mkdir(parents=True, exist_ok=False)
+                    candidate_extraction.replace(final_extraction)
+                    row.descriptor_json = _json.dumps(descriptor)
+                    _apply_stages_to_row(row, stages)
+                else:
+                    handles = _json.loads(row.mcp_handles_json or "{}")
+                    handles.update({
+                        "target_path": str(staged_path),
+                        "uploaded_filename": file.filename,
+                        "uploaded_sha256": upload_sha256,
+                    })
+
+                row.mcp_handles_json = _json.dumps(handles)
+                uow.session.add(row)
+                await uow.session.commit()
+        except OSError as exc:
+            if candidate_dir is not None:
+                shutil.rmtree(candidate_dir, ignore_errors=True)
+            if final_generation_dir is not None:
+                shutil.rmtree(final_generation_dir, ignore_errors=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to publish staged source: {exc}",
+            ) from exc
+
+        if candidate_dir is not None:
+            # The extracted tree was renamed into its generation directory;
+            # only the compressed upload remains in the candidate directory.
+            shutil.rmtree(candidate_dir, ignore_errors=True)
+
+        # 4) Queued and DONE re-uploads submit immediately. A running worker
+        # owns the latest-generation follow-up after its generation fence.
+        task_id: str | None = None
+        if not active_source_ingestion:
+            task_queue = get_task_queue("vr", request)
+            handle = await task_queue.submit(
+                track="vr",
+                fn=run_target_analysis,
+                kwargs={"target_id": target_id},
+                user_id=auth.user_id,
+                group_id=auth.role,
+                team_id=auth.team_id,
+            )
+            task_id = handle.task_id
         return DataEnvelope(
             data={
-                "task_id": handle.task_id,
+                "task_id": task_id,
                 "target_id": target_id,
                 "uploaded_filename": file.filename,
+                "source_generation": source_generation,
+                "follow_up": (
+                    "after_active_ingestion" if active_source_ingestion else "queued"
+                ),
             },
         )
 
@@ -5331,7 +5406,7 @@ def create_vr_router() -> APIRouter:
             )).first()
         return DataEnvelope(data=_investigation_summary(inv))
 
-    @router.post(
+
         "/investigations/{investigation_id}/resume",
         response_model=DataEnvelope[VRInvestigationSummary],
         summary="Operator-initiated resume (D-43 GA-21).",

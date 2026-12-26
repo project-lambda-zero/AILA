@@ -23,6 +23,7 @@ import { ApiError, apiFetch, apiFetchEnvelope } from "../../api/client";
 import type { WindowChromeProps } from "../contract";
 import { css } from "../css";
 import { MODULES } from "../nav";
+import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 
 /* ------------------------------- types ----------------------------------- */
@@ -65,93 +66,99 @@ const POLL_INTERVAL_MS = 2000;
 /* ------------------------------- styles ---------------------------------- */
 
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css("display:flex;flex-direction:column;gap:16px;padding:14px 16px;");
-const sectionTitle: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);",
+const body: CSSProperties = css(
+  "display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-4);min-width:0;",
 );
 const prose: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:11px;line-height:1.6;color:var(--text-muted);max-width:78ch;",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);max-width:var(--content-measure);",
 );
-const cardGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;",
-);
+const cardGrid: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
+  gap: "var(--space-3)",
+  minWidth: 0,
+};
 const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:5px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);min-width:0;",
+  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-card);min-width:0;",
 );
 const cardLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);",
 );
 const bigNumber: CSSProperties = css(
-  "font-family:var(--font-display);font-size:30px;line-height:1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
+  "font-family:var(--font-display);font-size:30px;line-height:1.1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
 );
 const caption: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-faint);",
+  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);",
 );
-const panel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--border-soft);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
+const formStack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;");
+const kvGrid: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-2);margin:0;min-width:0;");
+const kvRow: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
+  gap: "var(--space-2) var(--space-4)",
+  minWidth: 0,
+};
+const kvLabel: CSSProperties = css("font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);");
+const kvVal: CSSProperties = css(
+  "margin:0;color:var(--text-primary);font-family:var(--font-mono);font-size:var(--text-body);line-height:var(--line-height-body);overflow-wrap:anywhere;font-variant-numeric:tabular-nums;min-width:0;",
 );
-const wizardPanel: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--surface-card) 92%,transparent);",
-);
-const kvGrid: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(140px,180px) 1fr;gap:5px 14px;font-family:var(--font-mono);font-size:11px;align-content:start;",
-);
-const kvLabel: CSSProperties = css("color:var(--text-faint);letter-spacing:0.04em;");
-const kvVal: CSSProperties = css("color:var(--text-primary);word-break:break-word;font-variant-numeric:tabular-nums;");
 const tableWrap: CSSProperties = css(
-  "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);overflow:auto;max-width:520px;",
+  "border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);overflow:auto;width:100%;max-width:100%;",
 );
-const tableEl: CSSProperties = css("width:100%;border-collapse:collapse;font-family:var(--font-mono);font-size:11px;");
+const tableEl: CSSProperties = css("width:100%;border-collapse:collapse;font-family:var(--font-sans);font-size:var(--text-body);");
+const tableCaption: CSSProperties = css(
+  "caption-side:top;text-align:left;padding:var(--space-2) var(--space-3);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);background:var(--surface-chrome);",
+);
 const thStyle: CSSProperties = css(
-  "text-align:left;padding:4px 9px;background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);white-space:nowrap;",
+  "text-align:left;padding:var(--space-2) var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);",
 );
 const tdStyle: CSSProperties = css(
-  "padding:4px 9px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;",
+  "padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;overflow-wrap:anywhere;",
 );
 const tdNum: CSSProperties = css(
-  "padding:4px 9px;border-bottom:1px solid var(--border-faint);color:var(--text-primary);text-align:right;font-variant-numeric:tabular-nums;",
+  "padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);text-align:right;font-variant-numeric:tabular-nums;",
 );
-const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:6px;");
+const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-2);min-width:0;");
 const chip: CSSProperties = css(
-  "display:inline-block;padding:2px 8px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);",
+  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-mono);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);background:var(--surface-sunk);overflow-wrap:anywhere;",
 );
 const chipBtn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--text-muted);background:transparent;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-primary);background:transparent;cursor:pointer;",
 );
 const chipBtnOn: CSSProperties = css(
-  "padding:3px 10px;border:1px solid var(--accent);border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
 );
 const textInput: CSSProperties = css(
-  "padding:5px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-mono);font-size:11px;min-width:180px;",
+  "padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);min-height:var(--control-h);min-width:0;width:100%;",
 );
 const btnPrimary: CSSProperties = css(
-  "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:var(--accent);color:var(--text-on-accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-sm);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);cursor:pointer;",
 );
 const btnGhost: CSSProperties = css(
-  "padding:5px 12px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const refreshBtn: CSSProperties = css(
-  "padding:4px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-const stateNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:24px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;",
 );
 const detailNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-muted);",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
 );
 const errorNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--status-warn);white-space:pre-wrap;word-break:break-word;",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--status-signal);white-space:pre-wrap;overflow-wrap:anywhere;",
 );
 const runningNote: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-primary);letter-spacing:0.04em;",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);",
 );
 const stepLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);",
 );
-const rowBetween: CSSProperties = css("display:flex;align-items:center;justify-content:space-between;gap:10px;");
-const rowGap: CSSProperties = css("display:flex;align-items:center;gap:10px;flex-wrap:wrap;");
+const rowBetween: CSSProperties = css(
+  "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-3);min-width:0;",
+);
+const rowGap: CSSProperties = css("display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;min-width:0;");
+const fieldGroup: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;width:100%;");
 const footerLine: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-faint);letter-spacing:0.03em;border-top:1px solid var(--border-faint);padding-top:10px;",
+  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-3);overflow-wrap:anywhere;",
+);
+const statusMeta: CSSProperties = css(
+  "display:inline-flex;align-items:center;padding:0 var(--space-3);font-size:var(--text-meta);color:var(--text-muted);",
 );
 
 /* ------------------------------ helpers ---------------------------------- */
@@ -169,76 +176,83 @@ function fmtInt(n: number): string {
 /* ---------------------------- sub-renderers ------------------------------ */
 
 function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
-  // manifest_path / sft_path / dpo_path are absent (null) until an export runs;
-  // corpus_dir is always resolved. Skip the null rows so nothing renders a lie.
-  const rows: { label: string; value: string }[] = [];
-  rows.push({ label: "corpus dir", value: stats.corpus_dir });
-  if (stats.sft_path) rows.push({ label: "sft path", value: stats.sft_path });
-  if (stats.dpo_path) rows.push({ label: "dpo path", value: stats.dpo_path });
-  if (stats.manifest_path) rows.push({ label: "manifest path", value: stats.manifest_path });
+  // Null paths are absent until an export runs; omit them rather than implying
+  // that a file exists.
+  const rows: { label: string; value: string }[] = [
+    { label: "Corpus directory", value: stats.corpus_dir },
+  ];
+  if (stats.sft_path) rows.push({ label: "SFT path", value: stats.sft_path });
+  if (stats.dpo_path) rows.push({ label: "DPO path", value: stats.dpo_path });
+  if (stats.manifest_path) rows.push({ label: "Manifest path", value: stats.manifest_path });
   if (stats.generated_at) {
-    const d = new Date(stats.generated_at);
-    rows.push({ label: "generated at", value: Number.isNaN(d.getTime()) ? stats.generated_at : d.toLocaleString() });
+    const date = new Date(stats.generated_at);
+    rows.push({
+      label: "Generated at",
+      value: Number.isNaN(date.getTime()) ? stats.generated_at : date.toLocaleString(),
+    });
   }
-  rows.push({ label: "min turns", value: fmtInt(stats.min_turns) });
-  rows.push({ label: "max field chars", value: fmtInt(stats.max_field_chars) });
-  rows.push({ label: "skipped short branches", value: fmtInt(stats.skipped_short_branches) });
-  rows.push({ label: "skipped unparseable", value: fmtInt(stats.skipped_unparseable_decisions) });
+  rows.push(
+    { label: "Minimum turns", value: fmtInt(stats.min_turns) },
+    { label: "Maximum field characters", value: fmtInt(stats.max_field_chars) },
+    { label: "Skipped short branches", value: fmtInt(stats.skipped_short_branches) },
+    { label: "Skipped unparseable decisions", value: fmtInt(stats.skipped_unparseable_decisions) },
+  );
   return (
-    <div style={panel}>
-      <span style={sectionTitle}>manifest metadata</span>
-      <div style={kvGrid}>
-        {rows.map((r) => (
-          <div key={r.label} style={{ display: "contents" }}>
-            <span style={kvLabel}>{r.label}</span>
-            <span style={kvVal}>{r.value}</span>
+    <Panel title="Manifest metadata">
+      <div style={formStack}>
+        <dl style={kvGrid}>
+          {rows.map((row) => (
+            <div key={row.label} style={kvRow}>
+              <dt style={kvLabel}>{row.label}</dt>
+              <dd style={kvVal}>{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+        {stats.modules.length > 0 ? (
+          <div style={formStack}>
+            <h3 style={stepLabel}>Modules in the last export</h3>
+            <div style={chipRow}>
+              {stats.modules.map((moduleId) => (
+                <code key={moduleId} style={chip}>{moduleId}</code>
+              ))}
+            </div>
           </div>
-        ))}
+        ) : null}
       </div>
-      {stats.modules.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <span style={stepLabel}>modules in last export</span>
-          <div style={chipRow}>
-            {stats.modules.map((m) => (
-              <span key={m} style={chip}>
-                {m}
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </div>
+    </Panel>
   );
 }
 
 function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): JSX.Element {
   const rows = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
   return (
-    <div style={panel}>
-      <span style={sectionTitle}>module breakdown</span>
-      {rows.length === 0 ? (
-        <span style={detailNote}>no per-module rows recorded in this manifest.</span>
-      ) : (
-        <div style={tableWrap}>
+    <Panel title="Module breakdown">
+      <QueryState
+        empty={rows.length === 0}
+        emptyTitle="No module rows"
+        emptyText="The latest manifest contains no per-module rows."
+      >
+        <div style={tableWrap} role="region" aria-label="Module breakdown table" tabIndex={0}>
           <table style={tableEl}>
+            <caption style={tableCaption}>Rows in the latest export</caption>
             <thead>
               <tr>
-                <th style={thStyle}>module</th>
-                <th style={{ ...thStyle, textAlign: "right" }}>rows</th>
+                <th scope="col" style={thStyle}>Module</th>
+                <th scope="col" aria-sort="descending" style={{ ...thStyle, textAlign: "right" }}>Rows</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map(([mod, count]) => (
-                <tr key={mod}>
-                  <td style={tdStyle}>{mod}</td>
+              {rows.map(([moduleId, count]) => (
+                <tr key={moduleId}>
+                  <th scope="row" style={{ ...tdStyle, textAlign: "left" }}>{moduleId}</th>
                   <td style={tdNum}>{fmtInt(count)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      )}
-    </div>
+      </QueryState>
+    </Panel>
   );
 }
 
@@ -339,229 +353,165 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        admin &middot; platform
+      <span style={{ ...statusMeta, background: "var(--status-ok)", color: "var(--text-on-accent)" }}>
+        Admin · platform
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        GET /platform/eval/corpus/stats
-      </span>
+      <span style={statusMeta}>GET /platform/eval/corpus/stats</span>
       <span style={{ flex: 1 }} />
     </>
   );
 
   const wizard = wizardOpen ? (
-    <div style={wizardPanel}>
-      <div style={rowBetween}>
-        <span style={sectionTitle}>build corpus</span>
-        <span style={stepLabel}>step {step + 1} / 3</span>
-      </div>
-
-      {step === 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-          <span style={stepLabel}>modules</span>
-          <span style={caption}>
-            select modules to export, or leave all off to use the configured platform.corpus_modules default.
-          </span>
-          <div style={chipRow}>
-            {candidateModules.map((m) => {
-              const on = selectedModules.includes(m);
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  style={on ? chipBtnOn : chipBtn}
-                  onClick={() =>
-                    setSelectedModules((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))
-                  }
-                >
-                  {m}
-                </button>
-              );
-            })}
-          </div>
-          <div style={rowGap}>
-            <input
-              style={textInput}
-              placeholder="add module id"
-              value={customModule}
-              onChange={(e) => setCustomModule(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  addCustomModule();
-                }
-              }}
-            />
-            <button type="button" style={btnGhost} onClick={addCustomModule} disabled={!customModule.trim()}>
-              add
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {step === 1 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-          <span style={stepLabel}>lookback window</span>
-          <label style={rowGap}>
-            <input type="checkbox" checked={fullHistory} onChange={(e) => setFullHistory(e.target.checked)} />
-            <span style={caption}>full history (scan everything the outcome tables carry)</span>
-          </label>
-          {!fullHistory ? (
-            <div style={rowGap}>
-              <input
-                style={{ ...textInput, minWidth: 120 }}
-                type="number"
-                min={1}
-                max={3650}
-                value={Number.isFinite(lookbackDays) ? String(lookbackDays) : ""}
-                onChange={(e) => setLookbackDays(e.target.value === "" ? Number.NaN : Number(e.target.value))}
-              />
-              <span style={caption}>days back from now (1..3650)</span>
+    <Panel
+      title="Build corpus"
+      eyebrow={`Step ${step + 1} of 3`}
+      status={running ? `Task ${pollStatus ?? "queued"}` : undefined}
+    >
+      <div style={formStack}>
+        {step === 0 ? (
+          <section style={formStack} aria-labelledby="corpus-modules-heading">
+            <h3 id="corpus-modules-heading" style={stepLabel}>Modules</h3>
+            <p style={detailNote}>
+              Select modules to export, or leave all unselected to use the configured platform.corpus_modules default.
+            </p>
+            <div style={chipRow} role="group" aria-label="Modules to export">
+              {candidateModules.map((moduleId) => {
+                const on = selectedModules.includes(moduleId);
+                return (
+                  <button
+                    key={moduleId}
+                    className="ui-button"
+                    type="button"
+                    style={on ? chipBtnOn : chipBtn}
+                    aria-pressed={on}
+                    onClick={() =>
+                      setSelectedModules((prev) => (prev.includes(moduleId) ? prev.filter((x) => x !== moduleId) : [...prev, moduleId]))
+                    }
+                  >
+                    {moduleId}
+                  </button>
+                );
+              })}
             </div>
-          ) : null}
-          {!lookbackValid ? (
-            <span style={errorNote}>lookback window must be an integer between 1 and 3650 days.</span>
-          ) : null}
-        </div>
-      ) : null}
+            <div style={fieldGroup}>
+              <label htmlFor="corpus-custom-module" style={stepLabel}>Custom module ID</label>
+              <div style={rowGap}>
+                <input
+                  id="corpus-custom-module"
+                  style={{ ...textInput, flex: "1 1 16rem" }}
+                  placeholder="Module ID"
+                  value={customModule}
+                  onChange={(e) => setCustomModule(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addCustomModule();
+                    }
+                  }}
+                />
+                <button className="ui-button" type="button" style={btnGhost} onClick={addCustomModule} disabled={!customModule.trim()}>
+                  Add module
+                </button>
+              </div>
+            </div>
+          </section>
+        ) : null}
 
-      {step === 2 ? (
-        <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-          <span style={stepLabel}>review</span>
-          <div style={kvGrid}>
-            <span style={kvLabel}>modules</span>
-            <span style={kvVal}>
-              {selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"}
-            </span>
-            <span style={kvLabel}>lookback</span>
-            <span style={kvVal}>
-              {fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`}
-            </span>
-          </div>
-          {running ? (
-            <span style={runningNote}>export task {pollStatus ?? "queued"}&#8230;</span>
-          ) : null}
-          {submitError ? <span style={errorNote}>{submitError}</span> : null}
-        </div>
-      ) : null}
+        {step === 1 ? (
+          <section style={formStack} aria-labelledby="corpus-lookback-heading">
+            <h3 id="corpus-lookback-heading" style={stepLabel}>Lookback window</h3>
+            <label style={{ ...rowGap, minHeight: "var(--control-h)", color: "var(--text-primary)", fontSize: "var(--text-body)" }}>
+              <input
+                type="checkbox"
+                checked={fullHistory}
+                onChange={(e) => setFullHistory(e.target.checked)}
+                style={{ width: 20, height: 20, accentColor: "var(--accent)" }}
+              />
+              Export full history from every outcome table
+            </label>
+            {!fullHistory ? (
+              <div style={fieldGroup}>
+                <label htmlFor="corpus-lookback-days" style={stepLabel}>Days back from now</label>
+                <input
+                  id="corpus-lookback-days"
+                  style={{ ...textInput, maxWidth: "12rem" }}
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={Number.isFinite(lookbackDays) ? String(lookbackDays) : ""}
+                  aria-invalid={!lookbackValid}
+                  aria-describedby={`corpus-lookback-help${!lookbackValid ? " corpus-lookback-error" : ""}`}
+                  onChange={(e) => setLookbackDays(e.target.value === "" ? Number.NaN : Number(e.target.value))}
+                />
+                <p id="corpus-lookback-help" style={detailNote}>Enter a whole number from 1 to 3650 days.</p>
+              </div>
+            ) : null}
+            {!lookbackValid ? (
+              <p id="corpus-lookback-error" role="alert" style={errorNote}>
+                Lookback window must be a whole number between 1 and 3650 days.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
 
-      <div style={rowBetween}>
-        <button type="button" style={btnGhost} onClick={closeWizard} disabled={running}>
-          cancel
-        </button>
-        <div style={rowGap}>
-          <button type="button" style={btnGhost} onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>
-            back
+        {step === 2 ? (
+          <section style={formStack} aria-labelledby="corpus-review-heading">
+            <h3 id="corpus-review-heading" style={stepLabel}>Review export</h3>
+            <dl style={kvGrid}>
+              <div style={kvRow}>
+                <dt style={kvLabel}>Modules</dt>
+                <dd style={kvVal}>
+                  {selectedModules.length ? selectedModules.join(", ") : "Configured default (platform.corpus_modules)"}
+                </dd>
+              </div>
+              <div style={kvRow}>
+                <dt style={kvLabel}>Lookback</dt>
+                <dd style={kvVal}>
+                  {fullHistory ? "Full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`}
+                </dd>
+              </div>
+            </dl>
+            {running ? <p role="status" style={runningNote}>Export task {pollStatus ?? "queued"}…</p> : null}
+            {submitError ? <p role="alert" style={errorNote}>{submitError}</p> : null}
+          </section>
+        ) : null}
+
+        <div style={rowBetween}>
+          <button className="ui-button" type="button" style={btnGhost} onClick={closeWizard} disabled={running}>
+            Cancel
           </button>
-          {step < 2 ? (
-            <button
-              type="button"
-              style={btnPrimary}
-              onClick={() => setStep((s) => s + 1)}
-              disabled={step === 1 && !lookbackValid}
-            >
-              next
+          <div style={rowGap}>
+            <button className="ui-button" type="button" style={btnGhost} onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>
+              Back
             </button>
-          ) : (
-            <button
-              type="button"
-              style={btnPrimary}
-              onClick={() => exportMut.mutate()}
-              disabled={running || !lookbackValid}
-            >
-              {running ? "building\u2026" : "build corpus"}
-            </button>
-          )}
+            {step < 2 ? (
+              <button
+                className="ui-button"
+                type="button"
+                style={btnPrimary}
+                onClick={() => setStep((s) => s + 1)}
+                disabled={step === 1 && !lookbackValid}
+              >
+                Next
+              </button>
+            ) : (
+              <button
+                className="ui-button"
+                type="button"
+                style={btnPrimary}
+                onClick={() => exportMut.mutate()}
+                disabled={running || !lookbackValid}
+              >
+                {running ? "Building\u2026" : "Build corpus"}
+              </button>
+            )}
+          </div>
         </div>
       </div>
-    </div>
+    </Panel>
   ) : null;
 
-  let content: JSX.Element;
-  if (q.isLoading && q.data === undefined) {
-    content = <div style={stateNote}>loading corpus stats&#8230;</div>;
-  } else if (q.isError) {
-    content = (
-      <div style={{ ...stateNote, color: "var(--status-warn)" }}>
-        could not load corpus stats &mdash; {apiErrMessage(q.error)}
-      </div>
-    );
-  } else if (!q.data) {
-    content = <div style={stateNote}>no corpus stats returned.</div>;
-  } else {
-    const stats = q.data;
-    content = (
-      <div style={scroll}>
-        <div style={body}>
-          {wizard}
-
-          {stats.has_corpus ? (
-            <>
-              <div style={cardGrid}>
-                <div style={card}>
-                  <span style={cardLabel}>sft rows</span>
-                  <span style={bigNumber}>{fmtInt(stats.sft_count)}</span>
-                  <span style={caption}>supervised fine-tune examples</span>
-                </div>
-                <div style={card}>
-                  <span style={cardLabel}>dpo rows</span>
-                  <span style={bigNumber}>{fmtInt(stats.dpo_count)}</span>
-                  <span style={caption}>preference-pair examples</span>
-                </div>
-                <div style={card}>
-                  <span style={cardLabel}>investigations</span>
-                  <span style={bigNumber}>{fmtInt(stats.investigations)}</span>
-                  <span style={caption}>trajectories exported</span>
-                </div>
-              </div>
-
-              <ModuleBreakdown breakdown={stats.module_breakdown} />
-              <CorpusMetadata stats={stats} />
-            </>
-          ) : (
-            <div style={panel}>
-              <span style={sectionTitle}>no corpus yet</span>
-              <span style={detailNote}>
-                {stats.detail ?? "no corpus yet -- build one from the header button."}
-              </span>
-              <div style={kvGrid}>
-                <span style={kvLabel}>corpus dir</span>
-                <span style={kvVal}>{stats.corpus_dir}</span>
-              </div>
-              <div>
-                <button type="button" style={btnPrimary} onClick={() => setWizardOpen(true)} disabled={wizardOpen}>
-                  build corpus
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div style={footerLine}>
-            corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const stats = q.data;
 
   return (
     <ConsoleWindow
@@ -576,51 +526,101 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)", fontWeight: 400, letterSpacing: "0.16em" }}>
-          admin &middot; platform corpus
-        </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          trajectory &rarr; SFT/DPO export
-        </span>
-        <span style={{ flex: 1 }} />
-        <button
-          type="button"
-          onClick={() => setWizardOpen(true)}
-          disabled={wizardOpen}
-          style={{ ...refreshBtn, borderColor: "var(--accent)", color: "var(--accent)" }}
-        >
-          build corpus
-        </button>
-        <button type="button" onClick={() => void q.refetch()} disabled={q.isFetching} style={refreshBtn}>
-          {q.isFetching ? "refreshing\u2026" : "refresh"}
-        </button>
-      </header>
+      <main style={scroll}>
+        <div style={body}>
+          <Panel
+            title="Platform corpus"
+            eyebrow="Admin · evaluation"
+            actions={(
+              <div style={rowGap}>
+                <button
+                  className="ui-button"
+                  type="button"
+                  onClick={() => setWizardOpen(true)}
+                  disabled={wizardOpen}
+                  style={btnPrimary}
+                >
+                  Build corpus
+                </button>
+                <button className="ui-button" type="button" onClick={() => void q.refetch()} disabled={q.isFetching} style={btnGhost}>
+                  {q.isFetching ? "Refreshing\u2026" : "Refresh"}
+                </button>
+              </div>
+            )}
+          >
+            <p style={prose}>
+              Export investigation trajectories into SFT and DPO bundles, then inspect the latest manifest and
+              per-module row counts.
+            </p>
+          </Panel>
 
-      <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>{content}</main>
+          <QueryState
+            loading={q.isLoading && q.data === undefined}
+            error={q.isError ? q.error : null}
+            empty={!stats}
+            emptyTitle="No corpus statistics"
+            emptyText="The corpus statistics endpoint returned no data. Retry the request."
+            onRetry={() => void q.refetch()}
+          >
+            {stats ? (
+              <>
+                {wizard}
+
+                {stats.has_corpus ? (
+                  <>
+                    <Panel title="Corpus summary" status={`${fmtInt(stats.investigations)} investigations`}>
+                      <div style={cardGrid}>
+                        <article style={card}>
+                          <span style={cardLabel}>SFT rows</span>
+                          <span style={bigNumber}>{fmtInt(stats.sft_count)}</span>
+                          <span style={caption}>Supervised fine-tuning examples</span>
+                        </article>
+                        <article style={card}>
+                          <span style={cardLabel}>DPO rows</span>
+                          <span style={bigNumber}>{fmtInt(stats.dpo_count)}</span>
+                          <span style={caption}>Preference-pair examples</span>
+                        </article>
+                        <article style={card}>
+                          <span style={cardLabel}>Investigations</span>
+                          <span style={bigNumber}>{fmtInt(stats.investigations)}</span>
+                          <span style={caption}>Trajectories exported</span>
+                        </article>
+                      </div>
+                    </Panel>
+                    <ModuleBreakdown breakdown={stats.module_breakdown} />
+                    <CorpusMetadata stats={stats} />
+                  </>
+                ) : (
+                  <Panel title="Corpus export" status="Not built">
+                    <div style={formStack}>
+                      <QueryState
+                        empty
+                        emptyTitle="No corpus yet"
+                        emptyText={stats.detail ?? "Build a corpus from investigation trajectories to populate this page."}
+                      />
+                      <dl style={kvGrid}>
+                        <div style={kvRow}>
+                          <dt style={kvLabel}>Corpus directory</dt>
+                          <dd style={kvVal}>{stats.corpus_dir}</dd>
+                        </div>
+                      </dl>
+                      <div>
+                        <button className="ui-button" type="button" style={btnPrimary} onClick={() => setWizardOpen(true)} disabled={wizardOpen}>
+                          Build corpus
+                        </button>
+                      </div>
+                    </div>
+                  </Panel>
+                )}
+
+                <footer style={footerLine}>
+                  Corpus output: {stats.corpus_dir} · Export is restricted to platform administrators.
+                </footer>
+              </>
+            ) : null}
+          </QueryState>
+        </div>
+      </main>
     </ConsoleWindow>
   );
 }

@@ -50,6 +50,7 @@ have. Required keys block boot when missing.
 
 **MCP endpoint overrides (read by the MCP server specs, `src/aila/platform/mcp/server_specs.py`):**
 - `REA_MCP_URL`, `REVERSER_BELT_MCP_URL` -- set to an http(s) URL to target a remote instance instead of the per-process stdio child (config keys `rea_mcp_url`, `reverser_belt_mcp_url` in the vr and malware config schemas)
+- `ICUHUB_URL` -- standalone ICUHUB service root (for example `http://127.0.0.1:8080`); overrides the platform base URL for REST and native MCP. `ICUHUB_API_KEY` is the optional environment bearer fallback and takes precedence over the encrypted SecretStore value.
 
 **VR-specific runtime knobs:**
 - `VR_INVESTIGATION_WALL_CLOCK_HOURS` (default `6`) -- investigation lifetime; the emit-side cap and the reaper both consult this.
@@ -216,6 +217,16 @@ All fields from `PlatformConfigSchema` (registered under namespace `platform`):
 | `AILA_PLATFORM_ROUTING_DECISION_CACHE_TTL_HOURS` | `72` | int | Routing decision cache TTL in hours |
 | `AILA_PLATFORM_HTTP_PROXY` | *(empty)* | str | HTTP proxy for outbound requests |
 | `AILA_PLATFORM_HTTPS_PROXY` | *(empty)* | str | HTTPS proxy for outbound requests |
+| `AILA_PLATFORM_ICUHUB_ENABLED` | `false` | bool | Enable authenticated ICUHUB REST operations |
+| `AILA_PLATFORM_ICUHUB_MCP_ENABLED` | `false` | bool | Enable native ICUHUB MCP discovery and calls |
+| `AILA_PLATFORM_ICUHUB_MCP_ALLOW_WRITES` | `false` | bool | Admit discovered write/action tools; ICUHUB policy and approvals still apply |
+| `AILA_PLATFORM_ICUHUB_BASE_URL` | `http://127.0.0.1:8080` | str | ICUHUB service root; AILA derives `/v1` and `/mcp` |
+| `AILA_PLATFORM_ICUHUB_TIMEOUT_SECONDS` | `30.0` | float | ICUHUB REST and MCP request timeout |
+| `AILA_PLATFORM_ICUHUB_SOURCE_ARCHIVE_MAX_BYTES` | `536870912` | int | Maximum compressed source archive bytes streamed to disk |
+| `AILA_PLATFORM_ICUHUB_SOURCE_ARCHIVE_MAX_UNCOMPRESSED_BYTES` | `2147483648` | int | Maximum total uncompressed source bytes extracted |
+| `AILA_PLATFORM_ICUHUB_SOURCE_ARCHIVE_MAX_MEMBERS` | `200000` | int | Maximum source archive file/directory members |
+| `AILA_PLATFORM_ICUHUB_VERIFY_TLS` | `true` | bool | Verify ICUHUB TLS certificates |
+| `AILA_PLATFORM_ICUHUB_CA_BUNDLE` | *(empty)* | str | Optional custom CA bundle path |
 | `AILA_PLATFORM_REDIS_URL` | *(empty)* | str | Redis connection URL for task queue |
 | `AILA_PLATFORM_JWT_ACCESS_EXPIRY_S` | `2592000` | int | JWT access token expiry (seconds) |
 | `AILA_PLATFORM_JWT_REFRESH_EXPIRY_S` | `7776000` | int | JWT refresh token expiry (seconds) |

@@ -2,7 +2,7 @@ import { useMemo, type JSX } from "react";
 
 import { useSessionMessages, type DanteAction, type SessionMessage } from "../../api/sessions";
 import { useChatSession } from "../chatSessionStore";
-import { css } from "../css";
+import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 /**
@@ -12,8 +12,6 @@ import type { WidgetProps } from "./types";
  * without keeping the chat panel open. Every rendered row is a real proposal
  * off the persisted session transcript.
  */
-
-const CAP = 12;
 
 interface Pending {
   messageId: string;
@@ -36,8 +34,24 @@ function collectPending(messages: SessionMessage[], actedIds: string[]): Pending
   // Newest first: session order is ascending by created_at; reverse so the
   // freshest proposal sits at the top of the widget body.
   out.reverse();
-  return out.slice(0, CAP);
+  return out;
 }
+
+const TONE_CLASS_BY_KIND: Record<DanteAction["kind"], string> = {
+  open_wizard: "widget-status--info",
+  enqueue_scan: "",
+  create_tag: "widget-status--ok",
+  delete_tag: "widget-status--warn",
+  steer_investigation: "",
+};
+
+const LABEL_BY_KIND: Record<DanteAction["kind"], string> = {
+  open_wizard: "Open wizard",
+  enqueue_scan: "Enqueue scan",
+  create_tag: "Create tag",
+  delete_tag: "Delete tag",
+  steer_investigation: "Steer investigation",
+};
 
 export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
   const sessionId = useChatSession((s) => s.sessionId);
@@ -49,81 +63,44 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
     [q.data?.items, actedIds],
   );
 
-  const rootStyle = css(
-    "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;padding:10px 12px;background:var(--surface-card);font-family:var(--font-mono);color:var(--text-primary);",
-  );
-  const labelStyle = css(
-    "flex:0 0 auto;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);padding-bottom:8px;border-bottom:1px solid var(--border-faint);margin-bottom:8px;",
-  );
-  const messageStyle = css(
-    "font-size:11px;color:var(--text-muted);letter-spacing:0.02em;padding:6px 2px;",
-  );
-  const listStyle = css("display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;");
-  const rowStyle = css(
-    "display:flex;flex-direction:column;gap:3px;padding:7px 8px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);",
-  );
-  const rowHeadStyle = css("display:flex;align-items:center;gap:8px;");
-  const labelTextStyle = css(
-    "flex:1;min-width:0;font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
-  );
-  const summaryStyle = css(
-    "font-size:11px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.35;",
-  );
-  const footerStyle = css(
-    "flex:0 0 auto;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);padding-top:8px;margin-top:8px;border-top:1px solid var(--border-faint);",
-  );
-
-  const TONE_BY_KIND: Record<DanteAction["kind"], string> = {
-    open_wizard: "var(--status-info)",
-    enqueue_scan: "var(--accent)",
-    create_tag: "var(--status-ok)",
-    delete_tag: "var(--status-warn)",
-    steer_investigation: "var(--accent)",
-  };
-  const LABEL_BY_KIND: Record<DanteAction["kind"], string> = {
-    open_wizard: "wizard",
-    enqueue_scan: "scan",
-    create_tag: "tag+",
-    delete_tag: "tag-",
-    steer_investigation: "steer",
-  };
-  function pillStyle(kind: DanteAction["kind"]) {
-    const tone = TONE_BY_KIND[kind];
-    return css(
-      `flex:0 0 auto;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:2px 6px;border:1px solid ${tone};color:${tone};border-radius:2px;`,
-    );
-  }
-
-  let body: JSX.Element;
-  if (!sessionId) {
-    body = <div style={messageStyle}>no active chat session</div>;
-  } else if (q.isLoading) {
-    body = <div style={messageStyle}>loading...</div>;
-  } else if (q.isError) {
-    body = <div style={messageStyle}>failed to load session messages</div>;
-  } else if (pending.length === 0) {
-    body = <div style={messageStyle}>no pending proposals</div>;
-  } else {
-    body = (
-      <div style={listStyle}>
-        {pending.map((p, idx) => (
-          <div key={`${p.messageId}:${idx}`} style={rowStyle}>
-            <div style={rowHeadStyle}>
-              <span style={pillStyle(p.action.kind)}>{LABEL_BY_KIND[p.action.kind]}</span>
-              <span style={labelTextStyle}>{p.action.label}</span>
-            </div>
-            {p.action.summary ? <div style={summaryStyle}>{p.action.summary}</div> : null}
-          </div>
-        ))}
-      </div>
-    );
-  }
+  const hasData = q.data !== undefined;
+  const initialError = q.isError && !hasData && !!sessionId;
 
   return (
-    <div style={rootStyle}>
-      <div style={labelStyle}>pending proposals</div>
-      {body}
-      <div style={footerStyle}>confirm in chat</div>
+    <div className="widget-body" role="region" aria-label="Dante actions content" tabIndex={0}>
+      {q.isError && hasData ? (
+        <div className="widget-body__notice" role="alert">
+          <p>Refresh failed. Showing the last loaded session proposals.</p>
+          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry</button>
+        </div>
+      ) : null}
+      <QueryState
+        loading={!!sessionId && q.isLoading && !hasData}
+        error={initialError ? "Could not load session messages. Retry to refresh pending proposals." : null}
+        empty={!sessionId || (hasData && pending.length === 0)}
+        emptyTitle={sessionId ? "No pending proposals" : "No active chat session"}
+        emptyText={sessionId
+          ? "New Dante proposals that have not been confirmed or dismissed will appear here."
+          : "Start or open a chat session to review Dante proposals."}
+        onRetry={() => void q.refetch()}
+      >
+        <ol className="widget-record-list">
+          {pending.map((proposal, index) => (
+            <li key={`${proposal.messageId}:${index}`} className="widget-record widget-record--static">
+              <div className="widget-record__line">
+                <span className={`widget-status ${TONE_CLASS_BY_KIND[proposal.action.kind]}`}>
+                  {LABEL_BY_KIND[proposal.action.kind]}
+                </span>
+                <strong>{proposal.action.label}</strong>
+              </div>
+              {proposal.action.summary ? <p className="widget-body__value">{proposal.action.summary}</p> : null}
+            </li>
+          ))}
+        </ol>
+      </QueryState>
+      {sessionId && pending.length > 0 ? (
+        <p className="widget-body__meta">Confirm or dismiss these proposals in the chat session.</p>
+      ) : null}
     </div>
   );
 }

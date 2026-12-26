@@ -15,13 +15,13 @@ import { TableWithDetail, queryState } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<SolidEvidence>[] = [
-  { field: "question", label: "question" },
-  { field: "answer", label: "answer" },
-  { field: "verdict", label: "verdict", width: 100, render: (r) => <VerdictBadge verdict={r.verdict} /> },
-  { field: "confidence", label: "confidence", width: 110 },
-  { field: "primary_artifact", label: "artifact" },
-  { field: "tagged_by", label: "by", width: 130 },
-  { field: "tagged_at", label: "tagged", width: 170 },
+  { field: "question", label: "Question" },
+  { field: "answer", label: "Answer" },
+  { field: "verdict", label: "Verdict", width: 100, render: (r) => <VerdictBadge verdict={r.verdict} /> },
+  { field: "confidence", label: "Confidence", width: 110 },
+  { field: "primary_artifact", label: "Artifact" },
+  { field: "tagged_by", label: "Tagged by", width: 130 },
+  { field: "tagged_at", label: "Tagged", width: 170 },
 ];
 
 export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
@@ -53,7 +53,8 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
             onSelect={(r) => setSel((c) => (c === r ? null : r))}
             rowActions={(r) => (
               <CtlBtn
-                label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
+                label={del.isPending && del.variables === r.id ? "Deleting\u2026" : "Delete"}
+                ariaLabel={`Remove solid evidence for ${r.question}`}
                 tone="danger"
                 disabled={del.isPending}
                 onClick={() => window.confirm("Remove this solid-evidence row?") && del.mutate(r.id)}
@@ -76,7 +77,7 @@ export function SolidEvidenceTab({ projectId }: TabProps): JSX.Element {
               ["from investigation", row.source_investigation_id],
               ["tagged by", row.tagged_by],
               ["tagged at", row.tagged_at],
-              ["notes", row.notes || "\u2014"],
+              ["notes", row.notes || "None"],
               ["corroboration", row.corroboration],
             ]}
           />

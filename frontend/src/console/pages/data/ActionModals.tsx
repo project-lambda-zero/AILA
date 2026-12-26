@@ -1,10 +1,11 @@
 /** The DataPage action modals: the pre-flight collection form (PageAction
  * `fields`) and the one-shot reveal modal (PageAction `reveal`). */
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { ChangeEvent, JSX } from "react";
 
 import { css } from "../../css";
+import { Dialog } from "../../ui/Dialog";
 import { revealEntries } from "./rows";
 import {
   ACTION_INPUT,
@@ -12,9 +13,6 @@ import {
   actionGhostBtn,
   actionLabel,
   actionPrimaryBtn,
-  modalCard,
-  modalScrim,
-  modalTitle,
 } from "./styles";
 import type { ActionField, DataRow, PageAction } from "./types";
 
@@ -43,111 +41,97 @@ export interface ActionModalsProps {
 
 export function ActionModals(props: ActionModalsProps): JSX.Element {
   const { actionForm, actionVals, setActionVals, actionErr, visibleFields, onSubmit, onCancel, actionPending, reveal, onRevealClose } = props;
-  const [copied, setCopied] = useState(false);
-  const copyReveal = (v: string): void => {
-    void navigator.clipboard?.writeText(v);
-    setCopied(true);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const formId = useId();
+  const copyReveal = (key: string, value: string): void => {
+    void navigator.clipboard?.writeText(value);
+    setCopiedKey(key);
   };
 
   return (
     <>
       {actionForm ? (
-        <div role="dialog" aria-modal="true" aria-label={`${actionForm.action.label} details`} onClick={onCancel} style={modalScrim(21)}>
+        <Dialog
+          title={actionForm.action.label}
+          onClose={onCancel}
+          footer={
+            <>
+              <button type="button" onClick={onCancel} style={actionGhostBtn}>Cancel</button>
+              <button type="submit" form={formId} disabled={actionPending} style={actionPrimaryBtn}>
+                {actionPending ? "Working…" : actionForm.action.label}
+              </button>
+            </>
+          }
+        >
           <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={(e) => {
-              e.preventDefault();
+            id={formId}
+            onSubmit={(event) => {
+              event.preventDefault();
               onSubmit();
             }}
-            style={modalCard(460)}
+            style={css("display:flex;flex-direction:column;gap:12px;")}
           >
-            <div style={modalTitle}>{actionForm.action.label}</div>
-            {visibleFields(actionForm.action).map((f) => (
-              <label key={f.name} style={actionLabel}>
-                <span>
-                  {f.label}
-                  {f.required ? " *" : ""}
-                </span>
-                {f.type === "textarea" ? (
+            {visibleFields(actionForm.action).map((field) => (
+              <label key={field.name} style={actionLabel}>
+                <span>{field.label}{field.required ? " *" : ""}</span>
+                {field.type === "textarea" ? (
                   <textarea
-                    value={actionVals[f.name] ?? ""}
-                    placeholder={f.placeholder}
-                    onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setActionVals({ ...actionVals, [f.name]: e.target.value })}
-                    style={css(ACTION_INPUT + "min-height:64px;resize:vertical;")}
+                    value={actionVals[field.name] ?? ""}
+                    placeholder={field.placeholder}
+                    onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
+                    style={css(ACTION_INPUT + "min-height:80px;resize:vertical;")}
                   />
-                ) : f.type === "select" ? (
+                ) : field.type === "select" ? (
                   <select
-                    value={actionVals[f.name] ?? ""}
-                    onChange={(e: ChangeEvent<HTMLSelectElement>) => setActionVals({ ...actionVals, [f.name]: e.target.value })}
+                    value={actionVals[field.name] ?? ""}
+                    onChange={(event: ChangeEvent<HTMLSelectElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
                     style={css(ACTION_INPUT + "cursor:pointer;")}
                   >
-                    <option value="">{f.placeholder ?? "select\u2026"}</option>
-                    {(f.options ?? []).map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
+                    <option value="">{field.placeholder ?? "Select…"}</option>
+                    {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                   </select>
                 ) : (
                   <input
-                    type={f.type === "number" ? "number" : "text"}
-                    value={actionVals[f.name] ?? ""}
-                    placeholder={f.type === "tags" ? (f.placeholder ?? "comma or space separated") : f.placeholder}
-                    onChange={(e: ChangeEvent<HTMLInputElement>) => setActionVals({ ...actionVals, [f.name]: e.target.value })}
+                    type={field.type === "number" ? "number" : "text"}
+                    value={actionVals[field.name] ?? ""}
+                    placeholder={field.type === "tags" ? (field.placeholder ?? "Comma or space separated") : field.placeholder}
+                    onChange={(event: ChangeEvent<HTMLInputElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
                     style={css(ACTION_INPUT)}
                   />
                 )}
               </label>
             ))}
-            {actionErr ? <div style={actionErrBox}>{actionErr}</div> : null}
-            <div style={css("display:flex;justify-content:flex-end;gap:8px;")}>
-              <button type="button" onClick={onCancel} style={actionGhostBtn}>
-                cancel
-              </button>
-              <button type="submit" disabled={actionPending} style={actionPrimaryBtn}>
-                {actionForm.action.label}
-              </button>
-            </div>
+            {actionErr ? <div role="alert" style={actionErrBox}>{actionErr}</div> : null}
           </form>
-        </div>
+        </Dialog>
       ) : null}
       {reveal ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={reveal.action.reveal?.title ?? "result"}
-          onClick={onRevealClose}
-          style={modalScrim(22)}
+        <Dialog
+          title={reveal.action.reveal?.title ?? reveal.action.label}
+          onClose={onRevealClose}
+          footer={<button type="button" onClick={onRevealClose} style={actionPrimaryBtn}>Done</button>}
         >
-          <div onClick={(e) => e.stopPropagation()} style={modalCard(520)}>
-            <div style={modalTitle}>{reveal.action.reveal?.title ?? reveal.action.label}</div>
+          <div style={css("display:flex;flex-direction:column;gap:12px;")}>
             {reveal.action.reveal?.note ? (
-              <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-ok);letter-spacing:0.03em;text-transform:none;")}>
+              <p style={css("margin:0;font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--status-ok);")}>
                 {reveal.action.reveal.note}
-              </div>
+              </p>
             ) : null}
-            {revealEntries(reveal.action, reveal.payload).map(([k, v]) => (
-              <div key={k} style={css("display:flex;flex-direction:column;gap:4px;")}>
-                <span style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>
-                  {k}
-                </span>
-                <div style={css("display:flex;align-items:flex-start;gap:6px;")}>
-                  <code style={css("flex:1;min-width:0;word-break:break-all;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;padding:7px 8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>
-                    {v}
+            {revealEntries(reveal.action, reveal.payload).map(([key, value]) => (
+              <div key={key} style={css("display:flex;flex-direction:column;gap:4px;")}>
+                <span style={css("font-family:var(--font-sans);font-size:var(--text-meta,12px);color:var(--text-faint);")}>{key.replace(/_/g, " ")}</span>
+                <div style={css("display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;")}>
+                  <code style={css("flex:1 1 240px;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;padding:8px 10px;font-family:var(--font-mono);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--text-primary);")}>
+                    {value}
                   </code>
-                  <button type="button" onClick={() => copyReveal(v)} style={actionGhostBtn}>
-                    {copied ? "copied" : "copy"}
+                  <button type="button" onClick={() => copyReveal(key, value)} style={actionGhostBtn}>
+                    {copiedKey === key ? "Copied" : "Copy"}
                   </button>
                 </div>
               </div>
             ))}
-            <div style={css("display:flex;justify-content:flex-end;")}>
-              <button type="button" onClick={onRevealClose} style={actionPrimaryBtn}>
-                done
-              </button>
-            </div>
           </div>
-        </div>
+        </Dialog>
       ) : null}
     </>
   );

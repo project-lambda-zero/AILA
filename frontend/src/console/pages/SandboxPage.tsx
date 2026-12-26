@@ -17,31 +17,29 @@ import {
   useUpdateSandboxConfig,
 } from "../../api/sandbox";
 import { useSystems } from "../../api/systems";
-import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
+import type { ModulePageProps } from "../contract";
+import { Tabs } from "../ui";
 import { ConsoleWindow } from "../window";
 import { apiErrMessage } from "./sandbox/helpers";
 import { InteractiveSandboxTerminal } from "./sandbox/InteractiveSandboxTerminal";
 import { SandboxHistoryTab } from "./sandbox/SandboxHistoryTab";
 import { SandboxSettingsTab } from "./sandbox/SandboxSettingsTab";
-import {
-  btnGhost,
-  btnGhostActive,
-  btnPrimary,
-  btnPrimaryDisabled,
-  chipFaint,
-  chipOk,
-  chipWarn,
-  controlGroup,
-  H_WARN,
-  selectStyle,
-  topBar,
-} from "./sandbox/styles";
 
-export default function SandboxPage(props: WindowChromeProps): JSX.Element {
+import "./sandbox/sandbox.css";
+
+type SandboxTab = "terminal" | "history" | "settings";
+const SANDBOX_TABS: { id: SandboxTab; label: string }[] = [
+  { id: "terminal", label: "Terminal" },
+  { id: "history", label: "Recent runs" },
+  { id: "settings", label: "Settings and policy" },
+];
+
+export default function SandboxPage(props: ModulePageProps): JSX.Element {
   const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
 
-  const [activeTab, setActiveTab] = useState<"terminal" | "history" | "settings">("terminal");
+  const activeTab: SandboxTab = SANDBOX_TABS.some((tab) => tab.id === props.section)
+    ? (props.section as SandboxTab)
+    : "terminal";
   const [bootstrapOutput, setBootstrapOutput] = useState<string | null>(null);
   const [targetError, setTargetError] = useState<string | null>(null);
 
@@ -84,12 +82,17 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
   };
 
   const handleBackendChange = async (newBackend: string) => {
-    await updateConfig.mutateAsync({
-      key: "sandbox_backend",
-      body: { value: newBackend, value_type: "str" },
-    });
-    await probe.mutateAsync();
-    await statusQ.refetch();
+    setTargetError(null);
+    try {
+      await updateConfig.mutateAsync({
+        key: "sandbox_backend",
+        body: { value: newBackend, value_type: "str" },
+      });
+      await probe.mutateAsync();
+      await statusQ.refetch();
+    } catch (error) {
+      setTargetError(`Failed to change backend: ${apiErrMessage(error)}`);
+    }
   };
 
   const targetTool = status?.backend === "firecracker" ? "firecracker" : "nsjail";
@@ -120,174 +123,127 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      {/* Top Controls: Fleet Host Selector, Backend, Live Status */}
-      <div style={topBar}>
-        <div style={controlGroup}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
-            fleet host:
-          </span>
+      <div className="sandbox-topbar">
+        <label className="sandbox-field">
+          <span>Fleet host</span>
           <select
+            className="sandbox-select"
             value={activeSys ? String(activeSys.id) : ""}
-            onChange={(e) => void handleSelectSystem(e.target.value)}
+            onChange={(event) => void handleSelectSystem(event.target.value)}
             disabled={setTarget.isPending || systemsQ.isLoading}
-            style={selectStyle}
           >
             <option value="" disabled>
-              {systemsQ.isLoading
-                ? "Loading fleet systems..."
-                : "-- select registered fleet system --"}
+              {systemsQ.isLoading ? "Loading fleet systems…" : "Select a registered fleet system"}
             </option>
-            {systemsList.map((s) => (
-              <option key={s.id} value={String(s.id)}>
-                {s.name} ({s.host}:{s.port}{s.role ? ` \u00b7 ${s.role}` : ""})
+            {systemsList.map((system) => (
+              <option key={system.id} value={String(system.id)}>
+                {system.name} ({system.host}:{system.port}{system.role ? ` · ${system.role}` : ""})
               </option>
             ))}
           </select>
+        </label>
 
-          <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);")}>
-            backend:
-          </span>
+        <label className="sandbox-field">
+          <span>Backend</span>
           <select
+            className="sandbox-select"
             value={status?.backend || "nsjail"}
-            onChange={(e) => void handleBackendChange(e.target.value)}
-            style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:4px 8px;outline:none;")}
+            onChange={(event) => void handleBackendChange(event.target.value)}
+            disabled={updateConfig.isPending}
           >
             <option value="nsjail">nsjail</option>
             <option value="firecracker">firecracker</option>
           </select>
+        </label>
 
-          {/* Live Status Indicators */}
+        <div className="sandbox-control-group" role="group" aria-label="Sandbox status and actions">
           {setTarget.isPending || probe.isPending ? (
-            <span style={chipFaint}>probing&#8230;</span>
+            <span className="sandbox-status" role="status">Probing…</span>
+          ) : probe.isError ? (
+            <span className="sandbox-status sandbox-status--warn">Probe failed</span>
           ) : probeData ? (
             probeData.ok ? (
-              <span style={chipOk}>
-                {"\u2713"} {probeData.installed_path ? `${status?.backend || "nsjail"} ready` : "reachable"}
-              </span>
+              <span className="sandbox-status sandbox-status--ok">Ready: {probeData.installed_path ? `${status?.backend || "nsjail"} installed` : "host reachable"}</span>
             ) : probeData.tool_missing ? (
-              <span style={chipWarn}>
-                {"\u26a0"} {status?.backend || "nsjail"} missing
-              </span>
+              <span className="sandbox-status sandbox-status--warn">{status?.backend || "nsjail"} missing</span>
             ) : (
-              <span style={chipWarn}>unreachable</span>
+              <span className="sandbox-status sandbox-status--warn">Host unreachable</span>
             )
           ) : status?.provisioned ? (
-            <span style={chipOk}>ready</span>
+            <span className="sandbox-status sandbox-status--ok">Ready</span>
           ) : (
-            <span style={chipFaint}>unprobed</span>
+            <span className="sandbox-status">Not probed</span>
           )}
 
-          {/* 1-Click Install Tooling Button in Top Toolbar */}
           {isMissingTool ? (
             <button
               type="button"
+              className="sandbox-button sandbox-button--primary"
               onClick={handleInstallTooling}
               disabled={bootstrapTool.isPending}
-              style={bootstrapTool.isPending ? btnPrimaryDisabled : btnPrimary}
             >
-              {bootstrapTool.isPending
-                ? "installing on host\u2026"
-                : `\u26a1 install ${targetTool} on host`}
+              {bootstrapTool.isPending ? "Installing on host…" : `Install ${targetTool} on host`}
             </button>
           ) : null}
 
           <button
             type="button"
+            className="sandbox-button"
             onClick={() => void probe.mutate()}
             disabled={probe.isPending || setTarget.isPending}
-            style={btnGhost}
           >
-            probe
+            Probe
           </button>
         </div>
-
-        {/* View Switcher Tabs */}
-        <div style={controlGroup}>
-          <button
-            type="button"
-            onClick={() => setActiveTab("terminal")}
-            style={activeTab === "terminal" ? btnGhostActive : btnGhost}
-          >
-            &gt;_ Terminal
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("history")}
-            style={activeTab === "history" ? btnGhostActive : btnGhost}
-          >
-            Recent Runs
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("settings")}
-            style={activeTab === "settings" ? btnGhostActive : btnGhost}
-          >
-            Settings &amp; Policy
-          </button>
-        </div>
+        {systemsQ.isError ? (
+          <div className="sandbox-control-group" role="alert">
+            <span className="sandbox-error">Fleet systems could not be loaded.</span>
+            <button type="button" className="sandbox-button" onClick={() => void systemsQ.refetch()}>Retry</button>
+          </div>
+        ) : null}
       </div>
 
-      {/* Target Binding Error Banner */}
       {targetError ? (
-        <div
-          style={css(
-            `flex:0 0 auto;padding:8px 14px;background:color-mix(in srgb,${H_WARN} 10%,transparent);border-bottom:1px solid ${H_WARN};color:${H_WARN};font-family:var(--font-mono);font-size:11px;display:flex;align-items:center;justify-content:space-between;`,
-          )}
-        >
-          <span>{"\u26a0"} {targetError}</span>
-          <button type="button" onClick={() => setTargetError(null)} style={btnGhost}>
-            dismiss
-          </button>
+        <div className="sandbox-alert" role="alert">
+          <span>{targetError}</span>
+          <button type="button" className="sandbox-button" onClick={() => setTargetError(null)}>Dismiss</button>
         </div>
       ) : null}
 
-      {/* Bootstrap Installer Log Output Banner */}
       {bootstrapOutput ? (
-        <div
-          style={css(
-            "flex:0 0 auto;padding:8px 14px;background:#0d0d0d;border-bottom:1px solid #222;display:flex;flex-direction:column;gap:4px;",
-          )}
-        >
-          <div style={css("display:flex;align-items:center;justify-content:space-between;")}>
-            <span style={css("font-family:var(--font-mono);font-size:11px;font-weight:700;color:var(--accent);")}>
-              Installer Output:
-            </span>
-            <button type="button" onClick={() => setBootstrapOutput(null)} style={btnGhost}>
-              dismiss
-            </button>
-          </div>
-          <pre
-            style={{
-              margin: 0,
-              padding: "6px 8px",
-              background: "#050505",
-              border: "1px solid #1a1a1a",
-              borderRadius: 2,
-              fontFamily: "var(--font-mono, monospace)",
-              fontSize: 11,
-              color: "#e0e0e0",
-              maxHeight: 140,
-              overflow: "auto",
-              whiteSpace: "pre-wrap",
-            }}
-          >
-            {bootstrapOutput}
-          </pre>
-        </div>
+        <section className="sandbox-installer" aria-labelledby="sandbox-installer-title">
+          <header>
+            <h2 id="sandbox-installer-title">Installer output</h2>
+            <button type="button" className="sandbox-button" onClick={() => setBootstrapOutput(null)}>Dismiss</button>
+          </header>
+          <pre role="region" tabIndex={0} aria-label="Installer output">{bootstrapOutput}</pre>
+        </section>
       ) : null}
 
-      {/* Main Surface Body */}
-      {activeTab === "terminal" ? (
-        <InteractiveSandboxTerminal
-          status={status}
-          onInstallTooling={handleInstallTooling}
-          isInstalling={bootstrapTool.isPending}
-        />
-      ) : activeTab === "history" ? (
-        <SandboxHistoryTab />
-      ) : (
-        <SandboxSettingsTab />
-      )}
+      <div className="sandbox-tabs">
+        <Tabs
+          idPrefix={`${windowId}-sandbox`}
+          items={SANDBOX_TABS}
+          activeId={activeTab}
+          onChange={(next) => {
+            if (SANDBOX_TABS.some((tab) => tab.id === next)) props.onNavigate(next);
+          }}
+          ariaLabel="Sandbox sections"
+          activation="manual"
+        >
+          {activeTab === "terminal" ? (
+            <InteractiveSandboxTerminal
+              status={status}
+              onInstallTooling={handleInstallTooling}
+              isInstalling={bootstrapTool.isPending}
+            />
+          ) : activeTab === "history" ? (
+            <div className="sandbox-tab-body"><SandboxHistoryTab /></div>
+          ) : (
+            <div className="sandbox-tab-body"><SandboxSettingsTab /></div>
+          )}
+        </Tabs>
+      </div>
     </ConsoleWindow>
   );
 }

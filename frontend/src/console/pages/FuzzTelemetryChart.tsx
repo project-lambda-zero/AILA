@@ -11,6 +11,8 @@ import type { CSSProperties, JSX } from "react";
 
 import { useFuzzTelemetry, type FuzzTelemetryPoint } from "../../api/fuzz";
 import { css } from "../css";
+import { QueryState } from "../ui";
+import { StatusBadge } from "./badges";
 
 type MetricKey = "execs_per_sec" | "coverage_pct" | "corpus_size" | "crashes_found" | "total_execs";
 
@@ -36,11 +38,12 @@ const METRIC_KEYS: MetricKey[] = ["execs_per_sec", "coverage_pct", "corpus_size"
 const VIEW_W = 600;
 const VIEW_H = 160;
 
-const LABEL_CSS: CSSProperties = css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);");
+const LABEL_CSS: CSSProperties = css("font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);");
+const LIVE_STATE_CSS: CSSProperties = css("font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);");
 
 const SEG_BTN_CSS = (active: boolean): CSSProperties =>
   css(
-    `min-height:28px;padding:0 10px;border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};background:${active ? "var(--surface-2)" : "var(--surface-0)"};color:${active ? "var(--text-primary)" : "var(--text-muted)"};font-family:var(--font-mono);font-size:11px;cursor:pointer;border-radius:2px;`,
+    `min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};background:${active ? "var(--surface-hover)" : "var(--surface-sunk)"};color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;border-radius:var(--radius-sm);`,
   );
 
 /** Resolve a theme custom property to a concrete color string for SVG. */
@@ -70,18 +73,20 @@ export interface FuzzTelemetryChartProps {
 export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryChartProps): JSX.Element {
   const [metric, setMetric] = useState<MetricKey>("execs_per_sec");
   const q = useFuzzTelemetry(campaignId, live);
-
-  if (q.isLoading) return <div style={LABEL_CSS}>loading telemetry&#8230;</div>;
-  if (q.isError) {
-    return (
-      <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-warn);")}>
-        could not load telemetry &mdash; {q.error.message}
-      </div>
-    );
-  }
   const points = q.data ?? [];
-  if (points.length === 0) {
-    return <div style={LABEL_CSS}>no telemetry samples recorded for this campaign yet.</div>;
+
+  if (q.isLoading && !q.data) return <QueryState loading />;
+  if (q.isError && points.length === 0) {
+    return <QueryState error={q.error} onRetry={() => { void q.refetch(); }} />;
+  }
+  if (!q.isError && points.length === 0) {
+    return (
+      <QueryState
+        empty
+        emptyTitle="No telemetry yet"
+        emptyText="No telemetry samples have been recorded for this campaign."
+      />
+    );
   }
 
   const spec: MetricSpec = METRICS[metric];
@@ -90,7 +95,13 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
 
   let plot: JSX.Element;
   if (data.length === 0) {
-    plot = <div style={LABEL_CSS}>no {spec.label} values in the recorded samples.</div>;
+    plot = (
+      <QueryState
+        empty
+        emptyTitle={`No ${spec.label} values`}
+        emptyText="Choose another metric; the recorded samples do not contain values for this one."
+      />
+    );
   } else {
     const t0 = data[0].t;
     const t1 = data[data.length - 1].t;
@@ -106,8 +117,8 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
     const stroke = themeColor(spec.colorVar);
     const grid = themeColor("--border-faint");
     plot = (
-      <div style={css("display:grid;grid-template-columns:auto 1fr;gap:4px 8px;min-width:0;")}>
-        <div style={css("display:flex;flex-direction:column;justify-content:space-between;text-align:right;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>
+      <div style={css("display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);min-width:0;")}>
+        <div style={{ ...LABEL_CSS, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
           <span>{spec.format(vMax)}</span>
           <span>{spec.format(vMin)}</span>
         </div>
@@ -115,9 +126,10 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           preserveAspectRatio="none"
           role="img"
-          aria-label={`${spec.label} over time`}
-          style={{ width: "100%", height: 160, display: "block" }}
+          aria-label={`${spec.label} over ${data.length} samples${latest ? `; latest value ${spec.format(latest.v)}` : ""}`}
+          style={{ width: "100%", height: 160, display: "block", minWidth: 0 }}
         >
+          <title>{`${spec.label} from ${TIME_FMT.format(t0)} to ${TIME_FMT.format(t1)}`}</title>
           {[0, 0.5, 1].map((f) => (
             <line
               key={f}
@@ -131,7 +143,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
             />
           ))}
           {data.length === 1 ? (
-            <circle cx={x(data[0].t)} cy={y(data[0].v)} r={3} fill={stroke} />
+            <circle cx={x(data[0].t)} cy={y(data[0].v)} r={4} fill={stroke} />
           ) : (
             <polyline
               points={pts}
@@ -144,17 +156,17 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           )}
         </svg>
         <span />
-        <div style={css("display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>
-          <span>{TIME_FMT.format(t0)}</span>
-          <span>{TIME_FMT.format(t1)}</span>
+        <div style={{ ...LABEL_CSS, display: "flex", flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "space-between" }}>
+          <time dateTime={new Date(t0).toISOString()}>{TIME_FMT.format(t0)}</time>
+          <time dateTime={new Date(t1).toISOString()}>{TIME_FMT.format(t1)}</time>
         </div>
       </div>
     );
   }
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:8px;min-width:0;")}>
-      <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:6px;")}>
+    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-sans);")}>
+      <div role="group" aria-label="Telemetry metric" style={css("display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);")}>
         {METRIC_KEYS.map((k) => (
           <button
             key={k}
@@ -166,14 +178,19 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
             {METRICS[k].label}
           </button>
         ))}
-        <span style={css("flex:1;")} />
-        <span style={LABEL_CSS}>
-          {points.length} samples
-          {latest ? ` · latest ${spec.format(latest.v)}` : ""}
-          {live ? ` · live` : ""}
-          {q.isFetching ? ` · refreshing` : ""}
-        </span>
       </div>
+      <div style={{ ...LABEL_CSS, display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
+        <span>{points.length} samples</span>
+        {latest ? <span style={css("font-size:var(--text-body);color:var(--text-primary);")}>Latest {spec.label}: {spec.format(latest.v)}</span> : null}
+        {live ? <StatusBadge value="live" tone="live" /> : <StatusBadge value="not live" tone="muted" />}
+        {q.isFetching ? <span style={LIVE_STATE_CSS}>Refreshing…</span> : null}
+      </div>
+      {q.isError ? (
+        <>
+          <QueryState error={q.error} onRetry={() => { void q.refetch(); }} />
+          <p style={{ ...LIVE_STATE_CSS, margin: 0 }}>Showing the last loaded telemetry.</p>
+        </>
+      ) : null}
       {plot}
     </div>
   );

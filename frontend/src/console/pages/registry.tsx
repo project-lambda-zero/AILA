@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import type { JSX } from "react";
 
 import type { ModulePageProps } from "../contract";
-import { css } from "../css";
+import { QueryState } from "../ui";
 import { PAGE_CONFIGS } from "./configs";
 import DataPage from "./DataPage";
 
@@ -53,14 +53,18 @@ const EvalBenchmarksPage = lazy(() => import("./admin/EvalBenchmarksPage"));
 const EvalSuitesPage = lazy(() => import("./admin/EvalSuitesPage"));
 const PromptAliasesPage = lazy(() => import("./admin/PromptAliasesPage"));
 const ReconcilePage = lazy(() => import("./admin/ReconcilePage"));
+const IcuHubSettingsPage = lazy(() => import("./admin/IcuHubSettingsPage"));
 const AuditSealsPage = lazy(() => import("./admin/AuditSealsPage"));
 const GlobalSearchPage = lazy(() => import("./admin/GlobalSearchPage"));
 const CrossTeamHeatmapPage = lazy(() => import("./admin/CrossTeamHeatmapPage"));
 
-/** Shared lazy fallback: the console's standard centered loading note
- * (matches the DataPage empty/loading note style). */
+/** Shared layout-matched loading skeleton for lazy pages and detail bodies. */
 function PageLoading(): JSX.Element {
-  return <div style={css("flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;")}>loading&#8230;</div>;
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "grid", alignContent: "start", padding: "var(--space-4)" }}>
+      <QueryState loading />
+    </div>
+  );
 }
 
 // Bespoke pages: the rich per-investigation X-Rays (VR + malware), the guided
@@ -129,6 +133,7 @@ const BESPOKE = {
   "admin:eval-suites": { title: "admin \u00b7 eval suites", render: (p) => <EvalSuitesPage {...p} /> },
   "admin:prompt-aliases": { title: "admin \u00b7 prompt aliases", render: (p) => <PromptAliasesPage {...p} /> },
   "admin:reconcile": { title: "admin \u00b7 reconcile", render: (p) => <ReconcilePage {...p} /> },
+  "admin:icuhub": { title: "admin \u00b7 icuhub", render: (p) => <IcuHubSettingsPage {...p} /> },
   "admin:audit-seals": { title: "admin \u00b7 audit seals", render: (p) => <AuditSealsPage {...p} /> },
   "admin:global-search": { title: "admin \u00b7 global search", render: (p) => <GlobalSearchPage {...p} /> },
   "admin:cross-team-heatmap": { title: "admin \u00b7 cross-team heatmap", render: (p) => <CrossTeamHeatmapPage {...p} /> },

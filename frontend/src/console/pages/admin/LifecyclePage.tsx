@@ -20,8 +20,9 @@ import type { LifecycleAction, LifecycleTransition, VersionMetricsRow } from "..
 import type { ModulePageProps } from "../../contract";
 import { css } from "../../css";
 import { toast } from "../../toast";
-import { ActButton, ConfirmButton, actionRow, fieldStyle, formLabel } from "../xray/actions";
-import { AdminWindow, FAINT, Field, KvGrid, MONO, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
+import { Panel, QueryState } from "../../ui";
+import StructuredValue from "../StructuredValue";
+import { ActionButton, AdminWindow, ConfirmActionButton, FAINT, Field, KvGrid, SubmitButton, Table, actionRow, controlStyle, fmtTime } from "./kit";
 
 export default function LifecyclePage(props: ModulePageProps): JSX.Element {
   const keysQ = usePromptKeys();
@@ -60,21 +61,21 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
   const base = { key, version: version.trim(), reason };
 
   const metricColumns = [
-    { label: "version", cell: (r: VersionMetricsRow) => r.version },
-    { label: "stage", cell: (r: VersionMetricsRow) => r.latest_stage ?? "—" },
-    { label: "eval", cell: (r: VersionMetricsRow) => r.eval_verdict ?? "—" },
-    { label: "approvers", cell: (r: VersionMetricsRow) => `${r.approver_count} / ${r.evaluated_count}` },
-    { label: "quorum", cell: (r: VersionMetricsRow) => `${(r.quorum_accept_rate * 100).toFixed(0)}%` },
-    { label: "cost", cell: (r: VersionMetricsRow) => `$${r.cost_usd_total.toFixed(4)} (${r.cost_call_count})` },
-    { label: "drift", cell: (r: VersionMetricsRow) => r.drift_status ?? "—" },
+    { label: "Version", cell: (r: VersionMetricsRow) => r.version },
+    { label: "Stage", cell: (r: VersionMetricsRow) => r.latest_stage ?? "—" },
+    { label: "Evaluation", cell: (r: VersionMetricsRow) => r.eval_verdict ?? "—" },
+    { label: "Approvers", cell: (r: VersionMetricsRow) => `${r.approver_count} / ${r.evaluated_count}` },
+    { label: "Quorum", cell: (r: VersionMetricsRow) => `${(r.quorum_accept_rate * 100).toFixed(0)}%`, numeric: true },
+    { label: "Cost", cell: (r: VersionMetricsRow) => `$${r.cost_usd_total.toFixed(4)} (${r.cost_call_count})`, numeric: true },
+    { label: "Drift", cell: (r: VersionMetricsRow) => r.drift_status ?? "—" },
   ] as const;
 
   const transitionColumns = [
-    { label: "when", cell: (t: LifecycleTransition) => fmtTime(t.created_at) },
-    { label: "version", cell: (t: LifecycleTransition) => t.version },
-    { label: "transition", cell: (t: LifecycleTransition) => `${t.from_stage} → ${t.to_stage}` },
-    { label: "actor", cell: (t: LifecycleTransition) => t.actor },
-    { label: "reason", cell: (t: LifecycleTransition) => t.reason || "—" },
+    { label: "When", cell: (t: LifecycleTransition) => fmtTime(t.created_at), sortValue: (t: LifecycleTransition) => t.created_at },
+    { label: "Version", cell: (t: LifecycleTransition) => t.version },
+    { label: "Transition", cell: (t: LifecycleTransition) => `${t.from_stage} → ${t.to_stage}` },
+    { label: "Actor", cell: (t: LifecycleTransition) => t.actor },
+    { label: "Reason", cell: (t: LifecycleTransition) => t.reason || "—" },
   ] as const;
 
   return (
@@ -88,30 +89,32 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
           setInvId("");
         }}
       >
-        <span style={formLabel}>prompt key</span>
-        <input
-          list="lifecycle-keys"
-          value={keyDraft}
-          onChange={(e) => setKeyDraft(e.target.value)}
-          placeholder="e.g. vr.researcher.system"
-          style={{ ...fieldStyle, width: 340 }}
-        />
+        <Field label="Prompt key">
+          <input
+            list="lifecycle-keys"
+            value={keyDraft}
+            onChange={(e) => setKeyDraft(e.target.value)}
+            placeholder="e.g. vr.researcher.system"
+            style={{ ...controlStyle, maxWidth: 560 }}
+          />
+        </Field>
         <datalist id="lifecycle-keys">
           {(keysQ.data ?? []).map((k) => (
             <option key={k.key} value={k.key} />
           ))}
         </datalist>
-        <SubmitButton label="load" disabled={keyDraft.trim() === ""} />
+        <SubmitButton label="Load lifecycle" disabled={keyDraft.trim() === ""} />
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:11px;")}>Load a prompt key to inspect its lifecycle.</div>
+        <div style={css(FAINT + "font-size:0.875rem;")}>Load a prompt key to inspect its lifecycle.</div>
       ) : (
         <>
-          <Section title={`versions · ${key}`}>
-            <QueryState loading={metricsQ.isLoading} error={metricsQ.error} empty={(metricsQ.data ?? []).length === 0} emptyText="no lifecycle activity for this key" />
+          <Panel title={`Versions · ${key}`}>
+            <QueryState loading={metricsQ.isLoading} error={metricsQ.error} empty={(metricsQ.data ?? []).length === 0} emptyTitle="No lifecycle activity" emptyText="No lifecycle activity was recorded for this prompt key." onRetry={() => void metricsQ.refetch()} />
             {(metricsQ.data ?? []).length > 0 ? (
               <Table
+                caption="Prompt lifecycle versions"
                 rows={metricsQ.data ?? []}
                 columns={metricColumns}
                 rowKey={(r) => r.version}
@@ -119,68 +122,68 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 onRowClick={(r) => setVersion(r.version)}
               />
             ) : null}
-          </Section>
+          </Panel>
 
-          <Section title="actions">
-            <div style={css("display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;")}>
-              <Field label="version">
-                <input value={version} onChange={(e) => setVersion(e.target.value)} style={fieldStyle} />
+          <Panel title="Lifecycle actions">
+            <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;")}>
+              <Field label="Version">
+                <input value={version} onChange={(e) => setVersion(e.target.value)} style={controlStyle} />
               </Field>
-              <Field label="benchmark id (evaluate)">
-                <input value={benchmarkId} onChange={(e) => setBenchmarkId(e.target.value)} style={fieldStyle} />
+              <Field label="Benchmark ID (evaluate)">
+                <input value={benchmarkId} onChange={(e) => setBenchmarkId(e.target.value)} style={controlStyle} />
               </Field>
-              <Field label="rollback target (optional)">
-                <input value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} style={fieldStyle} />
+              <Field label="Rollback target (optional)">
+                <input value={targetVersion} onChange={(e) => setTargetVersion(e.target.value)} style={controlStyle} />
               </Field>
-              <Field label="canary cohort %">
-                <input type="number" min={1} max={100} value={cohort} onChange={(e) => setCohort(e.target.value)} style={fieldStyle} />
+              <Field label="Canary cohort (%)">
+                <input type="number" min={1} max={100} value={cohort} onChange={(e) => setCohort(e.target.value)} style={controlStyle} />
               </Field>
             </div>
-            <Field label="reason">
-              <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4096} style={fieldStyle} />
+            <Field label="Reason">
+              <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4096} style={controlStyle} />
             </Field>
             <div style={actionRow}>
-              <ActButton
-                label="evaluate"
+              <ActionButton
+                label="Evaluate"
                 tone="accent"
                 pending={pendingAction === "evaluate"}
                 disabled={!canAct || benchmarkId.trim() === "" || busy}
                 onClick={() => run({ action: "evaluate", body: { key, version: version.trim(), benchmark_id: benchmarkId.trim() } })}
               />
-              <ActButton label="approve" tone="ok" pending={pendingAction === "approve"} disabled={!canAct || busy} onClick={() => run({ action: "approve", body: base })} />
-              <ActButton label="shadow" pending={pendingAction === "shadow"} disabled={!canAct || busy} onClick={() => run({ action: "shadow", body: base })} />
-              <ConfirmButton
-                label="canary"
-                confirmLabel={`confirm canary ${cohortN}%`}
+              <ActionButton label="Approve" tone="ok" pending={pendingAction === "approve"} disabled={!canAct || busy} onClick={() => run({ action: "approve", body: base })} />
+              <ActionButton label="Run shadow" pending={pendingAction === "shadow"} disabled={!canAct || busy} onClick={() => run({ action: "shadow", body: base })} />
+              <ConfirmActionButton
+                label="Start canary"
+                confirmLabel={`Confirm canary ${cohortN}%`}
                 pending={pendingAction === "canary"}
                 disabled={!canAct || busy || !Number.isInteger(cohortN) || cohortN < 1 || cohortN > 100}
                 onConfirm={() => run({ action: "canary", body: { ...base, cohort_percent: cohortN } })}
               />
-              <ConfirmButton
-                label="promote"
-                confirmLabel="confirm promote to production"
+              <ConfirmActionButton
+                label="Promote"
+                confirmLabel="Confirm promote to production"
                 pending={pendingAction === "promote"}
                 disabled={!canAct || busy}
                 onConfirm={() => run({ action: "promote", body: base })}
               />
-              <ConfirmButton
-                label="rollback"
-                confirmLabel="confirm rollback"
+              <ConfirmActionButton
+                label="Roll back"
+                confirmLabel="Confirm rollback"
                 pending={pendingAction === "rollback"}
                 disabled={!canAct || busy}
                 onConfirm={() => run({ action: "rollback", body: { ...base, target_version: targetVersion.trim() || null } })}
               />
             </div>
-            <div style={css("display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;padding-top:6px;border-top:1px solid var(--border-soft);")}>
+            <div style={css("display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end;padding-top:8px;border-top:1px solid var(--border-soft);")}>
               <div style={actionRow}>
-                <Field label="drift">
-                  <input type="number" min={0} step="any" value={drift} onChange={(e) => setDrift(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                <Field label="Drift">
+                  <input type="number" min={0} step="any" value={drift} onChange={(e) => setDrift(e.target.value)} style={{ ...controlStyle, width: 120 }} />
                 </Field>
-                <Field label="cost usd">
-                  <input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                <Field label="Cost (USD)">
+                  <input type="number" min={0} step="any" value={cost} onChange={(e) => setCost(e.target.value)} style={{ ...controlStyle, width: 120 }} />
                 </Field>
-                <ActButton
-                  label="send canary signal"
+                <ActionButton
+                  label="Send canary signal"
                   pending={signal.isPending}
                   disabled={key === "" || Number(drift) < 0 || Number(cost) < 0 || drift === "" || cost === ""}
                   onClick={() =>
@@ -195,11 +198,11 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 />
               </div>
               <div style={actionRow}>
-                <Field label="shadow samples">
-                  <input type="number" min={1} max={100} value={sampleN} onChange={(e) => setSampleN(e.target.value)} style={{ ...fieldStyle, width: 90 }} />
+                <Field label="Shadow samples">
+                  <input type="number" min={1} max={100} value={sampleN} onChange={(e) => setSampleN(e.target.value)} style={{ ...controlStyle, width: 120 }} />
                 </Field>
-                <ActButton
-                  label="run shadow comparison"
+                <ActionButton
+                  label="Run shadow comparison"
                   pending={shadowRun.isPending}
                   disabled={!canAct || Number(sampleN) < 1 || Number(sampleN) > 100}
                   onClick={() =>
@@ -214,32 +217,33 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 />
               </div>
             </div>
-          </Section>
+          </Panel>
 
           {version !== "" ? (
-            <Section title={`shadow report · v${version}`}>
-              <QueryState loading={shadowQ.isLoading} error={shadowQ.error} empty={shadowQ.isSuccess && shadowQ.data === null} emptyText="no shadow report recorded for this version" />
+            <Panel title={`Shadow report · v${version}`}>
+              <QueryState loading={shadowQ.isLoading} error={shadowQ.error} empty={shadowQ.isSuccess && shadowQ.data === null} emptyTitle="No shadow report" emptyText="No shadow report was recorded for this version." onRetry={() => void shadowQ.refetch()} />
               {shadowQ.data ? (
                 <>
                   <KvGrid
                     rows={[
-                      ["samples", `${shadowQ.data.sample_succeeded} / ${shadowQ.data.sample_attempted}`],
-                      ["faithfulness", shadowQ.data.mean_faithfulness.toFixed(3)],
-                      ["determinism", shadowQ.data.mean_determinism.toFixed(3)],
-                      ["regressions", String(shadowQ.data.regressions)],
-                      ["actor", shadowQ.data.actor],
-                      ["recorded", fmtTime(shadowQ.data.created_at)],
+                      ["Samples", `${shadowQ.data.sample_succeeded} / ${shadowQ.data.sample_attempted}`],
+                      ["Faithfulness", shadowQ.data.mean_faithfulness.toFixed(3)],
+                      ["Determinism", shadowQ.data.mean_determinism.toFixed(3)],
+                      ["Regressions", String(shadowQ.data.regressions)],
+                      ["Actor", shadowQ.data.actor],
+                      ["Recorded", fmtTime(shadowQ.data.created_at)],
                     ]}
                   />
-                  <pre style={css(MONO + "font-size:11px;margin:0;padding:8px;background:var(--surface-sunk);border:1px solid var(--border-soft);white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;")}>
-                    {JSON.stringify(shadowQ.data.diff_summary, null, 2)}
-                  </pre>
+                  <section aria-labelledby="lifecycle-diff-summary" style={css("display:flex;flex-direction:column;gap:8px;min-width:0;")}>
+                    <h3 id="lifecycle-diff-summary" style={css("margin:0;font-size:0.875rem;color:var(--text-primary);")}>Diff summary</h3>
+                    <StructuredValue value={shadowQ.data.diff_summary} />
+                  </section>
                 </>
               ) : null}
-            </Section>
+            </Panel>
           ) : null}
 
-          <Section title="cohort route">
+          <Panel title="Cohort route">
             <form
               style={actionRow}
               onSubmit={(e) => {
@@ -247,34 +251,36 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 setInvId(invDraft.trim());
               }}
             >
-              <input value={invDraft} onChange={(e) => setInvDraft(e.target.value)} placeholder="investigation id" style={{ ...fieldStyle, width: 320 }} />
-              <SubmitButton label="resolve" disabled={invDraft.trim() === ""} pending={routeQ.isFetching} />
+              <Field label="Investigation ID">
+                <input value={invDraft} onChange={(e) => setInvDraft(e.target.value)} placeholder="Investigation identifier" style={{ ...controlStyle, maxWidth: 560 }} />
+              </Field>
+              <SubmitButton label="Resolve" disabled={invDraft.trim() === ""} pending={routeQ.isFetching} />
             </form>
             {invId !== "" ? (
               <>
-                <QueryState loading={routeQ.isLoading} error={routeQ.error} empty={false} emptyText="" />
+                <QueryState loading={routeQ.isLoading} error={routeQ.error} empty={false} onRetry={() => void routeQ.refetch()} />
                 {routeQ.data ? (
                   <KvGrid
                     rows={[
-                      ["resolved version", routeQ.data.version ?? "—"],
-                      ["bucket", String(routeQ.data.bucket)],
-                      ["on canary", routeQ.data.on_canary ? "yes" : "no"],
-                      ["canary version", routeQ.data.canary_version ?? "—"],
-                      ["production version", routeQ.data.production_version ?? "—"],
-                      ["cohort %", routeQ.data.cohort_percent == null ? "—" : String(routeQ.data.cohort_percent)],
+                      ["Resolved version", routeQ.data.version ?? "—"],
+                      ["Bucket", String(routeQ.data.bucket)],
+                      ["On canary", routeQ.data.on_canary ? "yes" : "no"],
+                      ["Canary version", routeQ.data.canary_version ?? "—"],
+                      ["Production version", routeQ.data.production_version ?? "—"],
+                      ["Cohort (%)", routeQ.data.cohort_percent == null ? "—" : String(routeQ.data.cohort_percent)],
                     ]}
                   />
                 ) : null}
               </>
             ) : null}
-          </Section>
+          </Panel>
 
-          <Section title="transition journal">
-            <QueryState loading={transitionsQ.isLoading} error={transitionsQ.error} empty={(transitionsQ.data ?? []).length === 0} emptyText="no transitions journaled" />
+          <Panel title="Transition journal">
+            <QueryState loading={transitionsQ.isLoading} error={transitionsQ.error} empty={(transitionsQ.data ?? []).length === 0} emptyTitle="No transitions" emptyText="No lifecycle transitions have been journaled for this prompt key." onRetry={() => void transitionsQ.refetch()} />
             {(transitionsQ.data ?? []).length > 0 ? (
-              <Table rows={transitionsQ.data ?? []} columns={transitionColumns} rowKey={(t) => t.id} onRowClick={(t) => setVersion(t.version)} selectedKey={null} />
+              <Table caption="Lifecycle transition journal" rows={transitionsQ.data ?? []} columns={transitionColumns} rowKey={(t) => t.id} onRowClick={(t) => setVersion(t.version)} selectedKey={null} />
             ) : null}
-          </Section>
+          </Panel>
         </>
       )}
     </AdminWindow>

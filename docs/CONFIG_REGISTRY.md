@@ -60,6 +60,25 @@ to the field's declared type:
 
 Invalid casts raise `ValueError`, which the config router converts to HTTP 422.
 
+### ICUHUB non-secret settings and bearer storage
+
+The standalone ICUHUB consumer resolves the `platform.icuhub_*` keys at call
+time in the API and workers. `icuhub_enabled`, `icuhub_mcp_enabled`,
+`icuhub_mcp_allow_writes`, `icuhub_base_url`, `icuhub_timeout_seconds`,
+`icuhub_source_archive_max_bytes`, `icuhub_source_archive_max_uncompressed_bytes`,
+`icuhub_source_archive_max_members`, `icuhub_verify_tls`, and `icuhub_ca_bundle`
+are ordinary ConfigRegistry values. `ICUHUB_URL` is an additional direct
+service-root override. The three archive values bound compressed download,
+uncompressed extraction, and archive member count independently.
+
+The ICUHUB bearer is **not** a ConfigRegistry value. It is encrypted through
+`SecretStore` under provider key `icuhub_bearer_token`; `ICUHUB_API_KEY` is an
+optional environment override. The god-tier ICUHUB admin API returns only
+`credential_configured` and source metadata. Blank input preserves the stored
+credential, a non-empty value replaces it, and an explicit null clears it.
+Never copy the bearer into `ConfigEntryRecord`, logs, browser state, or a generic
+config response.
+
 ---
 
 ## How To Read Config Values

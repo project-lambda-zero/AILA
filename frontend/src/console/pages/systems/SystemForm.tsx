@@ -16,14 +16,15 @@
  * On PUT, empty secret fields are omitted so the existing secret is
  * preserved; explicit "clear" buttons send null.
  *
- * Deletion is a separate red action inside the edit form -- confirmed inline.
+ * Deletion is a separate danger action inside the edit form -- confirmed inline.
  *
  * The form body renders inside the shared WizardShell as one step so the
  * operator gets the guided chrome + invalid-field summary (AC4).
  */
 
-import { useState, type CSSProperties, type JSX } from "react";
+import { useRef, useState, type JSX } from "react";
 
+import { apiErrDetail } from "../../../api/parse";
 import {
   useCreateSystem,
   useDeleteSystem,
@@ -32,8 +33,9 @@ import {
   type SystemCreateRequest,
   type SystemUpdateRequest,
 } from "../../../api/systems";
-import { css } from "../../css";
-import { WizardShell, FieldHelp, type WizardFieldIssue } from "../../wizards";
+import { Dialog } from "../../ui";
+import { WizardShell, type WizardFieldIssue } from "../../wizards";
+import "../vulnerability/styles.css";
 
 const DISTRO_OPTIONS: readonly string[] = ["unknown", "ubuntu", "debian", "arch", "rhel", "alpine"];
 
@@ -100,14 +102,14 @@ const EMPTY: FieldsState = {
 
 function computeIssues(f: FieldsState): WizardFieldIssue[] {
   const out: WizardFieldIssue[] = [];
-  if (!f.name.trim()) out.push({ label: "system name", reason: "required" });
-  else if (f.name.length > 128) out.push({ label: "system name", reason: "128 characters or fewer" });
-  if (!f.host.trim()) out.push({ label: "ssh host / ip", reason: "required" });
+  if (!f.name.trim()) out.push({ label: "System name", reason: "Enter a system name.", fieldId: "system-name" });
+  else if (f.name.length > 128) out.push({ label: "System name", reason: "Use 128 characters or fewer.", fieldId: "system-name" });
+  if (!f.host.trim()) out.push({ label: "SSH host or IP", reason: "Enter an SSH host or IP address.", fieldId: "system-host" });
   const portNum = Number.parseInt(f.port, 10);
   if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
-    out.push({ label: "ssh port", reason: "must be between 1 and 65535" });
+    out.push({ label: "SSH port", reason: "Enter a whole number from 1 to 65535.", fieldId: "system-port" });
   }
-  if (f.role.length > 64) out.push({ label: "role", reason: "64 characters or fewer" });
+  if (f.role.length > 64) out.push({ label: "Role", reason: "Use 64 characters or fewer.", fieldId: "system-role" });
   return out;
 }
 
@@ -116,20 +118,23 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const editRow = props.mode === "create" ? null : props.mode.edit;
   const [f, setF] = useState<FieldsState>(() => (editRow ? seedFromExisting(editRow) : EMPTY));
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
 
   const create = useCreateSystem();
   const update = useUpdateSystem(editRow?.id ?? null);
   const del = useDeleteSystem();
 
   const busy = create.isPending || update.isPending || del.isPending;
-  const err = create.error ?? update.error ?? del.error;
-  const errText = err instanceof Error ? err.message : null;
+  const mutationError = create.error ?? update.error;
+  const errText = mutationError ? apiErrDetail(mutationError) : null;
 
   const set = <K extends keyof FieldsState>(k: K, v: FieldsState[K]): void => {
     setF((prev) => ({ ...prev, [k]: v }));
   };
 
   const issues = computeIssues(f);
+  const issueFor = (fieldId: string): string | undefined =>
+    issues.find((issue) => issue.fieldId === fieldId)?.reason;
 
   const doSubmit = (): void => {
     if (issues.length > 0) return;
@@ -172,285 +177,255 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
     del.mutate(editRow.id, { onSuccess: () => { props.onDone?.(null); props.onClose(); } });
   };
 
-  const stepTitle = isEdit ? `edit system \u00b7 ${editRow?.name ?? ""}` : "register system";
+  const cancelDelete = (): void => {
+    setConfirmDelete(false);
+    requestAnimationFrame(() => deleteTriggerRef.current?.focus());
+  };
+
+  const stepTitle = isEdit ? `Edit system: ${editRow?.name ?? ""}` : "Register system";
   const finishLabel = isEdit
-    ? (update.isPending ? "saving \u2026" : "save changes")
-    : (create.isPending ? "creating \u2026" : "register system");
+    ? (update.isPending ? "Saving…" : "Save changes")
+    : (create.isPending ? "Creating…" : "Register system");
 
   return (
-    <div
-      style={css(
-        "position:fixed;inset:0;z-index:60;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:24px;",
-      )}
-      onClick={props.onClose}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={css(
-          "width:100%;max-width:640px;height:min(720px,calc(100vh - 48px));background:var(--surface-card);border:1px solid var(--border);border-radius:4px;box-shadow:0 12px 60px rgba(0,0,0,0.6);display:flex;flex-direction:column;position:relative;",
-        )}
+    <Dialog title={stepTitle} onClose={props.onClose} wide>
+      <WizardShell
+        steps={[{
+          id: "system",
+          title: "Connection details",
+          purpose: "Configure the SSH connection and credentials for this host. Values remain intact if saving fails.",
+        }]}
+        current={0}
+        issues={issues}
+        onBack={props.onClose}
+        backLabel="Cancel"
+        onNext={doSubmit}
+        onFinish={doSubmit}
+        finishLabel={finishLabel}
+        busy={busy}
+        error={errText}
+        onRetry={errText ? doSubmit : undefined}
+        retryLabel={isEdit ? "Retry save" : "Retry registration"}
       >
-        <button
-          type="button"
-          onClick={props.onClose}
-          aria-label="close"
-          style={{
-            ...btnGhost(),
-            position: "absolute",
-            top: 8,
-            right: 8,
-            zIndex: 2,
-          }}
-        >
-          {"\u2715"}
-        </button>
-        <WizardShell
-          steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
-          current={0}
-          issues={issues}
-          onBack={() => {}}
-          backLabel="cancel"
-          onNext={() => {}}
-          onFinish={doSubmit}
-          finishLabel={finishLabel}
-          busy={busy}
-          error={errText}
-        >
-          {isEdit ? (
-            <div
-              style={css(
-                "display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid var(--border-soft);border-radius:3px;background:var(--surface-sunk);",
-              )}
-            >
-              {confirmDelete ? (
-                <>
-                  <span style={css("font-size:11px;color:var(--status-warn);letter-spacing:0.04em;")}>
-                    delete this system?
-                  </span>
-                  <span style={css("flex:1;")} />
-                  <button type="button" onClick={doDelete} disabled={busy} style={btnDanger()}>
-                    {del.isPending ? "deleting \u2026" : "confirm delete"}
-                  </button>
-                  <button type="button" onClick={() => setConfirmDelete(false)} style={btnSecondary()}>
-                    keep
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
-                    remove this system from the registry
-                  </span>
-                  <span style={css("flex:1;")} />
-                  <button type="button" onClick={() => setConfirmDelete(true)} style={btnDanger()}>
-                    delete
-                  </button>
-                </>
-              )}
-            </div>
-          ) : null}
+        <div className="vuln-form-grid">
+          <TextField
+            id="system-name"
+            label="System name"
+            value={f.name}
+            onChange={(value) => set("name", value)}
+            required
+            initialFocus
+            error={issueFor("system-name")}
+          />
+          <TextField
+            id="system-host"
+            label="SSH host or IP"
+            value={f.host}
+            onChange={(value) => set("host", value)}
+            required
+            error={issueFor("system-host")}
+          />
+          <TextField
+            id="system-username"
+            label="SSH username"
+            value={f.username}
+            onChange={(value) => set("username", value)}
+            helpText="Account the scanner uses to log in over SSH. Defaults to root."
+          />
+          <TextField
+            id="system-port"
+            label="SSH port"
+            value={f.port}
+            onChange={(value) => set("port", value.replace(/[^0-9]/g, ""))}
+            helpText="TCP port where sshd listens. The standard port is 22."
+            inputMode="numeric"
+            error={issueFor("system-port")}
+          />
+        </div>
 
-          <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:12px;")}>
-            {textField("name", "system name", f.name, (v) => set("name", v), true)}
-            {textField("host", "ssh host / ip", f.host, (v) => set("host", v), true)}
-            {textFieldWithHelp(
-              "username",
-              "ssh username",
-              f.username,
-              (v) => set("username", v),
-              "Account the scanner logs in as over SSH. Defaults to root.",
-            )}
-            {textFieldWithHelp(
-              "port",
-              "ssh port",
-              f.port,
-              (v) => set("port", v.replace(/[^0-9]/g, "")),
-              "TCP port sshd listens on. Standard is 22.",
-            )}
-          </div>
-
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_LABEL_ROW}>
-              <span style={FIELD_SPAN}>distribution</span>
-              <FieldHelp text="Selects the OS-specific package-manager commands the scanner runs. Pick 'unknown' if you are not sure." />
-            </span>
+        <div className="vuln-form-grid">
+          <div className="vuln-field">
+            <label className="vuln-field-label" htmlFor="system-distro">Distribution</label>
             <select
+              id="system-distro"
+              className="vuln-select"
               value={f.distro}
-              onChange={(e) => set("distro", e.target.value)}
-              style={inputStyle()}
+              onChange={(event) => set("distro", event.target.value)}
+              aria-describedby="system-distro-help"
             >
-              {DISTRO_OPTIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+              {DISTRO_OPTIONS.map((distro) => <option key={distro} value={distro}>{distro}</option>)}
             </select>
-          </label>
-
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_LABEL_ROW}>
-              <span style={FIELD_SPAN}>role</span>
-              <FieldHelp text="Free-text host role or kind (e.g. vuln-scan, analysis, poc, fuzz, forensics, sandbox). Drives the role filter on the registry list. Leave blank if unspecified." />
+            <span id="system-distro-help" className="vuln-help">
+              Selects the OS-specific package-manager commands the scanner runs. Choose unknown if you are not sure.
             </span>
-            <input
-              type="text"
-              value={f.role}
-              onChange={(e) => set("role", e.target.value)}
-              maxLength={64}
-              placeholder="unspecified"
-              style={inputStyle()}
-            />
-          </label>
+          </div>
+          <TextField
+            id="system-role"
+            label="Role"
+            value={f.role}
+            onChange={(value) => set("role", value)}
+            helpText="Free-text host role, such as vuln-scan, analysis, poc, fuzz, forensics, or sandbox. This drives the registry role filter. Leave blank if unspecified."
+            placeholder="Unspecified"
+            maxLength={64}
+            error={issueFor("system-role")}
+          />
+        </div>
 
-          <label style={FIELD_LABEL}>
-            <span style={FIELD_SPAN}>description</span>
+        <div className="vuln-field">
+          <label className="vuln-field-label" htmlFor="system-description">Description</label>
+          <textarea
+            id="system-description"
+            className="vuln-textarea"
+            value={f.description}
+            onChange={(event) => set("description", event.target.value)}
+            rows={3}
+          />
+        </div>
+
+        <section className="vuln-stack" aria-labelledby="system-secrets-heading">
+          <h3 id="system-secrets-heading" className="vuln-field-label" style={{ margin: 0 }}>
+            SSH secrets{isEdit ? ": leave blank to keep existing values" : ""}
+          </h3>
+          <div className="vuln-field">
+            <label className="vuln-field-label" htmlFor="system-private-key">Private key (PEM)</label>
             <textarea
-              value={f.description}
-              onChange={(e) => set("description", e.target.value)}
-              rows={2}
-              style={css(
-                "resize:vertical;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;line-height:1.45;border-radius:3px;",
-              )}
+              id="system-private-key"
+              className="vuln-textarea vuln-textarea--code"
+              value={f.private_key}
+              onChange={(event) => set("private_key", event.target.value)}
+              rows={4}
+              placeholder={isEdit ? "Leave blank to keep the stored key" : "-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----"}
+              aria-describedby="system-private-key-help"
+              spellCheck={false}
             />
-          </label>
-
-          <div
-            style={css(
-              "border:1px dashed var(--border-soft);border-radius:3px;padding:10px 12px;display:flex;flex-direction:column;gap:9px;",
-            )}
-          >
-            <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>
-              ssh secrets {isEdit ? "\u00b7 leave blank to keep existing" : ""}
+            <span id="system-private-key-help" className="vuln-help">
+              OpenSSH or PEM private key, encrypted at rest. {isEdit ? "Enter a replacement or use the clear option below to remove the stored key." : "Leave blank when using password authentication."}
             </span>
-            <label style={FIELD_LABEL}>
-              <span style={FIELD_LABEL_ROW}>
-                <span style={FIELD_SPAN}>private key (PEM)</span>
-                <FieldHelp text="OpenSSH or PEM-format private key. Stored encrypted server-side via SecretRecord; the raw value never leaves the operator's browser except over this HTTPS submit." />
-              </span>
-              <textarea
-                value={f.private_key}
-                onChange={(e) => set("private_key", e.target.value)}
-                rows={4}
-                placeholder={isEdit ? "\u2014" : "-----BEGIN OPENSSH PRIVATE KEY-----\n\u2026\n-----END OPENSSH PRIVATE KEY-----"}
-                style={css(
-                  "resize:vertical;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;line-height:1.4;border-radius:3px;white-space:pre;",
-                )}
+            {isEdit ? <ClearToggle on={f.clearKey} set={(value) => set("clearKey", value)} label="Clear stored private key if no replacement is entered" /> : null}
+          </div>
+          <div className="vuln-form-grid">
+            <div className="vuln-field">
+              <label className="vuln-field-label" htmlFor="system-password">Password</label>
+              <input
+                id="system-password"
+                className="vuln-input"
+                type="password"
+                value={f.password}
+                onChange={(event) => set("password", event.target.value)}
+                autoComplete="new-password"
+                aria-describedby="system-password-help"
               />
-              {isEdit ? clearToggle(f.clearKey, (v) => set("clearKey", v), "clear stored key") : null}
-            </label>
-            <div style={css("display:grid;grid-template-columns:1fr 1fr;gap:12px;")}>
-              <label style={FIELD_LABEL}>
-                <span style={FIELD_LABEL_ROW}>
-                  <span style={FIELD_SPAN}>password</span>
-                  <FieldHelp text="Optional password auth. Only used when no private key is stored; encrypted at rest." />
-                </span>
-                <input
-                  type="password"
-                  value={f.password}
-                  onChange={(e) => set("password", e.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle()}
-                />
-                {isEdit ? clearToggle(f.clearPassword, (v) => set("clearPassword", v), "clear stored password") : null}
-              </label>
-              <label style={FIELD_LABEL}>
-                <span style={FIELD_LABEL_ROW}>
-                  <span style={FIELD_SPAN}>key passphrase</span>
-                  <FieldHelp text="Passphrase that unlocks the private key above. Leave blank if the key is unencrypted." />
-                </span>
-                <input
-                  type="password"
-                  value={f.private_key_passphrase}
-                  onChange={(e) => set("private_key_passphrase", e.target.value)}
-                  autoComplete="new-password"
-                  style={inputStyle()}
-                />
-                {isEdit ? clearToggle(f.clearPassphrase, (v) => set("clearPassphrase", v), "clear stored passphrase") : null}
-              </label>
+              <span id="system-password-help" className="vuln-help">
+                Optional password authentication, encrypted at rest. Used when no private key is stored.
+              </span>
+              {isEdit ? <ClearToggle on={f.clearPassword} set={(value) => set("clearPassword", value)} label="Clear stored password if no replacement is entered" /> : null}
+            </div>
+            <div className="vuln-field">
+              <label className="vuln-field-label" htmlFor="system-passphrase">Key passphrase</label>
+              <input
+                id="system-passphrase"
+                className="vuln-input"
+                type="password"
+                value={f.private_key_passphrase}
+                onChange={(event) => set("private_key_passphrase", event.target.value)}
+                autoComplete="new-password"
+                aria-describedby="system-passphrase-help"
+              />
+              <span id="system-passphrase-help" className="vuln-help">
+                Passphrase that decrypts the private key. Leave blank if the key is unencrypted.
+              </span>
+              {isEdit ? <ClearToggle on={f.clearPassphrase} set={(value) => set("clearPassphrase", value)} label="Clear stored passphrase if no replacement is entered" /> : null}
             </div>
           </div>
-        </WizardShell>
-      </div>
+        </section>
+
+        {isEdit && editRow ? (
+          <section className="vuln-stack" aria-labelledby="system-delete-heading">
+            <h3 id="system-delete-heading" className="vuln-field-label" style={{ margin: 0 }}>Delete system</h3>
+            <p className="vuln-prose">
+              Deleting {editRow.name} permanently removes its registry entry and stored SSH credentials. You will no longer be able to manage this host through this system registration.
+            </p>
+            {confirmDelete ? (
+              <>
+                <p className="vuln-error" role="alert">Confirm that you want to delete {editRow.name}. This action cannot be undone.</p>
+                <div className="vuln-actions">
+                  <button type="button" className="vuln-btn vuln-btn--danger" onClick={doDelete} disabled={busy}>
+                    {del.isPending ? "Deleting…" : `Delete ${editRow.name}`}
+                  </button>
+                  <button type="button" className="vuln-btn" onClick={cancelDelete} disabled={busy} autoFocus>
+                    Keep system
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="vuln-actions">
+                <button ref={deleteTriggerRef} type="button" className="vuln-btn vuln-btn--danger" onClick={() => setConfirmDelete(true)} disabled={busy}>
+                  Delete system
+                </button>
+              </div>
+            )}
+            {del.isError ? (
+              <p className="vuln-error" role="alert">
+                Delete failed: {apiErrDetail(del.error)} Your entries are preserved and the system remains registered. Retry when ready.
+              </p>
+            ) : null}
+          </section>
+        ) : null}
+      </WizardShell>
+    </Dialog>
+  );
+}
+
+interface TextFieldProps {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  required?: boolean;
+  helpText?: string;
+  error?: string;
+  initialFocus?: boolean;
+  placeholder?: string;
+  maxLength?: number;
+  inputMode?: "numeric";
+}
+
+function TextField(props: TextFieldProps): JSX.Element {
+  const helpId = `${props.id}-help`;
+  const errorId = `${props.id}-error`;
+  const describedBy = [props.helpText ? helpId : null, props.error ? errorId : null]
+    .filter(Boolean)
+    .join(" ") || undefined;
+  return (
+    <div className="vuln-field">
+      <label className="vuln-field-label" htmlFor={props.id}>
+        {props.label}{props.required ? " (required)" : ""}
+      </label>
+      <input
+        id={props.id}
+        name={props.id}
+        className="vuln-input"
+        type="text"
+        value={props.value}
+        onChange={(event) => props.onChange(event.target.value)}
+        required={props.required}
+        placeholder={props.placeholder}
+        maxLength={props.maxLength}
+        inputMode={props.inputMode}
+        aria-invalid={props.error ? true : undefined}
+        aria-describedby={describedBy}
+        data-dialog-initial-focus={props.initialFocus ? true : undefined}
+      />
+      {props.helpText ? <span id={helpId} className="vuln-help">{props.helpText}</span> : null}
+      {props.error ? <span id={errorId} className="vuln-error">{props.error}</span> : null}
     </div>
   );
 }
 
-function textField(
-  name: string,
-  label: string,
-  value: string,
-  onChange: (v: string) => void,
-  required: boolean = false,
-): JSX.Element {
+function ClearToggle({ on, set, label }: { on: boolean; set: (value: boolean) => void; label: string }): JSX.Element {
   return (
-    <label key={name} style={FIELD_LABEL}>
-      <span style={required ? FIELD_SPAN_REQUIRED : FIELD_SPAN}>{label}</span>
-      <input
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={inputStyle()}
-      />
+    <label className="vuln-field-label">
+      <input type="checkbox" checked={on} onChange={(event) => set(event.target.checked)} /> {label}
     </label>
-  );
-}
-
-function textFieldWithHelp(
-  name: string,
-  label: string,
-  value: string,
-  onChange: (v: string) => void,
-  helpText: string,
-): JSX.Element {
-  return (
-    <label key={name} style={FIELD_LABEL}>
-      <span style={FIELD_LABEL_ROW}>
-        <span style={FIELD_SPAN}>{label}</span>
-        <FieldHelp text={helpText} />
-      </span>
-      <input
-        type="text"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        style={inputStyle()}
-      />
-    </label>
-  );
-}
-
-function clearToggle(on: boolean, set: (v: boolean) => void, label: string): JSX.Element {
-  return (
-    <label
-      style={css(
-        "display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:11px;color:var(--text-faint);letter-spacing:0.04em;cursor:pointer;",
-      )}
-    >
-      <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
-      {label}
-    </label>
-  );
-}
-
-const FIELD_LABEL = css("display:flex;flex-direction:column;gap:5px;");
-const FIELD_LABEL_ROW = css("display:inline-flex;align-items:center;gap:6px;position:relative;");
-const FIELD_SPAN = css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);");
-const FIELD_SPAN_REQUIRED = css("font-size:11px;letter-spacing:0.06em;color:var(--text-primary);");
-
-function inputStyle(): CSSProperties {
-  return css(
-    "background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:9px 11px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:3px;",
-  );
-}
-
-function btnSecondary(): CSSProperties {
-  return css(
-    "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-muted);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:3px;cursor:pointer;",
-  );
-}
-
-function btnDanger(): CSSProperties {
-  return css(
-    "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:#ff5f87;background:#ff5f871c;border:1px solid #ff5f8759;border-radius:3px;cursor:pointer;",
-  );
-}
-
-function btnGhost(): CSSProperties {
-  return css(
-    "width:24px;height:28px;display:flex;align-items:center;justify-content:center;background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-family:inherit;font-size:12px;",
   );
 }

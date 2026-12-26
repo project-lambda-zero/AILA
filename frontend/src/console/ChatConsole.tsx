@@ -1,12 +1,14 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
+  type FormEvent,
   type JSX,
   type KeyboardEvent,
+  type ReactNode,
 } from "react";
 
 import {
@@ -22,57 +24,48 @@ import { useCreateVocabEntry, useDeleteVocabEntry } from "../api/systems";
 import { useSubmitVulnScan } from "../api/vulnerability";
 import type { ChatConsoleProps } from "./contract";
 import { useChatSession } from "./chatSessionStore";
-import { css } from "./css";
+import "./ChatConsole.css";
 import { shortCaseId } from "./ids";
-import { toast } from "./toast";
+import { MODULES } from "./nav";
+import { LlmChatTranscript, parseChatMessages } from "./pages/LlmLogEntry";
+import StructuredValue from "./pages/StructuredValue";
+import { errorText, toast } from "./toast";
 import { primaryWizardIdForModule, wizardsForModule } from "./wizards";
 
 /*
- * ChatConsole -- center panel of the console scene, ported verbatim from
- * `AILA Console.dc.html` (see renderVals: thread / suggestions / panelStyle
- * / panelBarStyle / threadStyle / composerWrapStyle / composerStyle /
- * promptStyle / sendStyle / modeBtnStyle / chip). Advanced + bound
- * investigation streams real messages from useMessages; basic (or unbound)
- * mode shows the mock's boot copy only -- no fabricated data rows.
+ * ChatConsole -- center panel of the console scene. Live sessions and proposal
+ * actions stay in this component; visual declarations live in ChatConsole.css
+ * and use the shared Sentinel semantic tokens.
  */
-
-// Mock's T palette. Standalone lookups map to CSS vars so a theme swap
-// carries; alpha-suffixed uses need literal hex because `var(--x)66` is
-// invalid CSS (the color-mix trick blows up the copied strings).
-const T = {
-  pri: "var(--text-primary)",
-  mut: "var(--text-muted)",
-  fnt: "var(--text-faint)",
-  acc: "var(--accent)",
-  ok: "var(--status-ok)",
-  info: "var(--status-info)",
-  warn: "var(--status-warn)",
-  sig: "var(--status-signal)",
-  onAcc: "var(--text-on-accent)",
-} as const;
-
-const H = {
-  pri: "#ffd7af",
-  mut: "#af8c6c",
-  fnt: "#6b563f",
-  acc: "#ff5f87",
-  ok: "#97dbbe",
-  info: "#af87d7",
-  warn: "#ffb85f",
-  sig: "#f0a8c7",
-} as const;
 
 /* ------------------------------ tiny helpers ------------------------------ */
 
 type ChipTone = "info" | "ok" | "warn" | "acc" | "sig" | "mut";
+type MessageKind = "you" | "dante" | "system" | "tool";
+type SendPhase = "idle" | "sending" | "sent" | "failed";
 
-// Mock's chip() -- exact inline style, tone drives border/color/bg via a
-// literal hex plus alpha-suffix (see comment on H above).
-function chipStyle(tone: ChipTone): CSSProperties {
-  const c = H[tone];
-  return css(
-    `display:inline-flex;align-items:center;padding:2px 7px;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap;border:1px solid ${c}66;color:${c};background:${c}14;border-radius:2px;`,
-  );
+function parseStructuredPayload(text: string): unknown | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function proposalDetails(action: DanteAction): Record<string, unknown> {
+  const details: Record<string, unknown> = {
+    action: action.kind.replaceAll("_", " "),
+  };
+  if (action.module_id) details.module = action.module_id;
+  if (action.target_id) details["target id"] = action.target_id;
+  if (action.investigation_id) details["investigation id"] = action.investigation_id;
+  if (action.query) details.query = action.query;
+  if (action.system_ids?.length) details.systems = action.system_ids;
+  if (action.key) details.key = action.key;
+  if (action.steering_text) details["steering message"] = action.steering_text;
+  return details;
 }
 
 /* -------------------------------- constants ------------------------------- */
@@ -90,8 +83,8 @@ const ADV_SUGGESTIONS: readonly string[] = [
   "scan this system for kev cves",
 ];
 
-// "+ new investigation" is rendered separately as an accent action (it opens
-// the intake wizard, not a prompt). These are the plain prompt chips.
+// New investigation is rendered separately as an accent action (it opens the
+// intake wizard, not a prompt). These are the plain prompt chips.
 const BASIC_SUGGESTIONS: readonly string[] = [
   "what can you do?",
   "open a vr investigation",
@@ -102,8 +95,9 @@ const BASIC_SUGGESTIONS: readonly string[] = [
 /* --------------------------- message row rendering ------------------------ */
 
 interface RowProps {
-  who: "you" | "dante";
+  who: MessageKind;
   meta: string;
+  timestamp?: string;
   body: string;
   chips: Array<{ label: string; tone: ChipTone }>;
   card: { id: string; conf: string; body: string } | null;
@@ -113,157 +107,187 @@ interface RowProps {
 
 interface RowRenderCtx {
   acted: Set<string>;
-  onAction: (a: DanteAction, messageId?: string) => void;
+  pendingActions: Set<string>;
+  actionErrors: Readonly<Record<string, string>>;
+  actionSuccess: Readonly<Record<string, string>>;
+  onAction: (a: DanteAction, messageId: string | undefined, actionKey: string) => void;
   onDismiss: (messageId?: string) => void;
 }
 
+function messageLabel(who: MessageKind): string {
+  if (who === "you") return "You";
+  if (who === "dante") return "Dante, assistant";
+  if (who === "tool") return "Tool";
+  return "System";
+}
+
+function MessageBody({ row }: { row: RowProps }): JSX.Element {
+  if (row.who === "tool") {
+    const payload = parseStructuredPayload(row.body);
+    if (payload !== undefined) {
+      const transcript = parseChatMessages(payload) !== null;
+      return (
+        <details className="chat-console__payload">
+          <summary>{transcript ? "View tool transcript" : "View tool arguments and result"}</summary>
+          <div className="chat-console__payload-body">
+            {transcript ? <LlmChatTranscript value={payload} /> : <StructuredValue value={payload} />}
+          </div>
+        </details>
+      );
+    }
+  }
+  return (
+    <div className={`chat-console__bubble chat-console__bubble--${row.who}`}>
+      {row.body || "No text content."}
+    </div>
+  );
+}
+
 function renderRow(key: string, r: RowProps, ctx?: RowRenderCtx): JSX.Element {
-  const you = r.who === "you";
-
-  const rowStyle = css(
-    `display:flex;flex-direction:column;align-items:${you ? "flex-end" : "flex-start"};animation:acin .32s cubic-bezier(0.22,1,0.36,1) both;`,
-  );
-  const metaStyle = css(
-    `display:flex;align-items:center;gap:8px;margin-bottom:4px;${you ? "flex-direction:row-reverse;" : ""}`,
-  );
-  const tagStyle = css(
-    `font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:700;color:${you ? T.mut : T.acc};`,
-  );
-  const bubbleStyle = css(
-    `max-width:min(680px,86%);padding:10px 13px;font-family:var(--font-sans,system-ui);font-size:13px;line-height:1.5;text-wrap:pretty;border:1px solid ${you ? "var(--border-soft)" : `${H.acc}4d`};background:${you ? "var(--surface-card)" : "color-mix(in srgb,var(--accent) 7%,var(--surface-card))"};color:${you ? T.mut : T.pri};border-radius:3px;${you ? "" : "box-shadow:0 0 22px rgba(255,95,135,0.07);"}`,
-  );
-  const metaStampStyle = css(
-    "color:var(--text-faint);font-size:11px;letter-spacing:0.08em;",
-  );
-  const cardStyle = css(
-    `max-width:min(680px,86%);margin-top:8px;padding:9px 11px;border:1px solid ${H.info}59;background:var(--surface-sunk);border-left:2px solid ${T.info};border-radius:2px;`,
-  );
-  const cardBadgeStyle = css(
-    `display:inline-flex;align-items:center;padding:1px 6px;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;border:1px solid ${T.info};color:${T.info};background:${H.info}1a;border-radius:2px;`,
-  );
-  const cardIdStyle = css(
-    "font-size:11px;color:var(--text-faint);letter-spacing:0.06em;",
-  );
-  const cardConfStyle = css(
-    `font-size:11px;color:${T.mut};letter-spacing:0.04em;`,
-  );
-  const cardBodyStyle = css(
-    "margin-top:6px;font-family:var(--font-sans,system-ui);font-size:12px;line-height:1.4;color:var(--text-primary);text-wrap:pretty;",
-  );
-  const chipsRowStyle = css(
-    `display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;${you ? "justify-content:flex-end;" : ""}`,
-  );
-
-  const actionsRowStyle = css(
-    "display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;",
-  );
-  const proposalSummaryStyle = css(
-    `flex:1 1 100%;font-size:11px;line-height:1.4;color:${T.mut};margin-bottom:2px;`,
-  );
-  const actionBtnBase =
-    `padding:5px 11px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;border-radius:2px;cursor:pointer;white-space:nowrap;`;
-  const confirmBtnStyle = css(
-    `${actionBtnBase}color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);box-shadow:0 0 12px rgba(255,95,135,0.28);`,
-  );
-  const dismissBtnStyle = css(
-    `${actionBtnBase}color:${T.mut};background:var(--surface-card);border:1px solid var(--border-soft);`,
-  );
-  const inertBtnStyle = css(
-    `${actionBtnBase}color:${T.fnt};background:var(--surface-sunk);border:1px solid var(--border-soft);cursor:default;opacity:0.55;`,
-  );
-  const wizardBtnStyle = css(
-    `${actionBtnBase}color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid ${H.acc}66;`,
-  );
-
   const actions = r.actions ?? [];
   const rowIsDante = r.who === "dante";
   const isActed = Boolean(r.messageId && ctx?.acted.has(r.messageId));
+  const label = messageLabel(r.who);
 
   return (
-    <div key={key} style={rowStyle}>
-      <div style={metaStyle}>
-        <span style={tagStyle}>{r.who}</span>
-        <span style={metaStampStyle}>{r.meta}</span>
-      </div>
-      <div style={bubbleStyle}>{r.body}</div>
+    <article
+      key={key}
+      className={`chat-console__message chat-console__message--${r.who}`}
+      aria-label={`${label} message${r.meta ? ` at ${r.meta}` : ""}`}
+    >
+      <header className="chat-console__message-meta">
+        <span className="chat-console__message-tag">{label}</span>
+        {r.meta ? (
+          <time className="chat-console__message-stamp" dateTime={r.timestamp}>{r.meta}</time>
+        ) : null}
+      </header>
+      <MessageBody row={r} />
       {r.card ? (
-        <div style={cardStyle}>
-          <div style={css("display:flex;align-items:center;gap:8px;")}>
-            <span style={cardBadgeStyle}>hypothesis</span>
-            <span style={cardIdStyle}>{r.card.id}</span>
-            <span style={css("flex:1;")} />
-            <span style={cardConfStyle}>{r.card.conf}</span>
+        <section className="chat-console__hypothesis" aria-label="Hypothesis">
+          <div className="chat-console__hypothesis-head">
+            <span className="chat-console__hypothesis-badge">Hypothesis</span>
+            <span className="chat-console__hypothesis-id">{r.card.id}</span>
+            <span aria-hidden="true" className="chat-console__hypothesis-spacer" />
+            <span className="chat-console__hypothesis-confidence">{r.card.conf}</span>
           </div>
-          <div style={cardBodyStyle}>{r.card.body}</div>
-        </div>
+          <div className="chat-console__hypothesis-body">{r.card.body}</div>
+        </section>
       ) : null}
       {r.chips.length > 0 ? (
-        <div style={chipsRowStyle}>
+        <div className="chat-console__chips">
           {r.chips.map((c, i) => (
-            <span key={`${c.label}-${i}`} style={chipStyle(c.tone)}>
+            <span key={`${c.label}-${i}`} className={`chat-console__chip chat-console__chip--${c.tone}`}>
               {c.label}
             </span>
           ))}
         </div>
       ) : null}
       {rowIsDante && actions.length > 0 && ctx ? (
-        <div style={actionsRowStyle}>
+        <div className="chat-console__actions" role="group" aria-label="Proposed actions">
           {actions.map((a, i) => {
             const aKey = `${r.messageId ?? key}-a${i}`;
+            const pending = ctx.pendingActions.has(aKey);
+            const actionError = isActed ? undefined : ctx.actionErrors[aKey];
+            const actionSuccess = ctx.actionSuccess[aKey];
+            const steering = a.kind === "steer_investigation";
             if (a.kind === "open_wizard") {
-              const label = a.label || `open ${a.module_id ?? "module"} wizard`;
+              const actionLabel = a.label || `Open ${a.module_id ?? "module"} wizard`;
               return (
-                <button
-                  key={aKey}
-                  type="button"
-                  onClick={() => ctx.onAction(a, r.messageId)}
-                  style={wizardBtnStyle}
-                >
-                  {label}
-                </button>
+                <section key={aKey} className="chat-console__proposal" aria-label={actionLabel}>
+                  {a.summary ? <p className="chat-console__proposal-summary">{a.summary}</p> : null}
+                  <div className="chat-console__proposal-controls">
+                    <button
+                      type="button"
+                      onClick={() => ctx.onAction(a, r.messageId, aKey)}
+                      className="chat-console__action chat-console__action--wizard"
+                    >
+                      {actionLabel}
+                    </button>
+                  </div>
+                  {actionError ? (
+                    <div className="chat-console__proposal-error" role="alert">
+                      <strong>Workflow unavailable.</strong> {actionError}
+                    </div>
+                  ) : null}
+                  <details className="chat-console__proposal-details">
+                    <summary>Proposal details</summary>
+                    <StructuredValue value={proposalDetails(a)} />
+                  </details>
+                </section>
               );
             }
-            // Mutation kinds render a summary + confirm/dismiss pair. Once
-            // acted, the buttons flip inert (Set<messageId> in the root
-            // tracks this) so a proposal can be run at most once.
+            // Mutation kinds render a summary + confirm/dismiss pair. A
+            // successful or dismissed proposal is resolved at most once; a
+            // failed proposal stays available for an explicit retry.
             return (
-              <div key={aKey} style={actionsRowStyle}>
-                {a.summary ? <div style={proposalSummaryStyle}>{a.summary}</div> : null}
-                <button
-                  type="button"
-                  disabled={isActed}
-                  onClick={() => ctx.onAction(a, r.messageId)}
-                  style={isActed ? inertBtnStyle : confirmBtnStyle}
-                >
-                  {isActed ? "done" : (a.label || "confirm")}
-                </button>
-                <button
-                  type="button"
-                  disabled={isActed}
-                  onClick={() => ctx.onDismiss(r.messageId)}
-                  style={isActed ? inertBtnStyle : dismissBtnStyle}
-                >
-                  dismiss
-                </button>
-              </div>
+              <section key={aKey} className="chat-console__proposal" aria-label={a.label || "Proposed action"}>
+                {a.summary ? <p className="chat-console__proposal-summary">{a.summary}</p> : null}
+                <div className="chat-console__proposal-controls">
+                  <button
+                    type="button"
+                    disabled={isActed || pending}
+                    onClick={() => ctx.onAction(a, r.messageId, aKey)}
+                    className={`chat-console__action chat-console__action--${isActed ? "inert" : "confirm"}`}
+                  >
+                    {pending
+                      ? steering ? "Sending…" : "Working…"
+                      : isActed
+                        ? steering && actionSuccess ? "Sent" : "Done"
+                        : actionError
+                          ? `Retry ${a.label || "action"}`
+                          : (a.label || "Confirm")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isActed || pending}
+                    onClick={() => ctx.onDismiss(r.messageId)}
+                    className={`chat-console__action chat-console__action--${isActed ? "inert" : "dismiss"}`}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                {pending || actionSuccess ? (
+                  <p className="chat-console__proposal-status" role="status">
+                    {pending
+                      ? steering ? "Sending steering message…" : "Submitting this proposal…"
+                      : actionSuccess}
+                  </p>
+                ) : null}
+                {actionError ? (
+                  <div className="chat-console__proposal-error" role="alert">
+                    <strong>{steering ? "Steering message failed." : "Proposal not completed."}</strong> {actionError} Review the error, then retry or dismiss this proposal.
+                  </div>
+                ) : null}
+                <details className="chat-console__proposal-details">
+                  <summary>Proposal details</summary>
+                  <StructuredValue value={proposalDetails(a)} />
+                </details>
+              </section>
             );
           })}
         </div>
       ) : null}
-    </div>
+    </article>
   );
 }
 
 // Bind one live Message to a RowProps -- no fabrication: every value
 function bindSessionMessage(m: SessionMessage): RowProps {
-  const you = m.role === "user";
+  const role: string = m.role;
+  const who: MessageKind = role === "user"
+    ? "you"
+    : role === "assistant"
+      ? "dante"
+      : role === "tool"
+        ? "tool"
+        : "system";
   const chips: Array<{ label: string; tone: ChipTone }> = [];
-  if (m.role === "assistant") chips.push({ label: "dante", tone: "acc" });
 
   const meta = m.created_at ? new Date(m.created_at).toLocaleTimeString() : "";
   return {
-    who: you ? "you" : "dante",
+    who,
     meta,
+    timestamp: m.created_at,
     body: m.content,
     chips,
     card: null,
@@ -275,19 +299,46 @@ function bindSessionMessage(m: SessionMessage): RowProps {
 /* ---------------------------------- root ---------------------------------- */
 
 export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
-  const { mode, moduleId, investigationId, onToggleMode, onOpenIntake, onOpenWizard, onOpenXray, dockOpen } =
-    props;
+  const {
+    mode,
+    moduleId,
+    investigationId,
+    investigationTitle,
+    onToggleMode,
+    onOpenIntake,
+    onOpenWizard,
+    onOpenXray,
+    dockOpen,
+  } = props;
   const adv = mode === "advanced";
 
   const [draft, setDraft] = useState<string>("");
-  // Chat's `+ open wizard \u25be` picker toggle. Closed by default; closes on
-  // selection or when the operator clicks the button again.
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // Message ids for which the operator has already confirmed or dismissed a
   // dante proposal. Prevents double-firing a mutation from the same row.
   const [acted, setActed] = useState<Set<string>>(() => new Set<string>());
+  const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set<string>());
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
+  const [actionSuccess, setActionSuccess] = useState<Record<string, string>>({});
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [newChatError, setNewChatError] = useState<string | null>(null);
+  const [following, setFollowing] = useState<boolean>(true);
+  const [sendPhase, setSendPhase] = useState<SendPhase>("idle");
+  const sending = sendPhase === "sending";
+  const sendInFlight = useRef<boolean>(false);
+  const pendingActionKeys = useRef<Set<string>>(new Set<string>());
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const wizardPickerRef = useRef<HTMLSpanElement | null>(null);
+  const wizardButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wizardMenuRef = useRef<HTMLDivElement | null>(null);
+  const promptSummaryRef = useRef<HTMLElement | null>(null);
+  const wizardInitialFocus = useRef<"first" | "last">("first");
+  const inputId = useId();
+  const inputHelpId = useId();
+  const wizardMenuId = useId();
+  const welcomeId = useId();
   // Session|mode key whose initial scroll-to-latest has been applied.
   const scrolledKey = useRef<string | null>(null);
   // True while the operator's view sits at (or within BOTTOM_SLACK_PX of) the
@@ -327,6 +378,7 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
       if (!messagesData) return;
       scrolledKey.current = scrollKey;
       pinnedToBottom.current = true;
+      setFollowing(true);
       el.scrollTop = el.scrollHeight;
       return;
     }
@@ -336,33 +388,53 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
   const onThreadScroll = (): void => {
     const el = threadRef.current;
     if (!el) return;
-    pinnedToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+    const atLatest = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK_PX;
+    pinnedToBottom.current = atLatest;
+    setFollowing(atLatest);
   };
 
-  const bindLabel = investigationId ? shortCaseId(moduleId, investigationId) : moduleId;
+  const jumpToLatest = (): void => {
+    const el = threadRef.current;
+    if (!el) return;
+    pinnedToBottom.current = true;
+    setFollowing(true);
+    el.scrollTop = el.scrollHeight;
+    // The jump button disappears after use; keep keyboard focus in the thread.
+    el.focus({ preventScroll: true });
+  };
+
+  const moduleLabel = MODULES.find((item) => item.id === moduleId)?.label ?? moduleId;
+  const bindLabel = investigationId ? shortCaseId(moduleId, investigationId) : moduleLabel;
+  const contextLabel = investigationId
+    ? `${investigationTitle || bindLabel} (${bindLabel})`
+    : moduleLabel;
 
   const promptGlyph = adv ? `${moduleId}:` : ">";
   const placeholder = adv
-    ? `ask about ${bindLabel} \u2014 dissent, evidence, next action\u2026`
-    : "describe a target or ask platform assistant\u2026";
-  const modeLabel = adv ? "advanced \u25be" : "basic \u25be";
+    ? `Ask about ${bindLabel}: dissent, evidence, or next action`
+    : "Describe a target or ask the platform assistant";
   const suggestions = adv ? ADV_SUGGESTIONS : BASIC_SUGGESTIONS;
+  const availableWizards = wizardsForModule(moduleId);
 
   const trimmed = draft.trim();
   // Local flag spans the whole send (create-session then post), so the gap
   // between the two mutations cannot admit a second send.
-  const [sending, setSending] = useState<boolean>(false);
-
   const canSend = trimmed.length > 0 && !sending;
+  const startingNewChat = createSession.isPending && !sending;
 
   // The draft is cleared only after the message is accepted; a failed send
-  // leaves the text in the composer and reports the error.
+  // leaves the text in the composer and reports the error beside Retry.
   const doSend = (): void => {
-    if (!canSend) return;
+    if (!canSend || sendInFlight.current) return;
     const content = trimmed;
-    setSending(true);
+    sendInFlight.current = true;
+    setSendPhase("sending");
+    setSendError(null);
     const failSend = (err: unknown): void => {
-      setSending(false);
+      sendInFlight.current = false;
+      setSendPhase("failed");
+      const message = errorText(err, "Dante could not receive the message. Check your connection and try again.");
+      setSendError(message);
       toast.fail("send message", err);
     };
     const post = (sessionId?: string): void => {
@@ -370,7 +442,9 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
         { content, sessionId },
         {
           onSuccess: () => {
-            setSending(false);
+            sendInFlight.current = false;
+            setSendPhase("sent");
+            setSendError(null);
             // Keep text the operator typed while the send was in flight.
             setDraft((current) => (current.trim() === content ? "" : current));
           },
@@ -406,67 +480,129 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
     });
   };
 
+  const beginAction = (actionKey: string): boolean => {
+    if (pendingActionKeys.current.has(actionKey)) return false;
+    pendingActionKeys.current.add(actionKey);
+    setPendingActions((current) => new Set(current).add(actionKey));
+    setActionErrors((current) => {
+      if (!(actionKey in current)) return current;
+      const next = { ...current };
+      delete next[actionKey];
+      return next;
+    });
+    return true;
+  };
+
+  const finishAction = (actionKey: string): void => {
+    pendingActionKeys.current.delete(actionKey);
+    setPendingActions((current) => {
+      const next = new Set(current);
+      next.delete(actionKey);
+      return next;
+    });
+  };
+
+  const completeAction = (messageId: string | undefined, actionKey: string, success: string): void => {
+    markActed(messageId);
+    finishAction(actionKey);
+    setActionSuccess((current) => ({ ...current, [actionKey]: success }));
+    toast.success(success);
+  };
+
+  const failAction = (actionKey: string, label: string, err: unknown): void => {
+    finishAction(actionKey);
+    setActionErrors((current) => ({
+      ...current,
+      [actionKey]: errorText(err, "The platform did not accept the request."),
+    }));
+    toast.fail(label, err);
+  };
+
   // Dispatch a dante proposal against the existing hook that owns the
   // matching real mutation. open_wizard is a pure UI gesture (no mutation,
   // no acted flag needed). enqueue_scan / create_tag / delete_tag each map
   // to the same hook the operator would trigger by hand elsewhere in the UI.
-  const onAction = (a: DanteAction, messageId?: string): void => {
+  const onAction = (a: DanteAction, messageId: string | undefined, actionKey: string): void => {
     if (a.kind === "open_wizard") {
       // Resolve via the registry so dante can never propose a wizard that has
-      // no working surface. Falls through silently when the module has no
-      // registered primary wizard.
+      // no working surface.
       const wid = primaryWizardIdForModule(a.module_id ?? moduleId);
-      if (wid) onOpenWizard(wid, { targetId: a.target_id ?? undefined });
+      if (wid) {
+        onOpenWizard(wid, { targetId: a.target_id ?? undefined });
+      } else {
+        setActionErrors((current) => ({
+          ...current,
+          [actionKey]: "No guided workflow is registered for this module. Choose Open wizard below to see available workflows.",
+        }));
+      }
       return;
     }
     if (a.kind === "enqueue_scan") {
       const query = (a.query ?? "").trim();
-      if (!query) return;
+      if (!query) {
+        setActionErrors((current) => ({ ...current, [actionKey]: "The scan proposal has no query. Ask Dante for a revised proposal." }));
+        return;
+      }
+      if (!beginAction(actionKey)) return;
       submitVulnScan.mutate(
         { query_text: query, targets: a.system_ids ?? [] },
-        { onSettled: () => markActed(messageId) },
+        {
+          onSuccess: () => completeAction(messageId, actionKey, "Scan request submitted."),
+          onError: (err) => failAction(actionKey, "submit scan", err),
+        },
       );
-      markActed(messageId);
       return;
     }
     if (a.kind === "create_tag") {
       const key = (a.key ?? "").trim();
-      if (!key) return;
+      if (!key) {
+        setActionErrors((current) => ({ ...current, [actionKey]: "The tag proposal has no key. Ask Dante for a revised proposal." }));
+        return;
+      }
+      if (!beginAction(actionKey)) return;
       createVocab.mutate(
         { tag_key: key, description: a.summary ?? "" },
-        { onSettled: () => markActed(messageId) },
+        {
+          onSuccess: () => completeAction(messageId, actionKey, "Tag created."),
+          onError: (err) => failAction(actionKey, "create tag", err),
+        },
       );
-      markActed(messageId);
       return;
     }
     if (a.kind === "delete_tag") {
       const key = (a.key ?? "").trim();
-      if (!key) return;
-      deleteVocab.mutate(key, { onSettled: () => markActed(messageId) });
-      markActed(messageId);
+      if (!key) {
+        setActionErrors((current) => ({ ...current, [actionKey]: "The deletion proposal has no tag key. Ask Dante for a revised proposal." }));
+        return;
+      }
+      if (!beginAction(actionKey)) return;
+      deleteVocab.mutate(key, {
+        onSuccess: () => completeAction(messageId, actionKey, "Tag deleted."),
+        onError: (err) => failAction(actionKey, "delete tag", err),
+      });
       return;
     }
     if (a.kind === "steer_investigation") {
       const invId = a.investigation_id;
       const text = a.steering_text;
-      if (!invId || !text) return;
+      if (!invId || !text) {
+        setActionErrors((current) => ({ ...current, [actionKey]: "The steering proposal is missing its investigation or message. Ask Dante for a revised proposal." }));
+        return;
+      }
+      if (!beginAction(actionKey)) return;
       const mod = a.module_id || "vr";
       apiFetch(`/${mod}/investigations/${invId}/messages`, {
         method: "POST",
         body: JSON.stringify({ text }),
       })
-        .then(() => {
-          markActed(messageId);
-        })
-        .catch((err) => {
-          console.error("Failed to post steering message to investigation:", err);
-          markActed(messageId);
-        });
-      return;
+        .then(() => completeAction(messageId, actionKey, "Steering message sent."))
+        .catch((err: unknown) => failAction(actionKey, "send steering message", err));
     }
   };
 
   const handleNewChat = (): void => {
+    if (startingNewChat || sending) return;
+    setNewChatError(null);
     createSession.mutate(
       { title: "New Conversation" },
       {
@@ -474,13 +610,24 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
           setActiveSessionId(newSess.session_id);
           setDraft("");
           setActed(new Set<string>());
+          pendingActionKeys.current.clear();
+          setPendingActions(new Set<string>());
+          setActionErrors({});
+          setActionSuccess({});
+          setSendPhase("idle");
+          setSendError(null);
+          setNewChatError(null);
+          inputRef.current?.focus();
         },
-        onError: (err) => toast.fail("new chat", err),
+        onError: (err) => {
+          setNewChatError(errorText(err, "The platform did not create a conversation. Try again."));
+          toast.fail("start new chat", err);
+        },
       },
     );
   };
 
-  const rowCtx: RowRenderCtx = { acted, onAction, onDismiss: markActed };
+  const rowCtx: RowRenderCtx = { acted, pendingActions, actionErrors, actionSuccess, onAction, onDismiss: markActed };
 
   // Publish the resolved chat session id + acted-message-id set to the shared
   // store so the dante-actions widget can render pending proposals from the
@@ -495,205 +642,395 @@ export default function ChatConsole(props: ChatConsoleProps): JSX.Element {
     publishActedIds(Array.from(acted));
   }, [acted, publishActedIds]);
 
-  const onKey = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
+  useEffect(() => {
+    setPickerOpen(false);
+  }, [moduleId]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const items = Array.from(
+      wizardMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    const initial = wizardInitialFocus.current === "last" ? items[items.length - 1] : items[0];
+    initial?.focus();
+    const closeOnOutsidePointer = (event: PointerEvent): void => {
+      if (!wizardPickerRef.current?.contains(event.target as Node)) setPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
+  }, [pickerOpen]);
+
+  const openWizardMenu = (initial: "first" | "last" = "first"): void => {
+    wizardInitialFocus.current = initial;
+    setPickerOpen(true);
+  };
+
+  const onWizardTriggerKey = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      openWizardMenu(event.key === "ArrowUp" ? "last" : "first");
+    }
+  };
+
+  const onWizardMenuKey = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const items = Array.from(
+      wizardMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setPickerOpen(false);
+      wizardButtonRef.current?.focus();
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      setPickerOpen(false);
+      if (event.shiftKey) {
+        wizardButtonRef.current?.focus();
+      } else {
+        promptSummaryRef.current?.focus();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      const next = event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (current + 1 + items.length) % items.length
+            : (current - 1 + items.length) % items.length;
+      items[next]?.focus();
+      return;
+    }
+    if (event.key.length === 1 && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const prefix = event.key.toLocaleLowerCase();
+      const start = Math.max(0, current + 1);
+      const ordered = [...items.slice(start), ...items.slice(0, start)];
+      ordered.find((item) => item.textContent?.trim().toLocaleLowerCase().startsWith(prefix))?.focus();
+    }
+  };
+
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
       doSend();
     }
   };
 
-  /* ------------------------------- styles -------------------------------- */
-
-  const panelStyle = css(
-    "flex:1;min-height:0;width:100%;max-width:820px;margin:20px auto 0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:4px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);box-shadow:0 0 46px rgba(255,95,135,0.09),inset 1px 1px 0 rgba(255,255,255,0.03),inset -1px -1px 0 rgba(0,0,0,0.5);backdrop-filter:blur(3px);",
-  );
-  const panelBarStyle = css(
-    "flex:0 0 26px;height:26px;display:flex;align-items:center;gap:9px;padding:0 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-muted);",
-  );
-  const panelBarDot = css(
-    "width:7px;height:7px;flex:0 0 auto;background:var(--accent);box-shadow:0 0 7px var(--accent);",
-  );
-  const panelBarLabel = css(
-    "color:var(--text-primary);letter-spacing:0.14em;",
-  );
-  const panelBarHatch = css(
-    "height:2px;flex:1;background-image:repeating-linear-gradient(135deg,var(--border) 0 1px,transparent 1px 3px);",
-  );
-
-  const threadStyle = css(
-    "flex:1;min-height:0;width:100%;overflow:auto;padding:18px 18px 12px;display:flex;flex-direction:column;gap:16px;margin-top:0;",
-  );
-  const emptyStyle = css(
-    `color:${T.mut};font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;`,
-  );
-
-  const composerWrapStyle = css(
-    "flex:0 0 auto;width:100%;padding:10px 14px 12px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-sunk) 60%,transparent);" +
-      (dockOpen ? "padding-bottom:52px;" : ""),
-  );
-  const suggestionsRow = css(
-    "display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px;",
-  );
-  const suggestionBtn = css(
-    `padding:5px 10px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:${T.mut};background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;white-space:nowrap;`,
-  );
-  const newInvBtn = css(
-    `padding:5px 10px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);border:1px solid ${H.acc}66;border-radius:2px;cursor:pointer;white-space:nowrap;`,
-  );
-  const xrayBtnStyle = css(
-    `flex:0 0 auto;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--accent);background:transparent;border:0;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;padding:0 4px;`,
-  );
-  const composerStyle = css(
-    `display:flex;align-items:center;gap:9px;padding:6px 8px 6px 12px;background:var(--surface-card);border:1px solid ${H.acc}59;border-radius:3px;box-shadow:0 0 30px rgba(255,95,135,0.12),var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));`,
-  );
-  const promptStyle = css(
-    "flex:0 0 auto;color:var(--accent);font-size:13px;font-weight:700;",
-  );
-  const inputStyle = css(
-    "flex:1;min-width:0;background:transparent;border:0;outline:none;color:var(--text-primary);font-family:var(--font-mono);font-size:13px;letter-spacing:0.01em;",
-  );
-  const modeBtnStyle = css(
-    `flex:0 0 auto;padding:0 10px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${adv ? T.acc : T.mut};background:transparent;border:1px solid ${adv ? `${H.acc}66` : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-  );
-  const sendBase =
-    "flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;text-transform:uppercase;color:var(--text-on-accent);background:var(--accent);border:1px solid var(--accent);border-radius:2px;cursor:pointer;box-shadow:0 0 16px rgba(255,95,135,0.3);";
-  const sendStyle = css(
-    canSend ? sendBase : `${sendBase}opacity:0.45;cursor:not-allowed;`,
-  );
-  const sendLabelStyle = css("letter-spacing:0.1em;");
-  const sendArrowStyle = css("font-size:11px;");
+  const applySuggestion = (suggestion: string): void => {
+    setDraft(suggestion);
+    inputRef.current?.focus();
+  };
 
   /* ------------------------------- thread -------------------------------- */
 
-  let threadContent: JSX.Element | JSX.Element[];
-  if (sessionMessagesQ.isLoading && !sessionMessagesQ.data) {
-    threadContent = <div key="_load" style={emptyStyle}>connecting to assistant session...</div>;
+  const initialSessionError = !activeSessionId && sessionsQ.isError && !sessionsQ.data;
+  const initialMessageError = Boolean(activeSessionId && sessionMessagesQ.isError && !sessionMessagesQ.data);
+  const loading = (!activeSessionId && sessionsQ.isLoading)
+    || Boolean(activeSessionId && sessionMessagesQ.isLoading && !sessionMessagesQ.data);
+  const showWelcome = !loading && !initialSessionError && !initialMessageError && sessionMessages.length === 0;
+
+  let threadContent: ReactNode;
+  if (loading) {
+    threadContent = (
+      <div className="chat-console__loading" role="status" aria-busy="true">
+        <strong>Loading your conversation…</strong>
+        <span>Messages and proposed actions will appear here.</span>
+      </div>
+    );
+  } else if (initialSessionError || initialMessageError) {
+    const error = initialSessionError ? sessionsQ.error : sessionMessagesQ.error;
+    threadContent = (
+      <div className="chat-console__inline-error" role="alert">
+        <strong>Couldn’t load this conversation.</strong>
+        <p>{errorText(error, "The conversation service is unavailable.")}</p>
+        <p>You can retry without losing your current draft.</p>
+        <button
+          type="button"
+          className="chat-console__action chat-console__action--dismiss"
+          onClick={() => void (initialSessionError ? sessionsQ.refetch() : sessionMessagesQ.refetch())}
+        >
+          Retry loading
+        </button>
+      </div>
+    );
   } else if (sessionMessages.length === 0) {
-    threadContent = [];
+    threadContent = (
+      <section className="chat-console__empty" aria-labelledby={welcomeId}>
+        <h2 id={welcomeId}>What would you like to investigate?</h2>
+        <p>
+          Ask Dante about targets, findings, evidence, or next steps. Dante can propose scans,
+          investigation workflows, and vocabulary changes; you review every consequential action before it runs.
+        </p>
+        <div className="chat-console__context-card">
+          <span>Current context</span>
+          <strong>{contextLabel}</strong>
+          <small>{investigationId ? "Replies can use this bound investigation." : "No investigation is bound. You can still ask general questions."}</small>
+        </div>
+        <div className="chat-console__welcome-actions">
+          {!adv ? (
+            <button
+              type="button"
+              onClick={() => onOpenIntake()}
+              className="chat-console__action chat-console__action--confirm"
+            >
+              New investigation
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => applySuggestion("what can you do?")}
+            className="chat-console__action chat-console__action--dismiss"
+          >
+            Ask what Dante can do
+          </button>
+        </div>
+      </section>
+    );
   } else {
     threadContent = sessionMessages.map((m) => renderRow(m.message_id, bindSessionMessage(m), rowCtx));
   }
 
   /* -------------------------------- render ------------------------------- */
 
+  const rootClasses = [
+    "chat-console",
+    dockOpen ? "chat-console--dock-open" : "",
+    sessionMessages.length === 0 ? "chat-console--welcome" : "",
+  ].filter(Boolean).join(" ");
+
   return (
-    <div style={panelStyle}>
-      <div style={panelBarStyle}>
-        <span style={panelBarDot} />
-        <span style={panelBarLabel}>dante</span>
-        <span aria-hidden="true" style={panelBarHatch} />
-        <button
-          type="button"
-          onClick={handleNewChat}
-          title="Start a fresh chat session"
-          style={{
-            background: "transparent",
-            border: "1px solid var(--border-soft)",
-            borderRadius: "2px",
-            color: "var(--text-muted)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 11,
-            letterSpacing: "0.1em",
-            textTransform: "uppercase",
-            padding: "2px 7px",
-            cursor: "pointer",
-          }}
+    <section className={rootClasses} aria-label="Dante security operations chat">
+      <header className="chat-console__bar">
+        <div className="chat-console__bar-heading">
+          <h1>Dante</h1>
+          <span>Operations assistant</span>
+        </div>
+        <span className="chat-console__bar-context">
+          {investigationId ? `Bound investigation: ${contextLabel}` : `Context: ${moduleLabel}`}
+        </span>
+        <span aria-hidden="true" className="chat-console__bar-hatch" />
+        <div className="chat-console__bar-actions">
+          <button
+            type="button"
+            onClick={handleNewChat}
+            disabled={startingNewChat || sending}
+            title="Start a fresh chat session"
+            className="chat-console__new-chat"
+          >
+            {startingNewChat ? "Starting…" : "New chat"}
+          </button>
+          {adv && investigationId && onOpenXray ? (
+            <button type="button" onClick={onOpenXray} className="chat-console__xray">
+              Open X-Ray
+            </button>
+          ) : null}
+        </div>
+      </header>
+
+      <div className="chat-console__thread-wrap">
+        {sessionMessagesQ.isError && sessionMessagesQ.data ? (
+          <div className="chat-console__stale" role="alert">
+            <span><strong>Showing the last loaded messages.</strong> {errorText(sessionMessagesQ.error, "Refresh failed.")}</span>
+            <button type="button" onClick={() => void sessionMessagesQ.refetch()}>Retry refresh</button>
+          </div>
+        ) : null}
+        <div
+          ref={threadRef}
+          className="chat-console__thread"
+          role="log"
+          aria-label="Conversation with Dante"
+          aria-live="polite"
+          aria-relevant="additions"
+          aria-busy={sending}
+          tabIndex={0}
+          onScroll={onThreadScroll}
         >
-          + new chat
-        </button>
-        {adv && investigationId && onOpenXray ? (
-          <button type="button" onClick={onOpenXray} style={xrayBtnStyle}>
-            x-ray {"\u25b8"}
+          {threadContent}
+          {sending && sessionMessages.length > 0 ? (
+            <div className="chat-console__working" role="status">
+              <strong>Dante is working.</strong> Sending your message and waiting for the reply.
+            </div>
+          ) : null}
+        </div>
+        {!following && sessionMessages.length > 0 ? (
+          <button type="button" className="chat-console__jump-latest" onClick={jumpToLatest}>
+            Jump to latest messages
           </button>
         ) : null}
       </div>
 
-      <div ref={threadRef} style={threadStyle} onScroll={onThreadScroll}>
-        {threadContent}
-      </div>
-
-      <div style={composerWrapStyle}>
-        <div style={suggestionsRow}>
-          {!adv ? (
-            <button key="_new" type="button" onClick={() => onOpenIntake()} style={newInvBtn}>
-              {"\uff0b new investigation"}
+      <div className="chat-console__composer">
+        <div className="chat-console__suggestions" role="group" aria-label="Chat actions">
+          {!adv && !showWelcome ? (
+            <button
+              type="button"
+              onClick={() => onOpenIntake()}
+              className="chat-console__suggestion chat-console__suggestion--accent"
+            >
+              New investigation
             </button>
           ) : null}
-          {wizardsForModule(moduleId).length > 0 ? (
-            <span key="_wizpick" style={{ position: "relative", display: "inline-flex" }}>
+          {availableWizards.length > 0 ? (
+            <span
+              ref={wizardPickerRef}
+              className="chat-console__wizard-picker"
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPickerOpen(false);
+              }}
+            >
               <button
+                ref={wizardButtonRef}
                 type="button"
                 aria-haspopup="menu"
                 aria-expanded={pickerOpen}
-                onClick={() => setPickerOpen((v) => !v)}
-                style={newInvBtn}
+                aria-controls={pickerOpen ? wizardMenuId : undefined}
+                onKeyDown={onWizardTriggerKey}
+                onClick={() => {
+                  if (pickerOpen) {
+                    setPickerOpen(false);
+                  } else {
+                    openWizardMenu();
+                  }
+                }}
+                className="chat-console__suggestion chat-console__suggestion--accent"
               >
-                {"\uff0b open wizard \u25be"}
+                Open wizard <span aria-hidden="true">▾</span>
               </button>
               {pickerOpen ? (
                 <div
+                  ref={wizardMenuRef}
+                  id={wizardMenuId}
                   role="menu"
-                  style={css(
-                    "position:absolute;left:0;top:calc(100% + 4px);z-index:6;min-width:260px;padding:5px;background:var(--surface-chrome);border:1px solid var(--border);border-radius:3px;box-shadow:0 10px 30px rgba(0,0,0,0.55);display:flex;flex-direction:column;gap:2px;",
-                  )}
+                  aria-label="Available guided workflows"
+                  className="chat-console__wizard-menu"
+                  onKeyDown={onWizardMenuKey}
                 >
-                  {wizardsForModule(moduleId).map((w) => (
+                  {availableWizards.map((wizard) => (
                     <button
-                      key={w.id}
+                      key={wizard.id}
                       type="button"
                       role="menuitem"
+                      tabIndex={-1}
                       onClick={() => {
                         setPickerOpen(false);
-                        onOpenWizard(w.id);
+                        wizardButtonRef.current?.focus();
+                        onOpenWizard(wizard.id);
                       }}
-                      style={css(
-                        "display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 9px;background:transparent;border:0;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;letter-spacing:0.02em;cursor:pointer;text-align:left;border-radius:2px;",
-                      )}
+                      className="chat-console__wizard-option"
                     >
-                      <span style={{ color: "var(--accent)", letterSpacing: "0.06em" }}>{w.label}</span>
-                      <span style={{ color: "var(--text-muted)", fontSize: 11, letterSpacing: "0.02em" }}>{w.purpose}</span>
+                      <span className="chat-console__wizard-option-label">{wizard.label}</span>
+                      <span className="chat-console__wizard-option-purpose">{wizard.purpose}</span>
                     </button>
                   ))}
                 </div>
               ) : null}
             </span>
           ) : null}
-          {suggestions.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setDraft(s)}
-              style={suggestionBtn}
-            >
-              {s}
+          <details className="chat-console__prompt-library">
+            <summary ref={promptSummaryRef}>Suggested prompts</summary>
+            <div className="chat-console__prompt-list">
+              {suggestions.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => applySuggestion(suggestion)}
+                  className="chat-console__suggestion"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </details>
+        </div>
+
+        {newChatError ? (
+          <div className="chat-console__inline-error" role="alert">
+            <strong>Couldn’t start a new chat.</strong>
+            <p>{newChatError}</p>
+            <button type="button" className="chat-console__action chat-console__action--dismiss" onClick={handleNewChat}>
+              Retry new chat
             </button>
-          ))}
-        </div>
-        <div style={composerStyle}>
-          <span style={promptStyle}>{promptGlyph}</span>
-          <input
-            value={draft}
-            onChange={(e: ChangeEvent<HTMLInputElement>) =>
-              setDraft(e.target.value)
-            }
-            onKeyDown={onKey}
-            placeholder={placeholder}
-            style={inputStyle}
-          />
-          <button type="button" onClick={onToggleMode} style={modeBtnStyle}>
-            {modeLabel}
-          </button>
-          <button
-            type="button"
-            onClick={doSend}
-            disabled={!canSend}
-            style={sendStyle}
-          >
-            <span style={sendLabelStyle}>{sending ? "sending..." : "send"}</span>
-            <span style={sendArrowStyle}>{"\u25b8"}</span>
-          </button>
-        </div>
+          </div>
+        ) : null}
+
+        <form
+          className="chat-console__form"
+          aria-label="Send a message to Dante"
+          onSubmit={(event: FormEvent<HTMLFormElement>) => {
+            event.preventDefault();
+            doSend();
+          }}
+        >
+          <div className="chat-console__field-heading">
+            <label htmlFor={inputId}>Message Dante</label>
+            <span id={inputHelpId}>Enter to send. Shift+Enter adds a new line.</span>
+          </div>
+          <div className="chat-console__composer-box">
+            <span aria-hidden="true" className="chat-console__prompt">{promptGlyph}</span>
+            <textarea
+              ref={inputRef}
+              id={inputId}
+              value={draft}
+              rows={2}
+              onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setDraft(event.target.value)}
+              onKeyDown={onKey}
+              placeholder={placeholder}
+              aria-describedby={inputHelpId}
+              aria-keyshortcuts="Enter"
+              className="chat-console__input"
+            />
+            <div className="chat-console__composer-controls">
+              <button
+                type="button"
+                onClick={onToggleMode}
+                aria-pressed={adv}
+                title="Toggle module-aware prompts and investigation actions"
+                className={`chat-console__mode${adv ? " chat-console__mode--advanced" : ""}`}
+              >
+                Advanced mode
+              </button>
+              <button
+                type="submit"
+                disabled={!canSend}
+                className="chat-console__send"
+              >
+                <span className="chat-console__send-label">{sending ? "Sending…" : "Send message"}</span>
+                <span aria-hidden="true" className="chat-console__send-arrow">▸</span>
+              </button>
+            </div>
+          </div>
+        </form>
+
+        {sendPhase === "sending" ? (
+          <p className="chat-console__send-status" role="status">
+            {activeSessionId ? "Sending your message…" : "Creating a conversation and sending your message…"}
+            <span> You can keep your draft unchanged and retry if this fails.</span>
+          </p>
+        ) : null}
+        {sendPhase === "sent" ? (
+          <p className="chat-console__send-status" role="status">Message sent.</p>
+        ) : null}
+        {sendError ? (
+          <div className="chat-console__inline-error chat-console__send-error" role="alert">
+            <strong>Message failed to send.</strong>
+            <p>{sendError}</p>
+            <p>Your draft is preserved. Check the problem, then retry when ready.</p>
+            <button
+              type="button"
+              className="chat-console__action chat-console__action--confirm"
+              disabled={!canSend}
+              onClick={doSend}
+            >
+              Retry sending
+            </button>
+          </div>
+        ) : null}
       </div>
-    </div>
+    </section>
   );
 }

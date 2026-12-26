@@ -1,22 +1,25 @@
-/** Step editors for the scheduled-report wizard: the live report-kind
- * catalog, the typed options form (a kind's declared config_schema), and the
- * raw key/value fallback editor. */
+/** Scheduled-report kind catalog and typed option fields. Key/value fallback
+ * editing uses the shared wizard controls directly. */
 
-import type { ChangeEvent, JSX, ReactNode } from "react";
+import type { JSX } from "react";
 
 import type { ScheduledReportKind, ScheduledReportKindOption } from "../../../api/scheduledReports";
+import { QueryState } from "../../ui";
 import { css } from "../../css";
-import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "../../wizards";
+import { helpText, WizardFieldControl } from "../../wizards";
+import type { WizardFieldIssue } from "../../wizards";
+import type { FieldSpec } from "../FieldForm";
 
-/** Seed one option's initial value from its declared default. A boolean
- * defaults to false, a select with no default to its first option, and a
- * string (or a select with no options) to "". */
-export function optionInitialValue(opt: ScheduledReportKindOption): string | boolean {
-  if (opt.type === "boolean") return opt.default === true;
-  if (opt.type === "select" && Array.isArray(opt.options) && opt.options.length > 0) {
-    return typeof opt.default === "string" ? opt.default : opt.options[0];
+export function optionInitialValue(option: ScheduledReportKindOption): string | boolean {
+  if (option.type === "boolean") return option.default === true;
+  if (option.type === "select" && Array.isArray(option.options) && option.options.length > 0) {
+    return typeof option.default === "string" ? option.default : option.options[0];
   }
-  return typeof opt.default === "string" ? opt.default : "";
+  return typeof option.default === "string" ? option.default : "";
+}
+
+export function scheduledReportOptionId(key: string): string {
+  return `scheduled-report-option-${key.replace(/[^A-Za-z0-9_-]/g, "-")}`;
 }
 
 export function KindCatalog({
@@ -25,55 +28,49 @@ export function KindCatalog({
   error,
   selectedType,
   onPick,
+  onRetry,
 }: {
   kinds: ScheduledReportKind[];
   loading: boolean;
   error: string | null;
   selectedType: string;
   onPick: (reportType: string) => void;
+  onRetry?: () => void;
 }): JSX.Element {
-  if (loading) {
-    return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading report kinds\u2026"}</span>;
-  }
-  if (error) {
-    return <span style={css("font-size:11px;color:var(--status-warn);")}>{error}</span>;
-  }
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-      <p style={helpText}>
-        {
-          "a report kind is a server-side generator the scheduler can run on a cron. the catalog below reflects the live registry; pick one and configure its options on the next step."
-        }
-      </p>
-      <div style={css("display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px;")}>
-        {kinds.map((k) => {
-          const active = k.report_type === selectedType;
-          const border = active ? "var(--accent)" : "var(--border-soft)";
-          const bg = active
-            ? "color-mix(in srgb,var(--accent) 10%,transparent)"
-            : "var(--surface-sunk)";
-          return (
-            <button
-              key={k.report_type}
-              type="button"
-              onClick={() => onPick(k.report_type)}
-              style={css(
-                `text-align:left;padding:10px 12px;border:1px solid ${border};background:${bg};border-radius:3px;cursor:pointer;display:flex;flex-direction:column;gap:6px;font-family:var(--font-mono);`,
-              )}
-            >
-              <span style={css("font-size:11.5px;color:var(--text-primary);letter-spacing:0.04em;")}>
-                {k.name}
-              </span>
-              <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>
-                {k.report_type}
-              </span>
-              <span style={css("font-size:11px;color:var(--text-muted);letter-spacing:0.02em;line-height:1.45;")}>
-                {k.description}
-              </span>
-            </button>
-          );
-        })}
+    <div id="scheduled-report-kind-catalog" tabIndex={-1}>
+      <QueryState
+        loading={loading}
+        error={error}
+        empty={!loading && !error && kinds.length === 0}
+        emptyTitle="No report kinds are registered"
+        emptyText="Retry the catalog request or ask an administrator to register a report generator."
+        onRetry={onRetry}
+      >
+      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+        <p style={helpText}>Choose the server-side generator this schedule will run. You will configure its options on the next step.</p>
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;")}>
+          {kinds.map((kind) => {
+            const active = kind.report_type === selectedType;
+            return (
+              <button
+                key={kind.report_type}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onPick(kind.report_type)}
+                style={css(
+                  `text-align:left;padding:12px;border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-sunk)"};border-radius:4px;cursor:pointer;min-height:44px;display:flex;flex-direction:column;gap:8px;font-family:var(--font-sans,system-ui,sans-serif);`,
+                )}
+              >
+                <span style={css("font-size:14px;font-weight:600;color:var(--text-primary);")}>{kind.name}</span>
+                <span style={css("font-size:12px;color:var(--text-muted);font-family:var(--font-mono);overflow-wrap:anywhere;")}>{kind.report_type}</span>
+                <span style={css("font-size:14px;color:var(--text-muted);line-height:1.45;")}>{kind.description}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
+      </QueryState>
     </div>
   );
 }
@@ -82,138 +79,36 @@ export function TypedOptionsForm({
   schema,
   values,
   onChange,
+  issues = [],
 }: {
   schema: ScheduledReportKindOption[];
   values: Record<string, string | boolean>;
   onChange: (key: string, value: string | boolean) => void;
+  issues?: WizardFieldIssue[];
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <p style={helpText}>
-        {"configure the kind's options; required fields are marked. values are sent verbatim in the report's config_json."}
-      </p>
-      {schema.map((opt) => {
-        const cur = values[opt.key];
-        const labelSuffix = opt.required ? " (required)" : "";
-        let control: ReactNode;
-        if (opt.type === "boolean") {
-          control = (
-            <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
-              <input
-                type="checkbox"
-                checked={cur === true}
-                onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange(opt.key, e.target.checked)}
-              />
-              {"enabled"}
-            </label>
-          );
-        } else if (opt.type === "select" && Array.isArray(opt.options) && opt.options.length > 0) {
-          control = (
-            <select
-              value={typeof cur === "string" ? cur : ""}
-              onChange={(e: ChangeEvent<HTMLSelectElement>): void => onChange(opt.key, e.target.value)}
-              style={selectStyle}
-            >
-              {opt.options.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          );
-        } else {
-          control = (
-            <input
-              type="text"
-              value={typeof cur === "string" ? cur : ""}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => onChange(opt.key, e.target.value)}
-              style={inputStyle}
-            />
-          );
-        }
+    <div style={css("display:flex;flex-direction:column;gap:14px;")}>
+      <p style={helpText}>Required options are marked. Values are stored in the report configuration without changing their types.</p>
+      {schema.map((option) => {
+        const id = scheduledReportOptionId(option.key);
+        const field: FieldSpec = {
+          name: option.key,
+          label: option.label,
+          type: option.type === "boolean" ? "checkbox" : option.type === "select" ? "select" : "text",
+          required: option.required,
+          options: option.type === "select" ? (option.options ?? []).map((value) => ({ value, label: value })) : undefined,
+        };
         return (
-          <label key={opt.key} style={fieldCol}>
-            <span style={labelStyle}>{`${opt.label}${labelSuffix}`}</span>
-            {control}
-          </label>
+          <WizardFieldControl
+            key={option.key}
+            id={id}
+            field={field}
+            value={values[option.key]}
+            error={issues.find((issue) => issue.fieldId === id)?.reason}
+            onChange={(value) => onChange(option.key, typeof value === "boolean" ? value : String(value ?? ""))}
+          />
         );
       })}
     </div>
   );
-}
-
-export interface KVRow {
-  key: string;
-  value: string;
-}
-
-export function KeyvalEditor({
-  rows,
-  onChange,
-}: {
-  rows: KVRow[];
-  onChange: (rows: KVRow[]) => void;
-}): JSX.Element {
-  return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <p style={helpText}>
-        {"this kind does not declare typed options. any keys/values entered below are passed verbatim in the report's config_json."}
-      </p>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        {rows.map((row, i) => (
-          <div key={i} style={css("display:grid;grid-template-columns:1fr 1fr auto;gap:6px;")}>
-            <input
-              placeholder="key"
-              value={row.key}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                const next = rows.slice();
-                next[i] = { ...next[i], key: e.target.value };
-                onChange(next);
-              }}
-              style={inputStyle}
-            />
-            <input
-              placeholder="value"
-              value={row.value}
-              onChange={(e: ChangeEvent<HTMLInputElement>): void => {
-                const next = rows.slice();
-                next[i] = { ...next[i], value: e.target.value };
-                onChange(next);
-              }}
-              style={inputStyle}
-            />
-            <button
-              type="button"
-              onClick={(): void => onChange(rows.filter((_, j) => j !== i))}
-              style={css(
-                "padding:0 10px;border:1px solid var(--border-soft);background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;min-height:28px;display:inline-flex;align-items:center;border-radius:2px;",
-              )}
-            >
-              remove
-            </button>
-          </div>
-        ))}
-      </div>
-      <button
-        type="button"
-        onClick={(): void => onChange([...rows, { key: "", value: "" }])}
-        style={css(
-          "align-self:flex-start;padding:4px 10px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;border-radius:2px;",
-        )}
-      >
-        {"+ add pair"}
-      </button>
-    </div>
-  );
-}
-
-/** Collapse key/value rows into an object, dropping rows with empty keys. */
-export function kvObjectFromRows(rows: KVRow[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const row of rows) {
-    const key = row.key.trim();
-    if (key === "") continue;
-    out[key] = row.value;
-  }
-  return out;
 }

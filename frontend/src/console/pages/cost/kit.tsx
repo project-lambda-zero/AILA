@@ -1,22 +1,16 @@
 /**
- * Shared kit for the bespoke `admin:cost` page (req 47): cross-segment types,
- * inline styles (CSS-var driven, mirroring the console design system), format
- * helpers, and the reusable chart primitives (SVG spend chart, DOM breakdown
- * bars, stat cards). The three segment components (overview / detail / configs)
- * and the page shell all import their contracts from here so nothing drifts.
- *
- * SVG note: CSS custom properties do NOT resolve inside SVG `fill`/`stroke`,
- * so the spend chart uses the literal `CHART` hex palette. Every other surface
- * is DOM and reads the design tokens directly.
+ * Shared domain contracts for `admin:cost`: cross-segment types, format
+ * helpers, and chart primitives. Shared panels and async states come from
+ * console/ui; this module retains only cost-specific behavior.
  */
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
-import { css } from "../../css";
+import { Panel, QueryState } from "../../ui";
 
 /* -------------------------------- types ---------------------------------- */
 
-export type Segment = "overview" | "detail" | "configs";
-export const SEGMENTS: Segment[] = ["overview", "detail", "configs"];
+export type Segment = "overview" | "estimates" | "detail" | "configs";
+export const SEGMENTS: Segment[] = ["overview", "estimates", "detail", "configs"];
 
 export type DimKind = "model" | "task_type" | "module";
 
@@ -94,108 +88,26 @@ export function monthShort(ym: string): string {
 }
 
 export function apiErrMessage(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
-  return "request failed";
+  if (err instanceof Error && err.message) {
+    try {
+      const parsed: unknown = JSON.parse(err.message);
+      if (typeof parsed === "string") return parsed;
+      if (parsed && typeof parsed === "object") {
+        const detail = "detail" in parsed ? parsed.detail : null;
+        const message = "message" in parsed ? parsed.message : null;
+        if (typeof detail === "string") return detail;
+        if (typeof message === "string") return message;
+        return "The request failed. Check the configuration and try again.";
+      }
+    } catch {
+      // Plain-text errors are already readable.
+    }
+    return err.message;
+  }
+  return "The request failed. Check the configuration and try again.";
 }
-
-/* -------------------------------- colors --------------------------------- */
-
-const H_WARN = "#ffb85f";
-
-/** Literal hex for SVG (CSS vars do not resolve in fill/stroke). `accent`
- *  matches the `--accent` token value. */
-export const CHART = {
-  accent: "#ff5f87",
-  grid: "#2a2a2a",
-  axis: "#7a7a7a",
-} as const;
-
-/* -------------------------------- styles --------------------------------- */
-
-export const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));",
-);
-export const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-export const dot: CSSProperties = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
-export const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-export const pad: CSSProperties = css("padding:12px 14px;");
-export const stack: CSSProperties = css("display:flex;flex-direction:column;gap:12px;");
-export const prose: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-muted);",
-);
-export const emptyNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
-);
-export const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:6px 9px;min-width:0;outline:none;width:100%;",
-);
-export const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;padding:6px 9px;min-width:0;outline:none;width:100%;cursor:not-allowed;",
-);
-export const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-export const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
-);
-export const btnGhost: CSSProperties = css(
-  "padding:5px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
-);
-export const chipOk: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
-);
-export const chipFaint: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
-);
-export const chipWarn: CSSProperties = css(
-  `display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
-);
-export const label: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:4px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-muted);",
-);
-export const warnText: CSSProperties = css(
-  `font-family:var(--font-mono);font-size:11px;color:${H_WARN};line-height:1.5;`,
-);
-export const okText: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--status-ok);",
-);
-
-/** Segment strip button (shell). */
-export function segButton(active: boolean): CSSProperties {
-  return css(
-    active
-      ? "padding:5px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"
-      : "padding:5px 14px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;",
-  );
-}
-
-/* --------------------------------- table --------------------------------- */
-
-export const th: CSSProperties = css(
-  "text-align:left;padding:6px 9px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--surface-chrome);white-space:nowrap;",
-);
-export const td: CSSProperties = css(
-  "padding:6px 9px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);border-bottom:1px solid var(--border-faint);white-space:nowrap;",
-);
 
 /* ------------------------------- stat card ------------------------------- */
-
-const statCard: CSSProperties = css(
-  "flex:1;min-width:120px;display:flex;flex-direction:column;gap:5px;padding:11px 13px;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);",
-);
-const statLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);",
-);
-const statValue: CSSProperties = css(
-  "font-family:var(--font-display,var(--font-mono));font-size:22px;line-height:1.1;letter-spacing:0.01em;",
-);
-const statSub: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-muted);letter-spacing:0.03em;",
-);
 
 export function StatCard(props: {
   label: string;
@@ -207,73 +119,95 @@ export function StatCard(props: {
     props.tone === "ok"
       ? "var(--status-ok)"
       : props.tone === "warn"
-        ? H_WARN
+        ? "var(--status-warn)"
         : props.tone === "accent"
           ? "var(--accent)"
           : "var(--text-primary)";
   return (
-    <div style={statCard}>
-      <div style={statLabel}>{props.label}</div>
-      <div style={{ ...statValue, color }}>{props.value}</div>
-      {props.sub ? <div style={statSub}>{props.sub}</div> : null}
+    <div className="cost-stat-card">
+      <div className="cost-stat-card__label">{props.label}</div>
+      <div className="cost-stat-card__value" style={{ color }}>{props.value}</div>
+      {props.sub ? <div className="cost-stat-card__sub">{props.sub}</div> : null}
     </div>
   );
 }
 
 /* ------------------------------ spend chart ------------------------------ */
 
-/** Inline-SVG spend-over-time bar chart. Uniform scale (preserveAspectRatio
- *  meet) so bars + labels never distort. Empty -> honest note. */
+/** Inline SVG spend chart with a labelled local scroll region. Its minimum
+ * width preserves 14px axis labels instead of scaling them down on narrow
+ * screens; an optional native table exposes every exact value. */
 export function SpendChart(props: {
   points: { label: string; value: number }[];
   height?: number;
 }): JSX.Element {
   const points = props.points;
-  const H = props.height ?? 160;
-  const W = 560;
+  const height = props.height ?? 190;
   if (points.length === 0) {
-    return <div style={{ ...emptyNote, minHeight: H }}>no spend recorded in this window</div>;
+    return <p className="cost-note">No spend recorded in this window.</p>;
   }
-  const padL = 6;
-  const padR = 6;
-  const padB = 20;
-  const padT = 10;
-  const max = Math.max(1e-9, ...points.map((p) => p.value));
-  const n = points.length;
-  const bandW = (W - padL - padR) / n;
-  const barW = Math.max(2, Math.min(bandW * 0.62, 46));
+  const width = Math.max(560, points.length * 72);
+  const padL = 12;
+  const padR = 12;
+  const padB = 36;
+  const padT = 16;
+  const max = Math.max(1e-9, ...points.map((point) => point.value));
+  const bandW = (width - padL - padR) / points.length;
+  const barW = Math.max(4, Math.min(bandW * 0.62, 48));
+  const summary = points.map((point) => `${point.label}: ${fmtUsd(point.value)}`).join("; ");
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      style={{ width: "100%", height: "auto", display: "block" }}
-      preserveAspectRatio="xMidYMid meet"
-      role="img"
-      aria-label="spend over time"
-    >
-      <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke={CHART.grid} strokeWidth={1} />
-      {points.map((p, i) => {
-        const h = (p.value / max) * (H - padB - padT);
-        const x = padL + i * bandW + (bandW - barW) / 2;
-        const y = H - padB - h;
-        return (
-          <g key={`${p.label}-${i}`}>
-            <rect x={x} y={y} width={barW} height={Math.max(0, h)} fill={CHART.accent} rx={1}>
-              <title>{`${p.label}: ${fmtUsd(p.value)}`}</title>
-            </rect>
-            <text
-              x={padL + i * bandW + bandW / 2}
-              y={H - padB + 12}
-              fill={CHART.axis}
-              fontSize={8}
-              fontFamily="monospace"
-              textAnchor="middle"
-            >
-              {p.label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+    <>
+      <div className="cost-chart-region" role="region" aria-label="Spend chart" tabIndex={0}>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          style={{ width: "100%", minWidth: width, height: "auto", display: "block" }}
+          preserveAspectRatio="xMidYMid meet"
+          role="img"
+          aria-label={`Spend over time. ${summary}`}
+        >
+          <line x1={padL} y1={height - padB} x2={width - padR} y2={height - padB} stroke="var(--border)" strokeWidth={1} />
+          {points.map((point, index) => {
+            const barHeight = (point.value / max) * (height - padB - padT);
+            const x = padL + index * bandW + (bandW - barW) / 2;
+            const y = height - padB - barHeight;
+            return (
+              <g key={`${point.label}-${index}`}>
+                <rect x={x} y={y} width={barW} height={Math.max(0, barHeight)} fill="var(--accent)" rx={2}>
+                  <title>{`${point.label}: ${fmtUsd(point.value)}`}</title>
+                </rect>
+                <text
+                  x={padL + index * bandW + bandW / 2}
+                  y={height - padB + 24}
+                  fill="var(--text-muted)"
+                  fontSize={14}
+                  fontFamily="var(--font-sans)"
+                  textAnchor="middle"
+                >
+                  {point.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <details className="cost-chart-details">
+        <summary>View exact spend values</summary>
+        <div className="cost-table-region" role="region" aria-label="Exact spend values" tabIndex={0}>
+          <table className="cost-table">
+            <caption className="ui-sr-only">Exact monthly spend values</caption>
+            <thead><tr><th scope="col">Month</th><th scope="col" className="cost-numeric">Cost</th></tr></thead>
+            <tbody>
+              {points.map((point, index) => (
+                <tr key={`${point.label}-value-${index}`}>
+                  <th scope="row">{point.label}</th>
+                  <td className="cost-numeric">{fmtUsd(point.value)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </>
   );
 }
 
@@ -286,84 +220,61 @@ export interface BreakdownItem {
   count?: number;
 }
 
-const barRowBase =
-  "display:grid;grid-template-columns:minmax(90px,150px) 1fr minmax(90px,auto);gap:9px;align-items:center;width:100%;text-align:left;padding:5px 6px;border:1px solid transparent;border-radius:2px;background:transparent;";
-const barLabel: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-);
-const barTrack: CSSProperties = css(
-  "height:9px;border-radius:2px;background:var(--surface-sunk);overflow:hidden;",
-);
-const barFill: CSSProperties = css(
-  "display:block;height:100%;background:color-mix(in srgb,var(--accent) 70%,transparent);",
-);
-const barVal: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;color:var(--text-muted);text-align:right;white-space:nowrap;",
-);
-const footNoteStyle: CSSProperties = css(
-  "padding-top:8px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.03em;",
-);
-
-function barRow(active: boolean, clickable: boolean): CSSProperties {
-  const base = css(barRowBase);
-  return {
-    ...base,
-    cursor: clickable ? "pointer" : "default",
-    borderColor: active ? "var(--accent)" : "transparent",
-    background: active ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "transparent",
-  };
-}
-
 /** DOM horizontal-bar breakdown panel. Each row is a drill-in button when
- *  `onPick` is set; `activeKey` marks the selected dimension. */
+ * `onPick` is set; `activeKey` marks the selected dimension. */
 export function BreakdownBars(props: {
   title: string;
   items: BreakdownItem[];
   activeKey?: string | null;
   onPick?: (key: string) => void;
+  loading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
   empty?: string;
   foot?: string;
 }): JSX.Element {
   const items = props.items;
-  const max = Math.max(1e-9, ...items.map((i) => i.value));
+  const max = Math.max(1e-9, ...items.map((item) => item.value));
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>{props.title}</span>
-      </div>
-      {items.length === 0 ? (
-        <div style={emptyNote}>{props.empty ?? "no data in this window"}</div>
-      ) : (
-        <div style={pad}>
-          {items.map((it) => {
-            const pct = (it.value / max) * 100;
-            const active = props.activeKey === it.key;
+    <Panel title={props.title}>
+      <QueryState
+        loading={props.loading}
+        error={props.error}
+        empty={!props.loading && !props.error && items.length === 0}
+        emptyTitle="No activity"
+        emptyText={props.empty ?? "There is no data in this window."}
+        onRetry={props.onRetry}
+      >
+        <div className="cost-breakdown-rows">
+          {items.map((item) => {
+            const pct = (item.value / max) * 100;
+            const active = props.activeKey === item.key;
             return (
               <button
-                key={it.key}
+                key={item.key}
                 type="button"
+                className="cost-breakdown-row"
                 disabled={!props.onPick}
-                onClick={() => props.onPick?.(it.key)}
+                onClick={() => props.onPick?.(item.key)}
                 aria-pressed={active}
-                style={barRow(active, !!props.onPick)}
+                aria-label={props.onPick
+                  ? `Filter ${props.title.toLowerCase()}: ${item.label}. Cost ${fmtUsd(item.value)}${item.count != null ? `, ${fmtInt(item.count)} calls` : ""}.`
+                  : undefined}
               >
-                <span style={barLabel} title={it.label}>
-                  {it.label}
+                <span className="cost-breakdown-label">{item.label}</span>
+                <span className="cost-bar-track" aria-hidden="true">
+                  <span className="cost-bar-fill" style={{ width: `${pct}%` }} />
                 </span>
-                <span style={barTrack}>
-                  <span style={{ ...barFill, width: `${pct}%` }} />
-                </span>
-                <span style={barVal}>
-                  {fmtUsd(it.value)}
-                  {it.count != null ? ` \u00b7 ${fmtInt(it.count)}` : ""}
+                <span className="cost-numeric">
+                  <span>{fmtUsd(item.value)}</span>
+                  {item.count != null ? <span className="cost-breakdown-count">{fmtInt(item.count)} calls</span> : null}
                 </span>
               </button>
             );
           })}
-          {props.foot ? <div style={footNoteStyle}>{props.foot}</div> : null}
         </div>
-      )}
-    </div>
+        {props.foot ? <p className="cost-note cost-note--metadata">{props.foot}</p> : null}
+      </QueryState>
+    </Panel>
   );
 }

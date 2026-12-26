@@ -1,69 +1,62 @@
-import type { ReactNode } from "react";
+import type { JSX } from "react";
 
-import { css } from "../css";
+import { asRecord } from "../../api/parse";
+import { StructuredValue } from "./StructuredValue";
 
-/**
- * Humanized detail body for one audit event. Reads the whole row so the
- * `details` cell reads as a plain sentence ("<actor> <action> <target> at
- * <when> -> <status>") ABOVE the parsed `details_json` payload. The raw JSON
- * is never hidden -- it renders in a mono block below the sentence so an
- * operator gets both the read and the ground truth (spec req 51).
- */
-
-/** Parse an ISO timestamp to the local wall-clock string; fall back to the
- * raw string on an unparseable value rather than printing "Invalid Date". */
-function fmtWhen(value: unknown): string {
-  const s = value === null || value === undefined ? "" : String(value);
-  if (!s) return "";
-  const t = Date.parse(s);
-  return Number.isNaN(t) ? s : new Date(t).toLocaleString();
-}
-
-/** Pretty-print the parsed `details` payload: a non-empty object becomes
- * indented JSON, a scalar becomes its string, and an empty/absent payload
- * returns null so the caller renders an honest "no payload" note. */
-function prettyDetails(value: unknown): string | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value !== "object") {
-    const s = String(value);
-    return s === "" ? null : s;
+function detailValue(value: unknown): unknown {
+  if (typeof value !== "string" || !/^[\s]*[[{]/.test(value)) return value;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
   }
-  if (Object.keys(value as Record<string, unknown>).length === 0) return null;
-  return JSON.stringify(value, null, 2);
 }
 
+function isEmptyDetail(value: unknown): boolean {
+  if (value === null || value === undefined || value === "") return true;
+  if (Array.isArray(value)) return value.length === 0;
+  const record = asRecord(value);
+  return record !== null && Object.keys(record).length === 0;
+}
+
+/** Human summary first, structured evidence second, raw JSON only through the
+ * StructuredValue disclosure. */
 export function AuditEventDetail({
   value,
   row,
 }: {
   value: unknown;
   row: Record<string, unknown>;
-}): ReactNode {
-  const actor = String(row["user_id"] ?? "").trim() || "system";
+}): JSX.Element {
+  const actor = String(row["user_id"] ?? "").trim() || "System";
   const action = String(row["action"] ?? "").trim() || "acted";
-  const target = String(row["target"] ?? "").trim() || "(no target)";
+  const target = String(row["target"] ?? "").trim() || "no target";
   const status = String(row["status"] ?? "").trim() || "unknown";
-  const when = fmtWhen(row["created_at"]);
-  const json = prettyDetails(value);
+  const rawWhen = String(row["created_at"] ?? "");
+  const timestamp = rawWhen ? Date.parse(rawWhen) : Number.NaN;
+  const when = Number.isNaN(timestamp) ? rawWhen : new Date(timestamp).toLocaleString();
+  const details = detailValue(value);
+
   return (
-    <div style={css("display:flex;flex-direction:column;gap:8px;min-width:0;")}>
-      <div style={css("color:var(--text-primary);line-height:1.5;word-break:break-word;")}>
-        <b>{actor}</b> {action} <b>{target}</b>
-        {when ? ` at ${when}` : ""}
-        {" \u2192 "}
-        {status}
-      </div>
-      {json ? (
-        <pre
-          style={css(
-            "margin:0;padding:8px 10px;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow:auto;max-height:320px;color:var(--text-primary);",
-          )}
-        >
-          {json}
-        </pre>
+    <section className="ui-audit-event" aria-label="Audit event">
+      <p className="ui-audit-event__summary">
+        <strong>{actor}</strong> {action} <strong>{target}</strong>
+        {when ? (
+          <>
+            {" at "}
+            <time dateTime={Number.isNaN(timestamp) ? undefined : new Date(timestamp).toISOString()}>{when}</time>
+          </>
+        ) : null}
+        . <span>Status: <strong>{status}</strong></span>
+      </p>
+      {isEmptyDetail(details) ? (
+        <p className="ui-audit-event__empty">No detail payload.</p>
       ) : (
-        <span style={css("color:var(--text-faint);font-size:11px;")}>no detail payload</span>
+        <div className="ui-audit-event__details">
+          <h3>Event details</h3>
+          <StructuredValue value={details} />
+        </div>
       )}
-    </div>
+    </section>
   );
 }

@@ -11,10 +11,10 @@ import { CONF_OPTIONS, FilterField, TableWithDetail, detailCaption, queryState }
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<TimelineEntry>[] = [
-  { field: "timestamp", label: "timestamp", width: 200 },
-  { field: "source", label: "source", width: 130 },
-  { field: "event_type", label: "event", width: 130 },
-  { field: "description", label: "description" },
+  { field: "timestamp", label: "Timestamp", width: 200 },
+  { field: "source", label: "Source", width: 130 },
+  { field: "event_type", label: "Event", width: 130 },
+  { field: "description", label: "Description" },
 ];
 
 export function TimelineTab({ projectId }: TabProps): JSX.Element {

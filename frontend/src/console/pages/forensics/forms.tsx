@@ -24,6 +24,7 @@ import {
 import type { Directive, ForensicsFinding, InvestigationSummary, SolidEvidence, Suppression } from "../../../api/forensics";
 import {
   ChipInput,
+  Checkbox,
   Field,
   FormBox,
   NumberInput,
@@ -80,10 +81,10 @@ export function InvestigateForm({
       submitting={m.isPending}
       error={err}
     >
-      <Field label="question" hint={"1\u20134000 chars. Frames the free-flow agent's investigation."}>
+      <Field label="question" hint={"1 to 4000 chars. Frames the free-flow agent's investigation."}>
         <TextArea value={question} onChange={setQuestion} rows={5} placeholder="What executed on host X between 12:00 and 13:00 UTC?" />
       </Field>
-      <Field label="max attempts" hint={"Turn budget for the agent. 1\u201350; default 10."}>
+      <Field label="max attempts" hint={"Turn budget for the agent. 1 to 50; default 10."}>
         <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} />
       </Field>
     </FormBox>
@@ -154,7 +155,7 @@ export function DirectiveCreateForm({
       submitting={m.isPending}
       error={err}
     >
-      <Field label="directive" hint={"1\u20134000 chars. Standing rule the reasoning engine must honour."}>
+      <Field label="directive" hint={"1 to 4000 chars. Standing rule the reasoning engine must honour."}>
         <TextArea value={text} onChange={setText} rows={5} placeholder="Always verify the persistence mechanism before submitting a verdict." />
       </Field>
       <Field label="scope" hint="Leave empty for project-wide. Otherwise pin to one investigation.">
@@ -165,7 +166,7 @@ export function DirectiveCreateForm({
             { value: "", label: "project-wide (all investigations)" },
             ...invOpts.map((i) => ({
               value: i.id,
-              label: `${i.id.slice(0, 8)} \u00b7 ${i.question.slice(0, 60)}`,
+              label: `${i.id.slice(0, 8)}, ${i.question.slice(0, 60)}`,
             })),
           ]}
         />
@@ -258,14 +259,14 @@ export function SuppressFindingForm({
       error={err}
     >
       <Field label="fingerprint" hint="Identity hash of the finding (from row).">
-        <TextInput value={fingerprint} onChange={() => {}} placeholder={"\u2014"} />
+        <TextInput value={fingerprint} readOnly placeholder={"Unavailable"} />
       </Field>
       <Field label="artifact type"><TextInput value={artifactType} onChange={setArtifactType} /></Field>
       <Field label="executable"><TextInput value={executable} onChange={setExecutable} /></Field>
       <Field label="path"><TextInput value={path} onChange={setPath} /></Field>
       <Field label="name"><TextInput value={name} onChange={setName} /></Field>
       <Field label="finding user"><TextInput value={findingUser} onChange={setFindingUser} /></Field>
-      <Field label="reasons" hint="Free-form tags. Press Enter or , to add. Presets suggested below.">
+      <Field label="reasons" hint="Free-form tags. Press Enter or comma to add. Presets suggested below.">
         <ChipInput values={reasons} onChange={setReasons} placeholder={"reason\u2026"} />
         <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 4 }}>
           {REASON_PRESETS.map((r) => (
@@ -276,11 +277,12 @@ export function SuppressFindingForm({
               style={{
                 background: "transparent",
                 border: "1px dashed var(--border-soft)",
-                color: "var(--text-muted)",
-                fontFamily: "var(--font-mono)",
-                fontSize: 11,
-                padding: "1px 6px",
-                borderRadius: 2,
+                color: "var(--text-primary)",
+                fontFamily: "var(--font-sans,system-ui)",
+                fontSize: "var(--text-body,0.875rem)",
+                minHeight: 32,
+                padding: "4px 8px",
+                borderRadius: 3,
                 cursor: "pointer",
               }}
             >
@@ -374,7 +376,7 @@ export function TagInvestigationForm({
             { value: "", label: "use investigation final_answer" },
             ...answers.map((a) => ({
               value: a.id,
-              label: `${(a.question_text || "\u2014").slice(0, 40)} \u2192 ${a.answer_text.slice(0, 40)}`,
+              label: `${(a.question_text || "Unavailable").slice(0, 40)}: ${a.answer_text.slice(0, 40)}`,
             })),
           ]}
         />
@@ -437,17 +439,11 @@ export function RerunForm({
       error={err}
     >
       <Field label="question override" hint="Optional. Leave off to reuse the original question.">
-        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-          <input type="checkbox" checked={useOverride} onChange={(e) => setUseOverride(e.target.checked)} />
-          override question
-        </label>
+        <Checkbox checked={useOverride} onChange={setUseOverride} label="Override question" />
         {useOverride ? <TextArea value={override} onChange={setOverride} rows={4} /> : null}
       </Field>
       <Field label="max attempts" hint="Optional. Overrides the original attempt budget.">
-        <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontFamily: "var(--font-mono)", fontSize: 11 }}>
-          <input type="checkbox" checked={useMax} onChange={(e) => setUseMax(e.target.checked)} />
-          override max attempts
-        </label>
+        <Checkbox checked={useMax} onChange={setUseMax} label="Override max attempts" />
         {useMax ? <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} /> : null}
       </Field>
     </FormBox>

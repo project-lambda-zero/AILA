@@ -942,11 +942,13 @@ export const PAGE_CONFIGS = {
     filters: [
       { name: "search", label: "search", type: "text", server: true },
       { name: "module_scope", label: "module", type: "select", server: true, options: [
+        { value: "platform", label: "platform" },
         { value: "vr", label: "vr" },
         { value: "malware", label: "malware" },
       ] },
       { name: "transport", label: "transport", type: "select", server: true, options: [
         { value: "http", label: "http" },
+        { value: "mcp-http", label: "mcp-http" },
         { value: "stdio", label: "stdio" },
       ] },
       { name: "approval_state", label: "approval", type: "select", server: true, options: [

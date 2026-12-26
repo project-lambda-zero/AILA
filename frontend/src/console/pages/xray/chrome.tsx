@@ -1,8 +1,8 @@
-import type { Dispatch, JSX, MouseEvent as ReactMouseEvent, ReactNode, SetStateAction } from "react";
+import { useId, type Dispatch, type JSX, type ReactNode, type SetStateAction } from "react";
 
 import { css } from "../../css";
+import { Tabs } from "../../ui/Tabs";
 import { OVERVIEW_DRAWERS, VIEWS, type OverviewDrawer, type XRayView } from "./layout";
-import { H } from "./theme";
 import type { XRayShell } from "./useXRayShell";
 
 // Turns-header operator control button.
@@ -13,7 +13,7 @@ export function CtlButton({ label, onClick, enabled }: { label: string; onClick:
       onClick={enabled ? onClick : undefined}
       disabled={!enabled}
       style={css(
-        `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:4px 10px;height:26px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);cursor:${enabled ? "pointer" : "default"};${enabled ? "" : "opacity:0.4;"}`,
+        `flex:0 0 auto;min-height:32px;padding:4px 12px;border:1px solid var(--border-soft);border-radius:3px;background:transparent;color:var(--text-muted);font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;line-height:1.4;cursor:${enabled ? "pointer" : "not-allowed"};${enabled ? "" : "opacity:0.55;"}`,
       )}
     >
       {label}
@@ -21,33 +21,98 @@ export function CtlButton({ label, onClick, enabled }: { label: string; onClick:
   );
 }
 
-// Window footer: run status, the five layout tabs and the focus / zoom / pin
-// readout; `children` render after the flexible spacer.
-export function StatusStrip({
+// Persistent record identity and the next valid run action remain visible
+// above every peer view.
+export function RecordContext({
+  target,
+  caseId,
   status,
+  confidence,
+  branchCount,
+  recordCount,
+  recordLabel,
+  isPaused,
+  pauseEnabled,
+  onPauseResume,
+}: {
+  target: string;
+  caseId: string;
+  status: string | undefined;
+  confidence?: string | null;
+  branchCount: number;
+  recordCount: number;
+  recordLabel: string;
+  isPaused: boolean;
+  pauseEnabled: boolean;
+  onPauseResume: () => void;
+}): JSX.Element {
+  return (
+    <header className="xray-record-context" aria-label="Investigation record">
+      <div className="xray-record-identity">
+        <h2 className="xray-record-title">{target}</h2>
+        <span className="xray-record-id">{caseId}</span>
+      </div>
+      <dl className="xray-record-facts">
+        <div className="xray-record-fact"><dt>Status</dt><dd>{status ?? "Unknown"}</dd></div>
+        {confidence ? <div className="xray-record-fact"><dt>Confidence</dt><dd>{confidence}</dd></div> : null}
+        <div className="xray-record-fact"><dt>Branches</dt><dd>{branchCount}</dd></div>
+        <div className="xray-record-fact"><dt>{recordLabel}</dt><dd>{recordCount}</dd></div>
+      </dl>
+      <CtlButton label={isPaused ? "Resume" : "Pause"} onClick={onPauseResume} enabled={pauseEnabled} />
+    </header>
+  );
+}
+
+// The five mutually exclusive investigation views use the canonical APG tabs
+// contract. Existing number-key navigation remains in useXRayShell.
+export function ViewTabs({
+  idPrefix,
   view,
   onNavigate,
+  children,
+}: {
+  idPrefix: string;
+  view: XRayView;
+  onNavigate: (section: string) => void;
+  children: ReactNode;
+}): JSX.Element {
+  return (
+    <div className="xray-view-tabs">
+      <Tabs
+        idPrefix={idPrefix}
+        items={VIEWS.map(([id, label]) => ({ id, label: label.charAt(0).toUpperCase() + label.slice(1) }))}
+        activeId={view}
+        onChange={onNavigate}
+        ariaLabel="Investigation views"
+        activation="automatic"
+      >
+        {children}
+      </Tabs>
+    </div>
+  );
+}
+
+// Window footer: run state and the current focus/zoom/pin readout. View
+// navigation lives in ViewTabs so tab semantics never share the footer status.
+export function StatusStrip({
+  status,
   shell,
   children,
 }: {
   status: string | undefined;
-  view: XRayView;
-  onNavigate: (section: string) => void;
   shell: XRayShell;
   children: ReactNode;
 }): JSX.Element {
   const { focus, zoom, pinned } = shell;
   return (
     <>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 12px", background: "var(--status-ok)", color: "var(--text-on-accent)", fontWeight: 700, letterSpacing: "0.14em" }}>{status ?? "running"}</span>
-      {VIEWS.map(([id, label], i) => {
-        const on = id === view;
-        return (
-          <button key={id} type="button" onClick={() => onNavigate(id)} style={css(`display:flex;align-items:center;padding:0 11px;background:${on ? "color-mix(in srgb,var(--accent) 16%,transparent)" : "transparent"};color:${on ? "var(--accent)" : "var(--text-faint)"};border:0;border-right:1px solid var(--border-soft);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;`)}>{i + 1} {label}</button>
-        );
-      })}
-      <span style={{ display: "flex", alignItems: "center", padding: "0 10px", color: "var(--accent)", letterSpacing: "0.1em" }}>focus {focus}{zoom ? " \u00b7 zoom" : ""}{pinned.length ? ` \u00b7 pin ${pinned.join("+")}` : ""}</span>
-      <span style={{ flex: 1 }} />
+      <span className="xray-status-state" data-state={(status ?? "unknown").toLowerCase()}>{status ?? "Unknown"}</span>
+      <span className="xray-status-meta xray-status-group">
+        <span>Focus {focus}</span>
+        {zoom ? <span>Zoom</span> : null}
+        {pinned.length ? <span>Pin {pinned.join(" + ")}</span> : null}
+      </span>
+      <span className="xray-status-spacer" />
       {children}
     </>
   );
@@ -69,58 +134,72 @@ export function OverviewDrawers({
   renderBody: (id: OverviewDrawer) => ReactNode;
 }): JSX.Element {
   const { focus, setFocus, pinned, setPinned } = shell;
+  const idPrefix = useId();
   return (
-    <>
+    <div className="xray-drawers" role="group" aria-label="Investigation overview drawers">
       {OVERVIEW_DRAWERS.map((id) => {
         const drawerFocused = focus === id;
         const drawerPinned = pinned.includes(id);
         const open = openDrawer === id || drawerFocused || drawerPinned;
-        const ring = drawerFocused ? "var(--accent)" : drawerPinned ? H.sig : open ? "var(--border)" : "var(--border-soft)";
-        const glow = drawerFocused
-          ? "box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent),0 0 20px color-mix(in srgb,var(--accent) 12%,transparent);"
-          : drawerPinned
-            ? `box-shadow:0 0 0 1px color-mix(in srgb,${H.sig} 34%,transparent);`
-            : "";
-        const togglePin = (e: ReactMouseEvent): void => {
-          e.stopPropagation();
-          setPinned((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id].slice(-2)));
+        const bodyId = `${idPrefix}-${id}-body`;
+        const toggleId = `${idPrefix}-${id}-toggle`;
+        const label = id.charAt(0).toUpperCase() + id.slice(1);
+        const toggleDrawer = (): void => {
+          if (open) {
+            setOpenDrawer((current) => (current === id ? null : current));
+            if (drawerPinned) setPinned((current) => current.filter((value) => value !== id));
+            if (drawerFocused) setFocus("transcript");
+          } else {
+            setOpenDrawer(id);
+            setFocus(id);
+          }
         };
         return (
-          <div
+          <section
             key={id}
+            className={`xray-drawer${drawerFocused ? " xray-drawer-focused" : ""}${drawerPinned ? " xray-drawer-pinned" : ""}`}
+            aria-label={`${label} drawer`}
             onMouseEnter={() => setOpenDrawer(id)}
-            onMouseLeave={() => setOpenDrawer((cur) => (cur === id ? null : cur))}
-            onClick={() => { setOpenDrawer(id); setFocus(id); }}
-            style={css(
-              `flex:${open ? "0 0 320px" : "0 0 30px"};min-width:0;display:flex;flex-direction:column;border:1px solid ${ring};border-radius:3px;background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;cursor:pointer;transition:flex-basis 220ms cubic-bezier(0.22,1,0.36,1);${glow}`,
-            )}
+            onMouseLeave={() => setOpenDrawer((current) => (current === id ? null : current))}
+            onFocusCapture={() => setFocus(id)}
           >
-            {open ? (
-              <>
-                <div style={css("flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--surface-chrome);border-bottom:1px solid var(--border);")}>
-                  <span style={css(`width:6px;height:6px;background:${drawerFocused ? "var(--accent)" : drawerPinned ? H.sig : "var(--accent)"};box-shadow:0 0 6px var(--accent);flex:0 0 auto;`)} />
-                  <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-primary);")}>{id}</span>
-                  <span style={css("flex:1;")} />
-                  <button
-                    type="button"
-                    onClick={togglePin}
-                    title={drawerPinned ? "unpin (P)" : "pin (P)"}
-                    style={css(`min-height:28px;flex:0 0 auto;background:transparent;border:1px solid ${drawerPinned ? H.sig : "var(--border-soft)"};color:${drawerPinned ? H.sig : "var(--text-faint)"};font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border-radius:2px;cursor:pointer;`)}
-                  >
-                    {drawerPinned ? "pinned" : "pin"}
-                  </button>
-                </div>
-                <div style={css("flex:1;min-height:0;overflow:auto;")}>{renderBody(id)}</div>
-              </>
-            ) : (
-              <div style={css("flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:9px;writing-mode:vertical-rl;text-orientation:mixed;padding:9px 0;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;white-space:nowrap;overflow:hidden;background:var(--surface-chrome);color:var(--text-muted);")}>
-                <span style={css("width:6px;height:6px;background:var(--accent);flex:0 0 auto;")} />
-                {id}
-              </div>
-            )}
-          </div>
+            <div className="xray-drawer-header">
+              <button
+                id={toggleId}
+                type="button"
+                className="xray-drawer-toggle"
+                aria-expanded={open}
+                aria-controls={bodyId}
+                onFocus={() => setFocus(id)}
+                onClick={toggleDrawer}
+              >
+                <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                <span>{label}</span>
+              </button>
+              <button
+                type="button"
+                className="xray-drawer-pin"
+                aria-label={drawerPinned ? `Unpin ${label} drawer` : `Pin ${label} drawer`}
+                aria-pressed={drawerPinned}
+                title={drawerPinned ? "Unpin (P)" : "Pin (P)"}
+                onClick={() => setPinned((current) => (current.includes(id) ? current.filter((value) => value !== id) : [...current, id].slice(-2)))}
+              >
+                {drawerPinned ? "Pinned" : "Pin"}
+              </button>
+            </div>
+            <div
+              id={bodyId}
+              className="xray-drawer-body"
+              role="region"
+              aria-labelledby={toggleId}
+              tabIndex={0}
+              hidden={!open}
+            >
+              {renderBody(id)}
+            </div>
+          </section>
         );
       })}
-    </>
+    </div>
   );
 }

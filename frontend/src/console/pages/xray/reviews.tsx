@@ -2,6 +2,7 @@ import { useState, type JSX } from "react";
 
 import type { Branch, OutcomeReview } from "../../../api/types";
 import { css } from "../../css";
+import { QueryState } from "../../ui/QueryState";
 import { ActButton, actionRow, branchLabel, fieldStyle, formLabel, stopClick } from "./actions";
 import { clockTime } from "./parsers";
 import { personaTone } from "./persona";
@@ -51,45 +52,49 @@ export function ReviewThread({
 
   return (
     <div onClick={stopClick} style={css("display:flex;flex-direction:column;gap:6px;")}>
-      {loading ? (
-        <div style={css("font-size:11px;color:var(--text-faint);")}>loading reviews…</div>
-      ) : reviews.length === 0 ? (
-        <div style={css("font-size:11px;color:var(--text-faint);")}>no reviews cast yet.</div>
-      ) : (
-        reviews.map((r) => {
-          const persona = r.reviewer_persona.toUpperCase();
-          const tone = isReviewVote(r.vote) ? VOTE_TONE[r.vote] : "var(--text-muted)";
+      <QueryState loading={loading} empty={reviews.length === 0} emptyTitle="No reviews yet" emptyText="Sibling votes and review comments will appear here.">
+        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
+          {reviews.map((review) => {
+            const persona = review.reviewer_persona;
+            const tone = isReviewVote(review.vote) ? VOTE_TONE[review.vote] : "var(--text-muted)";
 
-          return (
-            <div key={r.id} style={css("display:flex;flex-direction:column;gap:2px;padding:5px 8px;border-left:2px solid var(--border-soft);")}>
-              <div style={css("display:flex;align-items:center;gap:8px;font-size:11px;")}>
-                <span style={css(`font-weight:700;letter-spacing:0.06em;color:${personaTone(persona)};`)}>{persona}</span>
-                <span style={css(`letter-spacing:0.08em;text-transform:uppercase;color:${tone};`)}>{r.vote.replace(/_/g, " ")}</span>
-                <span style={css("flex:1;")} />
-                {r.created_at ? <span style={css("color:var(--text-faint);")}>{clockTime(r.created_at)}</span> : null}
-              </div>
-              {r.comment ? <div style={css("font-size:11px;line-height:1.5;color:var(--text-muted);white-space:pre-wrap;")}>{r.comment}</div> : null}
-            </div>
-          );
-        })
-      )}
+            return (
+              <article key={review.id} style={css("display:flex;flex-direction:column;gap:4px;padding:8px;border-left:2px solid var(--border-soft);")}>
+                <div style={css("display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:14px;")}>
+                  <span style={css(`font-weight:700;color:${personaTone(persona)};`)}>{persona}</span>
+                  <span style={css(`color:${tone};`)}>{review.vote.replace(/_/g, " ")}</span>
+                  <span style={css("flex:1;")} />
+                  {review.created_at ? <span style={css("font-size:12px;color:var(--text-muted);")}>{clockTime(review.created_at)}</span> : null}
+                </div>
+                {review.comment ? <div style={css("font-size:16px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;")}>{review.comment}</div> : null}
+              </article>
+            );
+          })}
+        </div>
+      </QueryState>
       <div style={actionRow}>
-        <span style={formLabel}>vote as</span>
-        <select value={reviewer} onChange={(e) => setReviewer(e.target.value)} aria-label="reviewer branch" style={fieldStyle}>
-          <option value="">choose branch</option>
-          {branches.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
-        </select>
-        <select value={vote} onChange={(e) => { const next = e.target.value;
-
- if (isReviewVote(next)) setVote(next); }} aria-label="review vote" style={fieldStyle}>
-          {votes.map((v) => <option key={v} value={v}>{v.replace(/_/g, " ")}</option>)}
-        </select>
+        <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+          Reviewer branch
+          <select value={reviewer} onChange={(e) => setReviewer(e.target.value)} style={fieldStyle}>
+            <option value="">Choose branch</option>
+            {branches.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
+          </select>
+        </label>
+        <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+          Vote
+          <select value={vote} onChange={(e) => { const next = e.target.value; if (isReviewVote(next)) setVote(next); }} style={fieldStyle}>
+            {votes.map((value) => <option key={value} value={value}>{value.replace(/_/g, " ")}</option>)}
+          </select>
+        </label>
       </div>
       <div style={actionRow}>
-        <input value={comment} onChange={(e) => setComment(e.target.value)} maxLength={4096} placeholder={vote === "not_ready" ? "stated blocker" : "comment"} aria-label="review comment" style={{ ...fieldStyle, flex: "1 1 200px" }} />
+        <label style={{ ...formLabel, flex: "1 1 200px", display: "flex", flexDirection: "column", gap: 4 }}>
+          Review comment
+          <input value={comment} onChange={(e) => setComment(e.target.value)} maxLength={4096} placeholder={vote === "not_ready" ? "State the blocker" : "Add review context"} style={{ ...fieldStyle, width: "100%", boxSizing: "border-box" }} />
+        </label>
         <ActButton
-          label="cast vote"
-          pendingLabel="casting…"
+          label="Cast vote"
+          pendingLabel="Casting…"
           tone="accent"
           disabled={!reviewer}
           pending={pending}

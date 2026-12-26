@@ -3,6 +3,8 @@ import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
 import { css } from "../css";
+import { Panel, QueryState } from "../ui";
+import StructuredValue from "./StructuredValue";
 
 interface TeamMember {
   id: string;
@@ -27,11 +29,6 @@ interface TeamDetailBody {
   members: TeamMember[];
 }
 
-// The detail panel body is a `140px 1fr` CSS grid; a bespoke detail body must
-// span both tracks or it collapses into the 140px label column. Mirrors the
-// grid-column span WorkspaceTargets uses.
-const SPAN = "grid-column:1/-1;";
-
 /** Row-detail body for `admin:teams-cross-view`: drills a cross-view row into
  * that team's detail + member roster from GET /admin/teams/{team_id}. Mirrors
  * the bespoke-detail pattern used by admin:mcp-instances / vr:workspaces so a
@@ -48,55 +45,38 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
   });
 
   if (q.isLoading) {
-    return <div style={css(SPAN + "color:var(--text-faint);font-size:11px;font-family:var(--font-mono);")}>loading team detail{"\u2026"}</div>;
+    return <Panel title="Team detail"><QueryState loading /></Panel>;
   }
   if (q.error) {
-    return (
-      <div style={css(SPAN + "color:var(--status-warn);font-size:11px;font-family:var(--font-mono);")}>
-        could not load team {"\u2014"} {(q.error as Error).message}
-      </div>
-    );
+    return <Panel title="Team detail"><QueryState error={q.error} onRetry={() => void q.refetch()} /></Panel>;
   }
   const team = q.data?.team;
   const members = q.data?.members ?? [];
   if (!team) {
-    return <div style={css(SPAN + "color:var(--text-faint);font-size:11px;font-family:var(--font-mono);")}>no detail for this team.</div>;
+    return <Panel title="Team detail"><QueryState empty emptyTitle="No team detail" emptyText="The selected team did not return a detail record." /></Panel>;
   }
 
   return (
-    <div style={css(SPAN + "display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-      <div style={css("display:grid;grid-template-columns:110px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
-        <span style={css("color:var(--text-faint);")}>team</span>
-        <span style={css("color:var(--text-primary);word-break:break-word;")}>{team.name}</span>
-        <span style={css("color:var(--text-faint);")}>description</span>
-        <span style={css("color:var(--text-primary);word-break:break-word;")}>{team.description || "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>id</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{team.id}</span>
-        <span style={css("color:var(--text-faint);")}>members</span>
-        <span style={css("color:var(--text-primary);")}>{team.member_count}</span>
-        <span style={css("color:var(--text-faint);")}>created</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{team.created_at}</span>
-        <span style={css("color:var(--text-faint);")}>updated</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{team.updated_at}</span>
-      </div>
-      <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-        <div style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>members ({members.length})</div>
-        <div style={css("display:flex;flex-direction:column;gap:4px;")}>
-          {members.length === 0 ? (
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>no members on this team</div>
-          ) : (
-            members.map((m) => (
-              <div key={m.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;align-items:center;gap:8px;min-width:0;")}>
-                <span style={css("flex:1;min-width:0;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.username}</span>
-                {m.email ? (
-                  <span style={css("flex:0 1 auto;min-width:0;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{m.email}</span>
-                ) : null}
-                <span style={css("flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);border:1px solid var(--border-soft);border-radius:2px;padding:1px 6px;")}>{m.role}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
+      <Panel title={team.name} status={<span>{team.member_count} members</span>}>
+        <StructuredValue value={team} />
+      </Panel>
+      <Panel title={`Members (${members.length})`}>
+        <QueryState empty={members.length === 0} emptyTitle="No members" emptyText="This team has no assigned members.">
+          <ul style={css("list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;")}>
+            {members.map((member) => (
+              <li key={member.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;")}>
+                <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;")}>
+                  <strong style={css("font-size:0.875rem;color:var(--text-primary);overflow-wrap:anywhere;")}>{member.username}</strong>
+                  <span style={css("font-size:0.875rem;color:var(--text-muted);border:1px solid var(--border-soft);border-radius:2px;padding:2px 8px;")}>{member.role}</span>
+                </div>
+                {member.email ? <span style={css("font-size:0.875rem;color:var(--text-muted);overflow-wrap:anywhere;")}>{member.email}</span> : null}
+                <time style={css("font-size:0.75rem;color:var(--text-faint);")}>Joined {member.created_at}</time>
+              </li>
+            ))}
+          </ul>
+        </QueryState>
+      </Panel>
     </div>
   );
 }

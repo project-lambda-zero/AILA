@@ -15,15 +15,16 @@ import { DownloadBtn, TableWithDetail, detailCaption, queryState } from "./share
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<WriteUp>[] = [
-  { field: "title", label: "title" },
-  { field: "methodology", label: "methodology" },
+  { field: "title", label: "Title" },
+  { field: "methodology", label: "Methodology" },
   {
     field: "artifacts_referenced",
-    label: "artifacts",
+    label: "Artifacts",
     width: 90,
+    numeric: true,
     render: (r) => String(r.artifacts_referenced.length),
   },
-  { field: "created_at", label: "created", width: 170 },
+  { field: "created_at", label: "Created", width: 170 },
 ];
 
 export function WriteupsTab({ projectId }: TabProps): JSX.Element {
@@ -62,9 +63,10 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
             onSelect={(r) => setSel((c) => (c === r ? null : r))}
             rowActions={(r) => (
               <div style={css("display:inline-flex;gap:5px;")}>
-                <DownloadBtn path={`/forensics/projects/${projectId}/writeups/${r.id}.md`} filename={`${r.title || r.id}.md`} label="download" />
+                <DownloadBtn path={`/forensics/projects/${projectId}/writeups/${r.id}.md`} filename={`${r.title || r.id}.md`} label="Download" ariaLabel={`Download ${r.title || r.id}`} />
                 <CtlBtn
-                  label={del.isPending && del.variables === r.id ? "deleting\u2026" : "delete"}
+                  label={del.isPending && del.variables === r.id ? "Deleting\u2026" : "Delete"}
+                  ariaLabel={`Delete ${r.title || r.id}`}
                   tone="danger"
                   disabled={del.isPending}
                   onClick={() => window.confirm("Delete write-up?") && del.mutate(r.id)}
@@ -81,9 +83,12 @@ export function WriteupsTab({ projectId }: TabProps): JSX.Element {
           <KV entries={[["title", row.title], ["methodology", row.methodology], ["investigation", row.investigation_id], ["created", row.created_at], ["artifacts referenced", row.artifacts_referenced]]} />
           <div>
             <div style={detailCaption}>content</div>
-            <pre style={css("margin:0;padding:10px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-height:60vh;overflow:auto;")}>
+            <article
+              aria-label={`${row.title || "Write-up"} content`}
+              style={css("margin:0;padding:16px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);font-family:var(--font-sans,system-ui);font-size:var(--text-prose,1rem);line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;")}
+            >
               {row.content_markdown}
-            </pre>
+            </article>
           </div>
         </div>
       )}

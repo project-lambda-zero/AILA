@@ -1,15 +1,16 @@
-import { Suspense } from "react";
-import type { Dispatch, JSX, ReactNode, SetStateAction } from "react";
+import { Suspense, useId } from "react";
+import type { CSSProperties, Dispatch, JSX, ReactNode, SetStateAction } from "react";
 
 import { readStr } from "../../../api/parse";
 import type { Message } from "../../../api/types";
 import { css } from "../../css";
+import StructuredValue from "../StructuredValue";
 import { LazyCodeBlock } from "./LazyCode";
 import { Section } from "./Section";
 import { clockTime, toolCallView, turnProse, turnType } from "./parsers";
 import type { Persona } from "./persona";
 import { turnDetail } from "./turnDetail";
-import { H, argRowStyle, codePreStyle, sectionProse } from "./theme";
+import { H, sectionProse } from "./theme";
 
 // One card = one action + its output: a tool_call plus the result message(s)
 // that follow it, or a standalone reasoning / submission message. Collapsed
@@ -38,7 +39,7 @@ export function TurnRow({
   // turns are the engine's own (no persona). Both get an attention colour --
   // engine lavender, submission mint (the mock's "submit" tone).
   const isSubmit = group.some((s) => turnType(s.payload_kind || "text") === "submit");
-  const isEngine = name === "ENGINE";
+  const isEngine = name === "Engine";
   const hasTool = group.some((s) => (s.payload_kind || "") === "tool_call");
   const type = isSubmit ? "submit" : hasTool ? "tool run" : turnType(primary.payload_kind || "text");
   // Headline = the first step carrying real prose (usually the tool_call
@@ -47,7 +48,6 @@ export function TurnRow({
   const turnNo = typeof primary.at_turn === "number" ? `t${primary.at_turn}` : "";
   const cardTone = isEngine ? H.lav : tone;
   const signal = isSubmit ? H.mint : isEngine ? H.lav : tone;
-  const badge = isSubmit ? H.mint : isEngine ? H.lav : H.amber;
   const attention = isSubmit || isEngine;
   // Structured split for the expanded card: the action (a tool_call) and its
   // output (the messages after it). Sections are colour-coded so reasoning,
@@ -55,46 +55,40 @@ export function TurnRow({
   const toolMsg = (primary.payload_kind || "") === "tool_call" ? primary : null;
   const results = toolMsg ? group.slice(1) : group;
   const view = toolMsg ? toolCallView(toolMsg.payload ?? {}) : null;
+  const detailsId = useId();
+  const turnStyle = { "--turn-tone": signal, "--turn-persona": cardTone } as CSSProperties;
   return (
-    <div
-      onClick={onToggle}
-      style={css(
-        `display:flex;flex-direction:column;gap:5px;padding:11px 13px;border-left:${attention ? "3px" : "2px"} solid ${signal};border-bottom:1px solid var(--border-faint);cursor:pointer;${
-          attention
-            ? `background:color-mix(in srgb,${signal} 8%,transparent);`
-            : open
-              ? "background:color-mix(in srgb,var(--surface-sunk) 42%,transparent);"
-              : ""
-        }`,
-      )}
-    >
-      <div style={css("display:flex;align-items:center;gap:8px;")}>
-        <span style={css(`width:16px;height:16px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:2px;font-size:11px;font-weight:700;color:#0d0d0d;background:${cardTone};`)}>
-          {name.charAt(0)}
-        </span>
-        <span style={css(`font-size:11px;font-weight:700;letter-spacing:0.1em;color:${cardTone};`)}>{name}</span>
-        {role && role !== name ? (
-          <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>{role}</span>
-        ) : null}
-        <span style={css("flex:1;")} />
-        {showClock && clockTime(primary.created_at) ? (
-          <span style={css("font-size:11px;color:var(--text-faint);font-variant-numeric:tabular-nums;letter-spacing:0.04em;")}>{clockTime(primary.created_at)}</span>
-        ) : null}
-        {headerAction ? headerAction(group) : null}
-        <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>{turnNo}</span>
-        <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;padding:1px 6px;border:1px solid ${badge}66;color:${badge};background:${badge}14;border-radius:2px;`)}>{type}</span>
-        <span style={css("font-size:11px;color:var(--text-faint);width:10px;text-align:center;flex:0 0 auto;")}>{open ? "\u25be" : "\u25b8"}</span>
+    <article className={`xray-turn${attention ? " xray-turn-attention" : ""}`} style={turnStyle}>
+      <div className="xray-turn-top">
+        <button
+          type="button"
+          className="xray-turn-toggle"
+          aria-expanded={open}
+          aria-controls={detailsId}
+          onClick={onToggle}
+        >
+          <span className="xray-turn-meta">
+            <span className="xray-turn-persona">{name}</span>
+            {role && role !== name ? <span className="xray-turn-role">{role}</span> : null}
+            {showClock && clockTime(primary.created_at) ? <span className="xray-turn-clock">{clockTime(primary.created_at)}</span> : null}
+            {turnNo ? <span className="xray-turn-number">{turnNo}</span> : null}
+            <span className="xray-turn-type">{type.replace(/_/g, " ")}</span>
+            <span className="xray-turn-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+          </span>
+          {!open ? <span className="xray-turn-headline">{headline}</span> : null}
+        </button>
+        {headerAction ? <div className="xray-turn-header-action">{headerAction(group)}</div> : null}
       </div>
       {open ? (
-        <div style={css("display:flex;flex-direction:column;")}>
+        <div id={detailsId} className="xray-turn-details">
           {view ? (
             <>
               {view.reasoning.trim() ? (
                 <Section label="reasoning" color={H.lav}>
                   <div style={sectionProse}>{view.reasoning}</div>
                   {view.expects.trim() ? (
-                    <div style={css("margin-top:6px;font-size:11px;line-height:1.5;color:var(--text-muted);")}>
-                      <span style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);margin-right:6px;")}>expecting</span>
+                    <div style={css("margin-top:8px;font-size:16px;line-height:1.5;color:var(--text-muted);")}>
+                      <span style={css("font-size:14px;font-weight:600;color:var(--text-muted);margin-right:8px;")}>Expected observation</span>
                       {view.expects}
                     </div>
                   ) : null}
@@ -104,22 +98,17 @@ export function TurnRow({
                 {view.tool ? (
                   <div style={css("display:inline-flex;align-items:center;gap:7px;padding:3px 9px;background:color-mix(in srgb,var(--status-ok) 12%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 32%,transparent);border-radius:2px;")}>
                     <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;border-radius:1px;")} />
-                    <span style={css("font-size:11px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{view.tool}</span>
+                    <span style={css("font-size:14px;font-family:var(--font-mono);color:var(--text-primary);overflow-wrap:anywhere;")}>{view.tool}</span>
                   </div>
                 ) : null}
-                {view.args.length ? (
-                  <div style={css("margin-top:6px;display:flex;flex-direction:column;gap:3px;")}>
-                    {view.args.map(([k, v]) => (
-                      <div key={k} style={argRowStyle}>
-                        <span style={css("color:var(--text-muted);font-family:var(--font-mono);")}>{k}</span>
-                        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{v}</span>
-                      </div>
-                    ))}
+                {Object.keys(view.args).length ? (
+                  <div style={css("margin-top:8px;")}>
+                    <StructuredValue value={view.args} />
                   </div>
                 ) : null}
                 {view.script.trim() ? (
-                  <div style={css("margin-top:6px;border:1px solid var(--border-soft);overflow:hidden;")}>
-                    <Suspense fallback={<pre style={codePreStyle}>{view.script}</pre>}>
+                  <div className="xray-code-frame" style={css("margin-top:8px;")}>
+                    <Suspense fallback={<div className="xray-code-loading" role="status">Loading code viewer…</div>}>
                       <LazyCodeBlock code={view.script} language="python" />
                     </Suspense>
                   </div>
@@ -132,7 +121,11 @@ export function TurnRow({
                     return (
                       <div key={m.id} style={css("margin-bottom:7px;")}>
                         {outText.trim() ? (
-                          <pre style={css("margin:0 0 6px 0;font-family:var(--font-mono);font-size:11px;line-height:1.55;color:var(--text-primary);white-space:pre-wrap;word-break:break-word;max-width:80ch;")}>{outText}</pre>
+                          <div className="xray-code-frame" style={css("margin-bottom:8px;")}>
+                            <Suspense fallback={<div className="xray-code-loading" role="status">Loading output viewer…</div>}>
+                              <LazyCodeBlock code={outText} language="text" />
+                            </Suspense>
+                          </div>
                         ) : null}
                         {turnDetail(m)}
                       </div>
@@ -154,16 +147,8 @@ export function TurnRow({
             })
           )}
         </div>
-      ) : (
-        <div
-          style={css(
-            "font-family:var(--font-sans,system-ui);font-size:12.5px;line-height:1.6;color:var(--text-primary);text-wrap:pretty;max-width:80ch;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;",
-          )}
-        >
-          {headline}
-        </div>
-      )}
-    </div>
+      ) : null}
+    </article>
   );
 }
 

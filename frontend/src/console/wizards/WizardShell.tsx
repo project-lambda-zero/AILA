@@ -1,101 +1,62 @@
-/** WizardShell -- the one guided-flow chrome every chat-reachable wizard
- * renders inside. It owns:
- *   - a persistent `step N of M \u00b7 <title>` strip with a one-sentence
- *     purpose and one filled progress segment per completed step,
- *   - the Back / Next / Finish controls (Next becomes Finish on the last step;
- *     Back is disabled on the first),
- *   - a compact inline summary that lists every invalid field by label +
- *     reason whenever the primary control is disabled (no silent disables),
- *   - an inline backend-error row with a Retry control that keeps the operator
- *     on the current step rather than throwing them back to step one.
- *
- * Consumers own the per-step body (`children`), declare `steps`, drive
- * `current`, and compute the current step's `issues`. The shell reads CSS vars
- * from globals.css via the `css()` helper; no Tailwind, no new dependency.
- *
- * `FieldHelp` is the shared `?` affordance every field label pairs with to
- * open a plain-language explanation. */
+/** Shared guided-flow chrome. Consumers own values and validation; the shell
+ * owns step semantics, retained-choice summaries, focus movement, and errors. */
 
-import { useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { JSX } from "react";
 
-import { css } from "../css";
-import type { WizardShellProps } from "./types";
+import type { WizardSummaryItem, WizardShellProps } from "./types";
+import "./wizard.css";
 
-export type { WizardShellProps, WizardStepDef, WizardFieldIssue } from "./types";
+export type {
+  WizardFieldIssue,
+  WizardShellProps,
+  WizardStepDef,
+  WizardSummaryItem,
+} from "./types";
 
-const wrapStyle = css(
-  "height:100%;min-height:0;display:flex;flex-direction:column;font-family:var(--font-mono);color:var(--text-primary);",
-);
-const headStyle = css(
-  "flex:0 0 auto;padding:14px 18px 12px;border-bottom:1px solid var(--border-soft);display:flex;flex-direction:column;gap:9px;",
-);
-const bodyStyle = css("flex:1;min-height:0;overflow:auto;padding:16px 18px;display:flex;flex-direction:column;gap:14px;");
-const footStyle = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--border-soft);background:color-mix(in srgb,var(--surface-chrome) 60%,transparent);",
-);
-const headingStyle = css(
-  "font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-primary);",
-);
-const stepLineStyle = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);",
-);
-const purposeStyle = css("font-size:11.5px;letter-spacing:0.02em;color:var(--text-faint);");
-const segRowStyle = css("display:flex;align-items:center;gap:5px;");
-const backStyleBase =
-  "padding:0 12px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;background:transparent;border:1px solid var(--border-soft);border-radius:2px;";
-const helpBtnStyle = css(
-  "width:28px;height:28px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-soft);border-radius:50%;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;line-height:1;cursor:pointer;padding:0;",
-);
-const helpPopStyle = css(
-  "position:absolute;left:0;top:20px;z-index:5;max-width:280px;padding:8px 10px;background:var(--surface-chrome);border:1px solid var(--border);border-radius:3px;box-shadow:0 8px 24px rgba(0,0,0,0.5);color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.01em;line-height:1.4;text-transform:none;white-space:normal;",
-);
-
-function segStyle(state: "done" | "active" | "pending"): CSSProperties {
-  const color = state === "done" ? "var(--status-ok)" : state === "active" ? "var(--accent)" : "var(--border-soft)";
-  const glow = state === "active" ? "box-shadow:0 0 8px var(--accent);" : "";
-  return css(`flex:1 1 0;height:3px;border-radius:2px;background:${color};${glow}`);
-}
-
-function primaryStyle(enabled: boolean): CSSProperties {
-  return css(
-    `padding:0 16px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${
-      enabled ? "var(--text-on-accent)" : "var(--text-faint)"
-    };background:${enabled ? "var(--accent)" : "var(--surface-card)"};border:1px solid ${
-      enabled ? "var(--accent)" : "var(--border-soft)"
-    };border-radius:2px;cursor:${enabled ? "pointer" : "not-allowed"};box-shadow:${
-      enabled ? "0 0 16px rgba(255,95,135,0.3)" : "none"
-    };`,
-  );
-}
-
-function backStyle(enabled: boolean): CSSProperties {
-  return css(
-    `${backStyleBase}color:${enabled ? "var(--text-muted)" : "var(--text-faint)"};cursor:${
-      enabled ? "pointer" : "not-allowed"
-    };opacity:${enabled ? "1" : "0.55"};`,
-  );
-}
-
-/** The shared `?` field-help affordance: a small round button that toggles a
- * plain-language explanation. Keyboard-operable (a real button, aria-expanded). */
-export function FieldHelp({ text }: { text: string }): JSX.Element {
-  const [open, setOpen] = useState(false);
+export function WizardSummaryList({
+  items,
+  title = "Your choices",
+}: {
+  items: WizardSummaryItem[];
+  title?: string;
+}): JSX.Element {
   return (
-    <span style={{ position: "relative", display: "inline-flex", verticalAlign: "middle" }}>
+    <section aria-label={title}>
+      <h3 className="aila-wizard__summary-title">{title}</h3>
+      <dl className="aila-wizard__summary-list">
+        {items.map((item, index) => (
+          <div key={`${item.label}-${index}`}>
+            <dt>{item.label}</dt>
+            <dd>{item.value === "" || item.value === null || item.value === undefined ? "—" : item.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+/** The shared field-help affordance. The note is linked to its button and the
+ * button keeps a visible, keyboard-operable expanded state. */
+export function FieldHelp({ text, label = "Show field help" }: { text: string; label?: string }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const noteId = useId();
+  return (
+    <span className="aila-wizard__field-help">
       <button
         type="button"
-        aria-label="field help"
+        className="aila-wizard__field-help-button"
+        aria-label={label}
         aria-expanded={open}
+        aria-controls={noteId}
         title={text}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen((value) => !value)}
         onBlur={() => setOpen(false)}
-        style={helpBtnStyle}
       >
         ?
       </button>
       {open ? (
-        <span role="note" style={helpPopStyle}>
+        <span id={noteId} role="note" className="aila-wizard__field-help-note">
           {text}
         </span>
       ) : null}
@@ -104,102 +65,150 @@ export function FieldHelp({ text }: { text: string }): JSX.Element {
 }
 
 export function WizardShell(props: WizardShellProps): JSX.Element {
-  const { steps, current, issues, heading, error, onRetry } = props;
+  const { steps, current, issues, heading, error, onRetry, summary } = props;
+  const baseId = useId();
   const total = Math.max(1, steps.length);
-  const idx = Math.max(0, Math.min(current, total - 1));
-  const step = steps[idx] ?? { id: "step", title: "", purpose: "" };
-  const isLast = idx >= total - 1;
+  const index = Math.max(0, Math.min(current, total - 1));
+  const step = steps[index] ?? { id: "step", title: "", purpose: "" };
+  const isLast = index >= total - 1;
   const showPrimary = props.showPrimary !== false;
   const busy = props.busy === true;
   const canPrimary = issues.length === 0 && !busy;
-  const canBack = idx > 0 && !busy;
+  const canBack = index > 0 && !busy;
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const stepHeadingId = `${baseId}-step-heading`;
+  const issuesId = `${baseId}-issues`;
+
+  useEffect(() => {
+    stepHeadingRef.current?.focus({ preventScroll: true });
+    stepHeadingRef.current?.scrollIntoView({ block: "nearest" });
+  }, [step.id]);
+
+  useEffect(() => {
+    if (error) errorRef.current?.focus();
+  }, [error]);
 
   const primaryLabel = busy
-    ? "working\u2026"
+    ? "Working…"
     : isLast
-      ? props.finishLabel ?? "finish"
-      : props.nextLabel ?? "next";
+      ? props.finishLabel ?? "Finish"
+      : props.nextLabel ?? "Next";
+
+  const focusField = (fieldId: string): void => {
+    const field = document.getElementById(fieldId);
+    if (!(field instanceof HTMLElement)) return;
+    field.scrollIntoView({ block: "center", behavior: "smooth" });
+    field.focus({ preventScroll: true });
+  };
 
   return (
-    <div style={wrapStyle}>
-      <div style={headStyle}>
-        {heading ? <span style={headingStyle}>{heading}</span> : null}
-        <span style={stepLineStyle}>
-          {`step ${idx + 1} of ${total}`}
-          {step.title ? ` \u00b7 ${step.title}` : ""}
-        </span>
-        {step.purpose ? <span style={purposeStyle}>{step.purpose}</span> : null}
-        <div style={segRowStyle} role="progressbar" aria-valuenow={idx + 1} aria-valuemin={1} aria-valuemax={total} aria-label="wizard progress">
-          {steps.map((s, i) => (
-            <span key={s.id} style={segStyle(i < idx ? "done" : i === idx ? "active" : "pending")} />
-          ))}
+    <div className="aila-wizard">
+      <header className="aila-wizard__header">
+        {heading ? <h2 className="aila-wizard__heading">{heading}</h2> : null}
+        <div className="aila-wizard__progress-line">
+          <span>{`Step ${index + 1} of ${total}`}</span>
+          <span>{step.title}</span>
         </div>
+        <progress
+          className="aila-wizard__progress"
+          value={index + 1}
+          max={total}
+          aria-label="Wizard progress"
+          aria-valuetext={`Step ${index + 1} of ${total}: ${step.title}`}
+        />
+        <ol className="aila-wizard__steps" aria-label="Wizard steps">
+          {steps.map((item, itemIndex) => {
+            const state = itemIndex < index ? "done" : itemIndex === index ? "active" : "pending";
+            return (
+              <li
+                key={item.id}
+                className="aila-wizard__step"
+                data-state={state}
+                aria-current={itemIndex === index ? "step" : undefined}
+              >
+                <span className="aila-wizard__step-marker" aria-hidden="true">
+                  {state === "done" ? "✓" : itemIndex + 1}
+                </span>
+                <span className="aila-wizard__step-copy">
+                  <span className="aila-wizard__step-title">{item.title}</span>
+                  <span className="aila-wizard__step-state">
+                    {state === "done" ? "Completed" : state === "active" ? "Current step" : `Step ${itemIndex + 1}`}
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+        {step.purpose ? <p className="aila-wizard__purpose">{step.purpose}</p> : null}
+      </header>
+
+      <div className="aila-wizard__content">
+        <section className="aila-wizard__main" aria-labelledby={stepHeadingId}>
+          <h3 id={stepHeadingId} ref={stepHeadingRef} tabIndex={-1} className="aila-wizard__step-heading">
+            {step.title}
+          </h3>
+          {issues.length > 0 ? (
+            <section id={issuesId} className="aila-wizard__issues" aria-label="Fields that need attention">
+              <strong>{issues.length === 1 ? "One field needs attention" : `${issues.length} fields need attention`}</strong>
+              <ul>
+                {issues.map((issue, issueIndex) => (
+                  <li key={`${issue.fieldId ?? issue.label}-${issueIndex}`}>
+                    {issue.fieldId ? (
+                      <button
+                        type="button"
+                        className="aila-wizard__issue-link"
+                        onClick={() => focusField(issue.fieldId ?? "")}
+                      >
+                        {`${issue.label}: ${issue.reason}`}
+                      </button>
+                    ) : (
+                      <span>{`${issue.label}: ${issue.reason}`}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {props.children}
+        </section>
+        {summary && summary.length > 0 ? (
+          <aside className="aila-wizard__summary">
+            <WizardSummaryList items={summary} title="Earlier choices" />
+          </aside>
+        ) : null}
       </div>
 
-      <div style={bodyStyle}>{props.children}</div>
-
       {error ? (
-        <div
-          role="alert"
-          style={css(
-            "flex:0 0 auto;margin:0 18px 4px;padding:9px 11px;border:1px solid var(--accent);border-radius:3px;background:color-mix(in srgb,var(--accent) 10%,transparent);display:flex;align-items:center;gap:12px;",
-          )}
-        >
-          <span style={css("flex:1;min-width:0;font-size:11px;letter-spacing:0.01em;color:var(--text-primary);text-transform:none;")}>
-            {error}
-          </span>
+        <div ref={errorRef} role="alert" tabIndex={-1} className="aila-wizard__error">
+          <span className="aila-wizard__error-text">{error}</span>
           {onRetry ? (
-            <button
-              type="button"
-              onClick={onRetry}
-              style={css(
-                "flex:0 0 auto;padding:0 12px;height:28px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:2px;cursor:pointer;",
-              )}
-            >
-              retry
+            <button type="button" className="aila-wizard__button" disabled={busy} onClick={onRetry}>
+              {props.retryLabel ?? "Retry"}
             </button>
           ) : null}
         </div>
       ) : null}
 
-      <div style={footStyle}>
-        {idx > 0 ? (
-          <button type="button" disabled={!canBack} onClick={props.onBack} style={backStyle(canBack)}>
-            {props.backLabel ?? "back"}
+      <footer className="aila-wizard__footer">
+        {index > 0 ? (
+          <button type="button" className="aila-wizard__button" disabled={!canBack} onClick={props.onBack}>
+            {props.backLabel ?? "Back"}
           </button>
         ) : null}
-
-        {!canPrimary && issues.length > 0 ? (
-          <div style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;")}>
-            <span style={css("font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-warn);")}>
-              {issues.length === 1 ? "1 field needs attention" : `${issues.length} fields need attention`}
-            </span>
-            {issues.map((f, i) => (
-              <span
-                key={`${f.label}-${i}`}
-                style={css("font-size:11px;letter-spacing:0.01em;text-transform:none;color:var(--text-muted);")}
-              >
-                <span style={{ color: "var(--text-primary)" }}>{f.label}</span>
-                {` \u2014 ${f.reason}`}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <div style={{ flex: 1 }} />
-        )}
-
+        <span className="aila-wizard__footer-spacer" />
         {showPrimary ? (
           <button
             type="button"
+            className="aila-wizard__button aila-wizard__button--primary"
             disabled={!canPrimary}
-            aria-disabled={!canPrimary}
+            aria-describedby={issues.length > 0 ? issuesId : undefined}
             onClick={isLast ? props.onFinish : props.onNext}
-            style={primaryStyle(canPrimary)}
           >
             {primaryLabel}
           </button>
         ) : null}
-      </div>
+      </footer>
     </div>
   );
 }

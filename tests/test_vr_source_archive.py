@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from aila.modules.vr.services.source_archive import (
+from aila.platform.services.source_archive import (
     SourceArchiveError,
     extract_source_archive,
     is_supported_source_archive,

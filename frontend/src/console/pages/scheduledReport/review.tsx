@@ -1,21 +1,20 @@
-/** Step 5 (review) and the post-create confirmation panel for the
- * scheduled-report wizard. */
+/** Final scheduled-report review and post-create confirmation. */
 
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
 
 import type { ScheduledReportKind, ScheduledReportRow } from "../../../api/scheduledReports";
+import CodeBlock from "../CodeBlock";
+import { StructuredValue } from "../StructuredValue";
+import { Panel } from "../../ui";
 import { css } from "../../css";
-import { helpText } from "../../wizards";
+import { helpText, WizardSummaryList } from "../../wizards";
+import type { WizardSummaryItem } from "../../wizards";
 import { formatFireTime, humanizeCron } from "../cronPreview";
-import { kvObjectFromRows } from "./fields";
-import type { KVRow } from "./fields";
 
-/** Step 5: the review grid the operator confirms before submit. */
 export function ReportReview({
   name,
   selectedKind,
-  typedOptions,
-  kvRows,
+  config,
   recipients,
   cronExpr,
   cronRuns,
@@ -24,112 +23,78 @@ export function ReportReview({
 }: {
   name: string;
   selectedKind: ScheduledReportKind | null;
-  typedOptions: Record<string, string | boolean>;
-  kvRows: KVRow[];
+  config: Record<string, unknown>;
   recipients: string[];
   cronExpr: string;
   cronRuns: Date[];
   isActive: boolean;
   onToggleActive: (active: boolean) => void;
 }): JSX.Element {
-  const humanCron = cronExpr ? humanizeCron(cronExpr) : "\u2014";
-  const optionLines: Array<[string, string]> =
-    selectedKind && selectedKind.config_schema.length > 0
-      ? Object.entries(typedOptions).map(([k, v]) => [k, String(v)] as [string, string])
-      : Object.entries(kvObjectFromRows(kvRows)).map(([k, v]) => [k, String(v)] as [string, string]);
-  return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <p style={helpText}>
-        {"review the report below; step 5 submits `POST /scheduled-reports`. the server re-validates the cron and stores the recipient + config payloads as serialized JSON."}
-      </p>
-      <div
-        style={css(
-          "padding:10px 12px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);display:grid;grid-template-columns:140px 1fr;gap:6px 12px;font-size:11.5px;",
-        )}
-      >
-        <span style={css("color:var(--text-faint);")}>name</span>
-        <span style={css("color:var(--text-primary);")}>{name}</span>
-        <span style={css("color:var(--text-faint);")}>report kind</span>
-        <span style={css("color:var(--text-primary);")}>
-          {selectedKind ? (
-            <>
-              {selectedKind.name}{" "}
-              <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{selectedKind.report_type}</span>
-            </>
-          ) : (
-            "\u2014"
-          )}
-        </span>
-        <span style={css("color:var(--text-faint);")}>options</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;font-family:var(--font-mono);font-size:11px;")}>
-          {optionLines.length > 0
-            ? optionLines.map(([k, v]) => <span key={k}>{`${k} = ${v}`}</span>)
-            : <span style={css("color:var(--text-faint);font-family:var(--font-mono);")}>{"(none)"}</span>}
-        </span>
-        <span style={css("color:var(--text-faint);")}>recipients</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-wrap:wrap;gap:4px;")}>
-          {recipients.map((r) => (
-            <span
-              key={r}
-              style={css(
-                "display:inline-block;padding:1px 6px;border:1px solid var(--border-soft);border-radius:2px;font-size:11px;line-height:1.5;color:var(--text-primary);background:var(--surface-sunk);word-break:break-word;",
-              )}
-            >
-              {r}
-            </span>
+  const items: WizardSummaryItem[] = [
+    { label: "Report name", value: name },
+    { label: "Report kind", value: selectedKind ? `${selectedKind.name} (${selectedKind.report_type})` : "—" },
+    {
+      label: "Recipients",
+      value: (
+        <ul style={css("display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none;")}>
+          {recipients.map((recipient, index) => (
+            <li key={`${recipient}-${index}`} style={css("padding:4px 8px;border:1px solid var(--border-soft);border-radius:4px;overflow-wrap:anywhere;")}>{recipient}</li>
           ))}
-        </span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{cronExpr || "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanCron}</span>
-        <span style={css("color:var(--text-faint);")}>next runs</span>
-        <span style={css("color:var(--text-primary);display:flex;flex-direction:column;gap:2px;")}>
-          {cronRuns.length > 0
-            ? cronRuns.map((d) => <span key={d.toISOString()}>{formatFireTime(d)}</span>)
-            : <span style={css("color:var(--status-warn);")}>{"no fire time in the next 370 days"}</span>}
-        </span>
-        <span style={css("color:var(--text-faint);")}>active</span>
-        <label style={css("display:flex;align-items:center;gap:7px;font-size:11px;color:var(--text-muted);cursor:pointer;")}>
-          <input
-            type="checkbox"
-            checked={isActive}
-            onChange={(e: ChangeEvent<HTMLInputElement>): void => onToggleActive(e.target.checked)}
-          />
-          {isActive ? "yes -- the scheduler will pick this up on its next tick" : "no -- created but paused"}
-        </label>
-      </div>
+        </ul>
+      ),
+    },
+    { label: "Cron", value: cronExpr || "—" },
+    { label: "In plain English", value: cronExpr ? humanizeCron(cronExpr) : "—" },
+    {
+      label: "Next runs",
+      value: cronRuns.length > 0
+        ? <span style={css("display:flex;flex-direction:column;gap:4px;")}>{cronRuns.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>)}</span>
+        : "No fire time in the next 370 days",
+    },
+  ];
+  return (
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
+      <p style={helpText}>Review every value. Creating this report schedules delivery to every listed recipient. Use Back to change any earlier choice.</p>
+      <WizardSummaryList title="Report review" items={items} />
+      <section aria-labelledby="scheduled-report-config-review" style={css("min-width:0;")}>
+        <h4 id="scheduled-report-config-review" style={css("margin:0 0 8px;font-size:14px;")}>Report options</h4>
+        {Object.keys(config).length > 0 ? <StructuredValue value={config} /> : <span style={css("font-size:14px;color:var(--text-muted);")}>No options</span>}
+        <details style={css("margin-top:12px;font-size:14px;")}>
+          <summary style={css("padding:4px 0;cursor:pointer;")}>View raw JSON</summary>
+          <div style={css("margin-top:8px;max-width:100%;overflow:auto;")}>
+            <CodeBlock code={JSON.stringify(config, null, 2)} language="json" />
+          </div>
+        </details>
+      </section>
+      <label htmlFor="scheduled-report-review-active" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;color:var(--text-primary);cursor:pointer;")}>
+        <input
+          id="scheduled-report-review-active"
+          type="checkbox"
+          checked={isActive}
+          onChange={(event) => onToggleActive(event.target.checked)}
+          style={css("width:24px;height:24px;accent-color:var(--accent);")}
+        />
+        <span>{isActive ? "Active — the scheduler will deliver this report" : "Paused — create the report without scheduling delivery"}</span>
+      </label>
     </div>
   );
 }
 
-/** Post-submit confirmation panel: the created report's server-side fields. */
 export function CreatedPanel({ created, recipients }: { created: ScheduledReportRow; recipients: string[] }): JSX.Element {
   return (
-    <div
-      style={css(
-        "display:flex;flex-direction:column;gap:12px;padding:14px;border:1px solid var(--status-ok);border-radius:3px;background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-      )}
-    >
-      <div style={css("font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--status-ok);")}>
-        {"report created"}
-      </div>
-      <div style={css("display:grid;grid-template-columns:130px 1fr;gap:5px 12px;font-size:11.5px;")}>
-        <span style={css("color:var(--text-faint);")}>id</span>
-        <span style={css("color:var(--text-primary);word-break:break-all;")}>{String(created.id)}</span>
-        <span style={css("color:var(--text-faint);")}>name</span>
-        <span style={css("color:var(--text-primary);")}>{created.name}</span>
-        <span style={css("color:var(--text-faint);")}>report type</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.report_type}</span>
-        <span style={css("color:var(--text-faint);")}>cron</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);")}>{created.cron_expression}</span>
-        <span style={css("color:var(--text-faint);")}>plain english</span>
-        <span style={css("color:var(--text-primary);")}>{humanizeCron(created.cron_expression)}</span>
-        <span style={css("color:var(--text-faint);")}>recipients</span>
-        <span style={css("color:var(--text-primary);")}>{recipients.length} address{recipients.length === 1 ? "" : "es"}</span>
-        <span style={css("color:var(--text-faint);")}>active</span>
-        <span style={css("color:var(--text-primary);")}>{created.is_active ? "yes" : "no"}</span>
-      </div>
-    </div>
+    <Panel title="Scheduled report created" status={<span style={css("color:var(--status-ok);font-size:14px;")}>Saved</span>}>
+      <WizardSummaryList
+        title="Created report"
+        items={[
+          { label: "ID", value: String(created.id) },
+          { label: "Name", value: created.name },
+          { label: "Report type", value: created.report_type },
+          { label: "Cron", value: created.cron_expression },
+          { label: "In plain English", value: humanizeCron(created.cron_expression) },
+          { label: "Recipients", value: `${recipients.length} address${recipients.length === 1 ? "" : "es"}` },
+          { label: "Active", value: created.is_active ? "Yes" : "No" },
+        ]}
+      />
+    </Panel>
   );
 }

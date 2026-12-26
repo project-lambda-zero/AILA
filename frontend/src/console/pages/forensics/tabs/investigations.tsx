@@ -4,32 +4,35 @@ import { useState } from "react";
 import { parseInvestigationSummary, parseRows, useForensicsQuery } from "../../../../api/forensics";
 import type { InvestigationSummary } from "../../../../api/forensics";
 import { css } from "../../../css";
+import { Panel } from "../../../ui/Panel";
+import { StatusBadge } from "../../badges";
 import { InvestigateForm } from "../forms";
-import { CtlBtn, DataTable, H, Panel, StatusBadge } from "../panels";
+import { CtlBtn, DataTable, H } from "../panels";
 import type { TableColumn } from "../panels";
 import { queryState } from "./shared";
 import type { TabProps } from "./shared";
 
 const COLS: TableColumn<InvestigationSummary>[] = [
-  { field: "question", label: "question" },
-  { field: "status", label: "status", width: 130, render: (r) => <StatusBadge value={r.status} /> },
+  { field: "question", label: "Question" },
+  { field: "status", label: "Status", width: 130, render: (r) => <StatusBadge value={r.status} /> },
   {
     field: "attempts_used",
-    label: "attempts",
+    label: "Attempts",
     width: 90,
+    numeric: true,
     render: (r) => `${r.attempts_used}${r.max_attempts != null ? "/" + r.max_attempts : ""}`,
   },
-  { field: "confidence", label: "confidence", width: 110 },
-  { field: "final_answer", label: "final answer" },
+  { field: "confidence", label: "Confidence", width: 110 },
+  { field: "final_answer", label: "Final answer" },
   {
     field: "needs_reap",
-    label: "reap",
+    label: "Reap",
     width: 70,
     render: (r) =>
       r.needs_reap ? (
-        <span style={css(`color:${H.warn};font-size:11px;letter-spacing:0.08em;text-transform:uppercase;`)}>needs reap</span>
+        <span style={css(`color:${H.warn};font-size:var(--text-body,0.875rem);font-weight:600;`)}>Needs reap</span>
       ) : (
-        "\u2014"
+        "None"
       ),
   },
 ];
@@ -48,12 +51,13 @@ export function InvestigationsTab({ projectId, onOpenInvestigation }: TabProps):
   return (
     <>
       <Panel
-        title="investigations"
-        tag={`${rows.length}`}
-        right={<CtlBtn label="+ ask a question" tone="accent" onClick={() => setOpenForm(true)} />}
+        title="Investigations"
+        eyebrow={`${rows.length}`}
+        actions={<CtlBtn label="Ask a question" tone="accent" onClick={() => setOpenForm(true)} />}
+        className="forensics-panel"
       >
         {state ?? (
-          <DataTable rows={rows} columns={COLS} onSelect={(r) => onOpenInvestigation(r.id)} empty="no investigations yet." />
+          <DataTable rows={rows} columns={COLS} onSelect={(r) => onOpenInvestigation(r.id)} caption="Forensics investigations" empty="No investigations yet" />
         )}
       </Panel>
       {openForm ? (

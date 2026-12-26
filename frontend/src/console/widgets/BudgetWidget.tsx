@@ -10,21 +10,8 @@
 import type { JSX } from "react";
 
 import { useCostConfig, useCostHistory } from "../../api/cost";
-import { css } from "../css";
+import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
-);
-
-const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);",
-);
-
-const MUTED = css("font-size:11px;color:var(--text-muted);");
 
 function fmtUsd(v: number): string {
   return `$${v.toFixed(2)}`;
@@ -39,23 +26,16 @@ function currentYearMonth(now: Date): string {
 export default function BudgetWidget(_props: WidgetProps): JSX.Element {
   const history = useCostHistory(3);
   const config = useCostConfig();
+  const hasHistory = history.data !== undefined;
+  const hasConfig = config.data !== undefined;
+  const initialLoading = (!hasHistory && history.isLoading) || (!hasConfig && config.isLoading);
+  const initialError = (!hasHistory && history.isError) || (!hasConfig && config.isError);
+  const refreshFailed = (hasHistory && history.isError) || (hasConfig && config.isError);
 
-  if (history.isLoading || config.isLoading) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>this month spend</div>
-        <div style={MUTED}>loading...</div>
-      </div>
-    );
-  }
-  if (history.isError) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>this month spend</div>
-        <div style={{ ...MUTED, color: "var(--status-warn)" }}>failed to load cost history</div>
-      </div>
-    );
-  }
+  const retry = (): void => {
+    void history.refetch();
+    void config.refetch();
+  };
 
   const months = history.data?.months ?? [];
   const ym = currentYearMonth(new Date());
@@ -64,59 +44,57 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
     ?? null;
   const spend = current ? current.total_cost_usd : 0;
 
-  const rows = config.data ?? [];
-  const capRows = rows.filter((row) => row.key.startsWith("llm_monthly_budget_usd_"));
+  const capRows = (config.data ?? []).filter((row) => row.key.startsWith("llm_monthly_budget_usd_"));
   let cap = 0;
   let capValid = false;
   for (const row of capRows) {
-    const v = parseFloat(row.effective_value);
-    if (Number.isFinite(v)) {
-      cap += v;
+    const value = Number.parseFloat(row.effective_value);
+    if (Number.isFinite(value)) {
+      cap += value;
       capValid = true;
     }
   }
 
   const over = capValid && spend > cap;
-  const spendColor = capValid
-    ? (over ? "var(--status-warn)" : "var(--status-ok)")
-    : "var(--text-primary)";
-  const ratio = capValid && cap > 0 ? Math.min(1, spend / cap) : 0;
-  const barFill = over ? "var(--status-warn)" : "var(--accent)";
+  const spendColor = capValid ? (over ? "var(--status-warn)" : "var(--status-ok)") : "var(--text-primary)";
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>this month spend</div>
-      <div style={{ display: "flex", alignItems: "baseline", gap: 6, fontVariantNumeric: "tabular-nums" }}>
-        <span style={{ fontSize: 18, color: spendColor }}>{fmtUsd(spend)}</span>
-        {capValid ? (
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>{` / ${fmtUsd(cap)}`}</span>
-        ) : (
-          <span style={{ ...MUTED, marginLeft: 4 }}>no cap set</span>
-        )}
-      </div>
-      {capValid ? (
-        <div
-          style={{
-            height: 3,
-            background: "var(--border-faint)",
-            borderRadius: 1,
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              width: `${(ratio * 100).toFixed(1)}%`,
-              height: "100%",
-              background: barFill,
-            }}
-          />
+    <div className="widget-body" role="region" aria-label="Budget content" tabIndex={0}>
+      <p className="widget-body__heading">This month</p>
+      {refreshFailed ? (
+        <div className="widget-body__notice" role="alert">
+          <p>Refresh failed. Showing the last loaded spend and budget data.</p>
+          <button type="button" className="widget-button" onClick={retry}>Retry</button>
         </div>
       ) : null}
-      {current ? (
-        <div style={MUTED}>{current.year_month}</div>
-      ) : (
-        <div style={MUTED}>no spend recorded</div>
-      )}
+      <QueryState
+        loading={initialLoading}
+        error={initialError ? "Could not load monthly spend or budget settings. Retry to refresh both." : null}
+        onRetry={retry}
+      >
+        <div className="widget-body__line">
+          <span className="widget-body__value widget-body__value--spend" style={{ color: spendColor }}>
+            {fmtUsd(spend)}
+          </span>
+          <span className="widget-body__value">{capValid ? `of ${fmtUsd(cap)}` : "No budget cap set"}</span>
+        </div>
+        {capValid ? (
+          <>
+            <progress
+              max={cap > 0 ? cap : 1}
+              value={cap > 0 ? Math.min(spend, cap) : 0}
+              aria-label="Monthly budget used"
+              aria-valuetext={`${fmtUsd(spend)} of ${fmtUsd(cap)}${over ? "; over budget" : ""}`}
+            />
+            <p className="widget-body__meta">
+              {over ? `Over budget by ${fmtUsd(spend - cap)}.` : cap > 0 ? `${fmtUsd(Math.max(0, cap - spend))} remaining.` : "Budget cap is zero."}
+            </p>
+          </>
+        ) : null}
+        <p className="widget-body__meta">
+          {current ? `Reporting month: ${current.year_month}` : "No spend has been recorded for the available cost history."}
+        </p>
+      </QueryState>
     </div>
   );
 }

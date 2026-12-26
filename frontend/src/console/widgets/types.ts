@@ -1,11 +1,11 @@
 /** Widget subsystem contract (req 32).
  *
- * A widget is a small, read-only surface that renders live platform state and
- * docks around the chat panel as a `<ConsoleWindow kind="floater">`. The host
- * (`WidgetHost`) owns the floater chrome, docking geometry, and per-session
- * open/close/minimize; each widget component renders BODY content only and
- * reads its own live data source. The persisted layout (`WidgetLayout`) is a
- * client-owned array stored verbatim through `PUT /widgets/layout`. */
+ * A widget is a small, read-only surface that renders live platform state. The
+ * host (`WidgetHost`) measures the shell and presents the same stable widget
+ * instances in side docks or a reflowable list; each widget component renders
+ * BODY content only and reads its own live data source. The persisted layout
+ * (`WidgetLayout`) is a client-owned array stored verbatim through
+ * `PUT /widgets/layout`. */
 
 import type { JSX } from "react";
 

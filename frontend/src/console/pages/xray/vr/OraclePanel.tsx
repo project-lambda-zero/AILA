@@ -5,18 +5,28 @@ import { useLedgerDecision, type LedgerDecisionRequest, type LedgerDecisionResul
 import type { Branch, LedgerRow } from "../../../../api/types";
 import { css } from "../../../css";
 import { toast } from "../../../toast";
-import { ActButton, actionRow, branchLabel, fieldStyle, formLabel, stopClick } from "../actions";
+import { Panel } from "../../../ui/Panel";
+import { QueryState } from "../../../ui/QueryState";
+import { ActButton, actionRow, branchLabel, fieldStyle } from "../actions";
 import type { PaneProps } from "../layout";
-import { Panel } from "../Panel";
 import { ledgerText } from "../parsers";
 import { personaTone } from "../persona";
-import { H, emptyNote } from "../theme";
+import { H } from "../theme";
+
+const requestList = css("list-style:none;margin:0;padding:0;");
+const requestButton = css("width:100%;padding:12px;border:0;background:transparent;color:var(--text-primary);text-align:left;cursor:pointer;font-family:var(--font-sans,system-ui);");
+const requestMeta = css("font-size:12px;line-height:1.5;color:var(--text-faint);overflow-wrap:anywhere;");
+const requestGrid = css("margin-top:8px;display:grid;grid-template-columns:minmax(6rem,auto) minmax(0,1fr);gap:6px 12px;font-size:14px;line-height:1.5;");
+const requestLabel = css("color:var(--text-muted);overflow-wrap:anywhere;");
+const requestValue = css("color:var(--text-primary);overflow-wrap:anywhere;");
+const fieldText = css("font-size:14px;color:var(--text-muted);");
 
 // A record opened in the ORACLE layout's DETAIL pane.
 export interface DetailItem {
   title: string;
   rows?: [string, string][];
   body?: string;
+  bodyFormat?: "text" | "log";
 }
 
 interface RequestVotes {
@@ -58,26 +68,31 @@ function DecisionForm({ request, branches, decide }: { request: LedgerRow; branc
       { requestId: request.id, approver_branch_id: approver, approve, reason: reason.trim() },
       {
         onSuccess: (res) => {
-          if (!approve) toast.success(`req #${request.id} rejected`);
-          else if (res.ratified) toast.success(`req #${request.id} ratified; the hub applies it on its next visit`);
-          else toast.info(`req #${request.id} approval recorded; quorum not reached`);
+          if (!approve) toast.success(`Request #${request.id} rejected`);
+          else if (res.ratified) toast.success(`Request #${request.id} ratified; the hub applies it on its next visit`);
+          else toast.info(`Request #${request.id} approval recorded; quorum not reached`);
           setReason("");
         },
-        onError: (err) => toast.fail(`decide req #${request.id}`, err),
+        onError: (err) => toast.fail(`Decide request #${request.id}`, err),
       },
     );
   };
 
   return (
-    <div onClick={stopClick} style={{ ...actionRow, marginTop: 6 }}>
-      <span style={formLabel}>vote as</span>
-      <select value={approver} onChange={(e) => setApprover(e.target.value)} aria-label="approver branch" style={fieldStyle}>
-        <option value="">choose branch</option>
-        {voters.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
-      </select>
-      <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason" aria-label="decision reason" style={{ ...fieldStyle, flex: "1 1 120px" }} />
-      <ActButton label="ratify" tone="ok" disabled={!approver || decide.isPending} pending={pendingApprove === true} onClick={() => vote(true)} />
-      <ActButton label="reject" tone="warn" disabled={!approver || decide.isPending} pending={pendingApprove === false} onClick={() => vote(false)} />
+    <div style={{ ...actionRow, marginTop: 6 }}>
+      <label style={{ ...fieldText, display: "flex", flexDirection: "column", gap: 4 }}>
+        Vote as
+        <select value={approver} onChange={(e) => setApprover(e.target.value)} style={{ ...fieldStyle, minHeight: 40, fontSize: 14 }}>
+          <option value="">Choose branch</option>
+          {voters.map((b) => <option key={b.id} value={b.id}>{branchLabel(b)}</option>)}
+        </select>
+      </label>
+      <label style={{ ...fieldText, flex: "1 1 12rem", display: "flex", flexDirection: "column", gap: 4 }}>
+        Decision reason
+        <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="Optional context" style={{ ...fieldStyle, width: "100%", boxSizing: "border-box", minHeight: 40, fontSize: 14 }} />
+      </label>
+      <ActButton label="Ratify" tone="ok" disabled={!approver || decide.isPending} pending={pendingApprove === true} onClick={() => vote(true)} />
+      <ActButton label="Reject" tone="warn" disabled={!approver || decide.isPending} pending={pendingApprove === false} onClick={() => vote(false)} />
     </div>
   );
 }
@@ -102,41 +117,47 @@ export function OraclePanel({
   const decide = useLedgerDecision(invId);
   const votes = votesByRequest(decisionRows);
   const branches = [...branchMap.values()];
-  const voterName = (id: string): string => (branchMap.get(id)?.persona_voice ?? id.slice(0, 8)).toUpperCase();
 
   return (
-    <Panel {...pane} title="oracle" tag="R" signature="ledger coordinator" right={<span style={css("font-size:11px;color:var(--text-faint);")}>{requestRows.length}</span>}>
-      {requestRows.length === 0 ? (
-        <div style={emptyNote}>no governance requests filed.</div>
-      ) : (
-        requestRows.map((r) => {
-          const author = (branchMap.get(r.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase();
-          const intent = (r.intent ?? "request").replace(/_/g, " ").toUpperCase();
-          const v = votes.get(r.id) ?? { approvers: [], rejecters: [] };
-          const ratified = v.approvers.length > 0 || ["ratified", "applied"].includes((r.status ?? "").toLowerCase());
-          const stateLabel = ratified ? "ratified" : v.rejecters.length > 0 ? "rejected" : (r.status ?? "open");
+    <Panel {...pane} title="Oracle" eyebrow="Ledger coordinator" status={`${requestRows.length} requests`} padding="none">
+      <QueryState empty={requestRows.length === 0} emptyTitle="No governance requests" emptyText="Branch requests will appear here when the ledger coordinator asks for an operator decision.">
+        <ul style={requestList}>
+          {requestRows.map((r) => {
+            const author = branchMap.get(r.author_branch_id ?? "")?.persona_voice ?? "";
+            const intent = (r.intent ?? "request").replace(/_/g, " ");
+            const v = votes.get(r.id) ?? { approvers: [], rejecters: [] };
+            const ratified = v.approvers.length > 0 || ["ratified", "applied"].includes((r.status ?? "").toLowerCase());
+            const stateLabel = ratified ? "Ratified" : v.rejecters.length > 0 ? "Rejected" : (r.status ?? "Open");
 
-          return (
-            <div key={r.id} onClick={() => onDetail({ title: `req #${r.id} · ${intent}`, body: ledgerText(r.text) })} style={css("padding:8px 11px;border-bottom:1px solid var(--border-faint);cursor:pointer;")}>
-              <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-                <span style={css("font-size:11px;color:var(--text-faint);")}>req #{r.id}</span>
-                <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${H.lav};border:1px solid ${H.lav}66;padding:1px 6px;border-radius:2px;`)}>{intent}</span>
-                <span style={css("flex:1;")} />
-                <span style={css(`font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:${ratified ? H.mint : H.amber};`)}>{stateLabel}</span>
-              </div>
-              <div style={css("margin-top:4px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:11px;")}>
-                {author ? (<><span style={css("color:var(--text-faint);")}>author</span><span style={css(`color:${personaTone(author)};`)}>{author}</span></>) : null}
-                {r.target_capability ? (<><span style={css("color:var(--text-faint);")}>capability</span><span style={css("color:var(--text-primary);")}>{r.target_capability}</span></>) : null}
-                {r.objective_key ? (<><span style={css("color:var(--text-faint);")}>objective</span><span style={css("color:var(--text-primary);")}>{r.objective_key}</span></>) : null}
-                {v.approvers.length > 0 ? (<><span style={css("color:var(--text-faint);")}>approved by</span><span style={css(`color:${H.mint};`)}>{v.approvers.map(voterName).join(", ")}</span></>) : null}
-                {v.rejecters.length > 0 ? (<><span style={css("color:var(--text-faint);")}>rejected by</span><span style={css(`color:${H.amber};`)}>{v.rejecters.map(voterName).join(", ")}</span></>) : null}
-              </div>
-              <div style={css("margin-top:4px;font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(r.text)}</div>
-              {ratified ? null : <DecisionForm request={r} branches={branches} decide={decide} />}
-            </div>
-          );
-        })
-      )}
+            return (
+              <li key={r.id} style={css("border-bottom:1px solid var(--border-faint);")}>
+                <button
+                  type="button"
+                  aria-label={`Open request ${r.id}: ${intent}, ${stateLabel}`}
+                  onClick={() => onDetail({ title: `Request #${r.id}: ${intent}`, body: ledgerText(r.text) })}
+                  style={requestButton}
+                >
+                  <span style={css("display:flex;align-items:center;gap:10px;flex-wrap:wrap;")}>
+                    <span style={requestMeta}>Request #{r.id}</span>
+                    <span style={css(`font-size:14px;font-weight:600;color:${H.lav};`)}>{intent}</span>
+                    <span style={css("flex:1;")} />
+                    <span style={{ ...requestMeta, fontSize: 14, color: ratified ? H.mint : H.amber }}>{stateLabel}</span>
+                  </span>
+                  <span style={requestGrid}>
+                    {author ? (<><span style={requestLabel}>Author</span><span style={{ ...requestValue, color: personaTone(author.toUpperCase()) }}>{author}</span></>) : null}
+                    {r.target_capability ? (<><span style={requestLabel}>Capability</span><span style={requestValue}>{r.target_capability}</span></>) : null}
+                    {r.objective_key ? (<><span style={requestLabel}>Objective</span><span style={requestValue}>{r.objective_key}</span></>) : null}
+                    {v.approvers.length > 0 ? (<><span style={requestLabel}>Approved by</span><span style={{ ...requestValue, color: H.mint }}>{v.approvers.map((id) => branchMap.get(id)?.persona_voice ?? id).join(", ")}</span></>) : null}
+                    {v.rejecters.length > 0 ? (<><span style={requestLabel}>Rejected by</span><span style={{ ...requestValue, color: H.amber }}>{v.rejecters.map((id) => branchMap.get(id)?.persona_voice ?? id).join(", ")}</span></>) : null}
+                  </span>
+                  <span style={css("display:block;margin-top:8px;font-size:16px;line-height:1.6;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;")}>{ledgerText(r.text)}</span>
+                </button>
+                {ratified ? null : <div style={css("padding:0 12px 12px;")}><DecisionForm request={r} branches={branches} decide={decide} /></div>}
+              </li>
+            );
+          })}
+        </ul>
+      </QueryState>
     </Panel>
   );
 }

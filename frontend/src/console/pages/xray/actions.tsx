@@ -20,7 +20,7 @@ function buttonStyle(tone: ActTone, enabled: boolean): CSSProperties {
   const col = TONE_COLOR[tone];
 
   return css(
-    `flex:0 0 auto;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;padding:0 10px;height:28px;border:1px solid ${tone === "neutral" ? "var(--border-soft)" : `${col}88`};border-radius:2px;background:transparent;color:${col};cursor:${enabled ? "pointer" : "default"};${enabled ? "" : "opacity:0.45;"}`,
+    `flex:0 0 auto;min-height:32px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;line-height:1.4;padding:4px 12px;border:1px solid ${tone === "neutral" ? "var(--border-soft)" : `color-mix(in srgb,${col} 55%,transparent)`};border-radius:3px;background:transparent;color:${col};cursor:${enabled ? "pointer" : "not-allowed"};${enabled ? "" : "opacity:0.55;"}`,
   );
 }
 
@@ -104,12 +104,12 @@ export function ConfirmButton({
 }
 
 export const fieldStyle = css(
-  "height:28px;min-width:0;padding:0 8px;font-family:var(--font-mono);font-size:11px;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;",
+  "min-height:32px;min-width:0;padding:4px 8px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;line-height:1.4;color:var(--text-primary);background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:3px;",
 );
 
-export const actionRow = css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;");
+export const actionRow = css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;");
 
-export const formLabel = css("font-size:11px;letter-spacing:0.06em;color:var(--text-faint);");
+export const formLabel = css("font-size:14px;line-height:1.5;color:var(--text-muted);");
 
 // Operator-selectable branch voices (the synthetic merge/fork voices are
 // written by the engine only).
@@ -117,5 +117,5 @@ export const PERSONA_VOICES = ["halvar", "maddie", "yuki", "renzo", "noor", "wei
 
 // Branch option label for operator pickers: persona plus a short id.
 export function branchLabel(b: Branch): string {
-  return `${(b.persona_voice ?? "branch").toUpperCase()} ${b.id.slice(0, 8)}`;
+  return `${b.persona_voice ?? "Branch"} ${b.id.slice(0, 8)}`;
 }

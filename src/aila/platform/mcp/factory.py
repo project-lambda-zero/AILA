@@ -34,6 +34,7 @@ __all__ = ["make_bridge", "load_middleware", "middleware_family", "stdio_command
 _MIDDLEWARE_REF: dict[str, tuple[str, str]] = {
     "audit_mcp": ("aila.platform.mcp.middleware.audit", "AuditMcpMiddleware"),
     "android_mcp": ("aila.platform.mcp.middleware.android", "AndroidMcpMiddleware"),
+    "icuhub": ("aila.platform.mcp.middleware.icuhub", "IcuHubMiddleware"),
     "rea": ("aila.platform.mcp.middleware.rea", "ReaMiddleware"),
     "reverser_belt": (
         "aila.platform.mcp.middleware.reverser_belt", "ReverserBeltMiddleware",

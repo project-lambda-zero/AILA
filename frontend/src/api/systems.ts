@@ -122,6 +122,24 @@ export interface SystemCreateRequest {
   private_key_passphrase?: string | null;
 }
 
+/** POST /systems/import-csv body -- SystemCSVImportRequest. */
+export interface SystemCSVImportRequest {
+  systems: SystemCreateRequest[];
+}
+
+/** One rejected import row. row_index is zero-based within the submitted list. */
+export interface SystemCSVImportError {
+  row_index: number;
+  name: string;
+  reason: string;
+}
+
+/** POST /systems/import-csv response -- SystemCSVImportResponse. */
+export interface SystemCSVImportResponse {
+  created: SystemBase[];
+  errors: SystemCSVImportError[];
+}
+
 /** PUT /systems/{id} body -- SystemUpdateRequest (every field optional).
  *  Sending null on a secret field clears it server-side. */
 export interface SystemUpdateRequest {
@@ -323,6 +341,15 @@ export function useSystemScans(id: number | null, page: number = 1, pageSize: nu
     queryFn: () => apiFetch<SystemScansPage>(`/systems/${id}/scans?${qs}`),
     enabled: id !== null,
     staleTime: 15_000,
+  });
+}
+
+/** Direct call instead of useMutation: TanStack mutation state retains its
+ * variables, and an import's variables can contain plaintext SSH secrets. */
+export function importSystemsCsv(body: SystemCSVImportRequest): Promise<SystemCSVImportResponse> {
+  return apiFetch<SystemCSVImportResponse>("/systems/import-csv", {
+    method: "POST",
+    body: JSON.stringify(body),
   });
 }
 

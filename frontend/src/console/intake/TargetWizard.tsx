@@ -19,9 +19,8 @@ import type {
   VRInvestigationKind,
 } from "../../api/intake";
 import type { IntakeWizardProps } from "../contract";
-import { css } from "../css";
 import { WizardShell } from "../wizards";
-import type { WizardFieldIssue, WizardStepDef } from "../wizards";
+import type { WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 import type { GenericCfg } from "./config";
 import { INTAKE } from "./config";
 import { TargetSteps } from "./targetSteps";
@@ -132,27 +131,21 @@ export function TargetWizard({
   // alongside the create mutation and hides the shell's primary via
   // showPrimary=false.
   const genSteps: WizardStepDef[] = [
-    { id: "kind", title: "pick kind", purpose: "pick what to investigate." },
-    { id: "target", title: "pick target", purpose: "pick a registered target of this kind." },
-    { id: "review", title: "review + launch", purpose: "name the initial question and configure the run." },
+    { id: "kind", title: "Choose a kind", purpose: "Choose what you want to investigate." },
+    { id: "target", title: "Choose a target", purpose: "Choose a registered target of this kind." },
+    { id: "configure", title: "Configure the investigation", purpose: "Set the initial question, investigation kind, automation, and budget." },
+    { id: "review", title: "Review and launch", purpose: "Check every choice before creating the investigation." },
+    { id: "launch", title: "Create the investigation", purpose: "The backend creates and prepares the investigation. Your entries remain available if anything fails." },
   ];
   const genIssues: WizardFieldIssue[] = [];
   if (step === 0) {
-    if (kind === null) genIssues.push({ label: "kind", reason: "pick a kind to continue" });
+    if (kind === null) genIssues.push({ label: "Target kind", reason: "choose a kind to continue", fieldId: "target-kind-picker" });
   } else if (step === 1) {
-    if (targetId === null) genIssues.push({ label: "target", reason: "pick a target to investigate" });
+    if (targetId === null) genIssues.push({ label: "Target", reason: "choose a target to investigate", fieldId: "target-picker" });
   } else if (step === 2) {
-    if (targetId === null) genIssues.push({ label: "target", reason: "pick a target first" });
-    if (question.trim() === "") genIssues.push({ label: "initial question", reason: "required" });
+    if (targetId === null) genIssues.push({ label: "Target", reason: "go back and choose a target", fieldId: "target-question" });
+    if (question.trim() === "") genIssues.push({ label: "Initial question", reason: "describe what the investigation should find", fieldId: "target-question" });
   }
-
-  const autoStyle = css(
-    `display:inline-flex;align-items:center;gap:6px;padding:3px 9px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
-      auto ? "var(--accent)" : "var(--border-soft)"
-    };color:${auto ? "var(--accent)" : "var(--text-muted)"};background:${
-      auto ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "transparent"
-    };border-radius:2px;`,
-  );
 
   // Review-step target line: the picked target's real display name (or its id
   // as a fallback before the name resolves).
@@ -164,7 +157,7 @@ export function TargetWizard({
     // the launch mutation with a missing target / empty question.
     if (targetId === null || question.trim() === "" || creating) return;
     setLaunchError(null);
-    setStep(3);
+    setStep(4);
     setStage(0);
 
     const q = question.trim();
@@ -195,9 +188,11 @@ export function TargetWizard({
             onBind({ id: created.id, title: created.title }),
           onError: (err) =>
             setLaunchError(
-              (err && typeof err === "object" && "message" in err
-                ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
-                : "") || "create failed",
+              `Could not create the investigation: ${
+                (err && typeof err === "object" && "message" in err
+                  ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
+                  : "") || "the server rejected the request"
+              }`,
             ),
         },
       );
@@ -217,9 +212,11 @@ export function TargetWizard({
         onSuccess: (created) => onBind({ id: created.id, title: created.title }),
         onError: (err) =>
           setLaunchError(
-            (err && typeof err === "object" && "message" in err
-              ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
-              : "") || "create failed",
+            `Could not create the investigation: ${
+              (err && typeof err === "object" && "message" in err
+                ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
+                : "") || "the server rejected the request"
+            }`,
           ),
       },
     );
@@ -228,21 +225,38 @@ export function TargetWizard({
   const allTargets = targetsQuery.data ?? [];
   const matches = kd !== null ? allTargets.filter((t) => t.kind === kd.k) : [];
   const wsRows = workspaces.data ?? [];
+  const summary: WizardSummaryItem[] = [];
+  if (step >= 1) summary.push({ label: "Target kind", value: kd?.l ?? kind ?? "—" });
+  if (step >= 2) summary.push({ label: "Target", value: targetLine });
+  if (step >= 3) {
+    summary.push({ label: "Initial question", value: question });
+    if (hasInv) summary.push({ label: "Investigation kind", value: invKind.replace(/_/g, " ") });
+    summary.push({ label: "Auto-pilot", value: auto ? "On" : "Off" });
+    summary.push({ label: "Budget", value: `$${budget.toFixed(2)} USD` });
+  }
 
   return (
     <WizardShell
       heading={cfg.title}
       steps={genSteps}
-      current={Math.min(step, 2)}
+      current={Math.min(step, 4)}
       issues={genIssues}
-      onBack={(): void => setStep((s) => Math.max(0, s - 1))}
-      onNext={(): void => setStep((s) => Math.min(2, s + 1))}
+      summary={summary}
+      onBack={(): void => {
+        setLaunchError(null);
+        setStep((currentStep) => Math.max(0, currentStep - 1));
+      }}
+      onNext={(): void => {
+        setLaunchError(null);
+        setStep((currentStep) => Math.min(3, currentStep + 1));
+      }}
       onFinish={onLaunch}
       finishLabel={cfg.launch}
       busy={creating}
       error={launchError}
       onRetry={onLaunch}
-      showPrimary={step < 3}
+      retryLabel="Retry launch"
+      showPrimary={step < 4}
     >
       <TargetSteps
         cfg={cfg}
@@ -269,11 +283,11 @@ export function TargetWizard({
           isError: targetsQuery.isError,
           matches,
         }}
+        onRetryTargets={(): void => void targetsQuery.refetch()}
         onPickKind={pickKind}
         onPickTarget={pickTarget}
         onRequestUpload={onRequestUpload}
-        autoStyle={autoStyle}
-        launchError={launchError}
+        issues={genIssues}
         stage={stage}
       />
     </WizardShell>

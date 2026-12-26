@@ -9,29 +9,9 @@
 import type { JSX } from "react";
 
 import { useInvestigations } from "../../api/hooks";
-import { css } from "../css";
 import { shortCaseId } from "../ids";
+import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:8px;",
-);
-
-const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);",
-);
-
-const ROW = css(
-  "display:flex;align-items:baseline;justify-content:space-between;gap:8px;" +
-  "font-size:11px;line-height:1.4;",
-);
-
-const KEY = css("color:var(--text-muted);");
-const VAL = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
-const EMPTY = css("font-size:11px;color:var(--text-faint);padding:6px 0;");
 
 function formatTime(iso: string | undefined | null): string {
   if (!iso) return "";
@@ -46,94 +26,48 @@ function formatTime(iso: string | undefined | null): string {
 export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
   const { moduleId, boundId, onUnbind } = props;
   const q = useInvestigations();
-
-  if (q.isLoading) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>loading investigations...</div>
-      </div>
-    );
-  }
-  if (q.isError) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>
-          failed to load investigations
-        </div>
-      </div>
-    );
-  }
-  if (!boundId) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>no bound investigation</div>
-      </div>
-    );
-  }
-
+  const hasData = q.data !== undefined;
   const inv = (q.data ?? []).find((row) => row.id === boundId);
-  if (!inv) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>bound case</div>
-        <div style={EMPTY}>no bound investigation</div>
-      </div>
-    );
-  }
-
-  const state = inv.status ?? inv.phase ?? "?";
-  const lastUpdate = formatTime(inv.updated_at);
-  const branches = inv.branch_count ?? 0;
+  const state = inv?.status ?? inv?.phase ?? "Unknown";
+  const lastUpdate = formatTime(inv?.updated_at);
+  const branches = inv?.branch_count ?? 0;
 
   return (
-    <div style={ROOT}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={LABEL}>bound case</div>
-        {onUnbind ? (
-          <button
-            type="button"
-            onClick={onUnbind}
-            title="Unbind this investigation"
-            style={{
-              background: "transparent",
-              border: "1px solid var(--border-soft)",
-              borderRadius: "2px",
-              color: "var(--text-faint)",
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              letterSpacing: "0.08em",
-              textTransform: "uppercase",
-              padding: "1px 5px",
-              cursor: "pointer",
-            }}
-          >
-            unbind
+    <div className="widget-body" role="region" aria-label="Bound case content" tabIndex={0}>
+      <div className="widget-body__header">
+        <p className="widget-body__heading">Current investigation</p>
+        {onUnbind && boundId ? (
+          <button type="button" className="widget-button" onClick={onUnbind}>
+            Unbind
           </button>
         ) : null}
       </div>
-      <div style={ROW}>
-        <span style={KEY}>module</span>
-        <span style={VAL}>{moduleId}</span>
-      </div>
-      <div style={ROW}>
-        <span style={KEY}>id</span>
-        <span style={VAL}>{shortCaseId(moduleId, inv.id)}</span>
-      </div>
-      <div style={ROW}>
-        <span style={KEY}>state</span>
-        <span style={VAL}>{state}</span>
-      </div>
-      <div style={ROW}>
-        <span style={KEY}>last update</span>
-        <span style={VAL}>{lastUpdate || "--"}</span>
-      </div>
-      <div style={ROW}>
-        <span style={KEY}>live branches</span>
-        <span style={VAL}>{branches}</span>
-      </div>
+      {q.isError && hasData ? (
+        <div className="widget-body__notice" role="alert">
+          <p>Refresh failed. Showing the last loaded investigation data.</p>
+          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry</button>
+        </div>
+      ) : null}
+      <QueryState
+        loading={q.isLoading && !hasData}
+        error={q.isError && !hasData ? "Could not load investigations. Check the connection and try again." : null}
+        empty={!boundId || !inv}
+        emptyTitle={boundId ? "Investigation not found" : "No bound investigation"}
+        emptyText={boundId
+          ? "The bound investigation is not in the current list. Refresh the console or bind another investigation."
+          : "Bind an investigation in the console to see its state and branch count."}
+        onRetry={() => void q.refetch()}
+      >
+        {inv ? (
+          <dl className="widget-body__rows">
+            <div className="widget-body__row"><dt>Module</dt><dd>{moduleId}</dd></div>
+            <div className="widget-body__row"><dt>Case ID</dt><dd className="technical-value">{shortCaseId(moduleId, inv.id)}</dd></div>
+            <div className="widget-body__row"><dt>State</dt><dd>{state}</dd></div>
+            <div className="widget-body__row"><dt>Last update</dt><dd>{lastUpdate || "Not available"}</dd></div>
+            <div className="widget-body__row"><dt>Live branches</dt><dd>{branches}</dd></div>
+          </dl>
+        ) : null}
+      </QueryState>
     </div>
   );
 }

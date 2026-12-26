@@ -310,6 +310,7 @@ export function useCreateVrProject(): UseMutationResult<
  * ==========================================================================*/
 
 export type MalwareTargetKind =
+  | "source_repo"
   | "pe_sample"
   | "elf_sample"
   | "mach_o_sample"
@@ -330,9 +331,10 @@ export interface CreatedMalwareTarget {
   descriptor?: Record<string, unknown>;
 }
 
-/** POST /malware/targets/upload -- single-shot create+upload for every one of
- * the eight malware target kinds. `tags` is JSON-serialized because the router
- * declares it as a `Form(str)` field with a JSON default.
+/** POST /malware/targets/upload -- single-shot create+upload for the binary
+ * and document sample kinds. Source repositories use the JSON create route.
+ * `tags` is JSON-serialized because the router declares it as a `Form(str)`
+ * field with a JSON default.
  */
 export function useUploadMalwareTarget(): UseMutationResult<
   CreatedMalwareTarget,
@@ -340,7 +342,7 @@ export function useUploadMalwareTarget(): UseMutationResult<
   {
     workspace_id: string;
     display_name: string;
-    kind: MalwareTargetKind;
+    kind: Exclude<MalwareTargetKind, "source_repo">;
     sample: File;
     tags?: string[];
   }
@@ -368,12 +370,23 @@ export function useUploadMalwareTarget(): UseMutationResult<
   });
 }
 
+/** Source-repository descriptor shared by VR and malware target creation.
+ * `repo_url` is the direct Git path; ICUHUB descriptors instead carry an
+ * active connection id and, except for generic_git, its repository path. */
+export interface SourceRepoDescriptor {
+  repo_url?: string;
+  ref?: string;
+  icuhub_connection_id?: string;
+  icuhub_repository?: string;
+}
+
 /** Descriptor keys the malware ingestion stage reads for a target created
  * without a file (malware/services/target_analysis.py): binary kinds hand
  * `binary_path` to the IDA MCP (`arch` is recorded for shellcode), script and
  * document kinds index `sample_path` through audit_mcp, and android_apk reads
- * `apk_path`. Every path must already be readable by that service. */
-export type MalwareDescriptorKey = "binary_path" | "arch" | "apk_path" | "sample_path";
+ * `apk_path`. Every path must already be readable by that service. Source
+ * repositories use either a direct Git URL or the ICUHUB fields above. */
+export type MalwareDescriptorKey = "binary_path" | "arch" | "apk_path" | "sample_path" | keyof SourceRepoDescriptor;
 
 /** Mirrors MalwareTargetCreate (malware/contracts/target.py, extra=forbid). */
 export interface MalwareTargetCreatePayload {

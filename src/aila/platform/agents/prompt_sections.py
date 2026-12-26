@@ -198,11 +198,11 @@ def render_available_tools_section(
             f"parameter names shown in each signature; the bridge "
             f"rejects unknown kwargs.\n",
         )
-    for server in sorted(KNOWN_TOOLS):
-        if server not in applicable:
+    for server in sorted(set(KNOWN_TOOLS) | set(specs_by_server)):
+        live_specs = specs_by_server.get(server) or []
+        if server not in applicable and not live_specs:
             continue
 
-        live_specs = specs_by_server.get(server) or []
         if live_specs:
             parts.append(
                 f"\n## {server} ({len(live_specs)} tools -- live schema)\n\n",
@@ -211,6 +211,9 @@ def render_available_tools_section(
                 tool_name = spec.get("name", "?")
                 full = f"{server}.{tool_name}"
                 marker = " [structured]" if full in specialized else ""
+                annotations = spec.get("annotations") or {}
+                if annotations:
+                    marker += " [read-only]" if annotations.get("readOnlyHint") is True else " [governed-action]"
                 params = spec.get("params") or []
                 signature = ", ".join(format_param(p) for p in params)
                 parts.append(f"- `{full}({signature})`{marker}\n")

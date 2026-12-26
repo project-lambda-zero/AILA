@@ -2,7 +2,7 @@ import { useState, type JSX } from "react";
 
 import type { Branch } from "../../../api/types";
 import { css } from "../../css";
-import { ActButton, PERSONA_VOICES, actionRow, branchLabel, fieldStyle } from "./actions";
+import { ActButton, PERSONA_VOICES, actionRow, branchLabel, fieldStyle, formLabel } from "./actions";
 
 // POST body shared by the VR /strategy-branches and malware /branches/spawn
 // routes (both StrategyBranchSpawn contracts).
@@ -45,25 +45,37 @@ export function SpawnBranchForm({
     );
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:6px;padding:9px 11px;border:1px dashed var(--border-soft);border-radius:3px;")}>
-      <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-muted);")}>spawn strategy branch</div>
+    <div style={css("display:flex;flex-direction:column;gap:8px;padding:12px;background:var(--surface-sunk);border-radius:3px;")}>
+      <div style={css("font-size:14px;font-weight:600;color:var(--text-primary);")}>Spawn strategy branch</div>
       <div style={actionRow}>
-        <input value={family} onChange={(e) => setFamily(e.target.value)} list={listId} maxLength={128} placeholder="strategy family" aria-label="strategy family" style={{ ...fieldStyle, flex: "1 1 200px" }} />
+        <label style={{ ...formLabel, flex: "1 1 200px", display: "flex", flexDirection: "column", gap: 4 }}>
+          Strategy family
+          <input value={family} onChange={(e) => setFamily(e.target.value)} list={listId} maxLength={128} placeholder="For example, variant hunt" style={{ ...fieldStyle, width: "100%", boxSizing: "border-box" }} />
+        </label>
         <datalist id={listId}>
           {families.map((f) => <option key={f} value={f} />)}
         </datalist>
-        <select value={voice} onChange={(e) => setVoice(e.target.value)} aria-label="spawn persona" style={fieldStyle}>
-          <option value="">no persona</option>
-          {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-        <select value={parent} onChange={(e) => setParent(e.target.value)} aria-label="parent branch" style={fieldStyle}>
-          <option value="">fresh start</option>
-          {parents.map((b) => <option key={b.id} value={b.id}>inherit {branchLabel(b)}</option>)}
-        </select>
+        <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+          Persona
+          <select value={voice} onChange={(e) => setVoice(e.target.value)} style={fieldStyle}>
+            <option value="">No persona</option>
+            {PERSONA_VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </label>
+        <label style={{ ...formLabel, display: "flex", flexDirection: "column", gap: 4 }}>
+          Parent branch
+          <select value={parent} onChange={(e) => setParent(e.target.value)} style={fieldStyle}>
+            <option value="">Fresh start</option>
+            {parents.map((b) => <option key={b.id} value={b.id}>Inherit {branchLabel(b)}</option>)}
+          </select>
+        </label>
       </div>
       <div style={actionRow}>
-        <input value={rationale} onChange={(e) => setRationale(e.target.value)} maxLength={2048} placeholder="rationale (optional)" aria-label="spawn rationale" style={{ ...fieldStyle, flex: "1 1 240px" }} />
-        <ActButton label="spawn" pendingLabel="spawning…" tone="accent" disabled={disabled || !family.trim()} pending={pending} onClick={submit} />
+        <label style={{ ...formLabel, flex: "1 1 240px", display: "flex", flexDirection: "column", gap: 4 }}>
+          Rationale (optional)
+          <input value={rationale} onChange={(e) => setRationale(e.target.value)} maxLength={2048} style={{ ...fieldStyle, width: "100%", boxSizing: "border-box" }} />
+        </label>
+        <ActButton label="Spawn branch" pendingLabel="Spawning…" tone="accent" disabled={disabled || !family.trim()} pending={pending} onClick={submit} />
       </div>
     </div>
   );

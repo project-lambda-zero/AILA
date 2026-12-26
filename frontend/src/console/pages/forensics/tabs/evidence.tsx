@@ -16,14 +16,15 @@ function humanBytes(n: number): string {
 }
 
 const EVIDENCE_COLS: TableColumn<EvidenceItem>[] = [
-  { field: "file_path", label: "path" },
-  { field: "evidence_type", label: "type", width: 130 },
-  { field: "file_hash_sha256", label: "sha256", width: 220 },
+  { field: "file_path", label: "Path" },
+  { field: "evidence_type", label: "Type", width: 130 },
+  { field: "file_hash_sha256", label: "SHA-256", width: 220 },
   {
     field: "size_bytes",
-    label: "size",
+    label: "Size",
     width: 110,
-    render: (r) => (r.size_bytes == null ? "\u2014" : humanBytes(r.size_bytes)),
+    numeric: true,
+    render: (r) => (r.size_bytes == null ? "Unavailable" : humanBytes(r.size_bytes)),
   },
 ];
 

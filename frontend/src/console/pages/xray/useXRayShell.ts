@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 
 import { pad2 } from "./parsers";
 import { KEY_TO_VIEW, isOverviewDrawer, isViewKey, type LayoutPanes, type PaneView, type XRayView } from "./layout";
-import { PV_HIDE, PV_ZOOM } from "./theme";
 
 // The pause / resume half of an investigation control mutation.
 export interface PauseControl {
@@ -61,6 +60,7 @@ export function useXRayShell({
   const statusRef = useRef("");
   const zoomRef = useRef(zoom);
   const helpRef = useRef(help);
+  const paletteRef = useRef(palette);
   const panesRef = useRef(layoutPanes);
   focusRef.current = focus;
   viewRef.current = view;
@@ -69,6 +69,7 @@ export function useXRayShell({
   statusRef.current = status;
   zoomRef.current = zoom;
   helpRef.current = help;
+  paletteRef.current = palette;
   panesRef.current = layoutPanes;
 
   // Reset pane focus to the first pane whenever the layout changes.
@@ -96,21 +97,23 @@ export function useXRayShell({
         return;
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
+        setHelp(false);
         setPalette(true);
         setPalQuery("");
         setPalSel(0);
         return;
       }
+      // The canonical dialogs own Escape, Tab and all commands while an
+      // overlay is open. Do not let investigation shortcuts leak through them.
+      if (paletteRef.current || helpRef.current) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") {
-        // Only consume Esc when a local overlay owns it; otherwise let it reach
-        // the window primitive (which closes the window). Capture phase +
-        // stopImmediatePropagation guarantees this handler wins when it fires.
-        if (zoomRef.current || helpRef.current) {
+        // Zoom is local chrome. Modal help/palette Escape is owned by Dialog;
+        // otherwise let Esc reach the surrounding window primitive.
+        if (zoomRef.current) {
           e.preventDefault();
           e.stopImmediatePropagation();
           setZoom(null);
-          setHelp(false);
         }
         return;
       }
@@ -143,6 +146,7 @@ export function useXRayShell({
       }
       if (e.key === "?") {
         e.preventDefault();
+        setPalette(false);
         setHelp((h) => !h);
         return;
       }
@@ -166,9 +170,14 @@ export function useXRayShell({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  const pv: PaneView = (id) => {
-    if (zoom) return zoom === id ? { focused: true, style: PV_ZOOM } : { focused: false, style: PV_HIDE };
-    return { focused: focus === id };
+  const pv: PaneView = (id, className) => {
+    const classes = ["xray-pane", className];
+    if (zoom) {
+      classes.push(zoom === id ? "xray-pane-focused xray-pane-zoom" : "xray-pane-hidden");
+    } else if (focus === id) {
+      classes.push("xray-pane-focused");
+    }
+    return { className: classes.filter(Boolean).join(" ") };
   };
 
   return { focus, setFocus, zoom, setZoom, pinned, setPinned, help, setHelp, palette, setPalette, palQuery, setPalQuery, palSel, setPalSel, pv };

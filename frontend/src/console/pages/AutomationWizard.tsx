@@ -41,13 +41,15 @@ import {
   SchedulePicker,
   selectStyle,
   WizardShell,
+  KeyValueEditor,
+  FieldError,
+  kvRowsToObject,
   cronFromSchedule,
   initialSchedule,
 } from "../wizards";
-import type { ScheduleState, WizardFieldIssue, WizardStepDef } from "../wizards";
+import type { KVRow, ScheduleState, WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 import { ActionCatalog } from "./automation/ActionCatalog";
-import { KeyvalEditor, TypedArgsForm, kvRowsToKwargs, parseParamSchema } from "./automation/args";
-import type { KVRow } from "./automation/args";
+import { TypedArgsForm, automationArgumentId, parseParamSchema } from "./automation/args";
 import { CreatedSchedulePanel, ScheduleReview } from "./automation/review";
 import { nextRuns } from "./cronPreview";
 
@@ -57,11 +59,11 @@ import { nextRuns } from "./cronPreview";
  * -------------------------------------------------------------------------- */
 
 const WIZARD_STEPS: WizardStepDef[] = [
-  { id: "action", title: "pick action", purpose: "choose a platform-registered operation to schedule." },
-  { id: "target", title: "pick target", purpose: "bind the action to one of your registered systems." },
-  { id: "schedule", title: "set schedule", purpose: "choose when it fires -- a preset or a raw cron, in utc." },
-  { id: "arguments", title: "arguments", purpose: "supply the action's parameters; typed when it declares a schema." },
-  { id: "review", title: "review", purpose: "confirm the schedule, then submit it to the automation runner." },
+  { id: "action", title: "Choose an action", purpose: "Choose a platform-registered operation to schedule." },
+  { id: "target", title: "Choose a target", purpose: "Bind the action to one of your registered systems." },
+  { id: "schedule", title: "Set the schedule", purpose: "Choose when the action runs, using a preset or a custom cron in UTC." },
+  { id: "arguments", title: "Configure arguments", purpose: "Supply the action parameters using its declared schema when available." },
+  { id: "review", title: "Review and create", purpose: "Check every value before creating the automation schedule." },
 ];
 
 export default function AutomationWizard(props: WindowChromeProps & EntityBindingProps): JSX.Element {
@@ -128,28 +130,31 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   // shell renders each issue by label + reason (no silent disables).
   const stepIssues = (n: number): WizardFieldIssue[] => {
     if (n === 1) {
+      if (actionsQ.isError) return [{ label: "Action catalog", reason: "could not load; retry the catalog request", fieldId: "automation-action-catalog" }];
       return actionId.trim() === ""
-        ? [{ label: "action", reason: "pick one from the catalog" }]
+        ? [{ label: "Action", reason: "choose one from the catalog", fieldId: "automation-action-catalog" }]
         : [];
     }
     if (n === 2) {
       return targetName.trim() === ""
-        ? [{ label: "target system", reason: "pick a registered system" }]
+        ? [{ label: "Target system", reason: "choose a registered system", fieldId: "automation-target-system" }]
         : [];
     }
     if (n === 3) {
-      if (cronExpr.trim() === "") return [{ label: "schedule", reason: "choose a preset or type a custom cron" }];
+      const fieldId = schedule.presetId === "custom" ? "automation-schedule-expression" : "automation-schedule-preset";
+      if (cronExpr.trim() === "") return [{ label: "Schedule", reason: "choose a preset or enter a custom cron", fieldId }];
       if (cronRuns.length === 0) {
-        return [{ label: "schedule", reason: "no fire time in the next 370 days; adjust the expression" }];
+        return [{ label: "Schedule", reason: "no fire time in the next 370 days; adjust the expression", fieldId }];
       }
       return [];
     }
     if (n === 4 && parsedSchema) {
       const out: WizardFieldIssue[] = [];
-      for (const req of parsedSchema.required) {
-        const cur = typedArgs[req];
-        if (cur === undefined || cur === null || String(cur).trim() === "") {
-          out.push({ label: `argument \`${req}\``, reason: "required" });
+      for (const requiredName of parsedSchema.required) {
+        const schemaDefault = parsedSchema.props.find(([name]) => name === requiredName)?.[1].default;
+        const currentValue = typedArgs[requiredName] === undefined ? schemaDefault : typedArgs[requiredName];
+        if (currentValue === undefined || currentValue === null || String(currentValue).trim() === "") {
+          out.push({ label: `Argument ${requiredName}`, reason: "enter a value", fieldId: automationArgumentId(requiredName) });
         }
       }
       return out;
@@ -162,9 +167,13 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
 
   const goNext = (): void => {
     if (!canAdvance) return;
+    setError(null);
     setStep(Math.min(step + 1, 5));
   };
-  const goBack = (): void => setStep(Math.max(step - 1, 1));
+  const goBack = (): void => {
+    setError(null);
+    setStep(Math.max(step - 1, 1));
+  };
 
   const kwargsForSubmit = useMemo<Record<string, unknown>>(() => {
     if (parsedSchema) {
@@ -177,7 +186,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       }
       return out;
     }
-    return kvRowsToKwargs(kvRows);
+    return kvRowsToObject(kvRows);
   }, [parsedSchema, typedArgs, kvRows]);
 
   const canSubmit =
@@ -204,7 +213,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       const result = await createSchedule.mutateAsync(body);
       setCreated(result);
     } catch (err) {
-      setError(apiErrMessage(err));
+      setError(`Could not create the schedule: ${apiErrMessage(err)}`);
     }
   }
 
@@ -214,65 +223,78 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
     <ActionCatalog
       actions={actionRows}
       loading={actionsQ.isLoading}
+      error={actionsQ.error ? apiErrMessage(actionsQ.error) : null}
       selectedId={actionId}
       onPick={(id) => setActionId(id)}
+      onRetry={(): void => void actionsQ.refetch()}
     />
   );
 
   const step2 = (() => {
     if (systemsQ.isLoading) {
-      return <span style={css("font-size:11px;color:var(--text-faint);")}>{"loading systems\u2026"}</span>;
+      return <span role="status" style={helpText}>Loading systems…</span>;
     }
-    if (systemRows.length === 0) {
+    if (systemsQ.isError) {
       return (
-        <span style={css("font-size:11px;color:var(--status-warn);")}>
-          {"no systems registered -- add one from admin \u00b7 systems first, then return here."}
-        </span>
+        <div role="alert" style={fieldCol}>
+          <span style={css("font-size:14px;color:var(--status-warn);")}>{`Could not load systems: ${apiErrMessage(systemsQ.error)}`}</span>
+          <button type="button" onClick={(): void => void systemsQ.refetch()} style={css("min-height:40px;padding:8px 12px;align-self:flex-start;border:1px solid var(--accent);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Retry loading systems</button>
+        </div>
       );
     }
+    if (systemRows.length === 0) {
+      return <span style={css("font-size:14px;color:var(--status-warn);")}>No systems are registered. Add one from Admin → Systems, then return here.</span>;
+    }
+    const targetIssue = issues.find((issue) => issue.fieldId === "automation-target-system")?.reason;
     return (
       <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <p style={helpText}>
-          {"the target is the system the action runs against. picking a row fills `target_name` with that system's registered name so the server-side ownership check succeeds; the server rejects unowned names with 403."}
-        </p>
-        <label style={fieldCol}>
-          <span style={labelStyle}>target system</span>
+        <p style={helpText}>The action runs against this registered system. The server verifies ownership before creating the schedule.</p>
+        <div style={fieldCol}>
+          <label htmlFor="automation-target-system" style={labelStyle}>Target system</label>
           <select
+            id="automation-target-system"
             value={targetName}
-            onChange={(e: ChangeEvent<HTMLSelectElement>): void => setTargetName(e.target.value)}
+            aria-invalid={Boolean(targetIssue)}
+            aria-describedby={targetIssue ? "automation-target-system-error" : undefined}
+            onChange={(event: ChangeEvent<HTMLSelectElement>): void => setTargetName(event.target.value)}
             style={selectStyle}
           >
-            {systemRows.map((s) => (
-              <option key={s.id} value={s.name}>
-                {`${s.name} \u2014 ${s.host}${s.distro ? ` (${s.distro})` : ""}`}
-              </option>
+            {systemRows.map((system) => (
+              <option key={system.id} value={system.name}>{`${system.name} — ${system.host}${system.distro ? ` (${system.distro})` : ""}`}</option>
             ))}
           </select>
-        </label>
+          <FieldError fieldId="automation-target-system" message={targetIssue} />
+        </div>
       </div>
     );
   })();
 
   const step3 = (
     <SchedulePicker
+      idPrefix="automation-schedule"
       st={schedule}
-      onChange={(patch) => setSchedule((s) => ({ ...s, ...patch }))}
+      error={issues.find((issue) => issue.label === "Schedule")?.reason}
+      onChange={(patch) => setSchedule((currentSchedule) => ({ ...currentSchedule, ...patch }))}
     />
   );
 
-  const step4 = parsedSchema ? (
-    <TypedArgsForm
-      schema={parsedSchema}
-      values={typedArgs}
-      onChange={(name, value) => setTypedArgs((s) => ({ ...s, [name]: value }))}
-    />
-  ) : (
-    <KeyvalEditor rows={kvRows} onChange={setKvRows} />
+  const step4 = (
+    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
+      {parsedSchema ? (
+        <TypedArgsForm
+          schema={parsedSchema}
+          values={typedArgs}
+          issues={issues}
+          onChange={(name, value) => setTypedArgs((currentValues) => ({ ...currentValues, [name]: value }))}
+        />
+      ) : (
+        <>
+          <p style={helpText}>This action has no typed schema. Add only the key/value arguments its implementation accepts.</p>
+          <KeyValueEditor idPrefix="automation-kwargs" rows={kvRows} onChange={setKvRows} />
+        </>
+      )}
+    </div>
   );
-
-  const kwargsPreview = Object.keys(kwargsForSubmit).length > 0
-    ? JSON.stringify(kwargsForSubmit, null, 2)
-    : "(none)";
 
   const step5 = (
     <ScheduleReview
@@ -281,13 +303,21 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       targetName={targetName}
       cronExpr={cronExpr}
       cronRuns={cronRuns}
-      kwargsPreview={kwargsPreview}
+      kwargs={kwargsForSubmit}
       enabled={enabled}
       onToggleEnabled={setEnabled}
     />
   );
 
   const stepBodies = [step1, step2, step3, step4, step5];
+  const summary: WizardSummaryItem[] = [];
+  if (step >= 2) summary.push({ label: "Action", value: selectedAction?.action_id ?? actionId });
+  if (step >= 3) summary.push({ label: "Target system", value: targetName });
+  if (step >= 4) summary.push({ label: "Schedule", value: cronExpr });
+  if (step >= 5) {
+    const argumentCount = Object.keys(kwargsForSubmit).length;
+    summary.push({ label: "Arguments", value: argumentCount === 0 ? "None" : `${argumentCount} configured` });
+  }
 
   /* ---- render ----------------------------------------------------------- */
 
@@ -353,10 +383,10 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
               type="button"
               onClick={onBack}
               style={css(
-                "padding:0 14px;height:30px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-muted);background:transparent;border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;",
+                "padding:8px 14px;min-height:44px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:transparent;border:1px solid var(--border-soft);border-radius:4px;cursor:pointer;",
               )}
             >
-              close
+              Close
             </button>
           </div>
         </main>
@@ -364,10 +394,11 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
         <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
           <div style={{ flex: 1, minHeight: 0 }}>
             <WizardShell
-              heading="new automation"
+              heading="New automation"
               steps={WIZARD_STEPS}
               current={step - 1}
               issues={issues}
+              summary={summary}
               onBack={goBack}
               onNext={goNext}
               onFinish={(): void => void onSubmit()}
@@ -375,6 +406,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
               busy={createSchedule.isPending}
               error={error}
               onRetry={(): void => void onSubmit()}
+              retryLabel="Retry create schedule"
             >
               {stepBodies[step - 1]}
             </WizardShell>

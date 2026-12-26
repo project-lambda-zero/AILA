@@ -8,8 +8,12 @@ import { useMemo, useState } from "react";
 
 import { parseStructuredAnalysis, useForensicsQuery } from "../../../../api/forensics";
 import { css } from "../../../css";
-import { DataTable, DictPanel, Panel, emptyNote, inlineNote, renderValue } from "../panels";
+import { QueryState } from "../../../ui/QueryState";
+import { Panel } from "../../../ui/Panel";
+import { Select } from "../formControls";
+import { DataTable, DictPanel, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
+import { FilterField, TableWithDetail } from "./shared";
 import type { TabProps } from "./shared";
 
 /** [payload key, section label] pairs in display order. */
@@ -96,51 +100,41 @@ function StructuredAnalysisTab({
     ),
   );
   const [active, setActive] = useState<string>(sections[0][0]);
-  if (q.isLoading) return <div style={emptyNote}>{"loading\u2026"}</div>;
+  if (q.isLoading) return <QueryState loading />;
   if (q.isError) {
-    const msg = q.error instanceof Error ? q.error.message : "request failed";
-    return <div style={emptyNote}>could not load {title} &mdash; {msg}</div>;
+    const msg = q.error instanceof Error ? q.error.message : "Request failed";
+    return <QueryState error={new Error(`Could not load ${title}: ${msg}`)} onRetry={() => { void q.refetch(); }} />;
   }
   const data = q.data;
-  if (!data) return <div style={emptyNote}>no data.</div>;
+  if (!data) return <QueryState empty emptyTitle={`No ${title} data`} />;
   const rows = data.sections[active] ?? [];
   const stats = data.stats;
 
   return (
-    <Panel
-      title={title}
-      tag={`${sections.length} sections`}
-      right={
-        <div style={css("display:flex;gap:4px;flex-wrap:wrap;")}>
-          {sections.map(([k, label]) => {
-            const n = data.sections[k]?.length ?? 0;
-            return (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setActive(k)}
-                style={css(
-                  `background:${active === k ? "var(--accent)" : "transparent"};color:${active === k ? "var(--text-on-accent)" : "var(--text-muted)"};border:1px solid ${active === k ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;padding:2px 7px;cursor:pointer;`,
-                )}
-              >
-                {label} {n ? `\u00b7 ${n}` : ""}
-              </button>
-            );
-          })}
-        </div>
-      }
-    >
-      <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;")}>
+    <Panel title={title} eyebrow={`${sections.length} sections`} className="forensics-panel">
+      <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;min-width:0;")}>
         {stats && Object.keys(stats).length ? (
-          <div>
-            <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>stats</div>
+          <section aria-label={`${title} statistics`}>
             <DictPanel data={stats} initialOpen />
-          </div>
+          </section>
         ) : null}
-        <div>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);margin-bottom:5px;")}>{sections.find(([k]) => k === active)?.[1] ?? active}</div>
-          {rows.length === 0 ? <div style={inlineNote}>no rows in this section.</div> : <SectionAutoTable rows={rows} />}
-        </div>
+        <FilterField label="Analysis section">
+          <Select
+            value={active}
+            onChange={setActive}
+            options={sections.map(([id, label]) => ({
+              value: id,
+              label: `${label} (${data.sections[id]?.length ?? 0})`,
+            }))}
+          />
+        </FilterField>
+        <section aria-label={sections.find(([key]) => key === active)?.[1] ?? active} style={css("min-width:0;")}>
+          {rows.length === 0 ? (
+            <QueryState empty emptyTitle="No rows in this section" emptyText="Choose another section to inspect the collected records." />
+          ) : (
+            <SectionAutoTable key={active} rows={rows} />
+          )}
+        </section>
       </div>
     </Panel>
   );
@@ -149,6 +143,7 @@ function StructuredAnalysisTab({
 /** Columns are the first ten keys seen across the first 60 rows; section
  * rows are open-ended tool records, so no fixed schema applies. */
 function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.Element {
+  const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
   const cols = useMemo<TableColumn<Record<string, unknown>>[]>(() => {
     const keys: string[] = [];
     const seen = new Set<string>();
@@ -165,11 +160,20 @@ function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.El
       label: k.replace(/_/g, " "),
       render: (row) => {
         const v = row[k];
-        if (v === null || v === undefined) return <span style={css("color:var(--text-faint);")}>{"\u2014"}</span>;
+        if (v === null || v === undefined) return <span style={css("color:var(--text-faint);")}>{"Unavailable"}</span>;
         if (typeof v === "object") return renderValue(v);
         return String(v);
       },
     }));
   }, [rows]);
-  return <DataTable rows={rows} columns={cols} />;
+  return (
+    <TableWithDetail
+      title="Section records"
+      tag={`${rows.length}`}
+      table={<DataTable rows={rows} columns={cols} selected={selected} onSelect={(row) => setSelected((current) => current === row ? null : row)} />}
+      detail={selected}
+      onClose={() => setSelected(null)}
+      detailRenderer={(row) => <DictPanel data={row} initialOpen />}
+    />
+  );
 }

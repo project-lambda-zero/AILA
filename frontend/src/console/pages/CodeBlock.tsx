@@ -1,13 +1,11 @@
 import Editor, { loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor";
-import { Component, type JSX, type ReactNode } from "react";
+import { Component, useState } from "react";
+import type { JSX, ReactNode } from "react";
 
-import { css } from "../css";
+import { CopyButton } from "./PromptViewer";
 
-// Self-host Monaco: use the bundled instance instead of the default CDN loader
-// so the editor works with no network access. Read-only rendering + Monarch
-// syntax highlighting run on the main thread, so a no-op worker is enough (the
-// language worker is never exercised here).
+// Self-host Monaco so read-only code never depends on a CDN.
 loader.config({ monaco });
 if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
   Object.assign(window, {
@@ -19,24 +17,35 @@ if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
   });
 }
 
-const preStyle = css(
-  "margin:0;padding:8px 10px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:var(--text-primary);white-space:pre;overflow:auto;max-height:360px;",
-);
+function PlainCode({ code, wrap }: { code: string; wrap: boolean }): JSX.Element {
+  return <pre className="ui-code__fallback" data-wrap={wrap}><code>{code}</code></pre>;
+}
 
-// If Monaco fails to initialise, fall back to a plain <pre> so the code stays
-// readable.
-class CodeFallback extends Component<{ code: string; children: ReactNode }, { failed: boolean }> {
+class CodeFallback extends Component<
+  { code: string; wrap: boolean; children: ReactNode },
+  { failed: boolean }
+> {
   state: { failed: boolean } = { failed: false };
+
   static getDerivedStateFromError(): { failed: boolean } {
     return { failed: true };
   }
+
   render(): ReactNode {
-    if (this.state.failed) return <pre style={preStyle}>{this.props.code}</pre>;
+    if (this.state.failed) {
+      return (
+        <div>
+          <p className="ui-code__notice" role="alert">
+            The interactive code viewer is unavailable. Showing plain text instead.
+          </p>
+          <PlainCode code={this.props.code} wrap={this.props.wrap} />
+        </div>
+      );
+    }
     return this.props.children;
   }
 }
 
-// Provider language names -> Monaco language ids.
 const LANG: Record<string, string> = {
   java: "java",
   python: "python",
@@ -55,37 +64,62 @@ const LANG: Record<string, string> = {
   bash: "shell",
 };
 
-// Read-only Monaco viewer for decompiled pseudocode and PoC scripts.
+/** Read-only viewer for actual source, scripts, commands, and logs. */
 export default function CodeBlock({ code, language }: { code: string; language?: string }): JSX.Element {
+  const [wrap, setWrap] = useState(false);
   const lang = LANG[(language ?? "").toLowerCase()] ?? "plaintext";
   const lines = code.split("\n").length;
-  const height = Math.min(360, Math.max(72, lines * 18 + 14));
+  const height = Math.min(360, Math.max(96, lines * 21 + 20));
+
   return (
-    <div style={css("overflow:hidden;background:#1e1e1e;")}>
-      <CodeFallback code={code}>
-        <Editor
-          height={height}
-          language={lang}
-          value={code}
-          theme="vs-dark"
-          loading={<pre style={preStyle}>{code}</pre>}
-          options={{
-            readOnly: true,
-            domReadOnly: true,
-            minimap: { enabled: false },
-            fontSize: 11,
-            fontFamily: "'Spline Sans Mono', ui-monospace, monospace",
-            lineNumbers: "on",
-            scrollBeyondLastLine: false,
-            renderLineHighlight: "none",
-            folding: false,
-            wordWrap: "off",
-            automaticLayout: true,
-            guides: { indentation: false },
-            scrollbar: { vertical: "auto", horizontal: "auto" },
-          }}
-        />
-      </CodeFallback>
-    </div>
+    <section className="ui-code" aria-label={language ? `${language} code` : "Code"}>
+      <header className="ui-code__header">
+        <span className="ui-code__language">{language || "Plain text"}</span>
+        <div className="ui-code__actions">
+          <button
+            className="ui-button ui-button--quiet"
+            type="button"
+            aria-pressed={wrap}
+            onClick={() => setWrap((current) => !current)}
+          >
+            Wrap lines
+          </button>
+          <CopyButton text={code} label="Copy code" />
+        </div>
+      </header>
+      <div className="ui-code__editor" style={{ height: `min(${height}px, 55vh)` }}>
+        <CodeFallback code={code} wrap={wrap}>
+          <Editor
+            height="100%"
+            language={lang}
+            value={code}
+            theme="vs-dark"
+            loading={
+              <div>
+                <p className="ui-code__notice" role="status">Loading code viewer…</p>
+                <PlainCode code={code} wrap={wrap} />
+              </div>
+            }
+            options={{
+              readOnly: true,
+              domReadOnly: true,
+              accessibilitySupport: "on",
+              minimap: { enabled: false },
+              fontSize: 14,
+              lineHeight: 21,
+              fontFamily: "'Spline Sans Mono', ui-monospace, monospace",
+              lineNumbers: "on",
+              scrollBeyondLastLine: false,
+              renderLineHighlight: "none",
+              folding: false,
+              wordWrap: wrap ? "on" : "off",
+              automaticLayout: true,
+              guides: { indentation: false },
+              scrollbar: { vertical: "auto", horizontal: "auto" },
+            }}
+          />
+        </CodeFallback>
+      </div>
+    </section>
   );
 }

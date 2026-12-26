@@ -4,7 +4,9 @@ import type { JSX } from "react";
 import { apiFetch } from "../../api/client";
 import { asRecord } from "../../api/parse";
 import { css } from "../css";
+import { Panel, QueryState } from "../ui";
 import { StatusBadge } from "./badges";
+import StructuredValue from "./StructuredValue";
 
 /** Shape of GET /platform/mcp/instances/{id}/tools (apiFetch unwraps the
  * envelope so the returned body is the McpInstanceToolsResponse itself). */
@@ -48,50 +50,42 @@ export function McpInstanceToolsDetail({
       ? "in sync"
       : "unapproved";
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      <div style={css("display:grid;grid-template-columns:120px 1fr;gap:5px 12px;font-size:11.5px;align-items:center;")}>
-        <span style={css("color:var(--text-faint);")}>instance</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{instanceId}</span>
-        <span style={css("color:var(--text-faint);")}>approval</span>
-        <span style={css("color:var(--text-primary);")}>{approvalState}</span>
-        <span style={css("color:var(--text-faint);")}>schema hash</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{body?.schema_hash ?? "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>approved hash</span>
-        <span style={css("color:var(--text-primary);font-family:var(--font-mono);word-break:break-all;")}>{body?.approved_hash ?? "\u2014"}</span>
-        <span style={css("color:var(--text-faint);")}>drift</span>
-        <span>
-          <StatusBadge value={driftLabel} tone={driftTone} />
-        </span>
-      </div>
-      {q.isLoading ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>loading live tool schema...</div>
-      ) : null}
-      {q.error ? (
-        <div style={css("font-family:var(--font-mono);font-size:11px;color:#ffb85f;")}>failed to load tools: {(q.error as Error).message}</div>
-      ) : null}
-      {body ? (
-        <div style={css("display:flex;flex-direction:column;gap:6px;")}>
-          <div style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.14em;text-transform:uppercase;color:var(--text-faint);")}>tools ({tools.length})</div>
-          <div style={css("display:flex;flex-direction:column;gap:4px;")}>
-            {tools.length === 0 ? (
-              <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>the bridge returned no tools</div>
-            ) : (
-              tools.map((t, i) => {
-                const name = String(t["name"] ?? `tool-${i}`);
-                const desc = String(t["description"] ?? "");
-                return (
-                  <div key={name + ":" + i} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:6px 8px;display:flex;flex-direction:column;gap:2px;")}>
-                    <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-primary);")}>{name}</div>
-                    {desc ? (
-                      <div style={css("font-size:11px;color:var(--text-muted);line-height:1.4;")}>{desc}</div>
-                    ) : null}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </div>
-      ) : null}
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
+      <Panel title="MCP instance schema" status={<StatusBadge value={driftLabel} tone={driftTone} />}>
+        <StructuredValue
+          value={{
+            instance_id: instanceId,
+            approval_state: approvalState,
+            schema_hash: body?.schema_hash ?? null,
+            approved_hash: body?.approved_hash ?? null,
+          }}
+        />
+      </Panel>
+      <Panel title={`Tools (${tools.length})`}>
+        <QueryState
+          loading={q.isLoading}
+          error={q.error}
+          empty={!body || tools.length === 0}
+          emptyTitle="No tools returned"
+          emptyText="The bridge returned no tools for this instance."
+          onRetry={() => void q.refetch()}
+        >
+          <ul style={css("list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;")}>
+            {tools.map((tool, index) => {
+              const name = String(tool["name"] ?? `tool-${index}`);
+              const description = String(tool["description"] ?? "");
+              const details = Object.fromEntries(Object.entries(tool).filter(([key]) => key !== "name" && key !== "description"));
+              return (
+                <li key={`${name}:${index}`} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;")}>
+                  <strong style={css("font-family:var(--font-mono);font-size:0.875rem;color:var(--text-primary);overflow-wrap:anywhere;")}>{name}</strong>
+                  {description ? <p style={css("margin:0;font-size:1rem;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere;")}>{description}</p> : null}
+                  {Object.keys(details).length > 0 ? <StructuredValue value={details} /> : null}
+                </li>
+              );
+            })}
+          </ul>
+        </QueryState>
+      </Panel>
     </div>
   );
 }

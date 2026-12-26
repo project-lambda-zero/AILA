@@ -1,12 +1,21 @@
-/** The step bodies for the generic (vr / malware) intake wizard: kind grid,
- * registered-target picker with workspace filter, review form, and the
- * launch-stage animation list. */
+/** Step bodies for VR and malware target intake. */
 
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
 import type { TargetRow } from "../../api/intake";
 import { css } from "../css";
-import { FieldHelp } from "../wizards";
+import {
+  FieldError,
+  FieldHelp,
+  WizardSummaryList,
+  fieldCol,
+  helpText,
+  inputStyle,
+  inputStyleRaw,
+  labelStyle,
+  selectStyle,
+} from "../wizards";
+import type { WizardFieldIssue, WizardSummaryItem } from "../wizards";
 import type { GenericCfg } from "./config";
 
 export interface TargetStepsProps {
@@ -16,63 +25,55 @@ export interface TargetStepsProps {
   kd: GenericCfg["kinds"][number] | null;
   hasInv: boolean;
   invKind: string;
-  setInvKind: (k: string) => void;
+  setInvKind: (kind: string) => void;
   auto: boolean;
-  setAuto: (fn: (a: boolean) => boolean) => void;
+  setAuto: (update: (value: boolean) => boolean) => void;
   budget: number;
-  setBudget: (n: number) => void;
+  setBudget: (value: number) => void;
   question: string;
-  setQuestion: (q: string) => void;
+  setQuestion: (value: string) => void;
   targetId: string | null;
   targetName: string;
   targetLine: string;
   workspaceFilter: string;
   setWorkspaceFilter: (id: string) => void;
   workspaceRows: Array<{ id: string; name: string }>;
-  targetsState: {
-    isLoading: boolean;
-    isError: boolean;
-    matches: TargetRow[];
-  };
-  onPickKind: (k: string) => void;
-  onPickTarget: (t: TargetRow) => void;
+  targetsState: { isLoading: boolean; isError: boolean; matches: TargetRow[] };
+  onRetryTargets: () => void;
+  onPickKind: (kind: string) => void;
+  onPickTarget: (target: TargetRow) => void;
   onRequestUpload?: () => void;
-  autoStyle: CSSProperties;
-  launchError: string | null;
+  issues: WizardFieldIssue[];
   stage: number;
 }
+
+const choiceButton = (active: boolean): string =>
+  `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:${active ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "var(--surface-card)"};border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:4px;cursor:pointer;`;
 
 export function TargetSteps(props: TargetStepsProps): JSX.Element {
   const {
     cfg, step, kd, hasInv, invKind, setInvKind, auto, setAuto, budget, setBudget,
-    question, setQuestion, targetId, targetName, targetLine,
-    workspaceFilter, setWorkspaceFilter, workspaceRows, targetsState,
-    onPickKind, onPickTarget, onRequestUpload, autoStyle, launchError, stage,
+    question, setQuestion, targetId, targetName, targetLine, workspaceFilter,
+    setWorkspaceFilter, workspaceRows, targetsState, onRetryTargets, onPickKind,
+    onPickTarget, onRequestUpload, issues, stage,
   } = props;
 
   if (step === 0) {
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        {cfg.groups.map((g) => {
-          const items = cfg.kinds.filter((k) => k.g === g[0]);
+      <div id="target-kind-picker" tabIndex={-1} style={css("display:flex;flex-direction:column;gap:16px;")}>
+        {cfg.groups.map((group) => {
+          const items = cfg.kinds.filter((kind) => kind.g === group[0]);
           return (
-            <div key={g[0]}>
-              <div style={css("font-size:11px;letter-spacing:0.16em;text-transform:uppercase;color:var(--text-faint);margin-bottom:6px;")}>
-                {g[1]}
-              </div>
-              <div style={css("display:grid;grid-template-columns:repeat(3,1fr);gap:6px;")}>
-                {items.map((k) => (
-                  <button
-                    key={k.k}
-                    type="button"
-                    onClick={(): void => onPickKind(k.k)}
-                    style={css("padding:8px 9px;text-align:left;font-family:var(--font-mono);font-size:11px;letter-spacing:0.04em;color:var(--text-primary);background:var(--surface-card);border:1px solid var(--border-soft);border-radius:2px;cursor:pointer;")}
-                  >
-                    <span>{k.l}</span>
+            <section key={group[0]} aria-label={group[1]}>
+              <h4 style={css("margin:0 0 8px;font-size:14px;color:var(--text-primary);text-transform:none;")}>{group[1]}</h4>
+              <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;")}>
+                {items.map((kind) => (
+                  <button key={kind.k} type="button" aria-pressed={kd?.k === kind.k} onClick={() => onPickKind(kind.k)} style={css(choiceButton(kd?.k === kind.k))}>
+                    {kind.l}
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
           );
         })}
       </div>
@@ -81,196 +82,144 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
 
   if (step === 1 && kd !== null) {
     return (
-      <div style={css("display:flex;flex-direction:column;gap:11px;")}>
-        <div style={css("display:flex;align-items:center;gap:10px;")}>
-          <span style={css("font-size:11px;letter-spacing:0.06em;color:var(--text-muted);")}>
-            <span style={css("color:var(--accent);")}>{"kind \u00b7"}</span> {kd.l}
-          </span>
-          <span style={css("flex:1;")} />
-          {workspaceRows.length > 0 && (
-            <select
-              value={workspaceFilter}
-              onChange={(e): void => setWorkspaceFilter(e.target.value)}
-              style={css("background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:4px 7px;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;border-radius:2px;")}
-              title="filter by workspace"
-            >
-              <option value="">all workspaces</option>
-              {workspaceRows.map((w) => (
-                <option key={w.id} value={w.id}>{w.name}</option>
-              ))}
-            </select>
-          )}
-          {onRequestUpload && (
-            <button
-              type="button"
-              onClick={onRequestUpload}
-              style={css("min-height:28px;padding:2px 8px;border:1px solid var(--accent);border-radius:2px;background:transparent;color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;")}
-              title="close and open the upload window"
-            >
-              + upload new target
-            </button>
-          )}
+      <div id="target-picker" tabIndex={-1} style={css("display:flex;flex-direction:column;gap:12px;")}>
+        <div style={css("display:flex;align-items:end;gap:12px;flex-wrap:wrap;")}>
+          {workspaceRows.length > 0 ? (
+            <div style={{ ...fieldCol, flex: "1 1 220px" }}>
+              <label htmlFor="target-workspace-filter" style={labelStyle}>Workspace filter</label>
+              <select id="target-workspace-filter" value={workspaceFilter} onChange={(event) => setWorkspaceFilter(event.target.value)} style={selectStyle}>
+                <option value="">All workspaces</option>
+                {workspaceRows.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+              </select>
+            </div>
+          ) : null}
+          {onRequestUpload ? (
+            <button type="button" onClick={onRequestUpload} style={css(choiceButton(false))}>Upload a new target</button>
+          ) : null}
         </div>
-        {targetsState.isLoading ? (
-          <div style={css("padding:22px;text-align:center;font-size:11px;color:var(--text-faint);")}>
-            {"loading targets\u2026"}
+        {targetsState.isLoading ? <p role="status" style={helpText}>Loading targets…</p> : null}
+        {targetsState.isError ? (
+          <div role="alert" style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px;border:1px solid var(--status-warn);font-size:14px;")}>
+            <span>Could not load the registered targets. Your earlier kind selection is preserved.</span>
+            <button type="button" onClick={onRetryTargets} style={css(choiceButton(false))}>Retry loading targets</button>
           </div>
-        ) : targetsState.isError ? (
-          <div style={css("padding:12px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:11px;border-radius:2px;")}>
-            failed to load targets
-          </div>
-        ) : targetsState.matches.length === 0 ? (
-          <div style={css("padding:22px;text-align:center;font-size:11px;color:var(--text-faint);line-height:1.5;")}>
-            no {kd.l} targets yet.
-            {onRequestUpload ? " use \u201c+ upload new target\u201d above to create one." : ""}
-          </div>
-        ) : (
-          <div style={css("display:flex;flex-direction:column;gap:5px;max-height:340px;overflow:auto;")}>
-            {targetsState.matches.map((t) => {
-              const on = t.id === targetId;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={(): void => onPickTarget(t)}
-                  style={css(
-                    `display:flex;align-items:center;gap:10px;padding:8px 11px;text-align:left;font-family:var(--font-mono);font-size:11px;color:${
-                      on ? "var(--accent)" : "var(--text-primary)"
-                    };background:${
-                      on ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-sunk)"
-                    };border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;cursor:pointer;`,
-                  )}
-                >
-                  <span style={css(`width:6px;height:6px;flex:0 0 auto;border-radius:1px;background:${on ? "var(--accent)" : "var(--text-faint)"};`)} />
-                  <span style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;")}>
-                    <span style={css("color:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{t.display_name}</span>
-                    <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.06em;")}>
-                      {t.workspace_name ?? t.workspace_id ?? ""}
-                      {t.analysis_state ? ` \u00b7 ${t.analysis_state}` : ""}
-                    </span>
+        ) : null}
+        {!targetsState.isLoading && !targetsState.isError && targetsState.matches.length === 0 ? (
+          <p style={css("padding:16px;font-size:14px;color:var(--text-muted);line-height:1.5;")}>
+            No {kd.l} targets are registered{workspaceFilter ? " in this workspace" : ""}. {onRequestUpload ? "Choose Upload a new target to create one." : ""}
+          </p>
+        ) : null}
+        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
+          {targetsState.matches.map((target) => {
+            const selected = target.id === targetId;
+            return (
+              <button key={target.id} type="button" aria-pressed={selected} onClick={() => onPickTarget(target)} style={css(`${choiceButton(selected)}display:flex;align-items:center;gap:12px;`)}>
+                <span style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;")}>
+                  <span style={css("color:inherit;overflow-wrap:anywhere;")}>{target.display_name}</span>
+                  <span>
+                    <span style={css("font-size:12px;color:var(--text-muted);")}>{target.workspace_name ?? target.workspace_id ?? ""}</span>
+                    {target.analysis_state ? <span style={css("font-size:14px;color:var(--text-muted);")}>{` · ${target.analysis_state}`}</span> : null}
                   </span>
-                  <span style={css("font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>{t.kind}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+                </span>
+                <span style={css("font-size:12px;color:var(--text-muted);")}>{target.kind}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     );
   }
 
   if (step === 2) {
+    const questionIssue = issues.find((issue) => issue.fieldId === "target-question")?.reason;
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <div style={css("padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:2px;")}>
-          <div style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            target
-          </div>
-          <div style={css("margin-top:4px;font-size:11px;color:var(--text-primary);")}>
-            {kd?.l ?? "\u2014"} <span style={css("color:var(--text-faint);")}>{"\u00b7"}</span> {targetLine}
-          </div>
-        </div>
-        <label style={css("display:flex;flex-direction:column;gap:4px;")}>
-          <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            initial question
-          </span>
+      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+        <div style={fieldCol}>
+          <label htmlFor="target-question" style={labelStyle}>Initial question</label>
           <textarea
+            id="target-question"
             value={question}
-            onChange={(e): void => setQuestion(e.target.value)}
-            placeholder="what should AILA find? e.g. memory-safety bugs reachable pre-auth"
-            rows={2}
-            style={css("resize:none;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:8px 9px;color:var(--text-primary);font-family:var(--font-sans,system-ui);font-size:12px;line-height:1.4;border-radius:2px;")}
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="What should AILA find? For example, memory-safety bugs reachable before authentication."
+            rows={4}
+            aria-invalid={Boolean(questionIssue)}
+            aria-describedby={questionIssue ? "target-question-error" : undefined}
+            style={css(`${inputStyleRaw}min-height:96px;resize:vertical;`)}
           />
-        </label>
-        {hasInv && (
-          <div>
-            <span style={css("font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-              investigation kind
-            </span>
-            <div style={css("display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;")}>
-              {cfg.invKinds.map((k) => {
-                const on = k === invKind;
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={(): void => setInvKind(k)}
-                    style={css(
-                      `padding:3px 8px;font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;text-transform:uppercase;cursor:pointer;border:1px solid ${
-                        on ? "var(--accent)" : "var(--border-soft)"
-                      };color:${on ? "var(--accent)" : "var(--text-muted)"};background:${
-                        on ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "transparent"
-                      };border-radius:2px;`,
-                    )}
-                  >
-                    {k}
-                  </button>
-                );
-              })}
+          <FieldError fieldId="target-question" message={questionIssue} />
+        </div>
+        {hasInv ? (
+          <fieldset style={css("margin:0;padding:0;border:0;")}>
+            <legend style={labelStyle}>Investigation kind</legend>
+            <div style={css("display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;")}>
+              {cfg.invKinds.map((kind) => (
+                <button key={kind} type="button" aria-pressed={kind === invKind} onClick={() => setInvKind(kind)} style={css(choiceButton(kind === invKind))}>
+                  {kind.replace(/_/g, " ")}
+                </button>
+              ))}
             </div>
-          </div>
-        )}
-        <div style={css("display:flex;align-items:center;gap:14px;")}>
-          <button type="button" onClick={(): void => setAuto((a) => !a)} style={autoStyle}>
-            <span>auto-pilot</span>
-            <span>{auto ? "on" : "off"}</span>
+          </fieldset>
+        ) : null}
+        <div style={css("display:flex;align-items:center;gap:12px;flex-wrap:wrap;")}>
+          <button type="button" aria-pressed={auto} onClick={() => setAuto((value) => !value)} style={css(choiceButton(auto))}>
+            Auto-pilot: {auto ? "on" : "off"}
           </button>
-          <FieldHelp text="auto-pilot lets AILA plan and run turns without asking for confirmation each step. turn off to step through every turn manually." />
-          <label style={css("display:inline-flex;align-items:center;gap:7px;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
-            budget usd
+          <FieldHelp label="About auto-pilot" text="Auto-pilot lets AILA plan and run turns without asking for confirmation each step. Turn it off to approve every turn manually." />
+          <div style={{ ...fieldCol, flex: "1 1 180px" }}>
+            <label htmlFor="target-budget" style={labelStyle}>Budget (USD)</label>
             <input
+              id="target-budget"
+              type="number"
+              min={0}
+              step={1}
               value={String(budget)}
-              onChange={(e): void => {
-                const n = Number(e.target.value);
-                setBudget(Number.isFinite(n) ? n : 0);
+              onChange={(event) => {
+                const value = Number(event.target.value);
+                setBudget(Number.isFinite(value) ? value : 0);
               }}
-              style={css("width:70px;background:var(--surface-sunk);border:1px solid var(--border-soft);outline:none;padding:5px 8px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;border-radius:2px;")}
+              style={inputStyle}
             />
-          </label>
-          <FieldHelp text="hard ceiling for LLM spend on this investigation in USD. defaults to 50; edit before launching to override." />
+          </div>
+          <FieldHelp label="About the investigation budget" text="This is a hard ceiling for LLM spend on this investigation in USD. The default is 50." />
         </div>
       </div>
     );
   }
 
-  return (
-    <div style={css("display:flex;flex-direction:column;gap:9px;")}>
-      <div style={css("font-size:11px;letter-spacing:0.06em;color:var(--text-muted);")}>
-        {`creating investigation \u00b7 ${targetName || kd?.l || ""}`}
+  if (step === 3) {
+    const items: WizardSummaryItem[] = [
+      { label: "Target kind", value: kd?.l ?? "—" },
+      { label: "Target", value: targetLine },
+      { label: "Initial question", value: question },
+      { label: "Investigation kind", value: hasInv ? invKind.replace(/_/g, " ") : "Default" },
+      { label: "Auto-pilot", value: auto ? "On" : "Off" },
+      { label: "Budget", value: `$${budget.toFixed(2)} USD` },
+    ];
+    return (
+      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+        <p style={helpText}>Launching creates the investigation with these exact values. Use Back to change any choice.</p>
+        <WizardSummaryList title="Investigation review" items={items} />
       </div>
-      {launchError ? (
-        <div style={css("padding:8px 10px;border:1px solid var(--status-warn);color:var(--status-warn);font-size:11px;border-radius:2px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);white-space:pre-wrap;word-break:break-word;")}>
-          {launchError}
-        </div>
-      ) : null}
-      {cfg.stages.map((st, i) => {
-        const done = stage > i;
-        const run = stage === i;
-        const dot = css(
-          `width:9px;height:9px;flex:0 0 auto;border-radius:1px;background:${
-            done ? "var(--status-ok)" : run ? "var(--accent)" : "var(--text-faint)"
-          };${run ? "animation:acbreathe 1s ease-in-out infinite;" : ""}`,
-        );
-        const textStyle = css(
-          `font-size:11px;letter-spacing:0.04em;color:${done || run ? "var(--text-primary)" : "var(--text-faint)"};`,
-        );
-        const stStyle = css(
-          `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:${
-            done ? "var(--status-ok)" : run ? "var(--accent)" : "var(--text-faint)"
-          };`,
-        );
-        const stTxt = done ? "done" : run ? "running" : "pending";
+    );
+  }
+
+  return (
+    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
+      <p role="status" style={css("margin:0 0 4px;font-size:14px;color:var(--text-muted);")}>
+        Creating investigation for {targetName || kd?.l || "the selected target"}. Keep this window open while the backend prepares it.
+      </p>
+      {cfg.stages.map((stageDef, index) => {
+        const done = stage > index;
+        const running = stage === index;
+        const state = done ? "Done" : running ? "Running" : "Pending";
         return (
-          <div
-            key={st[0]}
-            style={css("display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:2px;")}
-          >
-            <span style={dot} />
-            <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;")}>
-              <span style={textStyle}>{st[0].replace(/_/g, " ")}</span>
-              <span style={css("font-size:11px;color:var(--text-faint);letter-spacing:0.02em;")}>{st[1]}</span>
+          <div key={stageDef[0]} style={css("display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:4px;")}>
+            <span aria-hidden="true" style={css(`width:10px;height:10px;flex:0 0 auto;border-radius:50%;background:${done ? "var(--status-ok)" : running ? "var(--accent)" : "var(--text-faint)"};`)} />
+            <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;gap:4px;")}>
+              <span style={css("font-size:14px;color:var(--text-primary);")}>{stageDef[0].replace(/_/g, " ")}</span>
+              <span style={css("font-size:12px;color:var(--text-muted);")}>{stageDef[1]}</span>
             </span>
-            <span style={stStyle}>{stTxt}</span>
+            <span style={css("font-size:14px;color:var(--text-muted);")}>{state}</span>
           </div>
         );
       })}

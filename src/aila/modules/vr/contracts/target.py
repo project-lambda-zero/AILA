@@ -3,7 +3,8 @@
 The operator never provides or sees MCP-internal ids. Per-kind
 descriptor carries only what the operator actually knows:
 
-  source_repo:      repo_url, ref
+  source_repo:      repo_url + ref, or icuhub_connection_id +
+                    optional icuhub_repository + ref
   native_binary:    binary_path (or uploaded file ref)
   kernel_image:     image_path, kernel_version, arch
   kernel_module:    ko_path, module_name

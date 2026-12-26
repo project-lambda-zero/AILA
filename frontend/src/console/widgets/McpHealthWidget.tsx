@@ -8,7 +8,7 @@ import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
+import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 interface McpServerRow {
@@ -21,24 +21,6 @@ interface McpServerRow {
   error: string | null;
   module_scope: string;
 }
-
-const ROOT = css(
-  "flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;" +
-  "padding:10px 12px;background:var(--surface-card);" +
-  "font-family:var(--font-mono);color:var(--text-primary);gap:6px;",
-);
-
-const LABEL = css(
-  "font-size:11px;letter-spacing:0.12em;text-transform:uppercase;" +
-  "color:var(--text-faint);margin-bottom:4px;",
-);
-
-const EMPTY = css("font-size:11px;color:var(--text-faint);padding:6px 0;");
-
-const PILL = css(
-  "padding:1px 5px;border-radius:2px;font-size:11px;letter-spacing:0.08em;" +
-  "text-transform:uppercase;border:1px solid currentColor;",
-);
 
 function fmtWhen(iso: string | null): string {
   if (!iso) return "";
@@ -56,73 +38,49 @@ export default function McpHealthWidget(_props: WidgetProps): JSX.Element {
     queryFn: () => apiFetch<McpServerRow[]>("/platform/mcp/servers"),
     staleTime: 20000,
   });
-
-  if (q.isLoading) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>mcp servers</div>
-        <div style={EMPTY}>probing...</div>
-      </div>
-    );
-  }
-  if (q.isError) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>mcp servers</div>
-        <div style={{ ...EMPTY, color: "var(--status-warn)" }}>failed to load</div>
-      </div>
-    );
-  }
-
+  const hasData = q.data !== undefined;
   const rows = q.data ?? [];
-  if (rows.length === 0) {
-    return (
-      <div style={ROOT}>
-        <div style={LABEL}>mcp servers</div>
-        <div style={EMPTY}>no servers declared</div>
-      </div>
-    );
-  }
 
   return (
-    <div style={ROOT}>
-      <div style={LABEL}>mcp servers</div>
-      {rows.map((row) => {
-        const ok = row.status === "reachable";
-        const pillColor = ok ? "var(--status-ok)" : "var(--status-warn)";
-        return (
-          <div
-            key={row.id}
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 2,
-              padding: "4px 0",
-              borderTop: "1px solid var(--border-faint)",
-              fontSize: 11,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ ...PILL, color: pillColor }}>{row.status}</span>
-              <span style={{ color: "var(--text-primary)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {row.name}
-              </span>
-              <span style={{ color: "var(--text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                {`${row.tool_count} tools`}
-              </span>
-            </div>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "var(--text-faint)", fontSize: 11 }}>
-              <span>{row.module_scope}</span>
-              <span style={{ fontVariantNumeric: "tabular-nums" }}>{fmtWhen(row.last_probed_at)}</span>
-            </div>
-            {!ok && row.error ? (
-              <div style={{ color: "var(--text-muted)", fontSize: 11, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {row.error.length > 120 ? `${row.error.slice(0, 117)}...` : row.error}
-              </div>
-            ) : null}
-          </div>
-        );
-      })}
+    <div className="widget-body" role="region" aria-label="MCP health content" tabIndex={0}>
+      {q.isError && hasData ? (
+        <div className="widget-body__notice" role="alert">
+          <p>Probe refresh failed. Showing the last loaded server status.</p>
+          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry probes</button>
+        </div>
+      ) : null}
+      <QueryState
+        loading={q.isLoading && !hasData}
+        error={q.isError && !hasData ? "Could not probe MCP servers. Check the connection and retry." : null}
+        empty={hasData && rows.length === 0}
+        emptyTitle="No MCP servers declared"
+        emptyText="Declared servers and their live probe results will appear here."
+        onRetry={() => void q.refetch()}
+      >
+        <p className="widget-body__meta">{rows.length} declared {rows.length === 1 ? "server" : "servers"}</p>
+        <ul className="widget-record-list">
+          {rows.map((row) => {
+            const reachable = row.status === "reachable";
+            const probeTime = fmtWhen(row.last_probed_at);
+            return (
+              <li key={row.id} className="widget-record widget-record--static">
+                <div className="widget-record__line">
+                  <strong>{row.name}</strong>
+                  <span className={`widget-status ${reachable ? "widget-status--ok" : "widget-status--warn"}`}>
+                    {row.status}
+                  </span>
+                </div>
+                <div className="widget-body__meta">
+                  {row.tool_count} tools · Scope: {row.module_scope}
+                  {row.latency_ms !== null ? ` · Latency: ${row.latency_ms} ms` : ""}
+                </div>
+                <div className="widget-body__meta">Last probed: {probeTime || "Not available"}</div>
+                {!reachable && row.error ? <p className="widget-body__notice">{row.error}</p> : null}
+              </li>
+            );
+          })}
+        </ul>
+      </QueryState>
     </div>
   );
 }

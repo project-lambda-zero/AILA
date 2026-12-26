@@ -7,30 +7,12 @@
  * at the env key that owns the live value.
  */
 import { useMemo, useState } from "react";
-import type { ChangeEvent, CSSProperties, JSX } from "react";
+import type { ChangeEvent, JSX } from "react";
 
 import { useCostConfig, useUpdateCostConfig } from "../../../api/cost";
 import type { CostConfigRow } from "../../../api/cost";
-import {
-  apiErrMessage,
-  btnPrimary,
-  btnPrimaryDisabled,
-  chipFaint,
-  chipOk,
-  chipWarn,
-  dot,
-  emptyNote,
-  inputDisabled,
-  inputStyle,
-  okText,
-  pad,
-  panelBox,
-  panelTitle,
-  prose,
-  scroll,
-  stack,
-  warnText,
-} from "./kit";
+import { Panel, QueryState } from "../../ui";
+import { apiErrMessage } from "./kit";
 
 /* ------------------------------ family spec ------------------------------ */
 
@@ -44,14 +26,14 @@ interface FamilySpec {
 const FAMILIES: FamilySpec[] = [
   {
     id: "budget",
-    title: "budget ceilings",
+    title: "Budget ceilings",
     blurb:
       "Per-team monthly LLM spend ceiling (USD). The budget-alert path reads the same value.",
     match: (k) => k.startsWith("llm_monthly_budget_usd_"),
   },
   {
     id: "pricing",
-    title: "per-model pricing",
+    title: "Per-model pricing",
     blurb:
       "Cost per 1K prompt / completion tokens for each model.",
     match: (k) =>
@@ -60,81 +42,19 @@ const FAMILIES: FamilySpec[] = [
   },
   {
     id: "tokencap",
-    title: "per-task token cap",
+    title: "Per-task token cap",
     blurb:
       "Max total tokens allowed per task type; the _default key is the fallback cap.",
     match: (k) => k.startsWith("llm_budget_max_total_tokens_"),
   },
   {
     id: "fallback",
-    title: "estimate fallback",
+    title: "Estimate fallback",
     blurb:
       "Token count + price per 1K used for a pre-scan estimate when a team has no history.",
     match: (k) => k.startsWith("llm_cost_estimate_fallback_"),
   },
 ];
-
-/* -------------------------------- styles --------------------------------- */
-
-const familyHeader: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
-  paddingBottom: 6,
-  borderBottom: "1px solid var(--border-faint)",
-};
-const familyTitle: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  letterSpacing: "0.14em",
-  textTransform: "uppercase",
-  color: "var(--text-primary)",
-};
-const familyBlurb: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  color: "var(--text-muted)",
-  lineHeight: 1.5,
-};
-const rowGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(240px,1.4fr) minmax(160px,1fr) auto auto",
-  gap: 10,
-  alignItems: "center",
-  padding: "8px 0",
-  borderBottom: "1px solid var(--border-faint)",
-};
-const rowKey: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  color: "var(--text-primary)",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-const rowChips: CSSProperties = {
-  display: "flex",
-  gap: 6,
-  alignItems: "center",
-  flexWrap: "wrap",
-};
-const rowStatus: CSSProperties = {
-  gridColumn: "1 / -1",
-  paddingTop: 4,
-};
-const rowEnvNote: CSSProperties = {
-  gridColumn: "1 / -1",
-  paddingTop: 4,
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  color: "var(--text-faint)",
-  lineHeight: 1.5,
-};
-const familyBlock: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: 4,
-};
 
 /* --------------------------------- row ----------------------------------- */
 
@@ -151,27 +71,16 @@ function ConfigRowEditor(props: {
   const overridden = row.overridden_by_env;
   const dirty = draft !== row.effective_value;
   const canSave = dirty && !overridden && !saving;
-  const sourceChip: CSSProperties =
-    row.effective_source === "db" ? chipOk : chipFaint;
+  const inputId = `cost-config-${row.key}`;
+  const statusId = `${inputId}-status`;
+  const sourceClass = row.effective_source === "db" ? "cost-chip cost-chip--ok" : "cost-chip";
 
   let control: JSX.Element;
   if (overridden) {
-    control = (
-      <input
-        type="text"
-        value={row.effective_value}
-        readOnly
-        disabled
-        style={inputDisabled}
-      />
-    );
+    control = <input id={inputId} className="cost-input" type="text" value={row.effective_value} readOnly disabled />;
   } else if (row.value_type === "bool") {
     control = (
-      <select
-        value={draft}
-        onChange={(e: ChangeEvent<HTMLSelectElement>) => onDraft(e.target.value)}
-        style={inputStyle}
-      >
+      <select id={inputId} className="cost-select" value={draft} onChange={(event: ChangeEvent<HTMLSelectElement>) => onDraft(event.target.value)}>
         <option value="true">true</option>
         <option value="false">false</option>
       </select>
@@ -179,50 +88,54 @@ function ConfigRowEditor(props: {
   } else if (row.value_type === "int" || row.value_type === "float") {
     control = (
       <input
+        id={inputId}
+        className="cost-input"
         type="number"
         value={draft}
         step={row.value_type === "float" ? "any" : 1}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => onDraft(e.target.value)}
-        style={inputStyle}
+        aria-describedby={errorMsg || saved ? statusId : undefined}
+        onChange={(event: ChangeEvent<HTMLInputElement>) => onDraft(event.target.value)}
       />
     );
   } else {
     control = (
       <input
+        id={inputId}
+        className="cost-input"
         type="text"
         value={draft}
-        onChange={(e: ChangeEvent<HTMLInputElement>) => onDraft(e.target.value)}
-        style={inputStyle}
+        aria-describedby={errorMsg || saved ? statusId : undefined}
+        onChange={(event: ChangeEvent<HTMLInputElement>) => onDraft(event.target.value)}
       />
     );
   }
 
   return (
-    <div style={rowGrid}>
-      <div style={rowKey} title={row.key}>{row.key}</div>
+    <div className="cost-config-row">
+      <label className="cost-config-key" htmlFor={inputId}>{row.key}</label>
       {control}
-      <div style={rowChips}>
-        <span style={sourceChip}>{row.effective_source}</span>
-        {overridden ? <span style={chipWarn}>env override</span> : null}
+      <div className="cost-inline-actions">
+        <span className={sourceClass}>Source: {row.effective_source}</span>
+        {overridden ? <span className="cost-chip cost-chip--warn">Environment override</span> : null}
       </div>
       <button
         type="button"
+        className="cost-button cost-button--primary"
         onClick={onSave}
         disabled={!canSave}
-        style={canSave ? btnPrimary : btnPrimaryDisabled}
+        aria-label={`Save ${row.key}`}
       >
-        {saving ? "saving\u2026" : "save"}
+        {saving ? "Saving…" : "Save"}
       </button>
       {overridden ? (
-        <div style={rowEnvNote}>
-          Live value comes from env var <code>{row.env_key}</code>. Edits here
-          will not take effect until it is unset.
+        <div className="cost-config-meta">
+          Live value comes from environment variable <code>{row.env_key}</code>. Unset it before editing this value here.
         </div>
       ) : null}
       {errorMsg ? (
-        <div style={{ ...warnText, ...rowStatus }}>{errorMsg}</div>
+        <div id={statusId} className="cost-config-status cost-error" role="alert">{errorMsg}</div>
       ) : saved && !dirty ? (
-        <div style={{ ...okText, ...rowStatus }}>saved</div>
+        <div id={statusId} className="cost-config-status cost-success" role="status">Saved.</div>
       ) : null}
     </div>
   );
@@ -292,56 +205,43 @@ export default function CostConfigs(): JSX.Element {
     );
   };
 
-  let body: JSX.Element;
-  if (query.isLoading) {
-    body = <div style={emptyNote}>loading config\u2026</div>;
-  } else if (query.error) {
-    body = <div style={emptyNote}>{apiErrMessage(query.error)}</div>;
-  } else {
-    body = (
-      <div style={{ ...pad, ...stack, gap: 22 }}>
-        {FAMILIES.map((fam) => {
-          const items = grouped[fam.id];
-          return (
-            <section key={fam.id} style={familyBlock}>
-              <header style={familyHeader}>
-                <div style={familyTitle}>{fam.title}</div>
-                <div style={familyBlurb}>{fam.blurb}</div>
-              </header>
-              {items.length === 0 ? (
-                <div style={{ ...prose, padding: "10px 0" }}>
-                  No keys currently configured in this family. {fam.blurb}
-                </div>
-              ) : (
-                items.map((row) => (
-                  <ConfigRowEditor
-                    key={row.key}
-                    row={row}
-                    draft={draftFor(row)}
-                    onDraft={(v) =>
-                      setDrafts((prev) => ({ ...prev, [row.key]: v }))
-                    }
-                    onSave={() => handleSave(row)}
-                    saving={inFlightKey === row.key}
-                    saved={Boolean(savedKeys[row.key])}
-                    errorMsg={errors[row.key] ?? null}
-                  />
-                ))
-              )}
-            </section>
-          );
-        })}
-      </div>
-    );
-  }
-
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span>cost configuration</span>
-      </div>
-      <div style={scroll}>{body}</div>
-    </div>
+    <Panel className="cost-config-panel" title="Cost configuration">
+      <QueryState
+        loading={query.isLoading}
+        error={query.error}
+        onRetry={() => void query.refetch()}
+      >
+        <div className="cost-config-content">
+          {FAMILIES.map((family) => {
+            const items = grouped[family.id];
+            return (
+              <section key={family.id} className="cost-config-family" aria-labelledby={`cost-family-${family.id}`}>
+                <header>
+                  <h3 id={`cost-family-${family.id}`}>{family.title}</h3>
+                  <p>{family.blurb}</p>
+                </header>
+                {items.length === 0 ? (
+                  <p>No keys are currently configured in this family.</p>
+                ) : (
+                  items.map((row) => (
+                    <ConfigRowEditor
+                      key={row.key}
+                      row={row}
+                      draft={draftFor(row)}
+                      onDraft={(value) => setDrafts((previous) => ({ ...previous, [row.key]: value }))}
+                      onSave={() => handleSave(row)}
+                      saving={inFlightKey === row.key}
+                      saved={Boolean(savedKeys[row.key])}
+                      errorMsg={errors[row.key] ?? null}
+                    />
+                  ))
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </QueryState>
+    </Panel>
   );
 }

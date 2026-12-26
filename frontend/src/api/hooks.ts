@@ -302,3 +302,138 @@ export function useLedgerDecision(id: string | null) {
     },
   });
 }
+
+// -- VR evidence graph, attached targets, and PDF report export. --------------
+
+export const VR_EVIDENCE_LAYOUTS = ["concentric", "grid", "radial"] as const;
+export type VrEvidenceLayout = (typeof VR_EVIDENCE_LAYOUTS)[number];
+
+export interface VrEvidenceGraphNode {
+  id: string;
+  kind: string;
+  label: string;
+  state: string;
+  x: number;
+  y: number;
+  attributes: Record<string, unknown>;
+}
+
+export interface VrEvidenceGraphEdge {
+  source: string;
+  target: string;
+  kind: string;
+  attributes: Record<string, unknown>;
+}
+
+export interface VrEvidenceGraphSnapshot {
+  investigation_id: string;
+  layout: VrEvidenceLayout;
+  nodes: VrEvidenceGraphNode[];
+  edges: VrEvidenceGraphEdge[];
+}
+
+export function useVrEvidenceGraph(id: string | null, layout: VrEvidenceLayout) {
+  return useQuery({
+    queryKey: ["vr", "evidence-graph", id, layout],
+    queryFn: () => apiFetch<VrEvidenceGraphSnapshot>(
+      `/vr/investigations/${encodeURIComponent(id ?? "")}/evidence-graph?layout=${layout}`,
+    ),
+    enabled: Boolean(id),
+    staleTime: 0,
+  });
+}
+
+export interface VrObservable {
+  key: string;
+  branch_id: string | null;
+  value: unknown;
+}
+
+export function useVrObservable(id: string | null, key: string | null) {
+  return useQuery({
+    queryKey: ["vr", "observable", id, key],
+    queryFn: () => apiFetch<VrObservable>(
+      `/vr/investigations/${encodeURIComponent(id ?? "")}/observable?key=${encodeURIComponent(key ?? "")}`,
+    ),
+    enabled: Boolean(id && key),
+    staleTime: 0,
+    retry: false,
+  });
+}
+
+export const VR_INVESTIGATION_TARGET_ROLES = [
+  "comparison",
+  "parallel_codebase",
+  "parent_library",
+  "derived_fork",
+] as const;
+export type VrInvestigationTargetRole = (typeof VR_INVESTIGATION_TARGET_ROLES)[number];
+
+export interface VrInvestigationTargetLink {
+  id: string;
+  investigation_id: string;
+  target_id: string;
+  role: VrInvestigationTargetRole | "primary";
+  rationale: string;
+  attached_at: string | null;
+}
+
+export interface VrInvestigationTargetAttachBody {
+  target_id: string;
+  role: VrInvestigationTargetRole;
+  rationale?: string;
+}
+
+export function useVrInvestigationTargets(id: string | null) {
+  return useQuery({
+    queryKey: ["vr", "investigation-targets", id],
+    queryFn: () => apiFetch<VrInvestigationTargetLink[]>(
+      `/vr/investigations/${encodeURIComponent(id ?? "")}/targets`,
+    ),
+    enabled: Boolean(id),
+  });
+}
+
+export function useAttachVrInvestigationTarget(id: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: VrInvestigationTargetAttachBody) =>
+      apiFetch<VrInvestigationTargetLink>(`/vr/investigations/${encodeURIComponent(id ?? "")}/targets`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["vr", "investigation-targets", id] });
+    },
+  });
+}
+
+export function useDetachVrInvestigationTarget(id: string | null) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (targetId: string): Promise<void> => {
+      await apiFetch<unknown>(
+        `/vr/investigations/${encodeURIComponent(id ?? "")}/targets/${encodeURIComponent(targetId)}`,
+        { method: "DELETE" },
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["vr", "investigation-targets", id] });
+    },
+  });
+}
+
+export interface VrPdfReportQueued {
+  task_id: string;
+  status: string;
+}
+
+/** Queue PDF generation; the task's result/artifact supply the final file. */
+export function useQueueVrPdfReport(id: string | null) {
+  return useMutation({
+    mutationFn: () => apiFetch<VrPdfReportQueued>(
+      `/vr/investigations/${encodeURIComponent(id ?? "")}/report.pdf`,
+      { method: "POST" },
+    ),
+  });
+}

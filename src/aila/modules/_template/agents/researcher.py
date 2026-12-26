@@ -51,6 +51,8 @@ from aila.platform.contracts.reasoning import (
     ReasoningPromptContext,
     ReasoningTurnDecision,
 )
+from aila.platform.mcp.adapters import register_bridge_tools
+from aila.platform.mcp.icuhub_tools import fetch_icuhub_agent_tools
 from aila.platform.prompts import LoadedPrompt, PromptNotFoundError, PromptRegistry
 from aila.platform.services.context_assembler import ContextSection, ContextTier
 from aila.platform.services.reasoning import CyberReasoningEngine
@@ -417,7 +419,9 @@ async def _fetch_tool_specs(
     empty. A copier adds one entry per applicable bridge here.
     """
     del target_kind, primary_language
-    return {}
+    specs = await fetch_icuhub_agent_tools("template", recorder=None)
+    register_bridge_tools("icuhub", [s.get("name") for s in specs if s.get("name")])
+    return {"icuhub": specs}
 
 
 def _decision_to_message_payload(

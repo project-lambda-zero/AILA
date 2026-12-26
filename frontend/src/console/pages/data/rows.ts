@@ -71,6 +71,27 @@ export function cellText(v: unknown): string {
   return String(v);
 }
 
+/** Present configuration labels in sentence case without altering their stored
+ * values or requiring every declarative page to duplicate presentation copy. */
+export function sentenceCase(value: string): string {
+  const label = value.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : value;
+}
+
+/** Stable identity used by selection, sorting, and polling reconciliation. */
+export function rowIdentifier(row: DataRow, idField: string): string {
+  const value = row[idField];
+  return value === null || value === undefined || value === "" ? "" : String(value);
+}
+
+/** Human context for row actions. The first essential column (or the first
+ * declared column) names the record; an opaque id is only the fallback. */
+export function recordName(row: DataRow, columns: { field: string; essential?: boolean }[], idField: string): string {
+  const identity = columns.find((column) => column.essential) ?? columns[0];
+  const value = identity ? cellText(row[identity.field]) : "";
+  return value && value !== "\u2014" ? value : rowIdentifier(row, idField) || "record";
+}
+
 /** Turn a reveal action's response payload into ordered [label, value] pairs
  * for the one-shot reveal modal. Named `reveal.fields` win; otherwise every
  * top-level key of the payload object is shown. */
@@ -192,17 +213,8 @@ export function fillTemplate(template: string, scope: string, id: string): strin
   return template.replace("{scope}", encodeURIComponent(scope)).replace("{id}", encodeURIComponent(id));
 }
 
-function isActiveRow(r: DataRow): boolean {
-  return String(r["status"] ?? r["is_active"] ?? "").toLowerCase() === "active";
-}
-
-function createdAt(r: DataRow): number {
-  const t = Date.parse(String(r["created_at"] ?? ""));
-  return Number.isFinite(t) ? t : Number.POSITIVE_INFINITY;
-}
-
-/** Partition rows by `row[field]`: keys sorted by localeCompare; within each
- * group, active rows first, then created_at ascending (oldest first). */
+/** Partition rows by `row[field]` without changing the incoming order. Sorting
+ * is owned by useDataRows; regrouping must not reshuffle a polling refresh. */
 export function groupRows(rows: DataRow[], field: string): [string, DataRow[]][] {
   const groups = new Map<string, DataRow[]>();
   for (const row of rows) {
@@ -211,15 +223,5 @@ export function groupRows(rows: DataRow[], field: string): [string, DataRow[]][]
     if (bucket) bucket.push(row);
     else groups.set(gk, [row]);
   }
-  return [...groups.keys()]
-    .sort((a, b) => a.localeCompare(b))
-    .map((gk): [string, DataRow[]] => [
-      gk,
-      [...(groups.get(gk) ?? [])].sort((a, b) => {
-        const ax = isActiveRow(a);
-        const bx = isActiveRow(b);
-        if (ax !== bx) return ax ? -1 : 1;
-        return createdAt(a) - createdAt(b);
-      }),
-    ]);
+  return [...groups.entries()];
 }

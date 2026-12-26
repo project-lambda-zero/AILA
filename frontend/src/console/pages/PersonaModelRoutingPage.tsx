@@ -31,78 +31,82 @@ import {
 import type { PersonaRegistryModule } from "../../api/personaRouting";
 import type { WindowChromeProps } from "../contract";
 import { css } from "../css";
+import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 
 /* ------------------------------ constants -------------------------------- */
 
-const H_WARN = "#ffb85f";
+const H_WARN = "var(--status-warn)";
 const GLOBAL_BUCKET = "__global__";
 type NestedMap = Record<string, Record<string, string>>;
 
 /* ------------------------------- styles ---------------------------------- */
 
-const panelBox: CSSProperties = css(
-  "min-height:0;display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:color-mix(in srgb,var(--surface-card) 84%,transparent);overflow:hidden;box-shadow:var(--bevel-raised,inset 1px 1px 0 rgba(255,255,255,0.03));",
-);
-const panelTitle: CSSProperties = css(
-  "flex:0 0 auto;display:flex;align-items:center;gap:10px;height:var(--panel-title-h,27px);padding:0 12px;background:var(--surface-chrome);border-bottom:1px solid var(--border);font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.14em;color:var(--text-muted);",
-);
-const dot: CSSProperties = css(
-  "width:8px;height:8px;border-radius:1px;background:var(--accent);box-shadow:0 0 6px var(--accent);flex:0 0 auto;",
-);
 const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const pad: CSSProperties = css("padding:12px 14px;");
-const stack: CSSProperties = css("display:flex;flex-direction:column;gap:12px;");
+const pad: CSSProperties = css("padding:var(--space-4);min-width:0;");
+const stack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-4);min-width:0;");
 const prose: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-muted);",
+  "margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);",
 );
 const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:2px;color:var(--text-primary);font-family:var(--font-mono);font-size:11px;padding:6px 9px;min-width:0;outline:none;width:100%;",
+  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);padding:var(--space-2) var(--space-3);min-width:0;min-height:var(--control-h);width:100%;",
 );
 const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:2px;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;padding:6px 9px;min-width:0;outline:none;width:100%;cursor:not-allowed;",
+  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:var(--radius-sm);color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);padding:var(--space-2) var(--space-3);min-width:0;min-height:var(--control-h);width:100%;cursor:not-allowed;",
 );
 const btnPrimary: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--accent);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-sm);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);cursor:pointer;",
 );
 const btnPrimaryDisabled: CSSProperties = css(
-  "padding:6px 14px;border:1px solid var(--border-faint);border-radius:2px;background:transparent;color:var(--text-faint);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:not-allowed;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--border-faint);border-radius:var(--radius-sm);background:transparent;color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body);cursor:not-allowed;",
 );
 const btnGhost: CSSProperties = css(
-  "padding:5px 11px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;cursor:pointer;",
+  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;",
 );
 const chipOk: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,var(--status-ok) 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
+  "display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid var(--status-ok);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
 );
 const chipFaint: CSSProperties = css(
-  "display:inline-block;padding:1px 7px;border:1px solid var(--border-faint);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);background:transparent;",
+  "display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);background:transparent;",
 );
 const chipWarn: CSSProperties = css(
-  `display:inline-block;padding:1px 7px;border:1px solid color-mix(in srgb,${H_WARN} 55%,transparent);border-radius:2px;font-family:var(--font-mono);font-size:11px;line-height:1.6;letter-spacing:0.1em;text-transform:uppercase;color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
-);
-const emptyNote: CSSProperties = css(
-  "flex:1;display:flex;align-items:center;justify-content:center;padding:20px;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;text-align:center;",
+  `display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid ${H_WARN};border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
 );
 const moduleHeader: CSSProperties = css(
-  "display:flex;align-items:baseline;gap:10px;padding:14px 0 6px 0;border-bottom:1px solid var(--border-soft);",
+  "display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-2) var(--space-3);padding:var(--space-3) 0 var(--space-2);border-bottom:1px solid var(--border-soft);min-width:0;",
 );
 const moduleTitle: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-primary);",
+  "margin:0;font-family:var(--font-sans);font-size:var(--text-section);font-weight:var(--weight-semibold);line-height:var(--line-height-heading);color:var(--text-primary);text-wrap:balance;",
 );
 const moduleId: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.06em;color:var(--text-faint);",
+  "font-family:var(--font-mono);font-size:var(--text-meta);color:var(--text-muted);overflow-wrap:anywhere;",
 );
-const moduleEmpty: CSSProperties = css(
-  "padding:8px 0;font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.03em;",
-);
-const personaRow: CSSProperties = css(
-  "display:grid;grid-template-columns:minmax(150px,180px) 1fr;gap:10px 14px;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);",
-);
+const personaRow: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
+  gap: "var(--space-3)",
+  alignItems: "center",
+  padding: "var(--space-3) 0",
+  borderBottom: "1px solid var(--border-faint)",
+  minWidth: 0,
+};
 const personaName: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:12px;color:var(--text-primary);letter-spacing:0.04em;",
+  "font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);overflow-wrap:anywhere;",
 );
 const roleTag: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);",
+  "font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
+);
+const checkboxLabel: CSSProperties = css(
+  "display:inline-flex;align-items:center;gap:var(--space-3);min-height:var(--control-h);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-primary);cursor:pointer;",
+);
+const actionRow: CSSProperties = css(
+  "display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:center;min-width:0;",
+);
+const metaText: CSSProperties = css(
+  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
+);
+const statusMeta: CSSProperties = css(
+  "display:inline-flex;align-items:center;min-width:0;padding:0 var(--space-3);border-left:1px solid var(--border-soft);font-size:var(--text-meta);color:var(--text-muted);overflow-wrap:anywhere;",
 );
 
 /* ------------------------------ helpers ---------------------------------- */
@@ -222,176 +226,153 @@ function RoutingEditor(): JSX.Element {
     setDrafts(cloneNested(serverMap));
   };
 
-  if ((cfg.isLoading && cfg.data === undefined) || (reg.isLoading && reg.data === undefined)) {
+  const loading = (cfg.isLoading && cfg.data === undefined) || (reg.isLoading && reg.data === undefined);
+  const loadError = cfg.isError ? cfg.error : reg.isError ? reg.error : null;
+  if (loading || loadError) {
     return (
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span style={css("color:var(--text-primary);")}>persona routing</span>
-        </div>
-        <div style={emptyNote}>loading persona registry &amp; config&#8230;</div>
-      </div>
-    );
-  }
-  if (cfg.isError) {
-    return (
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span style={css("color:var(--text-primary);")}>persona routing</span>
-        </div>
-        <div style={{ ...emptyNote, color: H_WARN }}>
-          could not load the config key &mdash; {apiErrMessage(cfg.error)}
-        </div>
-      </div>
-    );
-  }
-  if (reg.isError) {
-    return (
-      <div style={panelBox}>
-        <div style={panelTitle}>
-          <span style={dot} />
-          <span style={css("color:var(--text-primary);")}>persona routing</span>
-        </div>
-        <div style={{ ...emptyNote, color: H_WARN }}>
-          could not load the persona registry &mdash; {apiErrMessage(reg.error)}
-        </div>
-      </div>
+      <Panel title="Persona model routing">
+        <QueryState
+          loading={loading}
+          error={loadError}
+          onRetry={() => {
+            if (cfg.isError || cfg.data === undefined) void cfg.refetch();
+            if (reg.isError || reg.data === undefined) void reg.refetch();
+          }}
+        />
+      </Panel>
     );
   }
 
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>persona &rarr; model routing</span>
-        <span style={css("flex:1;")} />
-        {mappedCount > 0 ? (
-          <span style={chipOk}>on &middot; {mappedCount} mapped</span>
-        ) : (
-          <span style={chipFaint}>off &middot; homogeneous</span>
-        )}
-        {cfg.data ? <span style={chipFaint}>src: {cfg.data.effective_source}</span> : null}
-      </div>
-
-      <div style={{ ...scroll }}>
-        <div style={{ ...pad, ...stack }}>
-          <p style={prose}>
-            Route a distinct base model per persona, per module (#151). Homogeneous debate
-            approximates self-consistency; distinct reasoners on distinct roles unlock cross-error
-            rejection. This is <strong style={css("color:var(--text-primary);")}>opt-in</strong>
-            &mdash; with no personas mapped, every branch keeps the default model and behavior is
-            unchanged. Options per persona are bounded to the task_types the module&apos;s router
-            can legally emit.
-          </p>
-
-          <label
-            style={css(
-              "display:inline-flex;align-items:center;gap:9px;font-family:var(--font-mono);font-size:12px;color:var(--text-primary);cursor:pointer;",
-            )}
-          >
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setEnabled(e.target.checked)}
-              style={css("width:15px;height:15px;accent-color:var(--accent);cursor:pointer;")}
-            />
-            Route a distinct base model per persona
-          </label>
-
-          {envOverride ? (
-            <div style={css("display:flex;align-items:center;gap:8px;")}>
-              <span style={chipWarn}>env override</span>
-              <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);")}>
-                {cfg.data?.env_key} is set; the live value comes from the environment and edits
-                here will not take effect until it is unset.
-              </span>
-            </div>
-          ) : null}
-
-          {registry.length === 0 ? (
-            <div style={moduleEmpty}>no modules registered</div>
+    <Panel
+      title="Persona model routing"
+      status={(
+        <div style={actionRow}>
+          {mappedCount > 0 ? (
+            <span style={chipOk}>On: {mappedCount} mapped</span>
           ) : (
-            registry.map((mod) => (
-              <section key={mod.module_id} style={css("display:flex;flex-direction:column;")}>
-                <div style={moduleHeader}>
-                  <span style={moduleTitle}>{mod.module_label}</span>
-                  <span style={moduleId}>{mod.module_id}</span>
-                </div>
-                {mod.personas.length === 0 ? (
-                  <div style={moduleEmpty}>no operator-routable personas</div>
-                ) : (
-                  mod.personas.map((persona) => {
-                    const options = persona.task_type_options;
-                    const value = currentValue(drafts, mod.module_id, persona.voice, options);
-                    return (
-                      <div key={persona.voice} style={personaRow}>
-                        <div style={css("display:flex;flex-direction:column;gap:2px;")}>
-                          <span style={personaName}>{persona.voice}</span>
-                          <span style={roleTag}>{persona.role ?? "\u2014"}</span>
-                        </div>
-                        <select
-                          value={value}
-                          disabled={!enabled}
-                          onChange={(e: ChangeEvent<HTMLSelectElement>) =>
-                            setPersona(mod.module_id, persona.voice, e.target.value)
-                          }
-                          style={enabled ? inputStyle : inputDisabled}
-                        >
-                          <option value="">-- default --</option>
-                          {options.map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    );
-                  })
-                )}
-              </section>
-            ))
+            <span style={chipFaint}>Off: homogeneous routing</span>
           )}
-
-          <p style={css("font-family:var(--font-mono);font-size:11px;line-height:1.6;color:var(--text-faint);")}>
-            A model_role is a task_type the LLM client resolves through{" "}
-            <code style={css("color:var(--text-muted);")}>llm_model_&#123;role&#125;</code>. Wire
-            the underlying model for each role on the Config page (namespace{" "}
-            <code style={css("color:var(--text-muted);")}>platform</code>). Leaving a persona at
-            &#8220;-- default --&#8221; keeps it on the module&apos;s base task_type.
-          </p>
-
-          {mut.isError ? (
-            <div style={css(`font-family:var(--font-mono);font-size:11px;color:${H_WARN};line-height:1.5;`)}>
-              write failed &mdash; {apiErrMessage(mut.error)}
-            </div>
-          ) : null}
-          {mut.isSuccess && !dirty ? (
-            <div style={css("font-family:var(--font-mono);font-size:11px;color:var(--status-ok);")}>
-              saved &middot; {mappedCount > 0 ? `${mappedCount} persona override(s) live` : "routing off"}
-            </div>
-          ) : null}
-
-          <div style={css("display:flex;gap:9px;align-items:center;")}>
-            <button
-              type="button"
-              onClick={save}
-              disabled={!dirty || mut.isPending}
-              style={!dirty || mut.isPending ? btnPrimaryDisabled : btnPrimary}
-            >
-              {mut.isPending ? "saving\u2026" : "save routing"}
-            </button>
-            <button type="button" onClick={reset} disabled={!dirty} style={btnGhost}>
-              reset
-            </button>
-            <span style={css("flex:1;")} />
-            <span style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--text-faint);")}>
-              PUT /config/platform/persona_model_role_map
+          {cfg.data ? (
+            <span style={{ ...chipFaint, fontSize: "var(--text-meta)" }}>
+              Source: {cfg.data.effective_source}
             </span>
+          ) : null}
+        </div>
+      )}
+    >
+      <div style={stack}>
+        <p style={prose}>
+          Route a distinct base model per persona and module. With no personas mapped, every branch keeps the
+          default model and existing behavior. Options are bounded to the task types each module&apos;s router can
+          legally emit.
+        </p>
+
+        <label style={checkboxLabel}>
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => setEnabled(e.target.checked)}
+            style={css("width:20px;height:20px;flex:0 0 auto;accent-color:var(--accent);cursor:pointer;")}
+          />
+          Route a distinct base model per persona
+        </label>
+
+        {envOverride ? (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "var(--space-2)" }}>
+            <span style={chipWarn}>Environment override</span>
+            <p style={{ ...prose, fontSize: "var(--text-body)", margin: 0 }}>
+              {cfg.data?.env_key} is set; the live value comes from the environment and edits here will not take
+              effect until it is unset.
+            </p>
           </div>
+        ) : null}
+
+        {registry.length === 0 ? (
+          <QueryState
+            empty
+            emptyTitle="No modules registered"
+            emptyText="No module persona routes are available. You can still save an empty map to turn routing off."
+          />
+        ) : registry.map((mod, moduleIndex) => {
+          const headingId = `persona-module-${moduleIndex}`;
+          return (
+            <section key={mod.module_id} aria-labelledby={headingId} style={css("min-width:0;")}>
+              <div style={moduleHeader}>
+                <h3 id={headingId} style={moduleTitle}>{mod.module_label}</h3>
+                <code style={moduleId}>{mod.module_id}</code>
+              </div>
+              {mod.personas.length === 0 ? (
+                <QueryState
+                  empty
+                  emptyTitle="No operator-routable personas"
+                  emptyText={`${mod.module_label} has no personas that can be routed from this page.`}
+                />
+              ) : mod.personas.map((persona, personaIndex) => {
+                const options = persona.task_type_options;
+                const value = currentValue(drafts, mod.module_id, persona.voice, options);
+                const selectId = `persona-route-${moduleIndex}-${personaIndex}`;
+                return (
+                  <div key={persona.voice} style={personaRow}>
+                    <label htmlFor={selectId} style={css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;cursor:pointer;")}>
+                      <span style={personaName}>{persona.voice}</span>
+                      <span style={roleTag}>{persona.role ?? "No registered role"}</span>
+                    </label>
+                    <select
+                      id={selectId}
+                      value={value}
+                      disabled={!enabled}
+                      onChange={(e: ChangeEvent<HTMLSelectElement>) =>
+                        setPersona(mod.module_id, persona.voice, e.target.value)
+                      }
+                      style={enabled ? inputStyle : inputDisabled}
+                    >
+                      <option value="">Use module default</option>
+                      {options.map((opt) => (
+                        <option key={opt} value={opt}>{opt}</option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </section>
+          );
+        })}
+
+        <p style={prose}>
+          A model role is a task type the LLM client resolves through <code>llm_model_&#123;role&#125;</code>.
+          Configure the underlying model for each role on the Config page in the <code>platform</code> namespace.
+          Leaving a persona at “Use module default” keeps it on the module&apos;s base task type.
+        </p>
+
+        {mut.isError ? (
+          <div role="alert" style={css(`font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:${H_WARN};overflow-wrap:anywhere;`)}>
+            Save failed: {apiErrMessage(mut.error)}
+          </div>
+        ) : null}
+        {mut.isSuccess && !dirty ? (
+          <div role="status" style={css("font-family:var(--font-sans);font-size:var(--text-body);color:var(--status-ok);")}>
+            Saved: {mappedCount > 0 ? `${mappedCount} persona override${mappedCount === 1 ? "" : "s"} live` : "routing off"}
+          </div>
+        ) : null}
+
+        <div style={actionRow}>
+          <button
+            className="ui-button"
+            type="button"
+            onClick={save}
+            disabled={!dirty || mut.isPending}
+            style={!dirty || mut.isPending ? btnPrimaryDisabled : btnPrimary}
+          >
+            {mut.isPending ? "Saving\u2026" : "Save routing"}
+          </button>
+          <button className="ui-button" type="button" onClick={reset} disabled={!dirty} style={btnGhost}>
+            Reset
+          </button>
+          <code style={metaText}>PUT /config/platform/persona_model_role_map</code>
         </div>
       </div>
-    </div>
+    </Panel>
   );
 }
 
@@ -399,37 +380,6 @@ function RoutingEditor(): JSX.Element {
 
 export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.Element {
   const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
-
-  const statusStrip = (
-    <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--status-ok)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        admin &middot; agents
-      </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        PersonaModelRouter &middot; platform.persona_model_role_map
-      </span>
-      <span style={{ flex: 1 }} />
-    </>
-  );
 
   return (
     <ConsoleWindow
@@ -442,51 +392,23 @@ export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.E
       onClose={onBack}
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
-      footerExtras={statusStrip}
+      footerExtras={(
+        <>
+          <span style={{ ...statusMeta, background: "var(--status-ok)", color: "var(--text-on-accent)" }}>
+            Admin
+          </span>
+          <span style={statusMeta}>Agents</span>
+          <span style={statusMeta}>PersonaModelRouter</span>
+          <span style={statusMeta}><code>platform.persona_model_role_map</code></span>
+          <span style={{ flex: 1 }} />
+        </>
+      )}
     >
-      <header
-        style={{
-          flex: "0 0 auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "8px 14px",
-          background: "var(--surface-chrome)",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          letterSpacing: "0.12em",
-          textTransform: "uppercase",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: 1,
-            background: "var(--accent)",
-            boxShadow: "0 0 7px var(--accent)",
-          }}
-        />
-        <span style={{ fontFamily: "var(--font-display)", color: "var(--text-primary)", fontWeight: 400, letterSpacing: "0.16em" }}>
-          admin &middot; persona model routing
-        </span>
-        <span style={{ color: "var(--text-faint)", textTransform: "none", letterSpacing: "0.04em" }}>
-          per-module persona sibling model map &mdash; adversarial diversity (#151)
-        </span>
-      </header>
-
-      <main
-        style={{
-          flex: 1,
-          minHeight: 0,
-          display: "flex",
-          padding: 12,
-        }}
-      >
-        <RoutingEditor />
+      <main style={scroll}>
+        <div style={pad}>
+          <RoutingEditor />
+        </div>
       </main>
-
     </ConsoleWindow>
   );
 }

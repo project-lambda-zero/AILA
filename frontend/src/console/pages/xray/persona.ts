@@ -1,7 +1,7 @@
 import type { Branch, Message } from "../../../api/types";
 import { H } from "./theme";
 
-// Display identity of a message's author: upper-cased name, role tag, accent tone.
+// Display identity of a message's author: readable name, role, accent tone.
 export interface Persona {
   readonly name: string;
   readonly role: string;
@@ -45,9 +45,15 @@ export const MALWARE_PERSONA_RULES = {
 export const PERSONA_TONES = [H.mint, H.amber, H.lav, H.sig, H.cream, H.acc] as const;
 
 export function personaTone(name: string): string {
+  const normalized = name.toLowerCase();
   let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < normalized.length; i++) h = (h * 31 + normalized.charCodeAt(i)) >>> 0;
   return PERSONA_TONES[h % PERSONA_TONES.length];
+}
+
+function displayLabel(value: string): string {
+  const label = value.replace(/_/g, " ").trim();
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : "";
 }
 
 export function personaOf(m: Message, branchMap: ReadonlyMap<string, Branch>, rules: PersonaRules): Persona {
@@ -60,17 +66,17 @@ export function personaOf(m: Message, branchMap: ReadonlyMap<string, Branch>, ru
     // summary resolves it server-side. Fall back to the branch row, then
     // to sender kind.
     voice = (m.persona_voice ?? branch?.persona_voice ?? "").toLowerCase();
-    name = (
+    name = displayLabel(
       m.persona_voice ??
       branch?.persona_voice ??
       (m.sender_kind === "operator" ? "you" : "engine")
-    ).toUpperCase();
+    );
   } else {
     // Branch row only; the message-carried voice is not consulted.
     voice = (branch?.persona_voice ?? "").toLowerCase();
-    name = (branch?.persona_voice ?? (m.sender_kind === "operator" ? "you" : "engine")).toUpperCase();
+    name = displayLabel(branch?.persona_voice ?? (m.sender_kind === "operator" ? "you" : "engine"));
   }
   const roleRaw = rules.roles[voice] ?? branch?.strategy_family ?? m.sender_kind ?? "";
-  const role = (roleRaw.split(".").pop() ?? roleRaw).replace(/_/g, " ").toUpperCase();
+  const role = displayLabel(roleRaw.split(".").pop() ?? roleRaw);
   return { name, role, tone: personaTone(name) };
 }

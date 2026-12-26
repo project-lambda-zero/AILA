@@ -1,236 +1,135 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
+
 import { useAuth } from "../api/auth";
 import { THEMES, applyTheme, loadTheme } from "../theme";
 import type { SettingsOverlayProps } from "./contract";
-import { css } from "./css";
-
-/**
- * User settings overlay. Ported from AILA Console.dc.html (raw lines 118-160
- * for JSX). All inline styles copied through the css() helper. The theme list
- * and switching live in ../theme; selecting a card applies + persists the theme.
- */
+import { useModalFocus } from "./window/useModalFocus";
 
 export default function SettingsOverlay(props: SettingsOverlayProps) {
   const { user, onClose, onOpenPage } = props;
-  const logout = useAuth((s) => s.logout);
+  const logout = useAuth((state) => state.logout);
   const [theme, setTheme] = useState<string>(() => loadTheme());
+  const id = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useModalFocus<HTMLDivElement>(true, onClose, { initialFocus: closeRef });
 
   const username = user?.username ?? "admin";
   const role = user?.role ?? "Admin";
-  const userId = user?.id ?? "--";
+  const userId = user?.id ?? "Unavailable";
   const isGodTier = user?.role === "admin" && !user?.team_id;
 
   return (
     <div
-      style={css(
-        `position:fixed;inset:0;z-index:50;overflow:auto;background:var(--surface-page);display:block;`,
-      )}
+      className="settings-overlay"
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={`${id}-title`}
+      tabIndex={-1}
     >
-      <button
-        type="button"
-        onClick={onClose}
-        title="close"
-        style={css(
-          `position:absolute;top:10px;right:14px;z-index:2;width:24px;height:28px;display:flex;align-items:center;justify-content:center;background:var(--surface-chrome);border:1px solid var(--border-soft);color:var(--text-muted);font-family:var(--font-mono);font-size:12px;cursor:pointer;border-radius:3px;`,
-        )}
-      >
-        ✕
-      </button>
-      <div
-        style={css(
-          `max-width:760px;margin:0 auto;padding:22px 20px;display:flex;flex-direction:column;gap:15px;`,
-        )}
-      >
-        {/* Profile ---------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>◔</span>
-          <span style={css(`font-weight:700;`)}>Profile</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:4px;padding:14px 16px;`,
-          )}
-        >
-          <div
-            style={css(
-              `display:flex;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);`,
-            )}
-          >
-            <span style={css(`font-size:12px;color:var(--text-muted);`)}>Username</span>
-            <span style={css(`flex:1;`)}></span>
-            <span style={css(`font-size:12px;color:var(--text-primary);`)}>{username}</span>
-          </div>
-          <div
-            style={css(
-              `display:flex;align-items:center;padding:8px 0;border-bottom:1px solid var(--border-faint);`,
-            )}
-          >
-            <span style={css(`font-size:12px;color:var(--text-muted);`)}>Role</span>
-            <span style={css(`flex:1;`)}></span>
-            <span
-              style={css(
-                `font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 40%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);padding:2px 8px;border-radius:10px;`,
-              )}
-            >
-              {role}
-            </span>
-          </div>
-          <div style={css(`display:flex;align-items:center;padding:8px 0;`)}>
-            <span style={css(`font-size:12px;color:var(--text-muted);`)}>User ID</span>
-            <span style={css(`flex:1;`)}></span>
-            <span style={css(`font-size:11px;color:var(--text-faint);`)}>{userId}</span>
-          </div>
-          <div style={css(`margin-top:8px;font-size:11px;color:var(--text-faint);`)}>
-            Contact your administrator to change your role or username.
-          </div>
-        </div>
-
-        {/* Sessions --------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>▭</span>
-          <span style={css(`font-weight:700;`)}>Sessions</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:4px;padding:14px 16px;`,
-          )}
-        >
-          <div style={css(`margin-top:0;display:flex;align-items:center;gap:16px;`)}>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenPage?.("admin", "sessions", "admin · sessions");
-              }}
-              style={css(
-                `font-family:var(--font-mono);font-size:12px;color:var(--accent);background:transparent;border:0;padding:0;cursor:pointer;text-align:left;`,
-              )}
-            >
-              manage active sessions →
-            </button>
-            <button
-              type="button"
-              onClick={() => logout()}
-              style={css(
-                `font-family:var(--font-mono);font-size:12px;color:var(--accent);background:transparent;border:0;padding:0;cursor:pointer;`,
-              )}
-            >
-              sign out →
-            </button>
-          </div>
-        </div>
-
-        {/* Administration (god-tier admins only) ----------------------------- */}
-        {isGodTier ? (
-          <>
-            <div style={css(`display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`)}>
-              <span>⚙</span>
-              <span style={css(`font-weight:700;`)}>Administration</span>
+      <div className="settings-dialog">
+        <header className="settings-header">
+          <h1 id={`${id}-title`}>Settings</h1>
+          <button ref={closeRef} className="dialog-close" type="button" onClick={onClose}>Close settings</button>
+        </header>
+        <div className="settings-sections">
+          <section className="settings-section" aria-labelledby={`${id}-profile`}>
+            <h2 id={`${id}-profile`}>Profile</h2>
+            <div className="settings-section-body">
+              <dl className="settings-profile">
+                <div className="settings-profile-row">
+                  <dt>Username</dt>
+                  <dd>{username}</dd>
+                </div>
+                <div className="settings-profile-row">
+                  <dt>Role</dt>
+                  <dd><span className="settings-role">{role}</span></dd>
+                </div>
+                <div className="settings-profile-row">
+                  <dt>User ID</dt>
+                  <dd className="technical-value">{userId}</dd>
+                </div>
+              </dl>
+              <p className="settings-help">Contact your administrator to change your role or username.</p>
             </div>
-            <div
-              style={css(
-                `border:1px solid var(--border);background:var(--surface-card);border-radius:4px;padding:14px 16px;`,
-              )}
-            >
+          </section>
+
+          <section className="settings-section" aria-labelledby={`${id}-sessions`}>
+            <h2 id={`${id}-sessions`}>Sessions</h2>
+            <div className="settings-section-body settings-actions">
               <button
+                className="settings-link-button"
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenPage?.("admin", "onboarding", "onboarding");
+                  onOpenPage?.("admin", "sessions", "admin · sessions");
                 }}
-                style={css(
-                  `min-height:28px;font-family:var(--font-mono);font-size:12px;color:var(--accent);background:transparent;border:0;padding:0;cursor:pointer;text-align:left;`,
-                )}
               >
-                open platform onboarding wizard →
+                Manage active sessions
               </button>
-              <div style={css(`margin-top:6px;font-size:11px;color:var(--text-faint);`)}>
-                Review and toggle opt-in platform capabilities and their prerequisites.
+              <button className="settings-link-button" type="button" onClick={() => logout()}>
+                Sign out
+              </button>
+            </div>
+          </section>
+
+          {isGodTier ? (
+            <section className="settings-section" aria-labelledby={`${id}-administration`}>
+              <h2 id={`${id}-administration`}>Administration</h2>
+              <div className="settings-section-body">
+                <button
+                  className="settings-link-button"
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPage?.("admin", "onboarding", "onboarding");
+                  }}
+                >
+                  Open onboarding
+                </button>
+                <p className="settings-help">Review and toggle opt-in platform capabilities and their prerequisites.</p>
+              </div>
+            </section>
+          ) : null}
+
+          <section className="settings-section" aria-labelledby={`${id}-appearance`}>
+            <h2 id={`${id}-appearance`}>Appearance</h2>
+            <div className="settings-section-body">
+              <div className="settings-theme-grid" role="group" aria-label="Color theme">
+                {THEMES.map(([name, description, mode, gradient], index) => {
+                  const selected = theme === name;
+                  const descriptionId = `${id}-theme-${index}-description`;
+                  const modeId = `${id}-theme-${index}-mode`;
+                  return (
+                    <button
+                      key={name}
+                      className="settings-theme-card"
+                      type="button"
+                      aria-label={`${name} theme${selected ? ", active" : ""}`}
+                      aria-describedby={`${descriptionId} ${modeId}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        setTheme(name);
+                        applyTheme(name);
+                      }}
+                    >
+                      <span className="settings-theme-swatch" style={{ background: gradient }} aria-hidden="true">
+                        <span>AILA</span>
+                      </span>
+                      <span className="settings-theme-copy">
+                        <span className="settings-theme-name">
+                          <span>{name}</span>
+                          {selected ? <span className="settings-theme-active">✓ Active</span> : null}
+                        </span>
+                        <span className="settings-theme-description" id={descriptionId}>{description}</span>
+                        <span className="settings-theme-mode" id={modeId}>Natural mode: {mode}</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          </>
-        ) : null}
-
-        {/* Appearance ------------------------------------------------------- */}
-        <div
-          style={css(
-            `display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px;`,
-          )}
-        >
-          <span>◈</span>
-          <span style={css(`font-weight:700;`)}>Appearance</span>
-        </div>
-        <div
-          style={css(
-            `border:1px solid var(--border);background:var(--surface-card);border-radius:4px;padding:14px 16px;`,
-          )}
-        >
-          <div
-            style={css(
-              `margin-top:12px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;`,
-            )}
-          >
-            {THEMES.map((t) => {
-              const [name, sub, mode, gradient] = t;
-              const selected = theme === name;
-              const cardStyle = selected
-                ? `border:1px solid var(--accent);background:var(--surface-sunk);border-radius:3px;overflow:hidden;cursor:pointer;box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 33%,transparent);`
-                : `border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:3px;overflow:hidden;cursor:pointer;`;
-              const swatch = `height:60px;display:flex;align-items:flex-start;padding:8px 9px;background:${gradient};`;
-              const tagStyle = selected
-                ? `font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:var(--status-ok);`
-                : `font-size:11px;letter-spacing:0.06em;text-transform:uppercase;color:transparent;`;
-              return (
-                <div
-                  key={name}
-                  onClick={() => {
-                    setTheme(name);
-                    applyTheme(name);
-                  }}
-                  style={css(cardStyle)}
-                >
-                  <div style={css(swatch)}>
-                    <span
-                      style={css(
-                        `font-family:var(--font-mono);font-size:11px;letter-spacing:0.1em;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,0.6);`,
-                      )}
-                    >
-                      AILA
-                    </span>
-                  </div>
-                  <div style={css(`padding:8px 9px;`)}>
-                    <div style={css(`display:flex;align-items:center;gap:6px;`)}>
-                      <span style={css(`font-size:11px;color:var(--text-primary);`)}>{name}</span>
-                      <span style={css(`flex:1;`)}></span>
-                      <span style={css(tagStyle)}>{selected ? "✓ active" : ""}</span>
-                    </div>
-                    <div
-                      style={css(
-                        `margin-top:3px;font-size:11px;color:var(--text-faint);line-height:1.35;`,
-                      )}
-                    >
-                      {sub}
-                    </div>
-                    <div
-                      style={css(
-                        `margin-top:5px;font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);`,
-                      )}
-                    >
-                      natural mode · {mode}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          </section>
         </div>
       </div>
     </div>

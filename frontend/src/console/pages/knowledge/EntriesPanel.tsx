@@ -2,38 +2,63 @@
  * (paged) with namespace/source/content filters, operator-note quick chips,
  * and the in-panel entry detail. */
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, JSX } from "react";
 
 import { useKnowledgeEntries } from "../../../api/knowledge";
 import type { KnowledgeEntry } from "../../../api/knowledge";
-import { css } from "../../css";
+import { Panel, QueryState } from "../../ui";
 import StructuredValue from "../StructuredValue";
+import { RowTable } from "../data/RowTable";
+import type { DataRow, PageColumn, SortState } from "../data/types";
 import { ContentBody, ellipsize, fmtInt } from "./helpers";
-import {
-  btnGhost,
-  btnGhostDisabled,
-  btnPrimary,
-  chip,
-  chipAccent,
-  chipFaint,
-  dot,
-  emptyNote,
-  H_WARN,
-  inputStyle,
-  kvGrid,
-  kvLabel,
-  kvVal,
-  labelStyle,
-  PAGE_SIZE,
-  pad,
-  panelBox,
-  panelTitle,
-  scroll,
-  tableEl,
-  tdStyle,
-  thStyle,
-} from "./styles";
+
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
+const EMPTY_SELECTION = new Set<string>();
+const NUMERIC_FIELDS = new Set<string>();
+const COLUMNS: PageColumn[] = [
+  { field: "namespace", label: "Namespace", essential: true, minWidth: 180, render: (value) => String(value || "Unscoped") },
+  { field: "source_type", label: "Source", minWidth: 120, render: (value) => String(value ?? "Unavailable") },
+  { field: "model_id", label: "Model", minWidth: 140, render: (value) => String(value ?? "Unavailable") },
+  {
+    field: "content",
+    label: "Content preview",
+    minWidth: 260,
+    render: (value) => {
+      const full = String(value ?? "");
+      const truncated = full.replace(/\s+/g, " ").trim().length > 140;
+      return (
+        <>
+          <span>{ellipsize(full, 140)}</span>
+          {truncated ? <span className="knowledge-preview-note">Preview only. Select Inspect to read the full entry.</span> : null}
+        </>
+      );
+    },
+  },
+  {
+    field: "created_at",
+    label: "Created",
+    kind: "time",
+    minWidth: 170,
+    render: (value) => value ? new Date(String(value)).toLocaleString() : "Unavailable",
+  },
+];
+
+function sortedRows(rows: DataRow[], sort: SortState): DataRow[] {
+  const direction = sort.direction === "ascending" ? 1 : -1;
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const av = a.row[sort.field];
+      const bv = b.row[sort.field];
+      const nullA = av == null || av === "";
+      const nullB = bv == null || bv === "";
+      if (nullA !== nullB) return nullA ? 1 : -1;
+      const compared = String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true });
+      return compared === 0 ? a.index - b.index : compared * direction;
+    })
+    .map(({ row }) => row);
+}
 
 interface EntriesFilters {
   namespace: string;
@@ -45,13 +70,16 @@ export function EntriesPanel(): JSX.Element {
   const [filters, setFilters] = useState<EntriesFilters>({ namespace: "", source_type: "", q: "" });
   const [applied, setApplied] = useState<EntriesFilters>({ namespace: "", source_type: "", q: "" });
   const [offset, setOffset] = useState(0);
-  const [sel, setSel] = useState<KnowledgeEntry | null>(null);
+  const [pageSize, setPageSize] = useState(25);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [sort, setSort] = useState<SortState>({ field: "created_at", direction: "descending" });
+  const tableRegionRef = useRef<HTMLDivElement>(null);
 
   const q = useKnowledgeEntries({
     namespace: applied.namespace || undefined,
     source_type: applied.source_type || undefined,
     q: applied.q || undefined,
-    limit: PAGE_SIZE,
+    limit: pageSize,
     offset,
   });
 
@@ -59,219 +87,207 @@ export function EntriesPanel(): JSX.Element {
     e.preventDefault();
     setApplied({ ...filters });
     setOffset(0);
-    setSel(null);
+    setSelectedId(null);
   };
 
   const clearFilters = (): void => {
     setFilters({ namespace: "", source_type: "", q: "" });
     setApplied({ namespace: "", source_type: "", q: "" });
     setOffset(0);
-    setSel(null);
+    setSelectedId(null);
   };
 
   const items = q.data?.items ?? [];
+  const tableRows = useMemo<DataRow[]>(
+    () => sortedRows(items.map((item) => ({ ...item })), sort),
+    [items, sort],
+  );
+  const selectedRow = tableRows.find((row) => String(row["id"]) === selectedId) ?? null;
+  const sel = items.find((item) => item.id === selectedId) ?? null;
   const total = q.data?.total ?? 0;
   const canPrev = offset > 0;
   const canNext = offset + items.length < total;
   const pageStart = total === 0 ? 0 : offset + 1;
   const pageEnd = offset + items.length;
+  const hasFilters = Boolean(applied.namespace || applied.source_type || applied.q);
+
+  const toggleSort = (field: string): void => {
+    setSort((current) => ({
+      field,
+      direction: current.field === field && current.direction === "ascending" ? "descending" : "ascending",
+    }));
+  };
+
+  const changePage = (nextOffset: number): void => {
+    setOffset(nextOffset);
+    setSelectedId(null);
+    tableRegionRef.current?.focus();
+  };
+
+  const closeDetail = (): void => {
+    setSelectedId(null);
+    tableRegionRef.current?.focus();
+  };
 
   return (
-    <div style={panelBox}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>entries</span>
-        <span style={css("flex:1;")} />
-        <span style={css("color:var(--text-faint);text-transform:none;letter-spacing:0.04em;")}>
-          {q.isLoading && !q.data
-            ? "loading\u2026"
-            : total === 0
-              ? "0 entries"
-              : `${pageStart}\u2013${pageEnd} of ${fmtInt(total)}`}
-        </span>
-      </div>
-      <div style={{ ...pad, display: "flex", flexDirection: "column", gap: 10, minHeight: 0, flex: 1 }}>
-        <div style={css("display:flex;align-items:center;gap:6px;flex-wrap:wrap;")}>
-          <span style={css("font-family:var(--font-mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);")}>
-            operator notes
-          </span>
-          {[
-            { label: "vr", ns: "vr.operator_note." },
-            { label: "malware", ns: "malware.operator_note." },
-          ].map((qf) => {
-            const active = applied.namespace === `${qf.ns}*`;
-            return (
-              <button
-                key={qf.ns}
-                type="button"
-                style={active ? chipAccent : chip}
-                onClick={() => {
-                  const nf = { namespace: `${qf.ns}*`, source_type: "", q: "" };
-                  setFilters(nf);
-                  setApplied(nf);
+    <div className={`knowledge-entry-layout${sel ? " has-detail" : ""}`}>
+      <Panel
+        title="Entries"
+        status={q.isLoading && !q.data ? "Loading" : total === 0 ? "0 entries" : `${pageStart} to ${pageEnd} of ${fmtInt(total)}`}
+        padding="none"
+      >
+        <div className="knowledge-entries-controls">
+          <div className="knowledge-actions" role="group" aria-label="Operator note filters">
+            <span className="knowledge-note">Operator notes</span>
+            {[
+              { label: "VR", ns: "vr.operator_note." },
+              { label: "Malware", ns: "malware.operator_note." },
+            ].map((quickFilter) => {
+              const active = applied.namespace === `${quickFilter.ns}*`;
+              return (
+                <button
+                  key={quickFilter.ns}
+                  type="button"
+                  className="knowledge-button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    const next = { namespace: `${quickFilter.ns}*`, source_type: "", q: "" };
+                    setFilters(next);
+                    setApplied(next);
+                    setOffset(0);
+                    setSelectedId(null);
+                  }}
+                >
+                  {quickFilter.label}
+                </button>
+              );
+            })}
+          </div>
+          <form onSubmit={applyFilters} className="knowledge-filter-grid">
+            <label className="knowledge-field">
+              <span>Namespace</span>
+              <input
+                className="knowledge-input"
+                type="text"
+                value={filters.namespace}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setFilters((current) => ({ ...current, namespace: event.target.value }))}
+                placeholder="Exact value or prefix"
+                autoComplete="off"
+              />
+            </label>
+            <label className="knowledge-field">
+              <span>Source type</span>
+              <input
+                className="knowledge-input"
+                type="text"
+                value={filters.source_type}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setFilters((current) => ({ ...current, source_type: event.target.value }))}
+                autoComplete="off"
+              />
+            </label>
+            <label className="knowledge-field">
+              <span>Content search</span>
+              <input
+                className="knowledge-input"
+                type="text"
+                value={filters.q}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setFilters((current) => ({ ...current, q: event.target.value }))}
+                placeholder="Substring or text query"
+                autoComplete="off"
+              />
+            </label>
+            <div className="knowledge-actions">
+              <button type="submit" className="knowledge-button knowledge-button--primary">Apply filters</button>
+              <button type="button" className="knowledge-button" onClick={clearFilters}>Clear all</button>
+            </div>
+          </form>
+        </div>
+
+        <QueryState
+          loading={q.isLoading && !q.data}
+          error={q.isError && !q.data ? q.error : null}
+          empty={!q.isLoading && !q.isError && items.length === 0}
+          emptyTitle={hasFilters ? "No matching entries" : "No knowledge entries yet"}
+          emptyText={hasFilters ? "Adjust or clear the filters to widen the result set." : "Add an operator note or ingest knowledge to populate the corpus."}
+          onRetry={() => void q.refetch()}
+        >
+          {q.isError && q.data ? (
+            <div className="knowledge-entries-controls" role="alert">
+              <p className="knowledge-error">Refresh failed. Showing the last successful entries.</p>
+              <button type="button" className="knowledge-button" onClick={() => void q.refetch()}>Retry</button>
+            </div>
+          ) : null}
+          <RowTable
+            rows={tableRows}
+            columns={COLUMNS}
+            numericFields={NUMERIC_FIELDS}
+            idField="id"
+            caption="Knowledge entries on the current result page"
+            preferenceKey="knowledge-entries"
+            sort={sort}
+            onSort={toggleSort}
+            orderNeedsRefresh={false}
+            onReapplySort={() => setSort((current) => ({ ...current }))}
+            regionRef={tableRegionRef}
+            sel={selectedRow}
+            setSel={(row) => setSelectedId(row ? String(row["id"]) : null)}
+            selected={EMPTY_SELECTION}
+            toggleRow={(row) => setSelectedId(String(row["id"]))}
+            toggleAll={() => setSelectedId(null)}
+            bulkEnabled={false}
+          />
+          <div className="knowledge-pager">
+            <span>{pageStart} to {pageEnd} of {fmtInt(total)}</span>
+            <span className="knowledge-note">Sorting applies to this page.</span>
+            <label className="knowledge-field">
+              <span>Rows</span>
+              <select
+                className="knowledge-select"
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
                   setOffset(0);
-                  setSel(null);
+                  setSelectedId(null);
                 }}
               >
-                {qf.label}
-              </button>
-            );
-          })}
-        </div>
-        <form onSubmit={applyFilters} style={css("display:grid;grid-template-columns:1fr 1fr 2fr auto auto;gap:8px;align-items:end;")}>
-          <label style={labelStyle}>
-            namespace
-            <input
-              type="text"
-              value={filters.namespace}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, namespace: e.target.value }))}
-              placeholder="exact or prefix"
-              style={inputStyle}
-              autoComplete="off"
-            />
-          </label>
-          <label style={labelStyle}>
-            source type
-            <input
-              type="text"
-              value={filters.source_type}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, source_type: e.target.value }))}
-              style={inputStyle}
-              autoComplete="off"
-            />
-          </label>
-          <label style={labelStyle}>
-            content search
-            <input
-              type="text"
-              value={filters.q}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setFilters((f) => ({ ...f, q: e.target.value }))}
-              placeholder="substring / tsquery"
-              style={inputStyle}
-              autoComplete="off"
-            />
-          </label>
-          <button type="submit" style={btnPrimary}>apply</button>
-          <button type="button" onClick={clearFilters} style={btnGhost}>reset</button>
-        </form>
-
-        <div style={{ ...panelBox, flex: 1, minHeight: 0 }}>
-          <div style={{ ...scroll }}>
-            {q.isLoading && !q.data ? (
-              <div style={emptyNote}>loading entries&#8230;</div>
-            ) : q.isError ? (
-              <div style={{ ...emptyNote, color: H_WARN }}>
-                could not load /platform/knowledge/entries &mdash;{" "}
-                {q.error instanceof Error ? q.error.message : "request failed"}
-              </div>
-            ) : items.length === 0 ? (
-              <div style={emptyNote}>no entries match these filters.</div>
-            ) : (
-              <table style={tableEl}>
-                <thead>
-                  <tr>
-                    <th style={thStyle}>namespace</th>
-                    <th style={thStyle}>source</th>
-                    <th style={thStyle}>model</th>
-                    <th style={thStyle}>content</th>
-                    <th style={thStyle}>created</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((row) => {
-                    const active = sel?.id === row.id;
-                    return (
-                      <tr
-                        key={row.id}
-                        onClick={() => setSel((cur) => (cur?.id === row.id ? null : row))}
-                        style={css(
-                          `cursor:pointer;border-bottom:1px solid var(--border-faint);${active ? "background:color-mix(in srgb,var(--accent) 12%,transparent);" : ""}`,
-                        )}
-                      >
-                        <td style={tdStyle} title={row.namespace}>{row.namespace || "\u2014"}</td>
-                        <td style={tdStyle}>{row.source_type ?? "\u2014"}</td>
-                        <td style={tdStyle} title={row.model_id ?? undefined}>{row.model_id ?? "\u2014"}</td>
-                        <td style={tdStyle}>{ellipsize(row.content ?? "", 140)}</td>
-                        <td style={tdStyle}>{row.created_at ?? "\u2014"}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
+                {PAGE_SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
+              </select>
+            </label>
+            <div className="knowledge-actions">
+              <button type="button" className="knowledge-button" disabled={!canPrev} onClick={() => changePage(Math.max(0, offset - pageSize))}>Previous</button>
+              <button type="button" className="knowledge-button" disabled={!canNext} onClick={() => changePage(offset + pageSize)}>Next</button>
+            </div>
           </div>
-        </div>
-
-        <div style={css("display:flex;align-items:center;gap:8px;")}>
-          <button
-            type="button"
-            onClick={() => canPrev && setOffset(Math.max(0, offset - PAGE_SIZE))}
-            style={canPrev ? btnGhost : btnGhostDisabled}
-            disabled={!canPrev}
-          >
-            {"\u25c0 prev"}
-          </button>
-          <button
-            type="button"
-            onClick={() => canNext && setOffset(offset + PAGE_SIZE)}
-            style={canNext ? btnGhost : btnGhostDisabled}
-            disabled={!canNext}
-          >
-            {"next \u25b6"}
-          </button>
-          <span style={css("flex:1;")} />
-          <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.06em;text-transform:uppercase;")}>
-            page size {PAGE_SIZE}
-          </span>
-        </div>
-
-        {sel ? <EntryDetail entry={sel} onClose={() => setSel(null)} /> : null}
-      </div>
+        </QueryState>
+      </Panel>
+      {sel ? <EntryDetail entry={sel} onClose={closeDetail} /> : null}
     </div>
   );
 }
 
 function EntryDetail({ entry, onClose }: { entry: KnowledgeEntry; onClose: () => void }): JSX.Element {
   return (
-    <div style={{ ...panelBox, flex: "0 0 auto", maxHeight: 360 }}>
-      <div style={panelTitle}>
-        <span style={dot} />
-        <span style={css("color:var(--text-primary);")}>entry detail</span>
-        <span style={css("flex:1;")} />
-        <span style={css("font-family:var(--font-mono);font-size:11px;color:var(--text-faint);letter-spacing:0.04em;")}>
-          {entry.id}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          style={css("background:transparent;border:0;color:var(--text-faint);cursor:pointer;min-height:28px;display:inline-flex;align-items:center;font-size:12px;margin-left:6px;")}
-          title="close detail"
-        >
-          {"\u2715"}
-        </button>
-      </div>
-      <div style={{ ...scroll, ...pad }}>
-        <div style={kvGrid}>
-          <span style={kvLabel}>namespace</span>
-          <span style={kvVal}>
-            <span style={chip}>{entry.namespace || "\u2014"}</span>
-          </span>
-          <span style={kvLabel}>source type</span>
-          <span style={kvVal}>{entry.source_type ? <span style={chipAccent}>{entry.source_type}</span> : "\u2014"}</span>
-          <span style={kvLabel}>model</span>
-          <span style={kvVal}>{entry.model_id ? <span style={chipFaint}>{entry.model_id}</span> : "\u2014"}</span>
-          <span style={kvLabel}>created</span>
-          <span style={kvVal}>{entry.created_at ?? "\u2014"}</span>
-          <span style={kvLabel}>content</span>
-          <span style={kvVal}>
-            <ContentBody text={entry.content ?? ""} />
-          </span>
-          <span style={kvLabel}>metadata</span>
-          <span style={kvVal}>
-            <StructuredValue value={entry.entry_metadata ?? null} />
-          </span>
-        </div>
-      </div>
-    </div>
+    <Panel
+      title={entry.namespace || "Unscoped entry"}
+      status={<code>Entry {entry.id}</code>}
+      actions={<button type="button" className="knowledge-button" onClick={onClose}>Close</button>}
+    >
+      <dl className="knowledge-detail">
+        <dt>Namespace</dt>
+        <dd><span className="knowledge-chip">{entry.namespace || "Unscoped"}</span></dd>
+        <dt>Source type</dt>
+        <dd>{entry.source_type ? <span className="knowledge-chip knowledge-chip--accent">{entry.source_type}</span> : "Unavailable"}</dd>
+        <dt>Model</dt>
+        <dd>{entry.model_id ? <code>{entry.model_id}</code> : "Unavailable"}</dd>
+        <dt>Created</dt>
+        <dd>{entry.created_at ?? "Unavailable"}</dd>
+        <dt className="knowledge-detail__wide">Content</dt>
+        <dd className="knowledge-detail__wide"><ContentBody text={entry.content ?? ""} /></dd>
+        <dt className="knowledge-detail__wide">Metadata</dt>
+        <dd className="knowledge-detail__wide">
+          {entry.entry_metadata == null ? "None" : <StructuredValue value={entry.entry_metadata} />}
+        </dd>
+      </dl>
+    </Panel>
   );
 }
