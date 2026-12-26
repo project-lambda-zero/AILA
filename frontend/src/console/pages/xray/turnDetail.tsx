@@ -4,10 +4,10 @@ import type { ReactNode } from "react";
 import { readNum, readStr } from "../../../api/parse";
 import type { Message } from "../../../api/types";
 import { css } from "../../css";
-import StructuredValue from "../StructuredValue";
+import { StructuredData } from "../../StructuredData";
 import { LazyCodeBlock } from "./LazyCode";
 import { parseToolFull, type Payload } from "./parsers";
-import { detLabel, detRowStyle, detVal, sectionProse } from "./theme";
+import { argRowStyle, codeHeadStyle, codePreStyle, detLabel, detRowStyle, detVal } from "./theme";
 
 // The expanded body of a turn: tool name + args + a code/text block + key rows,
 // keyed off the payload_kind. All fields are the real payload -- nothing faked.
@@ -16,7 +16,7 @@ export function turnDetail(m: Message): ReactNode {
   const p: Payload = m.payload ?? {};
   const rows: [string, string][] = [];
   let toolName: string | null = null;
-  let toolArgs: Payload = {};
+  let toolArgs: [string, unknown][] = [];
   let code: { file: string; lang: string; text: string } | null = null;
 
   if (kind === "tool_call") {
@@ -80,39 +80,42 @@ export function turnDetail(m: Message): ReactNode {
     if (src && src.trim()) code = { file: "poc", lang, text: src };
   }
 
-  const hasToolArgs = Object.keys(toolArgs).length > 0;
-  if (!toolName && !hasToolArgs && !code && rows.length === 0) {
+  if (!toolName && !code && rows.length === 0) {
     return null;
   }
   return (
-    <div style={css("margin-top:8px;padding-top:8px;border-top:1px solid var(--border-faint);display:flex;flex-direction:column;gap:8px;")}>
+    <div style={css("margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--border-faint);display:flex;flex-direction:column;gap:var(--space-2);")}>
       {toolName ? (
-        <div style={css("display:flex;align-items:center;gap:8px;padding:4px 8px;background:color-mix(in srgb,var(--status-ok) 9%,transparent);")}>
-          <span aria-hidden="true" style={css("width:8px;height:8px;background:var(--status-ok);flex:0 0 auto;")} />
-          <span style={css("font-size:14px;font-family:var(--font-mono);color:var(--text-primary);overflow-wrap:anywhere;")}>{toolName}</span>
+        <div style={css("display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);background:color-mix(in srgb,var(--status-ok) 9%,transparent);border:1px solid color-mix(in srgb,var(--status-ok) 26%,transparent);")}>
+          <span style={css("width:6px;height:6px;background:var(--status-ok);flex:0 0 auto;")} />
+          <span style={css("font-size:13px;font-family:var(--font-mono);color:var(--text-primary);word-break:break-all;")}>{toolName}</span>
         </div>
       ) : null}
-      {hasToolArgs ? (
-        <section aria-label="Tool arguments">
-          <h4 style={css("margin:0 0 4px;font-size:14px;color:var(--text-muted);")}>Arguments</h4>
-          <StructuredValue value={toolArgs} />
-        </section>
-      ) : null}
+      {toolArgs.map(([k, v]) => (
+        <div key={k} style={argRowStyle}>
+          <span style={css("color:var(--text-muted);font-family:var(--font-mono);")}>{k}</span>
+          <div style={css("color:var(--text-primary);min-width:0;")}><StructuredData label={k} value={v} /></div>
+        </div>
+      ))}
       {code ? (
-        <div className="xray-code-frame">
-          <div className="xray-code-heading">
-            <span>{code.file}</span>
-            <span>{code.lang}</span>
+        <div style={css("border:1px solid var(--border-soft);overflow:hidden;")}>
+          <div style={codeHeadStyle}>
+            <span style={css("font-size:12px;font-family:var(--font-mono);color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{code.file}</span>
+            <span style={css("font-size:12px;font-family:var(--font-mono);letter-spacing:0.12em;text-transform:uppercase;color:var(--text-faint);flex:0 0 auto;")}>{code.lang}</span>
           </div>
-          <Suspense fallback={<div className="xray-code-loading" role="status">Loading code viewer…</div>}>
-            <LazyCodeBlock code={code.text} language={code.lang} />
-          </Suspense>
+          {code.lang === "text" ? (
+            <pre style={codePreStyle}>{code.text}</pre>
+          ) : (
+            <Suspense fallback={<pre style={codePreStyle}>{code.text}</pre>}>
+              <LazyCodeBlock code={code.text} language={code.lang} />
+            </Suspense>
+          )}
         </div>
       ) : null}
-      {rows.map(([key, value]) => (
-        <div key={key} style={detRowStyle}>
-          <span style={detLabel}>{key}</span>
-          <span style={["reasoning", "note", "expects"].includes(key) ? sectionProse : detVal}>{value}</span>
+      {rows.map(([k, v]) => (
+        <div key={k} style={detRowStyle}>
+          <span style={detLabel}>{k}</span>
+          <span style={detVal}>{v}</span>
         </div>
       ))}
     </div>

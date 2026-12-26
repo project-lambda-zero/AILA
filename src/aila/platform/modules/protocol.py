@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
+from pydantic import BaseModel
+
 from ..config import ApplicationSettings
 from ..contracts._common import ActionId, JsonObject
 from ..contracts.platform import ProgressUpdate
@@ -17,12 +19,14 @@ if TYPE_CHECKING:
     from ...storage.registry import ConfigRegistry, SchemaRegistry
     from ...storage.report_store import ReportArtifactStore
     from ..agents.persona_router import PersonaRouter
+    from ..automation.registry import AutomationAction
     from ..contracts.reasoning import (
         ReasoningDomainProfile,
         ReasoningStrategyDeclaration,
     )
     from ..events import EventEmitter
     from ..llm import AilaLLMClient
+    from ..mcp.icuhub_gateway import IcuHubMcpGateway
     from ..services.knowledge import KnowledgeService
     from ..services.report import ReportService
     from ..services.storage import StorageService
@@ -77,6 +81,9 @@ class ModuleRouteSpec:
         config_namespace: Config namespace this module owns; surfaced via
             GET/PUT /config. None if the module has no config.
         payload_type: Name of the discriminated-union payload type (optional).
+        idempotency_exempt_post_paths: POST route templates relative to ``prefix``
+            whose responses must never be replayed from the Idempotency-Key cache.
+            ``{name}`` matches exactly one path segment.
     """
 
     prefix: str
@@ -85,6 +92,7 @@ class ModuleRouteSpec:
     config_namespace: str | None = None
     payload_type: str | None = None
     auth_required: bool = True  # When False, skip global require_user_or_api_key dependency
+    idempotency_exempt_post_paths: tuple[str, ...] = field(default_factory=tuple)
 
 
 UNROUTABLE_ACTION_ID: ActionId = action_id_for("platform", "unknown_request")
@@ -127,13 +135,78 @@ class ModuleHealthResult:
 
 
 @dataclass(frozen=True, slots=True)
-class ModuleCapabilityProfile:
-    """Describes one action that a module can handle.
+class TaskControlResult:
+    """External handling decision returned by a module task-control policy.
 
-    Published by each module via capability_profiles() and used by the routing
-    agent to reason about which module.action best answers the user's query.
-    The description and examples fields are embedded directly in the routing
-    prompt, so they must be written for LLM consumption, not just developer docs.
+    A result tells the platform not to apply its generic task action and gives
+    the operator the module-owned action to use instead.
+    """
+
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaskControlContext:
+    """Generic task identity and decoded kwargs supplied to module policies."""
+
+    task_id: str
+    fn_path: str
+    fn_module: str
+    track: str
+    kwargs: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class TaskControlPolicy:
+    """Module-owned decisions for generic platform task actions.
+
+    ``resolve_cancellation`` receives the generic task context. A result means
+    cancellation is externally handled; ``None`` retains the platform's default
+    cancellation behavior.
+    """
+
+    resolve_cancellation: Callable[[TaskControlContext], TaskControlResult | None]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchEntity:
+    """One module-owned hit returned by ``ModuleProtocol.search_entities``.
+
+    The lightweight contract between a module and the global search router
+    (``GET /search``). Distinct from ``SearchResult`` (the Pydantic API response
+    model): the router maps each hit onto ``SearchResult`` and stamps
+    ``module_id`` from the registered module that produced it, so a module
+    never labels its own hits.
+
+    Attributes:
+        entity_type: Noun naming what was matched (e.g. ``"target"``,
+            ``"investigation"``). The UI routes a hit by ``(module_id,
+            entity_type)``, and ``GET /search?entity_types=`` filters on it.
+        entity_id: Primary key of the matched row, the id the UI opens.
+        title: Display text of the hit (the matched name or title).
+        snippet: Short one-line context shown beside the title.
+    """
+
+    entity_type: str
+    entity_id: str
+    title: str
+    snippet: str = ""
+
+
+ModuleCapabilityRisk = Literal["read", "write", "destructive", "external", "sensitive"]
+ModuleCapabilityDelivery = Literal["json", "task", "upload", "stream", "download", "ui"]
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleCapabilityProfile:
+    """Describe one independently executable module action.
+
+    Besides guiding the routing model, this is the module-owned contract used
+    to build generic chat operations. ``payload_model`` and ``options_model``
+    expose the same Pydantic models validated by the runtime, so discovery does
+    not invent a second input schema. Chat inclusion defaults on for conforming
+    modules; a validation-only or otherwise non-executable action must opt out
+    and supply an auditable reason.
     """
 
     module_id: str
@@ -141,6 +214,13 @@ class ModuleCapabilityProfile:
     description: str
     tools: list[str]
     examples: list[str]
+    payload_model: type[BaseModel] | None = None
+    options_model: type[BaseModel] | None = None
+    risk: ModuleCapabilityRisk = "write"
+    delivery: ModuleCapabilityDelivery = "json"
+    required_role: str | None = None
+    include_in_chat: bool = True
+    chat_exclusion_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,6 +251,11 @@ class ModuleExecutionContext:
     task_queue is the platform TaskQueue instance bound to the calling module.
     Modules call context.task_queue.submit() to enqueue background work.
     None in environments where the task queue is not configured (MOD-06/D-23).
+
+    icuhub_gateway is present only when this exact request or task has an
+    active personal ICUHUB principal. The gateway still revalidates that
+    principal on every discovery/call. Tests, system work, API keys, and
+    unlinked users retain the safe None default.
     """
 
     memory_store: PermanentMemoryStore
@@ -178,6 +263,7 @@ class ModuleExecutionContext:
     progress_callback: Callable[[ProgressUpdate], None] | None = None
     emitter: EventEmitter | None = field(default=None)
     task_queue: TaskQueue | None = field(default=None)
+    icuhub_gateway: IcuHubMcpGateway | None = field(default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +312,8 @@ class ModuleProtocol(Protocol):
     """
 
     module_id: str
+    worker_tracks: tuple[str, ...] = ()
+    """ARQ tracks owned by this module and expected to have live workers."""
 
     def capability_profiles(self) -> list[ModuleCapabilityProfile]:
         """Return all action capability profiles this module can handle.
@@ -345,6 +433,19 @@ class ModuleProtocol(Protocol):
         del session, team_id
         raise NotImplementedError
 
+    def task_control_policy(self) -> TaskControlPolicy | None:
+        """Return the policy that governs generic platform actions on this module's tasks.
+
+        The task API resolves a task's owning module through the registry by
+        ``TaskRecord.fn_module`` (never by track) and passes the policy a
+        ``TaskControlContext`` carrying the task identity and kwargs. A
+        ``TaskControlResult`` from the policy refuses the generic cancel with
+        that operator detail; ``None`` keeps the platform default. Modules
+        whose tasks are cancelled only through their own surface override
+        this; the default is no policy.
+        """
+        return None
+
     def route_specs(self) -> list[ModuleRouteSpec]:
         """Declare HTTP routes this module handles.
 
@@ -355,6 +456,10 @@ class ModuleProtocol(Protocol):
         Default implementation returns [].
         """
         return []
+
+    def automation_actions(self) -> tuple[AutomationAction, ...]:
+        """Declare schedulable actions and their module-owned validators."""
+        return ()
 
     async def system_summary(self, system_id: int, session: Any) -> dict[str, Any]:
         """Return module-contributed dashboard data for a system (optional).
@@ -444,22 +549,35 @@ class ModuleProtocol(Protocol):
         """
         return {}
 
-    def search_entities(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
-        """Return module-registered searchable entities matching query (D-37/D-28).
+    async def search_entities(
+        self,
+        session: Any,
+        query: str,
+        *,
+        team_id: str | None,
+        limit: int,
+    ) -> list[SearchEntity]:
+        """Return this module's rows whose display text matches ``query``.
 
-        Called by GET /search. Each dict must contain at minimum:
-        entity_type, entity_id, title, snippet.
+        Called by GET /search with the router's team-scoped session, the same
+        session ``latest_findings`` receives. Implementations MUST query through
+        ``session`` and MUST NOT open their own unit of work: an unscoped session
+        bypasses the caller's team boundary.
 
-        OPTIONAL -- platform checks hasattr() before calling.
+        OPTIONAL -- the default returns no hits.
 
         Args:
-            query: Raw search string from the client.
-            limit: Maximum number of results to return.
+            session: Active AsyncSession bound to the caller's TeamContext.
+            query: Trimmed, non-empty search string from the client. Match it
+                literally: ``%`` and ``_`` are not wildcards (use
+                ``autoescape=True``).
+            team_id: Caller's team id. When provided, implementations MUST
+                restrict hits to that team. ``None`` means god-tier (TEAM-06) and
+                no team filter is applied.
+            limit: Maximum number of hits to return.
 
         Returns:
-            List of entity dicts, e.g.:
-                [{'entity_type': 'cve', 'entity_id': 'CVE-2023-0001',
-                  'title': 'CVE-2023-0001', 'snippet': 'openssl 1.0.2'}]
+            At most ``limit`` matching hits.
         """
         return []
 
@@ -517,6 +635,19 @@ class ModuleProtocol(Protocol):
                                              ['vr.false_positive']}}}
         """
         return {}
+
+    async def finding_exists(self, finding_id: str, session: Any) -> bool:
+        """Return True when ``finding_id`` is a finding this module owns that ``session`` can see.
+
+        Called by ``POST /findings/{finding_id}/transition`` for the module
+        named in the request body, before any workflow state is read or
+        written. ``session`` is bound to the caller's TeamContext, so a
+        query on a team-scoped table returns only the caller's team's rows
+        (every row for a god-tier admin); an implementation answers from
+        such a query and adds no team logic of its own. Default False: a
+        module that owns no findings has none to transition.
+        """
+        return False
 
     def persona_router(self) -> type[PersonaRouter] | None:
         """Return the module's platform-owned :class:`PersonaRouter` subclass.

@@ -19,7 +19,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
 import { ApiError } from "../../api/client";
 import {
@@ -30,84 +30,37 @@ import {
 } from "../../api/personaRouting";
 import type { PersonaRegistryModule } from "../../api/personaRouting";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 /* ------------------------------ constants -------------------------------- */
 
-const H_WARN = "var(--status-warn)";
 const GLOBAL_BUCKET = "__global__";
 type NestedMap = Record<string, Record<string, string>>;
 
 /* ------------------------------- styles ---------------------------------- */
 
-const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const pad: CSSProperties = css("padding:var(--space-4);min-width:0;");
-const stack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-4);min-width:0;");
-const prose: CSSProperties = css(
-  "margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);",
-);
-const inputStyle: CSSProperties = css(
-  "background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-sm);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);padding:var(--space-2) var(--space-3);min-width:0;min-height:var(--control-h);width:100%;",
-);
-const inputDisabled: CSSProperties = css(
-  "background:var(--surface-chrome);border:1px solid var(--border-faint);border-radius:var(--radius-sm);color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);padding:var(--space-2) var(--space-3);min-width:0;min-height:var(--control-h);width:100%;cursor:not-allowed;",
-);
-const btnPrimary: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-sm);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);cursor:pointer;",
-);
-const btnPrimaryDisabled: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--border-faint);border-radius:var(--radius-sm);background:transparent;color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body);cursor:not-allowed;",
-);
-const btnGhost: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;",
-);
-const chipOk: CSSProperties = css(
-  "display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid var(--status-ok);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 10%,transparent);",
-);
-const chipFaint: CSSProperties = css(
-  "display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);background:transparent;",
-);
-const chipWarn: CSSProperties = css(
-  `display:inline-flex;align-items:center;min-height:24px;padding:var(--space-1) var(--space-2);border:1px solid ${H_WARN};border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:${H_WARN};background:color-mix(in srgb,${H_WARN} 12%,transparent);`,
-);
-const moduleHeader: CSSProperties = css(
-  "display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-2) var(--space-3);padding:var(--space-3) 0 var(--space-2);border-bottom:1px solid var(--border-soft);min-width:0;",
-);
-const moduleTitle: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-section);font-weight:var(--weight-semibold);line-height:var(--line-height-heading);color:var(--text-primary);text-wrap:balance;",
-);
-const moduleId: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:var(--text-meta);color:var(--text-muted);overflow-wrap:anywhere;",
-);
-const personaRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
-  gap: "var(--space-3)",
-  alignItems: "center",
-  padding: "var(--space-3) 0",
-  borderBottom: "1px solid var(--border-faint)",
-  minWidth: 0,
-};
-const personaName: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);overflow-wrap:anywhere;",
-);
-const roleTag: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
-);
-const checkboxLabel: CSSProperties = css(
-  "display:inline-flex;align-items:center;gap:var(--space-3);min-height:var(--control-h);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-primary);cursor:pointer;",
-);
-const actionRow: CSSProperties = css(
-  "display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:center;min-width:0;",
-);
-const metaText: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
-);
-const statusMeta: CSSProperties = css(
-  "display:inline-flex;align-items:center;min-width:0;padding:0 var(--space-3);border-left:1px solid var(--border-soft);font-size:var(--text-meta);color:var(--text-muted);overflow-wrap:anywhere;",
-);
+const panelBox = "flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground shadow-sm";
+const panelTitle = "flex h-10 flex-none items-center gap-3 border-b border-border bg-muted/40 px-3 font-mono text-xs uppercase tracking-widest text-muted-foreground";
+const dot = "size-2 flex-none rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]";
+const scroll = "min-h-0 flex-1 overflow-auto";
+const pad = "px-4 py-3";
+const stack = "flex flex-col gap-3";
+const prose = "font-mono text-[13px] leading-relaxed text-muted-foreground";
+const emptyNote = "flex flex-1 items-center justify-center p-5 text-center font-mono text-[13px] tracking-wide text-muted-foreground";
+const moduleHeader = "flex items-baseline gap-3 border-b border-border px-0 pb-2 pt-4";
+const moduleTitle = "font-mono text-xs uppercase tracking-wider text-foreground";
+const moduleId = "font-mono text-xs tracking-wider text-muted-foreground";
+const personaRow = "grid grid-cols-[minmax(150px,180px)_1fr] items-center gap-x-4 gap-y-3 border-b border-border px-0 py-2";
+const personaName = "font-mono text-xs tracking-wide text-foreground";
+const roleTag = "font-mono text-xs uppercase tracking-wider text-muted-foreground";
 
 /* ------------------------------ helpers ---------------------------------- */
 
@@ -226,153 +179,147 @@ function RoutingEditor(): JSX.Element {
     setDrafts(cloneNested(serverMap));
   };
 
-  const loading = (cfg.isLoading && cfg.data === undefined) || (reg.isLoading && reg.data === undefined);
-  const loadError = cfg.isError ? cfg.error : reg.isError ? reg.error : null;
-  if (loading || loadError) {
+  if ((cfg.isLoading && cfg.data === undefined) || (reg.isLoading && reg.data === undefined)) {
     return (
-      <Panel title="Persona model routing">
-        <QueryState
-          loading={loading}
-          error={loadError}
-          onRetry={() => {
-            if (cfg.isError || cfg.data === undefined) void cfg.refetch();
-            if (reg.isError || reg.data === undefined) void reg.refetch();
-          }}
-        />
-      </Panel>
+      <div className={panelBox}>
+        <div className={panelTitle}><span className={dot} /><span className="text-foreground">persona routing</span></div>
+        <div className={`${emptyNote} gap-2`} role="status"><Spinner aria-label="Loading persona registry and config" /><span>loading persona registry &amp; config…</span></div>
+      </div>
+    );
+  }
+  if (cfg.isError) {
+    return (
+      <div className={panelBox}>
+        <div className={panelTitle}><span className={dot} /><span className="text-foreground">persona routing</span></div>
+        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the config key</AlertTitle><AlertDescription>{apiErrMessage(cfg.error)}</AlertDescription></Alert>
+      </div>
+    );
+  }
+  if (reg.isError) {
+    return (
+      <div className={panelBox}>
+        <div className={panelTitle}><span className={dot} /><span className="text-foreground">persona routing</span></div>
+        <Alert variant="destructive" className="m-4"><AlertTitle>could not load the persona registry</AlertTitle><AlertDescription>{apiErrMessage(reg.error)}</AlertDescription></Alert>
+      </div>
     );
   }
 
   return (
-    <Panel
-      title="Persona model routing"
-      status={(
-        <div style={actionRow}>
-          {mappedCount > 0 ? (
-            <span style={chipOk}>On: {mappedCount} mapped</span>
-          ) : (
-            <span style={chipFaint}>Off: homogeneous routing</span>
-          )}
-          {cfg.data ? (
-            <span style={{ ...chipFaint, fontSize: "var(--text-meta)" }}>
-              Source: {cfg.data.effective_source}
-            </span>
+    <div className={panelBox}>
+      <div className={panelTitle}>
+        <span className={dot} />
+        <span className="text-foreground">persona → model routing</span>
+        <span className="flex-1" />
+        {mappedCount > 0 ? (
+          <Badge>on · {mappedCount} mapped</Badge>
+        ) : (
+          <Badge variant="outline">off · homogeneous</Badge>
+        )}
+        {cfg.data ? <Badge variant="secondary">src: {cfg.data.effective_source}</Badge> : null}
+      </div>
+
+      <div className={scroll}>
+        <div className={`${pad} ${stack}`}>
+          <p className={prose}>
+            Route a distinct base model per persona, per module (#151). Homogeneous debate
+            approximates self-consistency; distinct reasoners on distinct roles unlock cross-error
+            rejection. This is <strong className="text-foreground">opt-in</strong>
+            — with no personas mapped, every branch keeps the default model and behavior is
+            unchanged. Options per persona are bounded to the task_types the module&apos;s router
+            can legally emit.
+          </p>
+
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="persona-routing-enabled"
+              checked={enabled}
+              onCheckedChange={setEnabled}
+            />
+            <Label htmlFor="persona-routing-enabled" className="font-mono text-xs">Route a distinct base model per persona</Label>
+          </div>
+
+          {envOverride ? (
+            <Alert>
+              <AlertTitle><Badge variant="destructive">env override</Badge></AlertTitle>
+              <AlertDescription>
+                {cfg.data?.env_key} is set; the live value comes from the environment and edits
+                here will not take effect until it is unset.
+              </AlertDescription>
+            </Alert>
           ) : null}
-        </div>
-      )}
-    >
-      <div style={stack}>
-        <p style={prose}>
-          Route a distinct base model per persona and module. With no personas mapped, every branch keeps the
-          default model and existing behavior. Options are bounded to the task types each module&apos;s router can
-          legally emit.
-        </p>
 
-        <label style={checkboxLabel}>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => setEnabled(e.target.checked)}
-            style={css("width:20px;height:20px;flex:0 0 auto;accent-color:var(--accent);cursor:pointer;")}
-          />
-          Route a distinct base model per persona
-        </label>
+          {registry.length === 0 ? (
+            <Empty className="gap-0 border-0 p-3"><EmptyDescription>no modules registered</EmptyDescription></Empty>
+          ) : (
+            registry.map((mod) => (
+              <section key={mod.module_id} className="flex flex-col">
+                <div className={moduleHeader}>
+                  <span className={moduleTitle}>{mod.module_label}</span>
+                  <span className={moduleId}>{mod.module_id}</span>
+                </div>
+                {mod.personas.length === 0 ? (
+                  <Empty className="gap-0 border-0 p-3"><EmptyDescription>no operator-routable personas</EmptyDescription></Empty>
+                ) : (
+                  mod.personas.map((persona) => {
+                    const options = persona.task_type_options;
+                    const value = currentValue(drafts, mod.module_id, persona.voice, options);
+                    return (
+                      <div key={persona.voice} className={personaRow}>
+                        <div className="flex flex-col gap-1">
+                          <span className={personaName}>{persona.voice}</span>
+                          <span className={roleTag}>{persona.role ?? "—"}</span>
+                        </div>
+                        <Select
+                          value={value || "__default__"}
+                          disabled={!enabled}
+                          onValueChange={(selected) => setPersona(mod.module_id, persona.voice, selected === null || selected === "__default__" ? "" : selected)}
+                        >
+                          <SelectTrigger className="w-full" aria-label={`${mod.module_label} ${persona.voice} model role`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__default__">-- default --</SelectItem>
+                            {options.map((opt) => <SelectItem key={opt} value={opt}>{opt}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    );
+                  })
+                )}
+              </section>
+            ))
+          )}
 
-        {envOverride ? (
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "var(--space-2)" }}>
-            <span style={chipWarn}>Environment override</span>
-            <p style={{ ...prose, fontSize: "var(--text-body)", margin: 0 }}>
-              {cfg.data?.env_key} is set; the live value comes from the environment and edits here will not take
-              effect until it is unset.
-            </p>
+          <p className="font-mono text-[13px] leading-relaxed text-muted-foreground">
+            A model_role is a task_type the LLM client resolves through{" "}
+            <code className="text-foreground">llm_model_&#123;role&#125;</code>. Wire
+            the underlying model for each role on the Config page (namespace{" "}
+            <code className="text-foreground">platform</code>). Leaving a persona at
+            “-- default --” keeps it on the module&apos;s base task_type.
+          </p>
+
+          {mut.isError ? (
+            <Alert variant="destructive"><AlertTitle>write failed</AlertTitle><AlertDescription>{apiErrMessage(mut.error)}</AlertDescription></Alert>
+          ) : null}
+          {mut.isSuccess && !dirty ? (
+            <Alert><AlertDescription>saved · {mappedCount > 0 ? `${mappedCount} persona override(s) live` : "routing off"}</AlertDescription></Alert>
+          ) : null}
+
+          <div className="flex items-center gap-2">
+            <Button type="button" onClick={save} disabled={!dirty || mut.isPending}>
+              {mut.isPending ? "saving…" : "save routing"}
+            </Button>
+            <Button type="button" variant="outline" onClick={reset} disabled={!dirty}>
+              reset
+            </Button>
+            <span className="flex-1" />
+            <span className="font-mono text-[13px] uppercase tracking-wider text-muted-foreground">
+              PUT /config/platform/persona_model_role_map
+            </span>
           </div>
-        ) : null}
-
-        {registry.length === 0 ? (
-          <QueryState
-            empty
-            emptyTitle="No modules registered"
-            emptyText="No module persona routes are available. You can still save an empty map to turn routing off."
-          />
-        ) : registry.map((mod, moduleIndex) => {
-          const headingId = `persona-module-${moduleIndex}`;
-          return (
-            <section key={mod.module_id} aria-labelledby={headingId} style={css("min-width:0;")}>
-              <div style={moduleHeader}>
-                <h3 id={headingId} style={moduleTitle}>{mod.module_label}</h3>
-                <code style={moduleId}>{mod.module_id}</code>
-              </div>
-              {mod.personas.length === 0 ? (
-                <QueryState
-                  empty
-                  emptyTitle="No operator-routable personas"
-                  emptyText={`${mod.module_label} has no personas that can be routed from this page.`}
-                />
-              ) : mod.personas.map((persona, personaIndex) => {
-                const options = persona.task_type_options;
-                const value = currentValue(drafts, mod.module_id, persona.voice, options);
-                const selectId = `persona-route-${moduleIndex}-${personaIndex}`;
-                return (
-                  <div key={persona.voice} style={personaRow}>
-                    <label htmlFor={selectId} style={css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;cursor:pointer;")}>
-                      <span style={personaName}>{persona.voice}</span>
-                      <span style={roleTag}>{persona.role ?? "No registered role"}</span>
-                    </label>
-                    <select
-                      id={selectId}
-                      value={value}
-                      disabled={!enabled}
-                      onChange={(e: ChangeEvent<HTMLSelectElement>) =>
-                        setPersona(mod.module_id, persona.voice, e.target.value)
-                      }
-                      style={enabled ? inputStyle : inputDisabled}
-                    >
-                      <option value="">Use module default</option>
-                      {options.map((opt) => (
-                        <option key={opt} value={opt}>{opt}</option>
-                      ))}
-                    </select>
-                  </div>
-                );
-              })}
-            </section>
-          );
-        })}
-
-        <p style={prose}>
-          A model role is a task type the LLM client resolves through <code>llm_model_&#123;role&#125;</code>.
-          Configure the underlying model for each role on the Config page in the <code>platform</code> namespace.
-          Leaving a persona at “Use module default” keeps it on the module&apos;s base task type.
-        </p>
-
-        {mut.isError ? (
-          <div role="alert" style={css(`font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:${H_WARN};overflow-wrap:anywhere;`)}>
-            Save failed: {apiErrMessage(mut.error)}
-          </div>
-        ) : null}
-        {mut.isSuccess && !dirty ? (
-          <div role="status" style={css("font-family:var(--font-sans);font-size:var(--text-body);color:var(--status-ok);")}>
-            Saved: {mappedCount > 0 ? `${mappedCount} persona override${mappedCount === 1 ? "" : "s"} live` : "routing off"}
-          </div>
-        ) : null}
-
-        <div style={actionRow}>
-          <button
-            className="ui-button"
-            type="button"
-            onClick={save}
-            disabled={!dirty || mut.isPending}
-            style={!dirty || mut.isPending ? btnPrimaryDisabled : btnPrimary}
-          >
-            {mut.isPending ? "Saving\u2026" : "Save routing"}
-          </button>
-          <button className="ui-button" type="button" onClick={reset} disabled={!dirty} style={btnGhost}>
-            Reset
-          </button>
-          <code style={metaText}>PUT /config/platform/persona_model_role_map</code>
         </div>
       </div>
-    </Panel>
+    </div>
   );
 }
 
@@ -380,6 +327,18 @@ function RoutingEditor(): JSX.Element {
 
 export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.Element {
   const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
+
+  const statusStrip = (
+    <>
+      <span className="flex items-center bg-primary px-3 font-bold tracking-widest text-primary-foreground">
+        admin · agents
+      </span>
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
+        PersonaModelRouter · platform.persona_model_role_map
+      </span>
+      <span className="flex-1" />
+    </>
+  );
 
   return (
     <ConsoleWindow
@@ -392,23 +351,22 @@ export default function PersonaModelRoutingPage(props: WindowChromeProps): JSX.E
       onClose={onBack}
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
-      footerExtras={(
-        <>
-          <span style={{ ...statusMeta, background: "var(--status-ok)", color: "var(--text-on-accent)" }}>
-            Admin
-          </span>
-          <span style={statusMeta}>Agents</span>
-          <span style={statusMeta}>PersonaModelRouter</span>
-          <span style={statusMeta}><code>platform.persona_model_role_map</code></span>
-          <span style={{ flex: 1 }} />
-        </>
-      )}
+      footerExtras={statusStrip}
     >
-      <main style={scroll}>
-        <div style={pad}>
-          <RoutingEditor />
-        </div>
+      <header className="flex flex-none items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-[13px] uppercase tracking-wider text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
+        <span className="font-heading font-normal tracking-widest text-foreground">
+          admin · persona model routing
+        </span>
+        <span className="tracking-wide text-muted-foreground normal-case">
+          per-module persona sibling model map — adversarial diversity (#151)
+        </span>
+      </header>
+
+      <main className="flex min-h-0 flex-1 p-3">
+        <RoutingEditor />
       </main>
+
     </ConsoleWindow>
   );
 }

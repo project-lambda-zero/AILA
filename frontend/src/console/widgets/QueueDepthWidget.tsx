@@ -7,8 +7,14 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
-import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 const CANONICAL: readonly string[] = [
@@ -23,50 +29,93 @@ const CANONICAL: readonly string[] = [
 ];
 
 function toneFor(status: string): string {
-  if (status === "running") return "var(--status-info)";
-  if (status === "failed" || status === "dead_letter") return "var(--status-warn)";
-  if (status === "done") return "var(--status-ok)";
-  return "var(--text-muted)";
+  if (status === "running") return "border-chart-2/40 text-chart-2";
+  if (status === "failed" || status === "dead_letter") return "border-chart-4/40 text-chart-4";
+  if (status === "done") return "border-chart-3/40 text-chart-3";
+  return "text-muted-foreground";
 }
 
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
+  const isGodTierAdmin = useIsGodTierAdmin();
   const q = useQuery({
     queryKey: ["tasks", "queue-depth"],
     queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
+    enabled: isGodTierAdmin,
+    retry: false,
     staleTime: 15000,
   });
-  const hasData = q.data !== undefined;
+
+  if (!isGodTierAdmin) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">available to platform admins only</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
+    );
+  }
+
+  if (q.isLoading) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-3.5 w-full" />
+          <Skeleton className="h-3.5 w-5/6" />
+          <Skeleton className="h-3.5 w-2/3" />
+        </div>
+      </Card>
+    );
+  }
+  if (q.isError) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">
+            failed to load{q.error instanceof Error && q.error.message ? `: ${q.error.message}` : ""}
+          </AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => void q.refetch()}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
+      </Card>
+    );
+  }
+
   const map = q.data ?? {};
-  const present = [
-    ...CANONICAL.filter((status) => Object.prototype.hasOwnProperty.call(map, status)),
-    ...Object.keys(map).filter((status) => !CANONICAL.includes(status)).sort(),
-  ];
+  const present = CANONICAL.filter((s) => Object.prototype.hasOwnProperty.call(map, s));
+
+  if (present.length === 0) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">no active tasks</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
+    );
+  }
 
   return (
-    <div className="widget-body" role="region" aria-label="Queue depth content" tabIndex={0}>
-      {q.isError && hasData ? (
-        <div className="widget-body__notice" role="alert">
-          <p>Refresh failed. Showing the last loaded queue counts.</p>
-          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry</button>
+    <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+      {present.map((status) => (
+        <div key={status} className="flex items-center justify-between gap-2 text-[13px] leading-snug">
+          <Badge variant="outline" className={`font-mono text-[11px] font-normal uppercase ${toneFor(status)}`}>
+            {status}
+          </Badge>
+          <span className="text-foreground tabular-nums">{map[status]}</span>
         </div>
-      ) : null}
-      <QueryState
-        loading={q.isLoading && !hasData}
-        error={q.isError && !hasData ? "Could not load task queue counts. Check the connection and try again." : null}
-        empty={hasData && present.length === 0}
-        emptyTitle="No active tasks"
-        emptyText="The queue did not report any task statuses."
-        onRetry={() => void q.refetch()}
-      >
-        <dl className="widget-body__rows">
-          {present.map((status) => (
-            <div key={status} className="widget-body__row">
-              <dt><span className="widget-status" style={{ color: toneFor(status) }}>{status.replaceAll("_", " ")}</span></dt>
-              <dd>{map[status]}</dd>
-            </div>
-          ))}
-        </dl>
-      </QueryState>
-    </div>
+      ))}
+    </Card>
   );
 }

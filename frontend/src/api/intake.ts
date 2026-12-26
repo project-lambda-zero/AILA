@@ -50,6 +50,7 @@ export interface TargetRow {
   workspace_name?: string | null;
   status?: string;
   analysis_state?: string;
+  analysis_state_message?: string | null;
   created_at?: string | null;
 }
 
@@ -243,16 +244,20 @@ export function useVrCves(): UseQueryResult<CveRegistryRow[]> {
  * used: an existing ingested binary (`upload` + binary_id), a git repo, or a
  * download url. */
 export interface TargetIngestionSpecPayload {
-  input_source: "upload" | "git_repo" | "http_url";
+  input_source: "upload" | "git_repo" | "icuhub" | "source_archive" | "http_url";
   target_class?: string;
   source_available?: boolean;
   binary_id?: string | null;
   repo_url?: string | null;
+  icuhub_connection_id?: string | null;
+  icuhub_repository?: string | null;
   vulnerable_ref?: string | null;
   patched_ref?: string | null;
   build_command?: string | null;
   build_artifact?: string | null;
   download_url?: string | null;
+  /** Browser-only bytes; stripped from JSON and sent as multipart content. */
+  archive?: File | null;
 }
 
 /** Mirrors VRProjectCreate -- the n-day project-create body. */
@@ -292,11 +297,30 @@ export function useCreateVrProject(): UseMutationResult<
 > {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body) =>
-      apiFetch<CreatedVRProject>("/vr/projects", {
+    mutationFn: (body) => {
+      const stripArchive = (spec: TargetIngestionSpecPayload): Omit<TargetIngestionSpecPayload, "archive"> => {
+        const { archive: _archive, ...jsonSpec } = spec;
+        return jsonSpec;
+      };
+      const jsonBody: VRProjectCreatePayload = {
+        ...body,
+        target: stripArchive(body.target),
+        patched_target: body.patched_target ? stripArchive(body.patched_target) : null,
+      };
+      if (body.target.archive || body.patched_target?.archive) {
+        const fd = new FormData();
+        fd.append("payload", JSON.stringify(jsonBody));
+        if (body.target.archive) fd.append("target_archive", body.target.archive, body.target.archive.name);
+        if (body.patched_target?.archive) {
+          fd.append("patched_archive", body.patched_target.archive, body.patched_target.archive.name);
+        }
+        return apiFetch<CreatedVRProject>("/vr/projects/upload", { method: "POST", body: fd });
+      }
+      return apiFetch<CreatedVRProject>("/vr/projects", {
         method: "POST",
-        body: JSON.stringify(body),
-      }),
+        body: JSON.stringify(jsonBody),
+      });
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["datapage", "/vr/projects"] });
       void qc.invalidateQueries({ queryKey: ["datapage", "/vr/investigations"] });
@@ -320,6 +344,8 @@ export type MalwareTargetKind =
   | "script_sample"
   | "document_sample";
 
+export type MalwareUploadTargetKind = Exclude<MalwareTargetKind, "source_repo">;
+
 export interface CreatedMalwareTarget {
   id: string;
   display_name: string;
@@ -342,7 +368,7 @@ export function useUploadMalwareTarget(): UseMutationResult<
   {
     workspace_id: string;
     display_name: string;
-    kind: Exclude<MalwareTargetKind, "source_repo">;
+    kind: MalwareUploadTargetKind;
     sample: File;
     tags?: string[];
   }

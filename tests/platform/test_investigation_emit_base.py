@@ -33,6 +33,7 @@ from aila.platform.agents.outcome_dispatcher import (
 from aila.platform.contracts.enums import InvestigationStatus
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.investigation_emit_base import (
+    _case_state_signature,
     state_investigation_emit,
 )
 from aila.platform.workflows.investigation_setup_base import (
@@ -183,6 +184,107 @@ async def test_auto_continue_under_cap_reenqueues_same_branch() -> None:
     assert sub["bypass_dedup"] is True
     assert sub["kwargs"]["branch_id"] == br_id
     assert sub["fn"] is _noop_task
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_auto_continue_persists_recovery_brakes_before_submit() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, turn_count=10)
+    signature = _case_state_signature("{}")
+    async with UnitOfWork() as uow:
+        branch = (await uow.session.exec(
+            select(VRInvestigationBranchRecord).where(
+                VRInvestigationBranchRecord.id == br_id,
+            ),
+        )).first()
+        branch.auto_continue_count = 7
+        branch.index_wait_count = 2
+        branch.dispatch_visited_json = json.dumps(["setup"])
+        uow.session.add(branch)
+        await uow.commit()
+
+    observed: dict[str, Any] = {}
+
+    class _ObservingQueue(_FakeQueue):
+        async def submit(self, **kwargs: Any) -> str:
+            async with UnitOfWork() as uow:
+                persisted = (await uow.session.exec(
+                    select(VRInvestigationBranchRecord).where(
+                        VRInvestigationBranchRecord.id == br_id,
+                    ),
+                )).first()
+                observed.update({
+                    "auto": persisted.auto_continue_count,
+                    "index": persisted.index_wait_count,
+                    "stagnation": persisted.stagnation_count,
+                    "signature": persisted.stagnation_prev_signature,
+                    "visited": json.loads(persisted.dispatch_visited_json),
+                    "submitted": kwargs["kwargs"],
+                })
+            return await super().submit(**kwargs)
+
+    fake = _ObservingQueue()
+    handler = state_investigation_emit(
+        _bindings(fake, _DEFAULT_CAPS), InvestigationStateHooks(),
+    )
+    result = await handler(
+        {"investigation_id": inv_id, "branch_id": br_id,
+         "exit_reason": "max_turns", "outcome_id": None,
+         "_auto_continue_count": 4,
+         "_dispatch_visited": ["research"],
+         "_stagnation_count": 1,
+         "_stagnation_prev_signature": signature},
+        SimpleNamespace(),
+    )
+
+    assert result.output["exit_reason"] == "auto_continue"
+    assert observed["auto"] == 7
+    assert observed["index"] == 2
+    assert observed["stagnation"] == 2
+    assert observed["signature"] == signature
+    assert set(observed["visited"]) == {"setup", "research"}
+    assert observed["submitted"]["_auto_continue_count"] == 7
+    assert observed["submitted"]["_index_wait_count"] == 2
+    assert observed["submitted"]["_stagnation_count"] == 2
+    assert observed["submitted"]["_stagnation_prev_signature"] == signature
+    assert set(observed["submitted"]["_dispatch_visited"]) == {"setup", "research"}
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_vr_auto_continue_uses_investigation_cap_not_removed_branch_key() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, turn_count=500)
+    fake = _FakeQueue()
+    caps = {**_DEFAULT_CAPS, "investigation_turn_cap": 1000}
+    caps.pop("overall_turn_cap")
+    handler = state_investigation_emit(
+        _bindings(fake, caps), InvestigationStateHooks(),
+    )
+    result = await handler(
+        {"investigation_id": inv_id, "branch_id": br_id,
+         "exit_reason": "max_turns", "outcome_id": None},
+        SimpleNamespace(),
+    )
+    assert result.output["exit_reason"] == "auto_continue"
+    assert len(fake.submits) == 1
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_non_vr_auto_continue_retains_branch_cap() -> None:
+    inv_id, br_id = await _seed(InvestigationStatus.RUNNING, turn_count=10)
+    fake = _FakeQueue()
+    bindings = dataclasses.replace(
+        _bindings(fake, {**_DEFAULT_CAPS, "overall_turn_cap": 10}),
+        track="malware",
+    )
+    handler = state_investigation_emit(bindings, InvestigationStateHooks())
+    result = await handler(
+        {"investigation_id": inv_id, "branch_id": br_id,
+         "exit_reason": "max_turns", "outcome_id": None,
+         "_reserve_verify_attempt": 1},
+        SimpleNamespace(),
+    )
+    assert result.output["exit_reason"] == "max_turns"
+    assert result.output["status"] == InvestigationStatus.STALLED.value
+    assert fake.submits == []
 
 
 @pytest.mark.usefixtures("test_db")

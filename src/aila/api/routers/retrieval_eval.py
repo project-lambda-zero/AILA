@@ -50,10 +50,10 @@ async def _require_admin(
 
     The retrieval-eval tables carry no ``team_id`` column: benchmarks
     and their scored runs are platform-wide, exactly like the
-    KnowledgeService they replay against. A team-scoped admin therefore
-    has no business browsing them -- ``team_id`` MUST be ``None``
-    (same rule as :mod:`aila.api.routers.knowledge` and
-    :mod:`aila.api.routers.admin_eval`).
+    KnowledgeService they replay against. A permanent team admin therefore
+    has no business browsing them -- explicit platform-admin identity is
+    required (same rule as :mod:`aila.api.routers.knowledge` and
+    :mod:`aila.api.routers.admin_eval`), independently of team selection.
     """
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
@@ -62,7 +62,7 @@ async def _require_admin(
                 f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'"
             ),
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

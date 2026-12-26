@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from "react";
+import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 
 // Transient, non-blocking operator feedback for actions whose result would
 // otherwise be silent (exports, downloads, sends, status changes). Persisted
@@ -107,8 +111,8 @@ export const toast = {
   // Name the failed operation and preserve the actionable server reason.
   fail: (label: string, err: unknown) => {
     const operation = label.trim();
-    const prefix = operation ? `Could not ${operation}.` : "The operation failed.";
-    return push("error", `${prefix} ${errorText(err)}`);
+    const prefix = operation ? `${operation} failed` : "The operation failed";
+    return push("error", `${prefix}: ${errorText(err)}`);
   },
 };
 
@@ -123,40 +127,59 @@ function snapshot(): readonly Toast[] {
   return toasts;
 }
 
-const TONE_LABEL = {
-  info: "Information",
-  success: "Success",
-  error: "Error",
-} satisfies Record<ToastTone, string>;
+const TONE_STYLES = {
+  info: {
+    label: "Information",
+    border: "border-l-[3px] border-l-[var(--status-info)]",
+    icon: Info,
+  },
+  success: {
+    label: "Success",
+    border: "border-l-[3px] border-l-[var(--status-ok)]",
+    icon: CircleCheck,
+  },
+  error: {
+    label: "Error",
+    border: "border-l-[3px] border-l-[var(--status-err)]",
+    icon: CircleAlert,
+  },
+} satisfies Record<ToastTone, { label: string; border: string; icon: typeof Info }>;
 
 export function ToastViewport() {
   const items = useSyncExternalStore(subscribe, snapshot, snapshot);
   if (items.length === 0) return null;
   return (
-    <div className="chat-toast-viewport" role="region" aria-label="Operator notifications">
-      {items.map((item) => {
-        const label = TONE_LABEL[item.tone];
+    <div
+      role="region"
+      aria-label="Operator notifications"
+      aria-live="polite"
+      className="fixed bottom-10 right-4 z-[1000] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2"
+    >
+      {items.map((t) => {
+        const tone = TONE_STYLES[t.tone];
+        const Icon = tone.icon;
         return (
-          <div
-            key={item.id}
-            className={`chat-toast chat-toast--${item.tone}`}
-            role={item.tone === "error" ? "alert" : "status"}
-            aria-live={item.tone === "error" ? "assertive" : "polite"}
+          <Alert
+            key={t.id}
+            role={t.tone === "error" ? "alert" : "status"}
             aria-atomic="true"
+            className={`bg-card text-card-foreground shadow-lg ${tone.border}`}
           >
-            <div className="chat-toast__content">
-              <strong className="chat-toast__title">{label}</strong>
-              <p className="chat-toast__message">{item.message}</p>
-            </div>
-            <button
-              type="button"
-              className="chat-toast__dismiss"
-              aria-label={`Dismiss ${label.toLowerCase()} notification`}
-              onClick={() => dismissToast(item.id)}
-            >
-              Close
-            </button>
-          </div>
+            <Icon aria-hidden="true" />
+            <AlertTitle>{tone.label}</AlertTitle>
+            <AlertDescription className="break-words pr-7 text-card-foreground">{t.message}</AlertDescription>
+            <AlertAction>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`Dismiss ${tone.label.toLowerCase()} notification`}
+                onClick={() => dismissToast(t.id)}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </AlertAction>
+          </Alert>
         );
       })}
     </div>

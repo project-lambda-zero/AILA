@@ -2,9 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
-import StructuredValue from "./StructuredValue";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Spinner } from "@/components/ui/spinner";
+import { KvGrid } from "./admin/kit";
 
 interface TeamMember {
   id: string;
@@ -45,38 +46,50 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
   });
 
   if (q.isLoading) {
-    return <Panel title="Team detail"><QueryState loading /></Panel>;
+    return (
+      <div className="col-span-full flex items-center gap-2 font-mono text-sm text-muted-foreground" aria-busy="true">
+        <Spinner /><span>loading team detail…</span>
+      </div>
+    );
   }
   if (q.error) {
-    return <Panel title="Team detail"><QueryState error={q.error} onRetry={() => void q.refetch()} /></Panel>;
+    return (
+      <Alert variant="destructive" className="col-span-full">
+        <AlertTitle>could not load team</AlertTitle>
+        <AlertDescription>{(q.error as Error).message}</AlertDescription>
+      </Alert>
+    );
   }
   const team = q.data?.team;
   const members = q.data?.members ?? [];
-  if (!team) {
-    return <Panel title="Team detail"><QueryState empty emptyTitle="No team detail" emptyText="The selected team did not return a detail record." /></Panel>;
-  }
+  if (!team) return <div className="col-span-full font-mono text-sm text-muted-foreground">no detail for this team.</div>;
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
-      <Panel title={team.name} status={<span>{team.member_count} members</span>}>
-        <StructuredValue value={team} />
-      </Panel>
-      <Panel title={`Members (${members.length})`}>
-        <QueryState empty={members.length === 0} emptyTitle="No members" emptyText="This team has no assigned members.">
-          <ul style={css("list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;")}>
-            {members.map((member) => (
-              <li key={member.id} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;")}>
-                <div style={css("display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;")}>
-                  <strong style={css("font-size:0.875rem;color:var(--text-primary);overflow-wrap:anywhere;")}>{member.username}</strong>
-                  <span style={css("font-size:0.875rem;color:var(--text-muted);border:1px solid var(--border-soft);border-radius:2px;padding:2px 8px;")}>{member.role}</span>
-                </div>
-                {member.email ? <span style={css("font-size:0.875rem;color:var(--text-muted);overflow-wrap:anywhere;")}>{member.email}</span> : null}
-                <time style={css("font-size:0.75rem;color:var(--text-faint);")}>Joined {member.created_at}</time>
-              </li>
-            ))}
-          </ul>
-        </QueryState>
-      </Panel>
+    <div className="col-span-full flex min-w-0 flex-col gap-3">
+      <KvGrid rows={[
+        ["team", team.name],
+        ["description", team.description || "—"],
+        ["id", team.id],
+        ["members", team.member_count],
+        ["created", team.created_at],
+        ["updated", team.updated_at],
+      ]} />
+      <div className="flex flex-col gap-1.5">
+        <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">members ({members.length})</div>
+        <div className="flex flex-col gap-1">
+          {members.length === 0 ? (
+            <div className="font-mono text-sm text-muted-foreground">no members on this team</div>
+          ) : (
+            members.map((m) => (
+              <div key={m.id} className="flex min-w-0 items-center gap-2 rounded-md border border-border bg-card p-1.5 px-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-sm text-foreground">{m.username}</span>
+                {m.email ? <span className="min-w-0 shrink truncate text-sm text-muted-foreground">{m.email}</span> : null}
+                <Badge variant="outline" className="font-mono uppercase tracking-[0.08em]">{m.role}</Badge>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
     </div>
   );
 }

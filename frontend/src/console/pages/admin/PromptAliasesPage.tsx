@@ -8,10 +8,11 @@ import type { JSX } from "react";
 import { usePromptAliases, usePromptBody, usePromptKeys, usePromptVersions, useSetPromptAlias } from "../../../api/admin";
 import type { PromptVersion } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Input } from "@/components/ui/input";
+import { cn } from "cn";
 import { toast } from "../../toast";
-import { Panel, QueryState } from "../../ui";
-import { ActionButton, AdminWindow, FAINT, Field, KvGrid, MONO, SubmitButton, Table, actionRow, controlStyle, fmtTime } from "./kit";
+import { ActButton } from "../xray/actions";
+import { AdminWindow, Field, KvGrid, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 /** One row of a unified line diff between two prompt bodies. */
 interface DiffLine {
@@ -54,29 +55,27 @@ function diffBodies(a: string, b: string): DiffLine[] {
   return out;
 }
 
-const DIFF_COLORS = {
-  same: "color:var(--text-muted);",
-  add: "color:var(--status-ok);background:color-mix(in srgb,var(--status-ok) 8%,transparent);",
-  del: "color:var(--status-warn);background:color-mix(in srgb,var(--status-warn) 8%,transparent);",
+const DIFF_TONES = {
+  same: "text-muted-foreground",
+  add: "bg-[color-mix(in_srgb,var(--status-ok)_8%,transparent)] text-[var(--status-ok-text)]",
+  del: "bg-[color-mix(in_srgb,var(--status-warn)_8%,transparent)] text-[var(--status-warn-text)]",
 } as const satisfies Record<DiffLine["kind"], string>;
 
 function DiffView({ a, b }: { a: string; b: string }): JSX.Element {
   const rows = diffBodies(a, b);
   const changed = rows.filter((r) => r.kind !== "same").length;
   return (
-    <div style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
-      <span style={css(FAINT + MONO + "font-size:0.875rem;")}>
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="font-mono text-xs text-muted-foreground">
         {rows.length} lines · {changed} changed
       </span>
-      <pre aria-label="Prompt version diff" tabIndex={0} style={css(MONO + "font-size:0.875rem;margin:0;padding:8px;background:var(--surface-sunk);border:1px solid var(--border-soft);overflow:auto;max-height:min(420px,60vh);")}>
-        <code>
-          {rows.map((r, idx) => (
-            <span key={idx} style={css(`${DIFF_COLORS[r.kind]}display:block;white-space:pre-wrap;overflow-wrap:anywhere;`)}>
-              {r.kind === "add" ? "+ " : r.kind === "del" ? "- " : "  "}
-              {r.text}
-            </span>
-          ))}
-        </code>
+      <pre className="m-0 max-h-[420px] overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-sm">
+        {rows.map((r, idx) => (
+          <div key={idx} className={cn("whitespace-pre-wrap break-words", DIFF_TONES[r.kind])}>
+            {r.kind === "add" ? "+ " : r.kind === "del" ? "- " : "  "}
+            {r.text}
+          </div>
+        ))}
       </pre>
     </div>
   );
@@ -104,17 +103,17 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
   const canSet = key !== "" && aliasName.trim() !== "" && aliasVersion.trim() !== "";
 
   const versionColumns = [
-    { label: "Version", cell: (v: PromptVersion) => v.version },
-    { label: "Author", cell: (v: PromptVersion) => v.author },
-    { label: "Hash", cell: (v: PromptVersion) => <code style={css(MONO + "overflow-wrap:anywhere;")}>{v.content_hash}</code> },
-    { label: "Notes", cell: (v: PromptVersion) => v.notes || "—" },
-    { label: "Registered", cell: (v: PromptVersion) => fmtTime(v.created_at), sortValue: (v: PromptVersion) => v.created_at },
+    { label: "version", cell: (v: PromptVersion) => v.version },
+    { label: "author", cell: (v: PromptVersion) => v.author },
+    { label: "hash", cell: (v: PromptVersion) => v.content_hash.slice(0, 12) },
+    { label: "notes", cell: (v: PromptVersion) => v.notes || "—" },
+    { label: "registered", cell: (v: PromptVersion) => fmtTime(v.created_at) },
   ] as const;
 
   return (
     <AdminWindow page={props}>
       <form
-        style={actionRow}
+        className="flex flex-wrap items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           setKey(keyDraft.trim());
@@ -122,55 +121,54 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
           setDiffB("");
         }}
       >
-        <Field label="Prompt key">
-          <input
-            list="alias-keys"
-            value={keyDraft}
-            onChange={(e) => setKeyDraft(e.target.value)}
-            placeholder="vr.researcher.system"
-            style={{ ...controlStyle, maxWidth: 560 }}
-          />
-        </Field>
+        <Input
+          aria-label="prompt key"
+          list="alias-keys"
+          value={keyDraft}
+          onChange={(e) => setKeyDraft(e.target.value)}
+          placeholder="prompt key"
+          className="w-[min(340px,100%)]"
+        />
         <datalist id="alias-keys">
           {(keysQ.data ?? []).map((k) => (
             <option key={k.key} value={k.key} />
           ))}
         </datalist>
-        <SubmitButton label="Load aliases" disabled={keyDraft.trim() === ""} />
+        <SubmitButton label="load" disabled={keyDraft.trim() === ""} />
       </form>
 
       {key === "" ? (
-        <div style={css(FAINT + "font-size:0.875rem;")}>Load a prompt key to inspect its aliases and versions.</div>
+        <div className="text-sm text-muted-foreground">Load a prompt key to inspect its aliases and versions.</div>
       ) : (
         <>
-          <Panel title={`Aliases · ${key}`}>
-            <QueryState loading={aliasesQ.isLoading} error={aliasesQ.error} empty={(aliasesQ.data ?? []).length === 0} emptyTitle="No aliases" emptyText="No aliases are registered for this prompt key." onRetry={() => void aliasesQ.refetch()} />
+          <Section title={`aliases · ${key}`}>
+            <QueryState loading={aliasesQ.isLoading} error={aliasesQ.error} empty={(aliasesQ.data ?? []).length === 0} emptyText="no aliases registered for this key" />
             {(aliasesQ.data ?? []).length > 0 ? (
               <KvGrid rows={(aliasesQ.data ?? []).map((a) => [a.alias, `v${a.version} · updated ${fmtTime(a.updated_at)}`] as const)} />
             ) : null}
-          </Panel>
+          </Section>
 
-          <Panel title="Set alias">
-            <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;")}>
-              <Field label="Alias (e.g. production)">
-                <input value={aliasName} onChange={(e) => setAliasName(e.target.value)} maxLength={32} style={controlStyle} />
+          <Section title="set alias">
+            <div className="grid gap-2 lg:grid-cols-3">
+              <Field label="alias (e.g. production)">
+                <Input value={aliasName} onChange={(e) => setAliasName(e.target.value)} maxLength={32} />
               </Field>
-              <Field label="Version">
-                <input list="alias-versions" value={aliasVersion} onChange={(e) => setAliasVersion(e.target.value)} maxLength={32} style={controlStyle} />
+              <Field label="version">
+                <Input list="alias-versions" value={aliasVersion} onChange={(e) => setAliasVersion(e.target.value)} maxLength={32} />
                 <datalist id="alias-versions">
                   {versionOptions.map((v) => (
                     <option key={v} value={v} />
                   ))}
                 </datalist>
               </Field>
-              <Field label="Reason">
-                <input value={aliasReason} onChange={(e) => setAliasReason(e.target.value)} maxLength={4096} style={controlStyle} />
+              <Field label="reason">
+                <Input value={aliasReason} onChange={(e) => setAliasReason(e.target.value)} maxLength={4096} />
               </Field>
             </div>
-            <div style={actionRow}>
-              <span style={css("flex:1;")} />
-              <ActionButton
-                label="Set alias"
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="flex-1" />
+              <ActButton
+                label="set alias"
                 tone="accent"
                 pending={setAlias.isPending}
                 disabled={!canSet}
@@ -185,33 +183,33 @@ export default function PromptAliasesPage(props: ModulePageProps): JSX.Element {
                 }
               />
             </div>
-          </Panel>
+          </Section>
 
-          <Panel title="Versions">
-            <QueryState loading={versionsQ.isLoading} error={versionsQ.error} empty={(versionsQ.data ?? []).length === 0} emptyTitle="No versions" emptyText="No versions are registered for this prompt key." onRetry={() => void versionsQ.refetch()} />
+          <Section title="versions">
+            <QueryState loading={versionsQ.isLoading} error={versionsQ.error} empty={(versionsQ.data ?? []).length === 0} emptyText="no versions registered for this key" />
             {(versionsQ.data ?? []).length > 0 ? (
-              <Table caption="Registered prompt versions" rows={versionsQ.data ?? []} columns={versionColumns} rowKey={(v) => v.version} />
+              <Table rows={versionsQ.data ?? []} columns={versionColumns} rowKey={(v) => v.version} />
             ) : null}
-          </Panel>
+          </Section>
 
-          <Panel title="Version diff">
-            <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:8px;")}>
-              <Field label="From version">
-                <input list="alias-versions" value={diffA} onChange={(e) => setDiffA(e.target.value)} placeholder="e.g. v1" style={controlStyle} />
+          <Section title="version diff">
+            <div className="grid gap-2 md:grid-cols-2">
+              <Field label="from version">
+                <Input list="alias-versions" value={diffA} onChange={(e) => setDiffA(e.target.value)} placeholder="e.g. v1" />
               </Field>
-              <Field label="To version">
-                <input list="alias-versions" value={diffB} onChange={(e) => setDiffB(e.target.value)} placeholder="e.g. v2" style={controlStyle} />
+              <Field label="to version">
+                <Input list="alias-versions" value={diffB} onChange={(e) => setDiffB(e.target.value)} placeholder="e.g. v2" />
               </Field>
             </div>
             {diffA !== "" && diffB !== "" ? (
               <>
-                <QueryState loading={bodyA.isLoading || bodyB.isLoading} error={bodyA.error ?? bodyB.error} empty={false} onRetry={() => { void bodyA.refetch(); void bodyB.refetch(); }} />
+                <QueryState loading={bodyA.isLoading || bodyB.isLoading} error={bodyA.error ?? bodyB.error} empty={false} emptyText="" />
                 {bodyA.data && bodyB.data ? <DiffView a={bodyA.data.body} b={bodyB.data.body} /> : null}
               </>
             ) : (
-              <div style={css(FAINT + "font-size:0.875rem;")}>Pick two registered versions to diff their bodies.</div>
+              <div className="text-sm text-muted-foreground">Pick two registered versions to diff their bodies.</div>
             )}
-          </Panel>
+          </Section>
         </>
       )}
     </AdminWindow>

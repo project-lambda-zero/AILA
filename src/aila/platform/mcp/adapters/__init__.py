@@ -31,6 +31,7 @@ from .base import (
     is_read_tool,
     register_read_tool,
 )
+from .icuhub import adapt_icuhub
 from .known_tools import (
     ANDROID_MCP_TOOLS,
     AUDIT_MCP_TOOLS,
@@ -47,6 +48,7 @@ __all__ = [
     "KNOWN_TOOLS",
     "get_adapter",
     "get_read_tools",
+    "adapt_icuhub",
     "is_read_tool",
     "register_read_tool",
     "registered_tools",

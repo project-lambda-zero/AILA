@@ -1,226 +1,531 @@
-"""God-tier administration for AILA's standalone ICUHUB consumer."""
+"""Real-user APIs for personal ICUHUB linking and browser token issuance."""
+
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime
+from typing import Literal, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_user_or_api_key
-from aila.api.constants import ROLE_ADMIN
+from aila.api.auth import AuthContext, TeamContext, require_user_or_api_key
+from aila.api.constants import (
+    JWT_ALGORITHM,
+    JWT_TYP_USER_REFRESH,
+    ROLE_ADMIN,
+)
 from aila.api.deps import get_config_registry
+from aila.api.middleware.csrf import AILA_REFRESH_COOKIE
+from aila.api.schemas.auth import TeamScope, TeamScopesResponse
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.icuhub import (
-    ICUHUBMcpProbe,
-    ICUHUBMcpToolView,
-    ICUHUBProbeView,
-    ICUHUBRestProbe,
-    ICUHUBSettingsUpdate,
-    ICUHUBSettingsView,
+    IcuHubBrowserTokenRequest,
+    IcuHubBrowserTokenResponse,
+    IcuHubConnectionView,
+    IcuHubDeploymentClientRequest,
+    IcuHubDeploymentClientView,
+    IcuHubLinkStartRequest,
+    IcuHubLinkStartResponse,
+    IcuHubLinkView,
 )
-from aila.platform.contracts.icuhub import Connection, ConnectionCreate
-from aila.platform.mcp.factory import make_bridge
-from aila.platform.mcp.mcp_session import close_shared_sessions
+from aila.config import get_settings
 from aila.platform.services.icuhub import (
-    ICUHUB_CREDENTIAL_KEY,
-    ICUHUBClient,
-    ICUHUBError,
-    ICUHUBSettings,
-    ICUHUBTransportError,
-    resolve_icuhub_settings,
+    IcuHubConfigurationError,
+    IcuHubDeploymentSettings,
+    IcuHubError,
+    IcuHubGrantInactiveError,
+    IcuHubGrantNotFoundError,
+    IcuHubGrantRequiredError,
+    IcuHubLinkService,
+    IcuHubLinkSnapshot,
+    IcuHubRequestError,
+    IcuHubTokenBroker,
+    IcuHubUnavailableError,
+    load_deployment_settings,
+    resolve_icuhub_principal,
+)
+from aila.platform.services.icuhub.links import ICUHUB_TRANSACTION_COOKIE
+from aila.storage.database import async_session_scope
+from aila.storage.db_models import (
+    IcuHubConnectionMetadataRecord,
+    RefreshTokenRecord,
+    TeamMemberRecord,
+    TeamRecord,
+    UserRecord,
 )
 from aila.storage.secrets import SecretStore
 
 __all__ = ["router"]
 
+router = APIRouter(tags=["icuhub"])
 
-async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) -> AuthContext:
-    if ctx.role != ROLE_ADMIN or ctx.team_id is not None:
+
+def _link_service(request: Request) -> IcuHubLinkService:
+    return IcuHubLinkService(config_registry=get_config_registry(request))
+
+
+async def _real_user(auth: AuthContext = Depends(require_user_or_api_key)) -> UserRecord:
+    if auth.auth_type != "user":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="ICUHUB administration is restricted to god-tier administrators.",
+            detail="Personal ICUHUB links require a real user session",
         )
-    return ctx
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
+        user = await session.get(UserRecord, auth.user_id)
+    if (
+        user is None
+        or not user.is_active
+        or user.role != auth.role
+        or getattr(user, "team_id", None) != auth.home_team_id
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User session is invalid")
+    return user
 
 
-router = APIRouter(
-    prefix="/platform/icuhub",
-    tags=["platform-icuhub"],
-    dependencies=[Depends(_require_admin)],
-)
-
-
-def _view(settings: ICUHUBSettings) -> ICUHUBSettingsView:
-    return ICUHUBSettingsView(
-        enabled=settings.enabled,
-        mcp_enabled=settings.mcp_enabled,
-        mcp_allow_writes=settings.mcp_allow_writes,
-        base_url=settings.base_url,
-        request_timeout_seconds=settings.request_timeout_seconds,
-        verify_tls=settings.verify_tls,
-        ca_bundle=settings.ca_bundle,
-        credential_configured=settings.credential_configured,
-        credential_source=settings.credential_source,
-        configuration_sources=settings.configuration_sources,
+@router.get("/me/team-scopes", response_model=DataEnvelope[TeamScopesResponse])
+async def get_team_scopes(
+    auth: AuthContext = Depends(require_user_or_api_key),
+    user: UserRecord = Depends(_real_user),
+) -> DataEnvelope[TeamScopesResponse]:
+    """List exactly the resource teams this real user may select."""
+    async with async_session_scope(
+        team_context=TeamContext(team_id=None, is_admin=True)
+    ) as session:
+        if auth.is_platform_admin:
+            rows = list(
+                (
+                    await session.exec(
+                        select(TeamRecord)
+                        .where(TeamRecord.deleted_at.is_(None))
+                        .order_by(TeamRecord.name, TeamRecord.id)
+                    )
+                ).all()
+            )
+        else:
+            memberships = list(
+                (
+                    await session.exec(
+                        select(TeamMemberRecord).where(TeamMemberRecord.user_id == user.id)
+                    )
+                ).all()
+            )
+            team_ids = list(
+                dict.fromkeys(
+                    [auth.home_team_id, *(membership.team_id for membership in memberships)]
+                )
+            )
+            rows = list(
+                (
+                    await session.exec(
+                        select(TeamRecord).where(
+                            TeamRecord.id.in_(team_ids),
+                            TeamRecord.deleted_at.is_(None),
+                        )
+                    )
+                ).all()
+                if team_ids
+                else []
+            )
+            rows.sort(
+                key=lambda row: (
+                    row.id != auth.home_team_id,
+                    row.name.casefold(),
+                    row.id,
+                )
+            )
+    return DataEnvelope(
+        data=TeamScopesResponse(
+            home_team_id=auth.home_team_id,
+            is_platform_admin=auth.is_platform_admin,
+            teams=[TeamScope(id=row.id, name=row.name) for row in rows],
+            can_switch_team=auth.is_platform_admin or len(rows) > 1,
+        )
     )
 
 
-def _upstream_http_error(exc: ICUHUBError | ICUHUBTransportError) -> HTTPException:
-    if isinstance(exc, ICUHUBError):
-        return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"ICUHUB request failed ({exc.status_code}): {exc.title}",
-        )
-    return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+async def _god_tier_user(user: UserRecord = Depends(_real_user)) -> UserRecord:
+    if user.role != ROLE_ADMIN or getattr(user, "team_id", None) is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="God-tier admin required")
+    return user
 
 
-def _require_rest(settings: ICUHUBSettings) -> None:
-    if not settings.enabled:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ICUHUB integration is disabled")
-    if not settings.credential_configured:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ICUHUB bearer credential is not configured")
+def _string_list(raw: str | None) -> list[str]:
+    if raw is None:
+        return []
+    value = json.loads(raw)
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("Stored ICUHUB metadata is not a string list")
+    return value
 
 
-def _require_mcp(settings: ICUHUBSettings) -> None:
-    _require_rest(settings)
-    if not settings.mcp_enabled:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="ICUHUB MCP integration is disabled")
+def _connection_view(row: IcuHubConnectionMetadataRecord) -> IcuHubConnectionView:
+    return IcuHubConnectionView(
+        id=row.connection_id,
+        kind=row.kind,
+        slug=row.slug,
+        display_name=row.display_name,
+        status=row.status,
+        allowed_operations=_string_list(row.allowed_operations_json)
+        if row.allowed_operations_json is not None
+        else None,
+        manifest_version=row.manifest_version,
+        health_status=row.health_status,
+        last_health_at=row.last_health_at,
+        enrollment_status=row.enrollment_status,
+        configured_secrets=_string_list(row.configured_secrets_json),
+        last_synced_at=row.last_synced_at,
+    )
 
 
-@router.get("/settings", response_model=DataEnvelope[ICUHUBSettingsView])
-async def get_settings_view() -> DataEnvelope[ICUHUBSettingsView]:
-    return DataEnvelope(data=_view(await resolve_icuhub_settings()))
+def _snapshot_view(
+    snapshot: IcuHubLinkSnapshot, *, service_url: str | None = None
+) -> IcuHubLinkView:
+    link = snapshot.link
+    link_status = cast(
+        Literal[
+            "not_configured",
+            "unlinked",
+            "active",
+            "reauthorization_required",
+            "revoked",
+            "unavailable",
+        ],
+        ("unlinked" if snapshot.configured else "not_configured") if link is None else link.status,
+    )
+    return IcuHubLinkView(
+        configured=snapshot.configured,
+        service_url=service_url,
+        status=link_status,
+        account_label=link.account_label if link else None,
+        scopes=_string_list(link.scopes_json) if link else [],
+        grant_generation=link.grant_generation if link else None,
+        grant_id=link.grant_id if link and link.status == "active" else None,
+        linked_at=link.linked_at if link else None,
+        last_verified_at=link.last_verified_at if link else None,
+        revoked_at=link.revoked_at if link else None,
+        status_reason=link.status_reason if link else None,
+        connections=[_connection_view(row) for row in snapshot.connections],
+    )
 
 
-@router.put("/settings", response_model=DataEnvelope[ICUHUBSettingsView])
-async def update_settings(request: Request, body: ICUHUBSettingsUpdate) -> DataEnvelope[ICUHUBSettingsView]:
-    registry = get_config_registry(request)
-    key_map = {
-        "enabled": "icuhub_enabled",
-        "mcp_enabled": "icuhub_mcp_enabled",
-        "mcp_allow_writes": "icuhub_mcp_allow_writes",
-        "base_url": "icuhub_base_url",
-        "request_timeout_seconds": "icuhub_timeout_seconds",
-        "verify_tls": "icuhub_verify_tls",
-        "ca_bundle": "icuhub_ca_bundle",
-    }
+def _raise_safe(exc: IcuHubError) -> NoReturn:
+    if isinstance(exc, IcuHubUnavailableError):
+        raise HTTPException(status_code=503, detail="ICUHUB is unavailable") from exc
+    if isinstance(exc, IcuHubConfigurationError):
+        raise HTTPException(status_code=503, detail="ICUHUB is not configured") from exc
+    if isinstance(exc, IcuHubGrantNotFoundError):
+        raise HTTPException(status_code=404, detail="ICUHUB link not found") from exc
+    if isinstance(exc, (IcuHubGrantInactiveError, IcuHubGrantRequiredError)):
+        raise HTTPException(status_code=409, detail="ICUHUB reauthorization is required") from exc
+    if isinstance(exc, IcuHubRequestError):
+        raise HTTPException(
+            status_code=exc.status_code or 400, detail=exc.code
+        ) from exc
+    raise HTTPException(status_code=502, detail="ICUHUB operation failed") from exc
+
+
+@router.get("/me/integrations/icuhub", response_model=DataEnvelope[IcuHubLinkView])
+async def get_link(
+    user: UserRecord = Depends(_real_user),
+    service: IcuHubLinkService = Depends(_link_service),
+) -> DataEnvelope[IcuHubLinkView]:
     try:
-        for field, key in key_map.items():
-            if field not in body.model_fields_set:
-                continue
-            value = getattr(body, field)
-            if isinstance(value, bool):
-                encoded = str(value).lower()
-            elif value is None:
-                encoded = ""
-            else:
-                encoded = str(value)
-            await registry.set("platform", key, encoded)
-
-        if "credential" in body.model_fields_set:
-            store = SecretStore()
-            if body.credential is None:
-                await store.delete_provider_secret(ICUHUB_CREDENTIAL_KEY)
-            elif body.credential:
-                await store.upsert_provider_secret(ICUHUB_CREDENTIAL_KEY, body.credential)
-            # Empty string preserves the current credential.
-    except (ValueError, OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-    # Existing sessions are process-shared; terminate them after any security or
-    # endpoint change. Per-call authentication prevents stale bearer reuse.
-    await close_shared_sessions()
-    return DataEnvelope(data=_view(await resolve_icuhub_settings()))
-
-
-@router.get("/connections", response_model=DataEnvelope[list[Connection]])
-async def list_connections() -> DataEnvelope[list[Connection]]:
-    settings = await resolve_icuhub_settings()
-    _require_rest(settings)
-    try:
-        async with ICUHUBClient(settings) as client:
-            return DataEnvelope(data=await client.list_connections())
-    except (ICUHUBError, ICUHUBTransportError) as exc:
-        raise _upstream_http_error(exc) from exc
+        snapshot = await service.status(user)
+        settings = await service.settings(require_configured=False)
+    except IcuHubConfigurationError:
+        return DataEnvelope(data=IcuHubLinkView(configured=False, status="unavailable"))
+    except IcuHubError as exc:
+        _raise_safe(exc)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Invalid stored ICUHUB metadata") from exc
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
 
 
 @router.post(
-    "/connections",
-    response_model=DataEnvelope[Connection],
-    status_code=status.HTTP_201_CREATED,
+    "/me/integrations/icuhub/link",
+    response_model=DataEnvelope[IcuHubLinkStartResponse],
 )
-async def create_connection(body: ConnectionCreate) -> DataEnvelope[Connection]:
-    settings = await resolve_icuhub_settings()
-    _require_rest(settings)
+async def start_link(
+    response: Response,
+    body: IcuHubLinkStartRequest | None = None,
+    user: UserRecord = Depends(_real_user),
+    service: IcuHubLinkService = Depends(_link_service),
+) -> DataEnvelope[IcuHubLinkStartResponse]:
     try:
-        async with ICUHUBClient(settings) as client:
-            return DataEnvelope(data=await client.create_connection(body))
-    except (ICUHUBError, ICUHUBTransportError) as exc:
-        raise _upstream_http_error(exc) from exc
-
-
-@router.get("/mcp/tools", response_model=DataEnvelope[list[ICUHUBMcpToolView]])
-async def list_mcp_tools() -> DataEnvelope[list[ICUHUBMcpToolView]]:
-    settings = await resolve_icuhub_settings()
-    _require_mcp(settings)
-    bridge = make_bridge("icuhub", module_id="platform")
-    try:
-        specs = await bridge.list_tool_specs()
-    except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"ICUHUB MCP discovery failed: {type(exc).__name__}") from exc
-    tools = [
-        ICUHUBMcpToolView(
-            name=str(spec.get("name", "")),
-            description=str(spec.get("description", "")),
-            input_schema=spec.get("input_schema") or spec.get("inputSchema") or {},
-            annotations=spec.get("annotations") or {},
+        started = await service.start_link(
+            user,
+            authorization_mode=body.authorization_mode if body is not None else "full",
         )
-        for spec in specs
-    ]
-    return DataEnvelope(data=tools)
-
-
-async def _rest_probe(settings: ICUHUBSettings) -> ICUHUBRestProbe:
-    if not settings.enabled:
-        return ICUHUBRestProbe(status="disabled", detail="Integration disabled")
-    if not settings.credential_configured:
-        return ICUHUBRestProbe(status="not_configured", detail="Bearer credential not configured")
-    try:
-        async with ICUHUBClient(settings) as client:
-            await client.health()
-            await client.readiness()
-            connectors = await client.list_connectors()
-            connections = await client.list_connections()
-        return ICUHUBRestProbe(
-            status="ready",
-            http_status=status.HTTP_200_OK,
-            connector_count=len(connectors),
-            connection_count=len(connections),
-        )
-    except ICUHUBError as exc:
-        return ICUHUBRestProbe(status="error", http_status=exc.status_code, detail=exc.title)
-    except (ICUHUBTransportError, OSError, TimeoutError, RuntimeError, ValueError) as exc:
-        return ICUHUBRestProbe(status="error", detail=f"ICUHUB REST probe failed: {type(exc).__name__}")
-
-
-async def _mcp_probe(settings: ICUHUBSettings) -> ICUHUBMcpProbe:
-    if not settings.enabled or not settings.mcp_enabled:
-        return ICUHUBMcpProbe(status="disabled", detail="MCP integration disabled")
-    if not settings.credential_configured:
-        return ICUHUBMcpProbe(status="not_configured", detail="Bearer credential not configured")
-    try:
-        specs = await make_bridge("icuhub", module_id="platform").list_tool_specs()
-        return ICUHUBMcpProbe(status="ready", tool_count=len(specs))
-    except (OSError, TimeoutError, RuntimeError, ValueError) as exc:
-        return ICUHUBMcpProbe(status="error", detail=f"ICUHUB MCP probe failed: {type(exc).__name__}")
-
-
-@router.post("/probe", response_model=DataEnvelope[ICUHUBProbeView])
-async def probe() -> DataEnvelope[ICUHUBProbeView]:
-    settings = await resolve_icuhub_settings()
+    except IcuHubError as exc:
+        _raise_safe(exc)
+    response.set_cookie(
+        key=started.cookie_name,
+        value=started.cookie_value,
+        max_age=600,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path=started.cookie_path,
+    )
+    response.headers["Cache-Control"] = "no-store"
     return DataEnvelope(
-        data=ICUHUBProbeView(
-            checked_at=datetime.now(UTC),
-            rest=await _rest_probe(settings),
-            mcp=await _mcp_probe(settings),
+        data=IcuHubLinkStartResponse(
+            authorization_url=started.authorization_url,
+            expires_at=started.expires_at,
+        )
+    )
+
+
+async def _callback_user(request: Request) -> UserRecord:
+    raw = request.cookies.get(AILA_REFRESH_COOKIE)
+    if not raw:
+        raise HTTPException(status_code=401, detail="A real user session is required")
+    try:
+        payload = jwt.decode(raw, get_settings().jwt_secret_key, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(status_code=401, detail="A real user session is required") from exc
+    if payload.get("typ") != JWT_TYP_USER_REFRESH or not payload.get("user_id"):
+        raise HTTPException(status_code=401, detail="A real user session is required")
+    user_id = payload["user_id"]
+    token_hash = hashlib.sha256(raw.encode()).hexdigest()
+    async with async_session_scope() as session:
+        refresh = (
+            await session.exec(
+                select(RefreshTokenRecord).where(RefreshTokenRecord.token_hash == token_hash)
+            )
+        ).first()
+        user = await session.get(UserRecord, user_id)
+    if (
+        refresh is None
+        or refresh.revoked_at is not None
+        or refresh.user_id != user_id
+        or refresh.expires_at <= datetime.now(UTC)
+        or user is None
+        or not user.is_active
+    ):
+        raise HTTPException(status_code=401, detail="A real user session is required")
+    return user
+
+
+def _clear_transaction(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key=ICUHUB_TRANSACTION_COOKIE,
+        path=request.url.path,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+
+
+@router.get("/me/integrations/icuhub/callback", include_in_schema=False)
+async def finish_link(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    service: IcuHubLinkService = Depends(_link_service),
+) -> Response:
+    try:
+        settings = await service.settings()
+    except (IcuHubError, SQLAlchemyError, OSError):
+        response = JSONResponse(status_code=503, content={"detail": "ICUHUB linking is unavailable"})
+        _clear_transaction(response, request)
+        return response
+    try:
+        user = await _callback_user(request)
+    except HTTPException as exc:
+        response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        _clear_transaction(response, request)
+        return response
+    except (SQLAlchemyError, OSError):
+        response = JSONResponse(status_code=503, content={"detail": "ICUHUB linking is unavailable"})
+        _clear_transaction(response, request)
+        return response
+    outcome = "link_failed"
+    if error is not None and state:
+        try:
+            service.validate_link_state(
+                user,
+                state=state,
+                cookie_value=request.cookies.get(ICUHUB_TRANSACTION_COOKIE, ""),
+            )
+        except (IcuHubError, ValueError):
+            response = JSONResponse(status_code=400, content={"detail": "Invalid ICUHUB link state"})
+            _clear_transaction(response, request)
+            return response
+    if error is None and code and state:
+        try:
+            await service.complete_link(
+                user,
+                state=state,
+                code=code,
+                cookie_value=request.cookies.get(ICUHUB_TRANSACTION_COOKIE, ""),
+            )
+            outcome = "linked"
+        except (IcuHubError, SQLAlchemyError, OSError, ValueError):
+            outcome = "link_failed"
+    response = RedirectResponse(
+        service.return_url(settings, outcome), status_code=status.HTTP_303_SEE_OTHER
+    )
+    _clear_transaction(response, request)
+    return response
+
+
+@router.post(
+    "/me/integrations/icuhub/browser-token",
+    response_model=DataEnvelope[IcuHubBrowserTokenResponse],
+)
+async def browser_token(
+    body: IcuHubBrowserTokenRequest,
+    response: Response,
+    user: UserRecord = Depends(_real_user),
+    service: IcuHubLinkService = Depends(_link_service),
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[IcuHubBrowserTokenResponse]:
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["Pragma"] = "no-cache"
+    principal = None
+    try:
+        principal = await resolve_icuhub_principal(user.id, team_id=auth.team_id)
+        issued = await IcuHubTokenBroker(service.client).issue(
+            principal, "icuhub-api", body.scope
+        )
+        identity = await service.client.deployment_identity()
+    except IcuHubGrantInactiveError as exc:
+        if principal is not None:
+            await service.mark_grant_inactive(
+                user, grant_id=principal.grant_id, reason=str(exc)
+            )
+        _raise_safe(exc)
+    except IcuHubError as exc:
+        _raise_safe(exc)
+    return DataEnvelope(
+        data=IcuHubBrowserTokenResponse(
+            access_token=issued.access_token,
+            expires_at=issued.expires_at,
+            expires_in=issued.expires_in,
+            service_url=identity.base_url,
+            scope=issued.scope,
+        )
+    )
+
+
+@router.post(
+    "/me/integrations/icuhub/resync",
+    response_model=DataEnvelope[IcuHubLinkView],
+)
+async def resync_link(
+    user: UserRecord = Depends(_real_user),
+    service: IcuHubLinkService = Depends(_link_service),
+) -> DataEnvelope[IcuHubLinkView]:
+    try:
+        snapshot = await service.resync(user)
+        settings = await service.settings(require_configured=False)
+    except IcuHubError as exc:
+        _raise_safe(exc)
+    return DataEnvelope(data=_snapshot_view(
+        snapshot,
+        service_url=settings.base_url if settings.configured else None,
+    ))
+
+
+@router.delete("/me/integrations/icuhub/link", status_code=204)
+async def revoke_link(
+    user: UserRecord = Depends(_real_user),
+    service: IcuHubLinkService = Depends(_link_service),
+) -> Response:
+    try:
+        await service.revoke(user)
+    except IcuHubError as exc:
+        _raise_safe(exc)
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@router.get(
+    "/admin/integrations/icuhub/client",
+    response_model=DataEnvelope[IcuHubDeploymentClientView],
+)
+async def get_deployment_client(
+    request: Request,
+    admin: UserRecord = Depends(_god_tier_user),
+) -> DataEnvelope[IcuHubDeploymentClientView]:
+    del admin
+    settings = await load_deployment_settings(
+        get_config_registry(request), require_configured=False
+    )
+    return DataEnvelope(
+        data=IcuHubDeploymentClientView(
+            configured=settings.configured,
+            base_url=settings.base_url,
+            client_id=settings.client_id,
+            callback_url=settings.callback_url,
+            link_return_url=settings.link_return_url,
+            credential_configured=bool(settings.client_secret_ref),
+        )
+    )
+
+
+@router.put(
+    "/admin/integrations/icuhub/client",
+    response_model=DataEnvelope[IcuHubDeploymentClientView],
+)
+async def put_deployment_client(
+    request: Request,
+    body: IcuHubDeploymentClientRequest,
+    admin: UserRecord = Depends(_god_tier_user),
+) -> DataEnvelope[IcuHubDeploymentClientView]:
+    del admin
+    registry = get_config_registry(request)
+    try:
+        IcuHubDeploymentSettings(
+            base_url=body.base_url,
+            client_id=body.client_id,
+            client_secret_ref="pending",
+            callback_url=body.callback_url,
+            link_return_url=body.link_return_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid ICUHUB deployment configuration") from exc
+    await registry.register("icuhub", IcuHubDeploymentSettings)
+    store = SecretStore()
+    async with async_session_scope() as session:
+        record = await store.stage_secret(
+            session,
+            scope="icuhub-deployment",
+            secret_key="aila-client",
+            plaintext=body.client_secret.get_secret_value(),
+        )
+        await session.commit()
+    for key, value in {
+        "base_url": body.base_url,
+        "client_id": body.client_id,
+        "client_secret_ref": record.id,
+        "callback_url": body.callback_url,
+        "link_return_url": body.link_return_url,
+    }.items():
+        await registry.set("icuhub", key, value)
+    settings = await load_deployment_settings(
+        get_config_registry(request), require_configured=False
+    )
+    return DataEnvelope(
+        data=IcuHubDeploymentClientView(
+            configured=settings.configured,
+            base_url=settings.base_url,
+            client_id=settings.client_id,
+            callback_url=settings.callback_url,
+            link_return_url=settings.link_return_url,
+            credential_configured=True,
         )
     )

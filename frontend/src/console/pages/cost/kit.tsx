@@ -1,11 +1,19 @@
 /**
- * Shared domain contracts for `admin:cost`: cross-segment types, format
- * helpers, and chart primitives. Shared panels and async states come from
- * console/ui; this module retains only cost-specific behavior.
+ * Shared kit for the bespoke `admin:cost` page (req 47): cross-segment types,
+ * format helpers, and reusable chart primitives (SVG spend chart, DOM breakdown
+ * bars, stat cards). The three segment components (overview / detail / configs)
+ * and the page shell all import their contracts from here so nothing drifts.
+ *
+ * SVG presentation attributes read the same design tokens as the DOM surfaces,
+ * so the chart palette follows the active theme.
  */
 import type { JSX } from "react";
 
-import { Panel, QueryState } from "../../ui";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatCost } from "../badges";
 
 /* -------------------------------- types ---------------------------------- */
 
@@ -60,14 +68,19 @@ export interface CostDetailProps {
 
 /* ------------------------------- helpers --------------------------------- */
 
-export function fmtUsd(n: number): string {
-  const a = Math.abs(n);
-  const dp = a > 0 && a < 1 ? 4 : 2;
-  return "$" + n.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+export function fmtUsd(n: number | null | undefined): string {
+  return formatCost(n);
 }
 
 export function fmtInt(n: number): string {
   return n.toLocaleString();
+}
+
+export function formatPricingExclusions(unpricedCount: number, unknownPricingCount: number): string {
+  return [
+    unpricedCount > 0 ? `${fmtInt(unpricedCount)} unpriced` : "",
+    unknownPricingCount > 0 ? `${fmtInt(unknownPricingCount)} unknown pricing` : "",
+  ].filter(Boolean).join(" · ");
 }
 
 export function fmtPct(n: number): string {
@@ -97,15 +110,22 @@ export function apiErrMessage(err: unknown): string {
         const message = "message" in parsed ? parsed.message : null;
         if (typeof detail === "string") return detail;
         if (typeof message === "string") return message;
-        return "The request failed. Check the configuration and try again.";
       }
     } catch {
       // Plain-text errors are already readable.
     }
     return err.message;
   }
-  return "The request failed. Check the configuration and try again.";
+  return "request failed";
 }
+
+/* -------------------------------- colors --------------------------------- */
+
+export const CHART = {
+  accent: "var(--primary)",
+  grid: "var(--border)",
+  axis: "var(--muted-foreground)",
+} as const;
 
 /* ------------------------------- stat card ------------------------------- */
 
@@ -115,28 +135,27 @@ export function StatCard(props: {
   sub?: string;
   tone?: "accent" | "ok" | "warn" | "muted";
 }): JSX.Element {
-  const color =
-    props.tone === "ok"
-      ? "var(--status-ok)"
-      : props.tone === "warn"
-        ? "var(--status-warn)"
-        : props.tone === "accent"
-          ? "var(--accent)"
-          : "var(--text-primary)";
+  const valueClass =
+    props.tone === "warn"
+      ? "text-destructive"
+      : props.tone === "muted"
+        ? "text-muted-foreground"
+        : "text-primary";
   return (
-    <div className="cost-stat-card">
-      <div className="cost-stat-card__label">{props.label}</div>
-      <div className="cost-stat-card__value" style={{ color }}>{props.value}</div>
-      {props.sub ? <div className="cost-stat-card__sub">{props.sub}</div> : null}
-    </div>
+    <Card size="sm" className="min-w-30 flex-1 gap-1">
+      <CardContent className="flex flex-col gap-1">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">{props.label}</div>
+        <div className={`text-[22px] leading-none ${valueClass}`}>{props.value}</div>
+        {props.sub ? <div className="text-xs text-muted-foreground">{props.sub}</div> : null}
+      </CardContent>
+    </Card>
   );
 }
 
 /* ------------------------------ spend chart ------------------------------ */
 
-/** Inline SVG spend chart with a labelled local scroll region. Its minimum
- * width preserves 14px axis labels instead of scaling them down on narrow
- * screens; an optional native table exposes every exact value. */
+/** Inline-SVG spend-over-time bar chart. Uniform scale (preserveAspectRatio
+ *  meet) so bars + labels never distort. Empty -> honest note. */
 export function SpendChart(props: {
   points: { label: string; value: number }[];
   height?: number;
@@ -144,7 +163,11 @@ export function SpendChart(props: {
   const points = props.points;
   const height = props.height ?? 190;
   if (points.length === 0) {
-    return <p className="cost-note">No spend recorded in this window.</p>;
+    return (
+      <Empty style={{ minHeight: height }}>
+        <EmptyHeader><EmptyTitle>no spend recorded in this window</EmptyTitle></EmptyHeader>
+      </Empty>
+    );
   }
   const width = Math.max(560, points.length * 72);
   const padL = 12;
@@ -157,28 +180,30 @@ export function SpendChart(props: {
   const summary = points.map((point) => `${point.label}: ${fmtUsd(point.value)}`).join("; ");
   return (
     <>
-      <div className="cost-chart-region" role="region" aria-label="Spend chart" tabIndex={0}>
+      <div role="region" aria-label="Spend chart" tabIndex={0} className="max-w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", minWidth: width, height: "auto", display: "block" }}
+          className="block h-auto w-full"
+          style={{ minWidth: width }}
           preserveAspectRatio="xMidYMid meet"
           role="img"
-          aria-label={`Spend over time. ${summary}`}
+          aria-label="spend over time"
         >
-          <line x1={padL} y1={height - padB} x2={width - padR} y2={height - padB} stroke="var(--border)" strokeWidth={1} />
+          <desc>{summary}</desc>
+          <line x1={padL} y1={height - padB} x2={width - padR} y2={height - padB} stroke={CHART.grid} strokeWidth={1} />
           {points.map((point, index) => {
             const barHeight = (point.value / max) * (height - padB - padT);
             const x = padL + index * bandW + (bandW - barW) / 2;
             const y = height - padB - barHeight;
             return (
               <g key={`${point.label}-${index}`}>
-                <rect x={x} y={y} width={barW} height={Math.max(0, barHeight)} fill="var(--accent)" rx={2}>
+                <rect x={x} y={y} width={barW} height={Math.max(0, barHeight)} fill={CHART.accent} rx={2}>
                   <title>{`${point.label}: ${fmtUsd(point.value)}`}</title>
                 </rect>
                 <text
                   x={padL + index * bandW + bandW / 2}
                   y={height - padB + 24}
-                  fill="var(--text-muted)"
+                  fill={CHART.axis}
                   fontSize={14}
                   fontFamily="var(--font-sans)"
                   textAnchor="middle"
@@ -190,21 +215,21 @@ export function SpendChart(props: {
           })}
         </svg>
       </div>
-      <details className="cost-chart-details">
-        <summary>View exact spend values</summary>
-        <div className="cost-table-region" role="region" aria-label="Exact spend values" tabIndex={0}>
-          <table className="cost-table">
-            <caption className="ui-sr-only">Exact monthly spend values</caption>
-            <thead><tr><th scope="col">Month</th><th scope="col" className="cost-numeric">Cost</th></tr></thead>
-            <tbody>
+      <details>
+        <summary className="cursor-pointer text-sm text-muted-foreground">View exact spend values</summary>
+        <div role="region" aria-label="Exact spend values" tabIndex={0} className="max-w-full overflow-x-auto rounded-md border border-border">
+          <Table>
+            <TableCaption className="sr-only">Exact monthly spend values</TableCaption>
+            <TableHeader><TableRow><TableHead scope="col">Month</TableHead><TableHead scope="col" className="text-right">Cost</TableHead></TableRow></TableHeader>
+            <TableBody>
               {points.map((point, index) => (
-                <tr key={`${point.label}-value-${index}`}>
-                  <th scope="row">{point.label}</th>
-                  <td className="cost-numeric">{fmtUsd(point.value)}</td>
-                </tr>
+                <TableRow key={`${point.label}-value-${index}`}>
+                  <TableCell className="font-medium">{point.label}</TableCell>
+                  <TableCell className="text-right">{fmtUsd(point.value)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
       </details>
     </>
@@ -221,60 +246,62 @@ export interface BreakdownItem {
 }
 
 /** DOM horizontal-bar breakdown panel. Each row is a drill-in button when
- * `onPick` is set; `activeKey` marks the selected dimension. */
+ *  `onPick` is set; `activeKey` marks the selected dimension. */
 export function BreakdownBars(props: {
   title: string;
   items: BreakdownItem[];
   activeKey?: string | null;
   onPick?: (key: string) => void;
-  loading?: boolean;
-  error?: unknown;
-  onRetry?: () => void;
   empty?: string;
   foot?: string;
 }): JSX.Element {
   const items = props.items;
   const max = Math.max(1e-9, ...items.map((item) => item.value));
   return (
-    <Panel title={props.title}>
-      <QueryState
-        loading={props.loading}
-        error={props.error}
-        empty={!props.loading && !props.error && items.length === 0}
-        emptyTitle="No activity"
-        emptyText={props.empty ?? "There is no data in this window."}
-        onRetry={props.onRetry}
-      >
-        <div className="cost-breakdown-rows">
+    <section className="flex min-h-0 w-full flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <header className="flex h-8 items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span className="text-foreground">{props.title}</span>
+      </header>
+      {items.length === 0 ? (
+        <Empty><EmptyHeader><EmptyTitle>{props.empty ?? "no data in this window"}</EmptyTitle></EmptyHeader></Empty>
+      ) : (
+        <div className="p-3">
           {items.map((item) => {
             const pct = (item.value / max) * 100;
             const active = props.activeKey === item.key;
+            const dimension = props.title.replace(/^by\s+/i, "");
+            const callCount = item.count == null
+              ? null
+              : `${fmtInt(item.count)} ${item.count === 1 ? "call" : "calls"}`;
             return (
-              <button
+              <Button
                 key={item.key}
                 type="button"
-                className="cost-breakdown-row"
+                variant="ghost"
                 disabled={!props.onPick}
                 onClick={() => props.onPick?.(item.key)}
                 aria-pressed={active}
                 aria-label={props.onPick
-                  ? `Filter ${props.title.toLowerCase()}: ${item.label}. Cost ${fmtUsd(item.value)}${item.count != null ? `, ${fmtInt(item.count)} calls` : ""}.`
+                  ? `Filter by ${dimension}: ${item.label}. Cost ${fmtUsd(item.value)}${callCount ? `, ${callCount}` : ""}.`
                   : undefined}
+                className={`grid h-auto w-full grid-cols-[minmax(90px,150px)_1fr_minmax(90px,auto)] items-center gap-2 whitespace-normal rounded-md border px-2 py-1 text-left ${active ? "border-primary bg-primary/10" : "border-transparent"}`}
               >
-                <span className="cost-breakdown-label">{item.label}</span>
-                <span className="cost-bar-track" aria-hidden="true">
-                  <span className="cost-bar-fill" style={{ width: `${pct}%` }} />
+                <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[13px]" title={item.label}>
+                  {item.label}
                 </span>
-                <span className="cost-numeric">
-                  <span>{fmtUsd(item.value)}</span>
-                  {item.count != null ? <span className="cost-breakdown-count">{fmtInt(item.count)} calls</span> : null}
+                <span className="h-2 overflow-hidden rounded-sm bg-muted">
+                  <span className="block h-full bg-primary/70" style={{ width: `${pct}%` }} />
                 </span>
-              </button>
+                <span className="text-right whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                  {fmtUsd(item.value)}{callCount ? ` · ${callCount}` : ""}
+                </span>
+              </Button>
             );
           })}
+          {props.foot ? <p className="pt-2 text-[13px] tracking-[0.03em] text-muted-foreground">{props.foot}</p> : null}
         </div>
-        {props.foot ? <p className="cost-note cost-note--metadata">{props.foot}</p> : null}
-      </QueryState>
-    </Panel>
+      )}
+    </section>
   );
 }

@@ -10,11 +10,14 @@
 import { useId, useState } from "react";
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { apiFetch } from "../../api/client";
 import type { Investigation } from "../../api/types";
-import { css } from "../css";
-import { QueryState } from "../ui";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import TargetInvestigations from "./TargetInvestigations";
 
@@ -36,16 +39,6 @@ export interface WorkspaceTargetsProps {
   onOpenXray: (inv: Investigation) => void;
 }
 
-const rootStyle = css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-2);min-width:0;font-family:var(--font-sans);font-size:var(--text-body);");
-const listStyle = css("display:flex;flex-direction:column;gap:var(--space-2);margin:0;padding:0;list-style:none;");
-const metaStyle = css("font-size:var(--text-meta);color:var(--text-muted);");
-
-function targetRowCss(active: boolean) {
-  return css(
-    `display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);width:100%;min-height:40px;padding:var(--space-2) var(--space-3);border:1px solid ${active ? "var(--accent)" : "var(--border-faint)"};border-radius:var(--radius-sm);background:${active ? "var(--surface-hover)" : "var(--surface-sunk)"};color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);text-align:left;cursor:pointer;`,
-  );
-}
-
 export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investigationsEndpoint, onOpenXray }: WorkspaceTargetsProps): JSX.Element {
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   const idPrefix = useId();
@@ -58,57 +51,73 @@ export default function WorkspaceTargets({ workspaceId, targetsEndpoint, investi
   });
   const targets = q.data ?? [];
 
-  return (
-    <section style={rootStyle} aria-label="Workspace targets">
-      <div style={css("display:flex;align-items:baseline;gap:var(--space-2);")}>
-        <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Targets</h3>
-        {q.isSuccess ? <span style={metaStyle}>{targets.length} total</span> : null}
+  if (q.isLoading && !q.data) {
+    return (
+      <div className="col-span-full flex items-center gap-2 text-sm text-muted-foreground" role="status">
+        <Spinner aria-label="Loading targets" />
+        <span>loading targets…</span>
       </div>
-      {q.isLoading && !q.data ? <QueryState loading /> : null}
-      {q.isError ? <QueryState error={q.error} onRetry={() => { void q.refetch(); }} /> : null}
-      {q.isError && targets.length > 0 ? <p style={{ ...metaStyle, margin: 0, fontSize: "var(--text-body)", color: "var(--text-primary)" }}>Showing the last loaded targets.</p> : null}
-      {!q.isLoading && !q.isError && targets.length === 0 ? (
-        <QueryState empty emptyTitle="No targets yet" emptyText="This workspace does not contain any targets." />
+    );
+  }
+  if (q.isError && targets.length === 0) {
+    return (
+      <Alert variant="destructive" className="col-span-full">
+        <AlertTitle>could not load targets</AlertTitle>
+        <AlertDescription>{q.error instanceof Error ? q.error.message : "request failed"}</AlertDescription>
+        <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry targets</Button></AlertAction>
+      </Alert>
+    );
+  }
+  if (targets.length === 0) {
+    return (
+      <Empty className="col-span-full gap-0 border-0 p-3">
+        <EmptyDescription>no targets in this workspace.</EmptyDescription>
+      </Empty>
+    );
+  }
+
+  return (
+    <div className="col-span-full flex min-w-0 flex-col gap-1">
+      {q.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Showing the last loaded targets</AlertTitle>
+          <AlertDescription>{q.error instanceof Error ? q.error.message : "The latest refresh failed."}</AlertDescription>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry targets</Button></AlertAction>
+        </Alert>
       ) : null}
-      {targets.length > 0 ? (
-        <ul style={listStyle}>
-          {targets.map((t) => {
-            const active = openTarget === t.id;
-            const label = t.display_name || t.id;
-            const regionId = `${idPrefix}-target-${t.id}`;
-            return (
-              <li key={t.id} style={css("display:flex;flex-direction:column;gap:var(--space-2);min-width:0;")}>
-                <button
-                  type="button"
-                  aria-expanded={active}
-                  aria-controls={active ? regionId : undefined}
-                  aria-label={`${active ? "Hide" : "Show"} investigations for ${label}`}
-                  onClick={() => setOpenTarget((cur) => (cur === t.id ? null : t.id))}
-                  style={targetRowCss(active)}
-                >
-                  <span style={css("flex:1 1 220px;min-width:0;overflow-wrap:anywhere;")}>{label}</span>
-                  <span style={metaStyle}>Kind: {t.kind ?? "Not specified"}</span>
-                  {t.status ? <span style={metaStyle}>Target status:</span> : null}
-                  {t.status ? <StatusBadge value={t.status} /> : null}
-                  {t.analysis_state ? <span style={metaStyle}>Analysis:</span> : null}
-                  {t.analysis_state ? <StatusBadge value={t.analysis_state} /> : null}
-                  <span aria-hidden="true">{active ? "Hide ▲" : "Show ▼"}</span>
-                </button>
-                {active ? (
-                  <div
-                    id={regionId}
-                    role="region"
-                    aria-label={`Investigations for ${label}`}
-                    style={css("min-width:0;padding:var(--space-2);border-left:2px solid var(--border-soft);")}
-                  >
-                    <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
-    </section>
+      <div className="mb-1 text-xs uppercase tracking-widest text-muted-foreground">
+        targets ({targets.length})
+      </div>
+      {targets.map((t, index) => {
+        const active = openTarget === t.id;
+        const label = t.display_name || t.id;
+        const regionId = `${idPrefix}-target-${index}`;
+        return (
+          <div key={t.id} className="flex min-w-0 flex-col">
+            <Button
+              type="button"
+              variant={active ? "secondary" : "ghost"}
+              className="h-auto w-full min-w-0 justify-start gap-2 rounded-none border-b border-border px-2 py-2 text-left font-mono text-[13px] font-normal"
+              aria-expanded={active}
+              aria-controls={active ? regionId : undefined}
+              aria-label={`${active ? "Hide" : "Show"} investigations for ${label}`}
+              title={`${active ? "hide" : "show"} investigations for ${label}`}
+              onClick={() => setOpenTarget((cur) => (cur === t.id ? null : t.id))}
+            >
+              <span className="min-w-0 flex-1 break-words">{label}</span>
+              <StatusBadge value={t.kind ?? "—"} tone="muted" />
+              {t.status ? <StatusBadge value={t.status} /> : null}
+              {t.analysis_state ? <StatusBadge value={t.analysis_state} /> : null}
+              {active ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            </Button>
+            {active ? (
+              <div id={regionId} role="region" aria-label={`Investigations for ${label}`} className="grid pb-2 pl-4 pt-1">
+                <TargetInvestigations targetId={t.id} endpoint={investigationsEndpoint} onOpenXray={onOpenXray} />
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
   );
 }

@@ -6,48 +6,25 @@
     <meta name="description" content="AILA (AI Lab Assistant) console." />
     <title>AILA Console</title>
     <link rel="icon" type="image/svg+xml" href="/aila-monogram.svg" />
+    <link rel="preload" href="/fonts/familjen-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/MonaspaceXenon-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/Apoc-Revelations-Trial-Regular.otf" as="font" type="font/otf" crossorigin />
+    <link rel="preload" href="/fonts/Apoc-Revelations-Trial-Light.otf" as="font" type="font/otf" crossorigin />
 
     <!--
       #47 -- Content-Security-Policy (defence-in-depth XSS mitigation).
-      Clickjacking protection (frame-ancestors) is delivered by the backend
-      SecurityHeadersMiddleware, not here -- browsers ignore frame-ancestors
-      in a <meta> (#225).
+      The production TLS proxy also emits CSP as an HTTP header. Clickjacking
+      protection (frame-ancestors and X-Frame-Options) must be delivered there:
+      browsers ignore frame-ancestors in a <meta> (#225).
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' http: https: ws: wss:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' http: https: ws: wss:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
 
-    <!--
-      #47 -- flash-free theme init as an external script so no inline
-      script is required for the CSP above. Blocking + head-placed so it
-      runs synchronously before <body> renders. Single AILA theme.
-    -->
+    <!-- Blocking, head-placed theme bootstrap prevents a first-paint flash. -->
     <script src="/theme-init.js"></script>
-
-    <!--
-      AILA design system fonts.
-        Display / emphasis = Apoc Revelations (self-hosted .otf)
-        Mono               = Spline Sans Mono (Google Fonts)
-        Body / UI          = Familjen Grotesk (Google Fonts)
-        Fallbacks          = Newsreader (serif), ui-monospace (mono)
-      The self-hosted display face is preloaded so the shell paints
-      in-brand on first frame; @font-face lives in globals.css.
-    -->
-    <link
-      rel="preload"
-      href="/fonts/Apoc-Revelations-Trial-Light.otf"
-      as="font"
-      type="font/otf"
-      crossorigin
-    />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300;0,6..72,400;0,6..72,500;1,6..72,300;1,6..72,400&family=Familjen+Grotesk:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Spline+Sans+Mono:ital,wght@0,300..700;1,300..700&display=swap"
-    />
   </head>
   <body>
     <div id="root"></div>

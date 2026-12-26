@@ -4,13 +4,14 @@
  * chat-reachable wizard renders inside -- IntakeWizard, ScanWizard, SystemForm,
  * UploadForm, and any wizard a sibling spec adds. It owns the `step N of M`
  * strip, the invalid-field summary that blocks Next, the Back / Next / Finish
- * controls, the progress segments, and the inline backend-error + Retry row.
+ * controls, the stock progress bar, and the inline backend-error + Retry row.
  * Consumers own the per-step body, declare the step list, and compute the
  * current step's field issues.
  *
  * The catalog (`WizardDef`, registry.ts) is the single source both the chat
- * `+ open wizard` picker and dante's `open_wizard` action resolve through, so
- * the chat can never offer a wizard that has no working implementation. */
+ * `+ open wizard` picker and confirmed generic wizard operation bindings
+ * resolve through, so the chat can never offer a wizard that has no working
+ * implementation. */
 
 import type { ReactNode } from "react";
 
@@ -57,10 +58,14 @@ export interface WizardShellProps {
   onNext: () => void;
   /** Primary action on the last step. */
   onFinish: () => void;
-  /** Override the primary / back control labels. */
+  /** Override the primary / back / cancel control labels. */
   nextLabel?: string;
   finishLabel?: string;
   backLabel?: string;
+  cancelLabel?: string;
+  /** Optional cancellation action. When supplied, Cancel is available on
+   * every step and remains disabled during in-flight work. */
+  onCancel?: () => void;
   /** In-flight backend/mutation work: disables the primary control and shows a
    * pending label. */
   busy?: boolean;

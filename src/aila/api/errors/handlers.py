@@ -31,6 +31,7 @@ from aila.api.errors.envelope import ErrorEnvelope
 from aila.api.errors.hints import ERROR_HINTS
 from aila.api.metrics import AILA_API_ERROR_ENVELOPE_COUNTER
 from aila.platform.exceptions import AILAError
+from aila.platform.services.git_source import redact_git_source_text
 
 __all__ = [
     "generic_error_handler",
@@ -175,11 +176,25 @@ async def validation_error_handler(
     request: Request, exc: Exception
 ) -> JSONResponse:
     """Envelope handler for FastAPI :class:`RequestValidationError` (HTTP 422)."""
+    if isinstance(exc, RequestValidationError):
+        raw_errors = exc.errors()
+    else:
+        raw_errors = []
+    # Match the sanitized Phase-80 projection: never log Pydantic's `input`
+    # or `ctx`, which can contain the complete rejected request body.
+    safe_errors = [
+        {
+            "loc": [redact_git_source_text(str(part)) for part in err.get("loc", ())],
+            "msg": redact_git_source_text(str(err.get("msg", ""))),
+            "type": str(err.get("type", "")),
+        }
+        for err in raw_errors
+    ]
     log.warning(
         "api_validation_error",
         path=request.url.path,
         method=request.method,
-        errors=exc.errors() if hasattr(exc, "errors") else str(exc),
+        errors=safe_errors,
         client=request.client.host if request.client else None,
     )
     envelope = ErrorEnvelope(

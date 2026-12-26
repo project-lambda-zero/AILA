@@ -10,7 +10,7 @@ Per D-53 refactor:
     before creating the project row.
   - VRProjectSummary no longer exposes target_class / input_source /
     target_format -- those live on VRTargetSummary, exposed via a
-    separate /api/vr/targets endpoint.
+    separate /vr/targets endpoint.
 
 The TargetClass / TargetFormat / InputSource StrEnums are preserved for
 the ingestion spec shape and continue to be used by the workstation-side
@@ -75,6 +75,8 @@ class InputSource(StrEnum):
 
     UPLOAD = "upload"
     GIT_REPO = "git_repo"
+    ICUHUB = "icuhub"
+    SOURCE_ARCHIVE = "source_archive"
     HTTP_URL = "http_url"
 
 
@@ -113,6 +115,18 @@ class TargetIngestionSpec(BaseModel):
         default=None,
         description="Git repository URL. Required when input_source=git_repo.",
     )
+    icuhub_connection_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description="Grant-selected source-control connection for input_source=icuhub.",
+    )
+    icuhub_repository: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1024,
+        description="Provider repository path; omitted for generic_git connections.",
+    )
     vulnerable_ref: str | None = Field(
         default=None,
         description="Git ref for the vulnerable version.",
@@ -138,6 +152,20 @@ class TargetIngestionSpec(BaseModel):
     binary_id: str | None = Field(
         default=None,
         description="Existing MCP binary_id. When set, skips upload/transfer.",
+    )
+
+    materialization_id: str | None = Field(
+        default=None,
+        description="Server-generated target id binding staged archive storage.",
+    )
+    source_path: str | None = Field(
+        default=None,
+        description="Server-generated extracted source root for source_archive input.",
+    )
+    source_archive_size_bytes: int | None = Field(
+        default=None,
+        ge=1,
+        description="Server-computed source archive byte count.",
     )
 
 
@@ -193,7 +221,7 @@ class VRProjectSummary(BaseModel):
     """Read-only summary of a VR project.
 
     Target metadata (target_class, input_source, format, etc) is no longer
-    exposed here -- call /api/vr/targets/{target_id} for the full target.
+    exposed here -- call /vr/targets/{target_id} for the full target.
     """
 
     model_config = ConfigDict(extra="forbid")

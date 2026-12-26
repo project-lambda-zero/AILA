@@ -4,6 +4,13 @@ import { useAuth } from "./auth";
 import { API_BASE, ApiError, apiFetch, apiFetchEnvelope } from "./client";
 import { asRecord, readStr } from "./parse";
 
+/** Canonical task detail envelope returned by GET /tasks/{task_id}. */
+export interface TaskEnvelope<T> {
+  data: T;
+  error: null;
+  meta: Record<string, unknown>;
+}
+
 /** Minimal task projection shared by every UI that polls background work. */
 export interface TaskStatusView {
   status: string;
@@ -22,7 +29,7 @@ export const TASK_TERMINAL: Record<string, true> = {
 export function useTaskStatus(taskId: string | null) {
   return useQuery({
     queryKey: ["task", taskId],
-    queryFn: () => apiFetchEnvelope<TaskStatusView>(`/tasks/${encodeURIComponent(taskId ?? "")}`),
+    queryFn: () => fetchTaskStatus(taskId ?? ""),
     enabled: taskId !== null,
     retry: (count, error) => error instanceof ApiError && error.status === 404 && count < 5,
     refetchInterval: (query) => {
@@ -87,4 +94,10 @@ export async function downloadTaskResultArtifact(taskId: string, fallbackFilenam
     ? readStr(result, "filename") ?? readStr(result, "file_name") ?? readStr(result, "artifact_filename")
     : null;
   await downloadTaskArtifact(taskId, filename ?? fallbackFilename);
+}
+
+/** Fetch and unwrap one task status without exposing transport metadata to pollers. */
+export async function fetchTaskStatus(taskId: string): Promise<TaskStatusView> {
+  const envelope = await apiFetchEnvelope<TaskEnvelope<TaskStatusView>>(`/tasks/${encodeURIComponent(taskId)}`);
+  return envelope.data;
 }

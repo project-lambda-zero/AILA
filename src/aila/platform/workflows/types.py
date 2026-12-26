@@ -361,7 +361,7 @@ class WorkflowDefinition:
     """Immutable specification of a workflow's state graph.
 
     ``definition_id`` is a stable identifier (e.g.
-    ``"vulnerability.analyze_fleet.v1"``). Change the version suffix when
+    ``"vulnerability.full_analysis.v1"``). Change the version suffix when
     the state graph changes in a way that would break in-flight runs.
 
     ``states`` is a mapping from state name to ``StateSpec``. Reserved

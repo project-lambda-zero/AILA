@@ -141,22 +141,26 @@ async def test_no_cve_hook_yields_empty_cve_intel() -> None:
 
 
 @pytest.mark.usefixtures("test_db")
-async def test_status_locked_emits_clean_exit() -> None:
-    """A paused investigation skips setup and emits a status_locked exit."""
-    inv_id = await _seed_inv(InvestigationStatus.PAUSED)
+@pytest.mark.parametrize(
+    "locked_status",
+    [InvestigationStatus.PAUSED, InvestigationStatus.CANCELLED],
+)
+async def test_status_locked_emits_clean_exit(locked_status) -> None:
+    """Paused/cancelled investigations skip setup and emit a locked exit."""
+    inv_id = await _seed_inv(locked_status)
     spawn_calls: list[dict] = []
     handler = _make_handler(spawn_calls, cve=True)
 
     result = await handler({"investigation_id": inv_id}, None)
 
     assert result.next_state == "investigation_emit"
-    assert result.output["exit_reason"] == "status_locked:paused"
+    assert result.output["exit_reason"] == f"status_locked:{locked_status.value}"
     assert spawn_calls == []  # locked exit never spawns
     async with UnitOfWork() as uow:
         inv = (await uow.session.exec(
             select(VRInvestigationRecord).where(VRInvestigationRecord.id == inv_id),
         )).first()
-    assert inv.status == InvestigationStatus.PAUSED.value  # not flipped
+    assert inv.status == locked_status.value  # not flipped
 
 
 @pytest.mark.usefixtures("test_db")
@@ -200,3 +204,54 @@ async def test_orphan_active_branches_abandoned_on_fresh_fork() -> None:
         )).first()
     assert orphan_row.status == "abandoned"
     assert orphan_row.closed_reason.startswith("superseded_by_reenqueue_self_heal:")
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_bare_recovery_hydrates_durable_brakes_and_lifetime_clock() -> None:
+    inv_id = await _seed_inv(InvestigationStatus.RUNNING)
+    branch_id = await _seed_branch(inv_id, status="active", persona="halvar")
+    async with UnitOfWork() as uow:
+        branch = await uow.session.get(VRInvestigationBranchRecord, branch_id)
+        branch.auto_continue_count = 29
+        branch.stagnation_count = 4
+        branch.stagnation_prev_signature = "stable-signature"
+        branch.dispatch_visited_json = '["investigation_loop","research"]'
+        branch.index_wait_count = 7
+        branch.reserve_verify_attempt = 1
+        uow.session.add(branch)
+        await uow.session.commit()
+
+    handler = _make_handler([], cve=False)
+    first = await handler(
+        {"investigation_id": inv_id, "branch_id": branch_id}, None,
+    )
+
+    assert first.output["_auto_continue_count"] == 29
+    assert first.output["_stagnation_count"] == 4
+    assert first.output["_stagnation_prev_signature"] == "stable-signature"
+    assert first.output["_dispatch_visited"] == ["investigation_loop", "research"]
+    assert first.output["_index_wait_count"] == 7
+    assert first.output["_reserve_verify_attempt"] == 1
+
+    async with UnitOfWork() as uow:
+        inv = await uow.session.get(VRInvestigationRecord, inv_id)
+        lifetime_start = inv.first_started_at
+        assert lifetime_start is not None
+        inv.started_at = None
+        uow.session.add(inv)
+        await uow.session.commit()
+
+    second = await handler(
+        {"investigation_id": inv_id, "branch_id": branch_id}, None,
+    )
+    assert second.output["_auto_continue_count"] == 29
+    assert second.output["_stagnation_count"] == 4
+    assert second.output["_index_wait_count"] == 7
+    assert second.output["_reserve_verify_attempt"] == 1
+    async with UnitOfWork() as uow:
+        inv = await uow.session.get(VRInvestigationRecord, inv_id)
+        branch = await uow.session.get(VRInvestigationBranchRecord, branch_id)
+    assert inv.first_started_at == lifetime_start
+    assert inv.started_at is not None
+    assert branch.auto_continue_count == 29
+    assert branch.dispatch_visited_json == '["investigation_loop","research"]'

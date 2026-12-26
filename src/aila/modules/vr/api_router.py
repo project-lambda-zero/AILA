@@ -11,16 +11,17 @@ D-26; total counts go in ``meta`` via ``PaginatedMeta``.
 from __future__ import annotations
 
 import asyncio
-import json
 import json as _json
 import logging
 from collections.abc import AsyncGenerator
-from typing import Any, Literal
+from typing import Any, Literal, cast
+from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import Table
 from sqlalchemy import exists as sa_exists
 from sqlalchemy import func as sa_func
 from sqlalchemy import or_ as sa_or
@@ -31,10 +32,14 @@ from sqlmodel import select
 from aila.api.deps import get_task_queue
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
+from aila.api.schemas.tasks import TaskActionResponse
 from aila.modules.vr.services.outcome_polarity import derive_outcome_polarity
+from aila.modules.vr.services.target_summary import build_target_summary
 from aila.platform.config_base import ModuleConfigReader, _shared_registry
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.auth import AuthContext, require_auth
+from aila.platform.llm.cost_record import LLMCostRecord
+from aila.platform.llm.idempotency_cache import purge_for_investigation
 from aila.platform.services.factory import ServiceFactory
 from aila.platform.services.http import build_async_http_client
 from aila.platform.services.investigation_cost import (
@@ -46,6 +51,7 @@ from aila.platform.services.investigation_summaries import (
     build_message_summary,
     build_outcome_summary,
 )
+from aila.platform.services.runtime import run_blocking_io
 from aila.platform.services.ssrf import SSRFBlockedError, endpoint_of
 from aila.platform.uow import UnitOfWork
 from aila.storage.db_models import WorkflowStateCursor
@@ -90,7 +96,6 @@ from .contracts import (
     SenderKind,
     StrategyBranchSpawn,
     TargetKind,
-    TargetStatus,
     VRBranchSummary,
     VRCVERecordCreate,
     VRDisclosureSubmissionCreate,
@@ -129,12 +134,21 @@ from .contracts import (
     WorkspaceStatus,
     WorkspaceTheme,
 )
+from .contracts.target import (
+    normalize_source_descriptor,
+    public_target_descriptor,
+    source_descriptor_generation,
+)
 from .db_models import (
     VRInvestigationBranchRecord,
     VRInvestigationMessageRecord,
     VRInvestigationOutcomeRecord,
+    VRInvestigationOutcomeReviewRecord,
     VRInvestigationRecord,
 )
+from .sast.contracts import SastAuditAggregate, SastAuditDispatchResponse
+from .services.outcome_review import compute_quorum
+from .sse_cursor import format_event_id, resolve_stream_cursor
 from .workflow.task import (
     run_vr_claim_verifier,
     run_vr_investigate,
@@ -148,6 +162,64 @@ _SSE_HEARTBEAT_S = 15.0
 _SSE_BATCH_LIMIT = 100
 
 
+async def _root_icuhub_grant(
+    auth: AuthContext,
+    *,
+    grant_id: str | None = None,
+    required: bool = False,
+) -> str | None:
+    from aila.platform.services.icuhub import IcuHubGrantNotFoundError, IcuHubPrincipalError
+    from aila.platform.tasks.queue import resolve_root_icuhub_grant
+
+    try:
+        return await resolve_root_icuhub_grant(
+            auth_type=auth.auth_type,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            grant_id=grant_id,
+            required=required,
+        )
+    except IcuHubGrantNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+
+async def _validate_icuhub_source(
+    auth: AuthContext,
+    descriptor: dict[str, Any],
+    grant_id: str | None,
+) -> dict[str, Any]:
+    from aila.platform.services.icuhub import (
+        IcuHubPrincipalError,
+        IcuHubRequestError,
+        IcuHubUnavailableError,
+        resolve_icuhub_principal,
+    )
+    from aila.platform.services.source_materialization import (
+        SourceSelectionError,
+        validate_selected_icuhub_source,
+    )
+
+    if grant_id is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="an active personal ICUHUB grant is required")
+    try:
+        principal = await resolve_icuhub_principal(
+            auth.user_id,
+            team_id=auth.team_id,
+            grant_id=grant_id,
+        )
+        return await validate_selected_icuhub_source(descriptor, principal)
+    except SourceSelectionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except IcuHubUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except IcuHubRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 def _infer_target_kind(spec: Any) -> TargetKind:
     """Infer a TargetKind from an ingestion spec's input_source + target_format.
 
@@ -156,7 +228,7 @@ def _infer_target_kind(spec: Any) -> TargetKind:
     Archive-class formats (APK/IPA/JAR/.NET) get their own TargetKind so
     enrichment routes them through the appropriate toolchain.
     """
-    if spec.input_source.value == "git_repo":
+    if spec.input_source.value in {"git_repo", "icuhub", "source_archive"}:
         return TargetKind.SOURCE_REPO
     fmt = spec.target_format.value if spec.target_format else None
     if fmt == "apk":
@@ -170,7 +242,7 @@ def _infer_target_kind(spec: Any) -> TargetKind:
     return TargetKind.NATIVE_BINARY
 
 
-def _descriptor_from_spec(spec: Any) -> str:
+def _descriptor_from_spec(spec: Any, *, server_transition: bool = False) -> str:
     """Serialize a TargetIngestionSpec into a vr_targets.descriptor_json string.
 
     The descriptor captures kind-specific identification so the workflow
@@ -179,6 +251,9 @@ def _descriptor_from_spec(spec: Any) -> str:
     """
     import json as _json
 
+    from aila.platform.services.git_source import normalize_git_ref
+    from aila.platform.services.source_materialization import normalize_icuhub_ref
+
     descriptor: dict[str, Any] = {
         "input_source": spec.input_source.value,
         "target_format": spec.target_format.value if spec.target_format else None,
@@ -186,14 +261,50 @@ def _descriptor_from_spec(spec: Any) -> str:
         "source_available": spec.source_available,
     }
     for field in (
-        "upload_filename", "upload_sha256", "repo_url", "vulnerable_ref",
-        "patched_ref", "build_command", "build_artifact", "download_url",
-        "binary_id",
+        "upload_filename", "upload_sha256", "repo_url", "icuhub_connection_id",
+        "icuhub_repository", "vulnerable_ref", "patched_ref", "build_command",
+        "build_artifact", "download_url", "binary_id",
     ):
         value = getattr(spec, field, None)
         if value is not None:
             descriptor[field] = value
+    if spec.input_source.value == "git_repo":
+        for field in ("vulnerable_ref", "patched_ref"):
+            if descriptor.get(field) is not None:
+                descriptor[field] = normalize_git_ref(descriptor[field])
+    elif spec.input_source.value == "icuhub":
+        for field in ("vulnerable_ref", "patched_ref"):
+            if descriptor.get(field) is not None:
+                descriptor[field] = normalize_icuhub_ref(descriptor[field])
+        descriptor["ref"] = descriptor.get("patched_ref") or descriptor.get("vulnerable_ref")
+    elif spec.input_source.value == "source_archive":
+        if not server_transition:
+            raise ValueError("source_archive projects require the multipart archive upload endpoint")
+        descriptor.update({
+            "source_archive_name": spec.upload_filename,
+            "source_archive_sha256": spec.upload_sha256,
+            "source_archive_size_bytes": spec.source_archive_size_bytes,
+            "source_path": spec.source_path,
+        })
+    if _infer_target_kind(spec) == TargetKind.SOURCE_REPO:
+        descriptor = normalize_source_descriptor(
+            descriptor,
+            source_type={
+                "git_repo": "git",
+                "source_archive": "archive",
+            }.get(spec.input_source.value, spec.input_source.value),
+            generation=1,
+            server_transition=server_transition,
+        )
     return _json.dumps(descriptor)
+
+
+def _target_summary(record: Any) -> VRTargetSummary:
+    """Project public target metadata without staging paths or URL userinfo."""
+    summary = build_target_summary(record)
+    return summary.model_copy(
+        update={"descriptor": public_target_descriptor(summary.descriptor)},
+    )
 
 
 __all__ = ["DisclosureUpdate", "FindingUpdate", "create_vr_router"]
@@ -250,6 +361,7 @@ class _ReenqueueBody(BaseModel):
     """
     model_config = ConfigDict(extra="forbid")
     kind: InvestigationKind | None = Field(default=None)
+    icuhub_grant_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class _BranchOpBody(BaseModel):
@@ -376,7 +488,7 @@ def _summary_from_record(
     """Project a ``VRProjectRecord`` row to the public ``VRProjectSummary``.
 
     Target metadata (target_class, input_source, format) lives on the
-    linked vr_targets row -- callers can fetch it via /api/vr/targets/{id}.
+    linked vr_targets row -- callers can fetch it via /vr/targets/{id}.
     """
     return VRProjectSummary(
         id=record.id,
@@ -610,148 +722,6 @@ async def _workspace_counts(
     return target_counts, active_inv_counts
 
 
-def _target_summary(record: Any) -> VRTargetSummary:
-    """Project a VRTargetRecord row to the public VRTargetSummary."""
-    import json as _json
-
-    from .contracts.target import TargetTag, TargetTagSource
-
-    raw_tags = _json.loads(record.tags_json or "[]")
-    tags: list[TargetTag] = []
-    for entry in raw_tags:
-        if isinstance(entry, dict) and "tag" in entry:
-            try:
-                tags.append(TargetTag(
-                    tag=str(entry["tag"]),
-                    source=TargetTagSource(entry.get("source", "operator")),
-                ))
-            except ValueError:
-                continue
-        elif isinstance(entry, str):
-            tags.append(TargetTag(tag=entry, source=TargetTagSource.OPERATOR))
-
-    handles = _json.loads(record.mcp_handles_json or "{}")
-    uploaded_filename = handles.get("uploaded_filename")
-    if not isinstance(uploaded_filename, str):
-        uploaded_filename = None
-    # PRD §C-21: surface the discovered package name so the
-    # TargetsPage row label can fall back to it once STATIC_SUMMARY
-    # finishes. Storage shape set by services/target_analysis._android_static_summary.
-    android_package_name = handles.get("android_mcp_package_name")
-    if not isinstance(android_package_name, str) or not android_package_name:
-        android_package_name = None
-
-    # APK-specific projection. Per VRTargetSummary.apk_overview: rolls up
-    # every key the 5-stage android pipeline writes into mcp_handles_json
-    # so the TargetDetailPage Android section has a single dict to render.
-    # Kept None when the target isn't android_apk OR no handle yet -- the
-    # frontend treats None as "section not applicable / not ready".
-    apk_overview: dict[str, Any] | None = None
-    if record.kind == TargetKind.ANDROID_APK.value:
-        # Pull each handle if present. Order mirrors the pipeline so an
-        # operator can see how far the chain has progressed.
-        overview: dict[str, Any] = {}
-        # Per-key projection. android_mcp_static_summary is projected as
-        # a digest (see below) rather than the full static-summary dump so
-        # the payload stays small enough for the prompt context.
-        for handle_key, out_key in (
-            ("android_mcp_apk_sha256", "sha256"),
-            ("android_mcp_decoded_dir", "decoded_dir"),
-            ("android_mcp_manifest_path", "manifest_path"),
-            ("android_mcp_decompiled_dir", "decompiled_dir"),
-            ("android_mcp_jadx_root", "jadx_root"),
-            ("android_mcp_jadx_class_count", "jadx_class_count"),
-            ("audit_mcp_decompiled_index_id", "audit_mcp_index_id"),
-            ("audit_mcp_decompiled_indexed_at", "audit_mcp_indexed_at"),
-        ):
-            value = handles.get(handle_key)
-            if value is not None:
-                overview[out_key] = value
-
-        # static_summary digest: keep only the load-bearing fields. The full
-        # static summary (large per-package metadata) is excessive to
-        # include in every LLM turn.
-        #
-        # fix §268 -- `android_mcp_static_summary` now stores a pointer
-        # to a JSON artifact (`_artifact_path`) plus pre-computed
-        # digest fields (counts already as `*_count` keys). The
-        # legacy inline form (full payload as a dict) is still
-        # accepted; we compute `len()` on the lists when we encounter
-        # it so rows ingested before the cutover still project
-        # correctly.
-        static_full = handles.get("android_mcp_static_summary") or {}
-        if isinstance(static_full, dict) and static_full:
-            digest: dict[str, Any] = {}
-            for k in (
-                "package", "version_name", "version_code",
-                "min_sdk", "target_sdk", "signing_scheme",
-            ):
-                if static_full.get(k) is not None:
-                    digest[k] = static_full[k]
-            # Counts only -- don't dump 38 permission strings + 29 exported
-            # component class names into every LLM turn.
-            for k in (
-                "permissions", "dangerous_permissions", "exported_activities",
-                "exported_services", "exported_receivers", "exported_providers",
-                "native_libs", "certificates",
-            ):
-                count_key = f"{k}_count"
-                v = static_full.get(k)
-                if isinstance(v, list):
-                    digest[count_key] = len(v)
-                elif isinstance(static_full.get(count_key), int):
-                    digest[count_key] = static_full[count_key]
-            # Forward the in-repo native-analysis + SBOM sub-summaries so
-            # the apk_static seed builder can render them for NATIVE /
-            # SBOM checks. Both are bounded upstream (native_analysis.py
-            # caps, digest trims the SBOM component list).
-            for sub_key in ("native_analysis", "sbom"):
-                sub = static_full.get(sub_key)
-                if isinstance(sub, dict):
-                    digest[sub_key] = sub
-            overview["static_summary"] = digest
-
-        if overview:
-            apk_overview = overview
-
-    # Project per-stage analysis status (migration 060) so UI shows
-    # a stage breakdown alongside the rolled-up analysis_state.
-    stages_payload: dict[str, Any] | None = None
-    try:
-        if record.analysis_stages_json and record.analysis_stages_json != "{}":
-            stages_payload = _json.loads(record.analysis_stages_json)
-    except (ValueError, TypeError):
-        stages_payload = None
-
-    return VRTargetSummary(
-        id=record.id,
-        workspace_id=record.workspace_id,
-        display_name=record.display_name,
-        kind=TargetKind(record.kind),
-        descriptor=_json.loads(record.descriptor_json or "{}"),
-        uploaded_filename=uploaded_filename,
-        android_package_name=android_package_name,
-        apk_overview=apk_overview,
-        primary_language=record.primary_language,
-        secondary_languages=_json.loads(record.secondary_languages_json or "[]"),
-        status=TargetStatus(record.status),
-        analysis_state=AnalysisState(record.analysis_state),
-        analysis_state_message=record.analysis_state_message,
-        analysis_started_at=(
-            record.analysis_started_at.isoformat()
-            if record.analysis_started_at else None
-        ),
-        analysis_completed_at=(
-            record.analysis_completed_at.isoformat()
-            if record.analysis_completed_at else None
-        ),
-        analysis_stages=stages_payload,
-        tags=tags,
-        created_at=record.created_at.isoformat() if record.created_at else None,
-        updated_at=record.updated_at.isoformat() if record.updated_at else None,
-    )
-
-
 # Private-alias re-export of the polarity helper.
 #
 # The reducer moved to ``vr/services/outcome_polarity.py`` so the
@@ -857,14 +827,70 @@ def _message_summary(
     )
 
 
-def _outcome_summary(record: Any) -> VROutcomeSummary:
+def _outcome_summary(
+    record: Any,
+    *,
+    approve_count: int,
+    reject_count: int,
+    request_edit_count: int,
+    abstain_count: int,
+    quorum_k: int,
+) -> VROutcomeSummary:
     """Project a VRInvestigationOutcomeRecord row to summary.
 
-    VR does not surface sibling-review vote counts (contract fields
-    default to 0), so no ``review_counts`` is passed. The platform
-    builder maps legacy NULL ``state`` to ``'dispatched'``.
+    Vote counts and ``quorum_k`` are supplied by the caller from the
+    grouped stored review rows (see ``_outcome_vote_counts``); an outcome
+    with no reviews passes zeros explicitly. The platform builder maps
+    legacy NULL ``state`` to ``'dispatched'``.
     """
-    return build_outcome_summary(record, summary_cls=VROutcomeSummary)
+    return build_outcome_summary(
+        record,
+        summary_cls=VROutcomeSummary,
+        review_counts={
+            "approve": approve_count,
+            "reject": reject_count,
+            "request_edit": request_edit_count,
+            "abstain": abstain_count,
+            "quorum_k": quorum_k,
+        },
+    )
+
+
+async def _outcome_vote_counts(
+    session: Any, *, investigation_id: str, outcome_ids: list[str],
+) -> tuple[dict[str, dict[str, int]], int]:
+    """Return ``({outcome_id: {vote: count}}, quorum_k)`` in two queries.
+
+    One GROUP BY over ``vr_outcome_reviews`` covers every outcome, so the
+    list endpoint never issues a per-outcome count. ``quorum_k`` is uniform
+    across an investigation's outcomes (it depends on the branch count, not
+    on any single outcome's votes) and is only computed when outcomes exist,
+    matching the malware rule: non-proposing siblings = non-abandoned
+    branches - 1.
+    """
+    vote_counts: dict[str, dict[str, int]] = {}
+    if not outcome_ids:
+        return vote_counts, 0
+    rev_rows = (await session.exec(
+        select(
+            VRInvestigationOutcomeReviewRecord.outcome_id,
+            VRInvestigationOutcomeReviewRecord.vote,
+            sa_func.count().label("n"),
+        )
+        .where(VRInvestigationOutcomeReviewRecord.outcome_id.in_(outcome_ids))
+        .group_by(
+            VRInvestigationOutcomeReviewRecord.outcome_id,
+            VRInvestigationOutcomeReviewRecord.vote,
+        ),
+    )).all()
+    for row in rev_rows:
+        vote_counts.setdefault(row[0], {})[row[1]] = int(row[2] or 0)
+    branch_count = int((await session.exec(
+        select(sa_func.count(VRInvestigationBranchRecord.id))
+        .where(VRInvestigationBranchRecord.investigation_id == investigation_id)
+        .where(VRInvestigationBranchRecord.status != "abandoned"),
+    )).one() or 0)
+    return vote_counts, compute_quorum(max(0, branch_count - 1))
 
 
 # Default strategy_family per InvestigationKind. Used both at create-time
@@ -877,57 +903,6 @@ _KIND_DEFAULT_STRATEGY: dict[InvestigationKind, str] = {
     InvestigationKind.N_DAY:        "vulnerability_research.nday",
     InvestigationKind.AUDIT:        "vulnerability_research.audit",
 }
-
-
-def _sanitize_filename_part(text: str, *, fallback: str) -> str:
-    """Fold a free-form label into a Content-Disposition-safe slug.
-
-    Keeps ASCII alnum plus ``.``, ``_``, ``-`` (the package-id alphabet
-    plus the two delimiters operators expect in filenames); every other
-    byte folds to ``_``. Strips leading / trailing punctuation so a
-    package like ``..weird.`` doesn't generate a hidden file on
-    Unix, and caps the slug at 64 chars so the header stays small.
-    Returns ``fallback`` when the input is empty or sanitises to the
-    empty string.
-    """
-    if not text:
-        return fallback
-    out_chars = [
-        ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
-        for ch in text
-    ]
-    cleaned = "".join(out_chars).strip("._-")
-    if not cleaned:
-        return fallback
-    return cleaned[:64]
-
-
-def _masvs_report_filename(
-    target_summary: VRTargetSummary,
-    generated_at_yyyymmdd: str,
-) -> str:
-    """Build the MASVS report download filename per PRD R-3.
-
-    Format: ``masvs_<package>_<YYYYMMDD>.pdf``. The package label falls
-    back through ``apk_overview.static_summary.package`` →
-    ``android_package_name`` → the sentinel ``android-apk`` so a target
-    that somehow lost its package label still gets a stable filename
-    rather than a header the browser refuses to parse.
-    """
-    package_label: str = ""
-    overview = target_summary.apk_overview
-    if isinstance(overview, dict):
-        static_summary = overview.get("static_summary")
-        if isinstance(static_summary, dict):
-            maybe_pkg = static_summary.get("package")
-            if isinstance(maybe_pkg, str):
-                package_label = maybe_pkg.strip()
-    if not package_label and target_summary.android_package_name:
-        package_label = target_summary.android_package_name.strip()
-    sanitized = _sanitize_filename_part(
-        package_label, fallback="android-apk",
-    )
-    return f"masvs_{sanitized}_{generated_at_yyyymmdd}.pdf"
 
 
 def create_vr_router() -> APIRouter:
@@ -1079,7 +1054,7 @@ def create_vr_router() -> APIRouter:
     ) -> DataEnvelope[VRProjectSummary]:
         from aila.api.deps import get_task_queue
 
-        from .db_models import VRProjectRecord, VRTargetRecord
+        from .db_models import VRInvestigationRecord, VRProjectRecord, VRTargetRecord
         from .services.investigation_hub import (
             NDAY_DEFAULT_BUDGET_USD,
             build_nday_question,
@@ -1105,17 +1080,57 @@ def create_vr_router() -> APIRouter:
                     detail=f"System {sys_id} not found.",
                 )
 
+        archives_staged = getattr(request, "scope", {}).get("_vr_archives_staged") is True
+        try:
+            primary_descriptor = _descriptor_from_spec(
+                body.target,
+                server_transition=archives_staged and body.target.input_source.value == "source_archive",
+            )
+            patched_descriptor = (
+                _descriptor_from_spec(
+                    body.patched_target,
+                    server_transition=archives_staged and body.patched_target.input_source.value == "source_archive",
+                )
+                if body.patched_target
+                else None
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
+        uses_icuhub = any(
+            spec.input_source.value == "icuhub"
+            for spec in (body.target, body.patched_target)
+            if spec is not None
+        )
+        root_icuhub_grant = await _root_icuhub_grant(auth, required=uses_icuhub)
+        if body.target.input_source.value == "icuhub":
+            primary_descriptor = _json.dumps(await _validate_icuhub_source(
+                auth, _json.loads(primary_descriptor), root_icuhub_grant,
+            ))
+        if body.patched_target and body.patched_target.input_source.value == "icuhub":
+            patched_descriptor = _json.dumps(await _validate_icuhub_source(
+                auth, _json.loads(patched_descriptor or "{}"), root_icuhub_grant,
+            ))
+
         async with UnitOfWork() as uow:
             await _require_system(uow.session, body.analysis_system_id, auth)
             if body.poc_system_id is not None:
                 await _require_system(uow.session, body.poc_system_id, auth)
 
             primary_target = VRTargetRecord(
+                id=(
+                    body.target.materialization_id
+                    if archives_staged and body.target.input_source.value == "source_archive"
+                    else str(uuid4())
+                ),
                 workspace_id=body.workspace_id,
                 team_id=auth.team_id,
                 display_name=body.name,
                 kind=_infer_target_kind(body.target).value,
-                descriptor_json=_descriptor_from_spec(body.target),
+                descriptor_json=primary_descriptor,
                 primary_language=None,
                 secondary_languages_json="[]",
                 status="active",
@@ -1128,11 +1143,16 @@ def create_vr_router() -> APIRouter:
             patched_target: VRTargetRecord | None = None
             if body.patched_target:
                 patched_target = VRTargetRecord(
+                    id=(
+                        body.patched_target.materialization_id
+                        if archives_staged and body.patched_target.input_source.value == "source_archive"
+                        else str(uuid4())
+                    ),
                     workspace_id=body.workspace_id,
                     team_id=auth.team_id,
                     display_name=f"{body.name} (patched)",
                     kind=_infer_target_kind(body.patched_target).value,
-                    descriptor_json=_descriptor_from_spec(body.patched_target),
+                    descriptor_json=patched_descriptor,
                     primary_language=None,
                     secondary_languages_json="[]",
                     status="active",
@@ -1170,20 +1190,166 @@ def create_vr_router() -> APIRouter:
             await uow.session.commit()
             await uow.session.refresh(record)
 
-        task_queue = get_task_queue("vr", request)
-        handle = await task_queue.submit(
-            track="vr",
-            fn=run_vr_investigate,
-            kwargs={"investigation_id": nday_investigation_id},
-            user_id=auth.user_id,
-            group_id=auth.role,
-            team_id=auth.team_id,
-        )
+        try:
+            task_queue = get_task_queue("vr", request)
+            handle = await task_queue.submit(
+                track="vr",
+                fn=run_vr_investigate,
+                kwargs={"investigation_id": nday_investigation_id},
+                user_id=auth.user_id,
+                group_id=auth.role,
+                team_id=auth.team_id,
+                icuhub_grant_id=root_icuhub_grant,
+            )
+        except (OSError, RuntimeError, HTTPException, SQLAlchemyError) as exc:
+            async with UnitOfWork() as uow:
+                failed_inv = await uow.session.get(
+                    VRInvestigationRecord,
+                    nday_investigation_id,
+                )
+                failed_project = await uow.session.get(VRProjectRecord, record.id)
+                if failed_inv is not None:
+                    failed_inv.status = InvestigationStatus.FAILED.value
+                    failed_inv.stopped_at = utc_now()
+                    failed_inv.updated_at = utc_now()
+                    uow.session.add(failed_inv)
+                if failed_project is not None:
+                    failed_project.status = VRProjectStatus.FAILED.value
+                    uow.session.add(failed_project)
+                await uow.session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "message": "Project was created, but investigation dispatch failed.",
+                    "investigation_id": nday_investigation_id,
+                    "retry": f"POST /vr/investigations/{nday_investigation_id}/re-enqueue",
+                },
+            ) from exc
 
         return DataEnvelope(
             data=_summary_from_record(record),
             meta={"task_id": handle.task_id, "status": "queued"},
         )
+
+    @router.post(
+        "/projects/upload",
+        response_model=DataEnvelope[VRProjectSummary],
+        status_code=status.HTTP_201_CREATED,
+        summary="Create a VR project from bounded source archives.",
+    )
+    @limiter.limit("10/minute")
+    async def create_project_with_archives(
+        request: Request,
+        payload: str = Form(...),
+        target_archive: UploadFile | None = File(default=None),
+        patched_archive: UploadFile | None = File(default=None),
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[VRProjectSummary]:
+        import shutil
+        from pathlib import Path
+
+        from aila.api.uploads import read_upload_bounded
+        from aila.platform.services.source_materialization import (
+            MaterializedSource,
+            SourceMaterializationError,
+            stage_source_archive_content,
+        )
+
+        try:
+            body = VRProjectCreate.model_validate_json(payload)
+        except ValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+        pairs = (
+            (body.target, target_archive),
+            (body.patched_target, patched_archive),
+        )
+        for spec, archive in pairs:
+            if spec is None:
+                if archive is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="archive supplied without its corresponding target",
+                    )
+                continue
+            if (spec.input_source.value == "source_archive") != (archive is not None):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="source_archive inputs require exactly one matching archive file",
+                )
+        if target_archive is None and patched_archive is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="at least one source archive is required",
+            )
+
+        configured_root = (await _cfg.get_str("source_staging_dir")).strip()
+        staging_root = Path(configured_root).expanduser()
+        upload_cap = await _cfg.get_int("upload_max_bytes")
+        max_uncompressed = await _cfg.get_int("source_archive_max_uncompressed_bytes")
+        max_members = await _cfg.get_int("source_archive_max_members")
+        staged: list[tuple[Any, MaterializedSource]] = []
+        try:
+            for spec, archive in pairs:
+                if spec is None or archive is None:
+                    continue
+                if not archive.filename:
+                    raise HTTPException(status_code=400, detail="archive filename is required")
+                contents = await read_upload_bounded(archive, upload_cap)
+                materialization_id = str(uuid4())
+                materialized = await stage_source_archive_content(
+                    contents,
+                    archive.filename,
+                    staging_root=staging_root,
+                    target_id=materialization_id,
+                    generation=1,
+                    max_archive_bytes=upload_cap,
+                    max_uncompressed_bytes=max_uncompressed,
+                    max_members=max_members,
+                )
+                staged.append((spec, materialized))
+            if body.target.input_source.value == "source_archive":
+                materialized = next(item for spec, item in staged if spec is body.target)
+                body.target = body.target.model_copy(update={
+                    "materialization_id": materialized.generation_dir.parent.name,
+                    "upload_filename": Path(target_archive.filename or "source.zip").name,
+                    "upload_sha256": materialized.archive_sha256,
+                    "source_archive_size_bytes": materialized.archive_size_bytes,
+                    "source_path": materialized.source_path,
+                })
+            if body.patched_target and body.patched_target.input_source.value == "source_archive":
+                materialized = next(item for spec, item in staged if spec is body.patched_target)
+                body.patched_target = body.patched_target.model_copy(update={
+                    "materialization_id": materialized.generation_dir.parent.name,
+                    "upload_filename": Path(patched_archive.filename or "patched.zip").name,
+                    "upload_sha256": materialized.archive_sha256,
+                    "source_archive_size_bytes": materialized.archive_size_bytes,
+                    "source_path": materialized.source_path,
+                })
+            request.scope["_vr_archives_staged"] = True
+            try:
+                return await create_project(request=request, body=body, auth=auth)
+            finally:
+                request.scope.pop("_vr_archives_staged", None)
+        except SourceMaterializationError as exc:
+            for _spec, materialized in staged:
+                shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            for _spec, materialized in staged:
+                shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (HTTPException, RuntimeError, SQLAlchemyError):
+            from .db_models import VRTargetRecord
+
+            # A queue failure can occur after the project commit. Retain source
+            # bytes whenever their target row exists; otherwise roll back files.
+            async with UnitOfWork() as uow:
+                for spec, materialized in staged:
+                    target_id = materialized.generation_dir.parent.name
+                    exists = await uow.session.get(VRTargetRecord, target_id)
+                    if exists is None:
+                        shutil.rmtree(materialized.generation_dir, ignore_errors=True)
+            raise
 
     @router.get(
         "/projects/{project_id}",
@@ -1282,9 +1448,6 @@ def create_vr_router() -> APIRouter:
         # #60 global SSE ceiling: refuse new streams when ACTIVE_SSE is
         # at or above the configured cap.
         enforce_sse_cap()
-        del request
-        from datetime import datetime as _dt
-
         from .db_models import (
             VRFuzzCampaignRecord,
             VRFuzzCrashRecord,
@@ -1310,16 +1473,7 @@ def create_vr_router() -> APIRouter:
                     detail=f"VR project {project_id!r} not found.",
                 )
 
-        if since_iso:
-            try:
-                cursor = _dt.fromisoformat(since_iso.replace("Z", "+00:00"))
-            except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Invalid since_iso: {since_iso!r}",
-                ) from None
-        else:
-            cursor = utc_now()
+        cursor = resolve_stream_cursor(since_iso, request.headers.get("last-event-id"))
 
         async def _generator() -> AsyncGenerator[str, None]:
             import json as _json
@@ -1369,9 +1523,15 @@ def create_vr_router() -> APIRouter:
                             select(VRInvestigationMessageRecord)
                             .where(
                                 VRInvestigationMessageRecord.investigation_id.in_(inv_ids),
-                                VRInvestigationMessageRecord.created_at > local_cursor,
+                                local_cursor.sql_after(
+                                    VRInvestigationMessageRecord.created_at,
+                                    VRInvestigationMessageRecord.id,
+                                ),
                             )
-                            .order_by(VRInvestigationMessageRecord.created_at.asc())
+                            .order_by(
+                                VRInvestigationMessageRecord.created_at.asc(),
+                                VRInvestigationMessageRecord.id.collate("C").asc(),
+                            )
                             .limit(_SSE_BATCH_LIMIT)
                         )).all()
                         if inv_ids else []
@@ -1381,9 +1541,15 @@ def create_vr_router() -> APIRouter:
                             select(VRInvestigationBranchRecord)
                             .where(
                                 VRInvestigationBranchRecord.investigation_id.in_(inv_ids),
-                                VRInvestigationBranchRecord.updated_at > local_cursor,
+                                local_cursor.sql_after(
+                                    VRInvestigationBranchRecord.updated_at,
+                                    VRInvestigationBranchRecord.id,
+                                ),
                             )
-                            .order_by(VRInvestigationBranchRecord.updated_at.asc())
+                            .order_by(
+                                VRInvestigationBranchRecord.updated_at.asc(),
+                                VRInvestigationBranchRecord.id.collate("C").asc(),
+                            )
                             .limit(_SSE_BATCH_LIMIT)
                         )).all()
                         if inv_ids else []
@@ -1393,9 +1559,15 @@ def create_vr_router() -> APIRouter:
                             select(VRInvestigationOutcomeRecord)
                             .where(
                                 VRInvestigationOutcomeRecord.investigation_id.in_(inv_ids),
-                                VRInvestigationOutcomeRecord.created_at > local_cursor,
+                                local_cursor.sql_after(
+                                    VRInvestigationOutcomeRecord.created_at,
+                                    VRInvestigationOutcomeRecord.id,
+                                ),
                             )
-                            .order_by(VRInvestigationOutcomeRecord.created_at.asc())
+                            .order_by(
+                                VRInvestigationOutcomeRecord.created_at.asc(),
+                                VRInvestigationOutcomeRecord.id.collate("C").asc(),
+                            )
                             .limit(_SSE_BATCH_LIMIT)
                         )).all()
                         if inv_ids else []
@@ -1405,20 +1577,27 @@ def create_vr_router() -> APIRouter:
                             select(VRFuzzCrashRecord)
                             .where(
                                 VRFuzzCrashRecord.campaign_id.in_(camp_ids),
-                                VRFuzzCrashRecord.discovered_at > local_cursor,
+                                local_cursor.sql_after(
+                                    VRFuzzCrashRecord.discovered_at,
+                                    VRFuzzCrashRecord.id,
+                                ),
                             )
-                            .order_by(VRFuzzCrashRecord.discovered_at.asc())
+                            .order_by(
+                                VRFuzzCrashRecord.discovered_at.asc(),
+                                VRFuzzCrashRecord.id.collate("C").asc(),
+                            )
                             .limit(_SSE_BATCH_LIMIT)
                         )).all()
                         if camp_ids else []
                     )
 
                 # Emit each in chronological order across all sources.
-                events: list[tuple[Any, str, dict[str, Any]]] = []
+                events: list[tuple[Any, str, str, dict[str, Any]]] = []
                 for m in new_messages:
                     is_op = m.sender_kind == SenderKind.OPERATOR.value
                     events.append((
                         m.created_at,
+                        m.id,
                         (
                             VREventType.OPERATOR_STEERING.value
                             if is_op else VREventType.MESSAGE_CREATED.value
@@ -1432,6 +1611,7 @@ def create_vr_router() -> APIRouter:
                 for b in new_branches:
                     events.append((
                         b.updated_at,
+                        b.id,
                         VREventType.HYPOTHESIS_STATE_CHANGED.value,
                         {
                             "investigation_id": b.investigation_id,
@@ -1442,6 +1622,7 @@ def create_vr_router() -> APIRouter:
                 for o in new_outcomes:
                     events.append((
                         o.created_at,
+                        o.id,
                         VREventType.OUTCOME_CREATED.value,
                         {
                             "investigation_id": o.investigation_id,
@@ -1455,6 +1636,7 @@ def create_vr_router() -> APIRouter:
                 for c in new_crashes:
                     events.append((
                         c.discovered_at,
+                        c.id,
                         VREventType.CAMPAIGN_CRASH_FOUND.value,
                         {
                             "payload": {
@@ -1466,12 +1648,26 @@ def create_vr_router() -> APIRouter:
                             },
                         },
                     ))
-                events.sort(key=lambda e: e[0] or utc_now())
-                advanced = local_cursor
-                for ts_, type_, body in events:
+                # A source that filled its batch can hold rows after its last
+                # one. Emit only through the earliest such last row so the
+                # shared cursor never passes rows a later poll still owes.
+                full_tails: list[tuple[Any, str]] = []
+                if len(new_messages) >= _SSE_BATCH_LIMIT:
+                    full_tails.append((new_messages[-1].created_at, new_messages[-1].id))
+                if len(new_branches) >= _SSE_BATCH_LIMIT:
+                    full_tails.append((new_branches[-1].updated_at, new_branches[-1].id))
+                if len(new_outcomes) >= _SSE_BATCH_LIMIT:
+                    full_tails.append((new_outcomes[-1].created_at, new_outcomes[-1].id))
+                if len(new_crashes) >= _SSE_BATCH_LIMIT:
+                    full_tails.append((new_crashes[-1].discovered_at, new_crashes[-1].id))
+                if full_tails:
+                    bound = min(full_tails)
+                    events = [e for e in events if (e[0], e[1]) <= bound]
+                events.sort(key=lambda e: (e[0], e[1]))
+                for ts_, row_id, type_, body in events:
                     envelope = VREventEnvelope(
                         type=VREventType(type_),
-                        ts=ts_.isoformat() if ts_ else utc_now().isoformat(),
+                        ts=ts_.isoformat(),
                         project_id=project_id,
                         investigation_id=body.get("investigation_id"),
                         branch_id=body.get("branch_id"),
@@ -1479,12 +1675,11 @@ def create_vr_router() -> APIRouter:
                         payload=body.get("payload", {}),
                     )
                     yield (
+                        f"id: {format_event_id(ts_, row_id)}\n"
                         f"event: {type_}\n"
                         f"data: {_json.dumps(envelope.model_dump(mode='json'))}\n\n"
                     )
-                    if ts_ and ts_ > advanced:
-                        advanced = ts_
-                local_cursor = advanced
+                    local_cursor = local_cursor.advanced_to(ts_, row_id)
 
                 now = utc_now()
                 if (now - last_heartbeat).total_seconds() >= _SSE_HEARTBEAT_S:
@@ -1528,6 +1723,8 @@ def create_vr_router() -> APIRouter:
         auth: AuthContext = Depends(require_auth),
     ) -> Response:
         del request
+        from aila.platform.services.audit import record_audit_event
+
         from .db_models import VRFindingRecord, VRProjectRecord
 
         async with UnitOfWork() as uow:
@@ -1546,6 +1743,19 @@ def create_vr_router() -> APIRouter:
             )).all()
             for f in findings:
                 await uow.session.delete(f)
+            record_audit_event(
+                uow.session,
+                run_id=project_id,
+                stage="vr",
+                action="project_deleted",
+                target=f"project:{project_id}",
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                details={
+                    "project_id": project_id,
+                    "findings_deleted": len(findings),
+                },
+            )
             await uow.session.delete(project)
             await uow.session.commit()
 
@@ -2131,6 +2341,22 @@ def create_vr_router() -> APIRouter:
 
         from .db_models import VRTargetRecord, VRWorkspaceRecord
 
+        descriptor = body.descriptor
+        if body.kind == TargetKind.SOURCE_REPO:
+            try:
+                descriptor = normalize_source_descriptor(descriptor)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(exc),
+                ) from exc
+
+        root_icuhub_grant = await _root_icuhub_grant(
+            auth,
+            required=descriptor.get("source_type") == "icuhub",
+        )
+        if descriptor.get("source_type") == "icuhub":
+            descriptor = await _validate_icuhub_source(auth, descriptor, root_icuhub_grant)
         async with UnitOfWork() as uow:
             workspace = (await uow.session.exec(
                 _team_filter(
@@ -2162,16 +2388,14 @@ def create_vr_router() -> APIRouter:
             await uow.session.refresh(record)
             target_id = record.id
 
-        has_icuhub_selection = bool(
-            body.descriptor.get("icuhub_connection_id")
-            or body.descriptor.get("icuhub_repository")
-        )
         if (
             body.kind == TargetKind.SOURCE_REPO
-            and not body.descriptor.get("repo_url")
-            and not has_icuhub_selection
+            and descriptor.get("source_type") == "pending"
         ):
-            return DataEnvelope(data=_target_summary(record))
+            return DataEnvelope(
+                data=_target_summary(record),
+                meta={"status": "awaiting_source_archive"},
+            )
 
         # Auto-enqueue backend ingestion (v0.4.5). Operator does not
         # have to click anything -- the dispatch starts immediately.
@@ -2186,6 +2410,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=root_icuhub_grant,
             )
         except (OSError, RuntimeError, HTTPException) as exc:
             # Don't fail the create -- operator can retry analyze
@@ -2491,6 +2716,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={"task_id": handle.task_id, "target_id": target_id})
 
@@ -2535,6 +2761,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={"task_id": handle.task_id, "target_id": target_id})
 
@@ -2596,7 +2823,27 @@ def create_vr_router() -> APIRouter:
                 # Keep attempts counter -- operator visibility into retry depth.
                 stages.set(stage_name, status_obj)
                 reset_count += 1
-        await save_target_stages(target_id, stages)
+
+        from aila.platform.services.audit import record_audit_event
+
+        def _record_resume_audit(session: Any) -> None:
+            record_audit_event(
+                session,
+                run_id=target_id,
+                stage="vr",
+                action="target_analysis_resumed",
+                target=f"target:{target_id}",
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                details={
+                    "target_id": target_id,
+                    "stages_reset": reset_count,
+                },
+            )
+
+        await save_target_stages(
+            target_id, stages, before_commit=_record_resume_audit,
+        )
 
         # Fan out enrichment. CAPABILITY_PROFILE + FUNCTION_RANKING both
         # depend on INGESTION (need handles/index_id) and are now sequenced
@@ -2618,6 +2865,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             enqueued.append({"stage": "ingestion", "task_id": handle.task_id})
         else:
@@ -2627,6 +2875,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             ))
 
         # Back-compat: keep ``task_id`` at the top of the payload pointing
@@ -2752,6 +3001,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
             apk_path = descriptor.get("apk_path")
             root_path = (
@@ -2875,13 +3125,9 @@ def create_vr_router() -> APIRouter:
         response_model=DataEnvelope[dict],
         status_code=status.HTTP_202_ACCEPTED,
         summary=(
-            "Upload a binary artifact for a native_binary / kernel_image / "
-            "hypervisor_image / ipa / jar / dotnet_assembly target, or a "
-            "source archive (.zip, .tar.gz, .tgz, .tar) for a source_repo "
-            "target. Binaries are staged on the local disk (REA opens targets "
-            "by absolute local path). Source archives are extracted into the "
-            "shared staging volume under a new source generation; provenance "
-            "replaces every prior Git/ICUHUB/resolved-ref selection."
+            "Upload a binary artifact or a source_repo archive (.zip, "
+            ".tar, .tar.gz, .tgz). Archives are validated and extracted "
+            "into a new shared source generation before analysis is scheduled."
         ),
     )
     @limiter.limit("10/minute")
@@ -2925,9 +3171,11 @@ def create_vr_router() -> APIRouter:
                 )
             is_source_archive = row.kind == TargetKind.SOURCE_REPO.value
 
-        # 2) Buffer and validate before any target row or task mutation.
-        #    Binary artifacts remain on the REA host. Source archives use the
-        #    explicitly shared API/audit-mcp staging volume at the same path.
+        # 2) Buffer + stage the bytes on the LOCAL disk. REA opens targets
+        #    by absolute local path, so unlike the retired HTTP-bridge flow
+        #    the uploaded artifact must exist where the REA child runs.
+        #    #57: buffer through the bounded reader so a chunked upload
+        #    without Content-Length cannot OOM the worker.
         if not file.filename:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2978,10 +3226,11 @@ def create_vr_router() -> APIRouter:
 
         try:
             staged_path.parent.mkdir(parents=True, exist_ok=True)
-            await asyncio.to_thread(staged_path.write_bytes, contents)
+            await run_blocking_io(staged_path.write_bytes, contents)
             if is_source_archive:
-                assert candidate_extraction is not None
-                extracted_root = await asyncio.to_thread(
+                if candidate_extraction is None:
+                    raise RuntimeError("source archive extraction path was not initialized")
+                extracted_root = await run_blocking_io(
                     extract_source_archive,
                     staged_path,
                     candidate_extraction,
@@ -3013,10 +3262,12 @@ def create_vr_router() -> APIRouter:
         from aila.platform.services.stage_tracker import _apply_stages_to_row
 
         from .services.stage_tracker import parse_stages
+        from .services.target_analysis import source_transition_handles
 
         active_source_ingestion = False
         source_generation: int | None = None
         final_generation_dir: Path | None = None
+        source_published = False
         try:
             async with UnitOfWork() as uow:
                 row = (await uow.session.exec(
@@ -3033,11 +3284,15 @@ def create_vr_router() -> APIRouter:
                     )
 
                 if is_source_archive:
-                    assert source_staging_root is not None
-                    assert candidate_extraction is not None
+                    if source_staging_root is None:
+                        raise RuntimeError("source archive staging root was not initialized")
+                    if candidate_extraction is None:
+                        raise RuntimeError("source archive extraction path was not initialized")
                     current_descriptor = _json.loads(row.descriptor_json or "{}")
+                    if not isinstance(current_descriptor, dict):
+                        raise ValueError("target descriptor_json must contain an object")
                     source_generation = (
-                        int(current_descriptor.get("source_generation", 1)) + 1
+                        source_descriptor_generation(current_descriptor) + 1
                     )
                     final_generation_dir = (
                         source_staging_root / target_id / str(source_generation)
@@ -3049,20 +3304,19 @@ def create_vr_router() -> APIRouter:
                         )
                     final_extraction = final_generation_dir / "src"
                     source_root = final_extraction / source_relative_root
-                    descriptor = dict(current_descriptor)
-                    descriptor["repo_url"] = str(source_root)
-                    descriptor["source_archive"] = {
-                        "filename": Path(file.filename).name,
-                        "sha256": upload_sha256,
-                        "size_bytes": len(contents),
-                    }
-                    handles = _json.loads(row.mcp_handles_json or "{}")
-                    handles.update({
-                        "source_staging_path": str(source_root),
-                        "source_archive_filename": Path(file.filename).name,
-                        "source_archive_sha256": upload_sha256,
-                        "source_archive_size_bytes": len(contents),
-                    })
+                    descriptor = normalize_source_descriptor(
+                        current_descriptor,
+                        source_type="archive",
+                        generation=source_generation,
+                        server_transition=True,
+                        archive={
+                            "source_archive_name": Path(file.filename).name,
+                            "source_archive_sha256": upload_sha256,
+                            "source_archive_size_bytes": len(contents),
+                            "source_path": str(source_root),
+                        },
+                    )
+                    handles = source_transition_handles(descriptor)
 
                     stages = parse_stages(row.analysis_stages_json)
                     active_source_ingestion = (
@@ -3078,15 +3332,23 @@ def create_vr_router() -> APIRouter:
                         stages.set(stage_name, status_obj)
                     if not any(
                         status_obj.state == StageState.RUNNING
-                        for _name, status_obj in stages.all_stages()
+                        for _stage_name, status_obj in stages.all_stages()
                     ):
                         row.analysis_started_at = None
                     row.analysis_completed_at = None
-
-                    final_generation_dir.mkdir(parents=True, exist_ok=False)
-                    candidate_extraction.replace(final_extraction)
                     row.descriptor_json = _json.dumps(descriptor)
-                    _apply_stages_to_row(row, stages)
+                    _apply_stages_to_row(
+                        row,
+                        stages,
+                        {"mcp_handles_json": _json.dumps(handles)},
+                    )
+
+                    final_generation_dir.parent.mkdir(parents=True, exist_ok=True)
+                    final_generation_dir.mkdir(exist_ok=False)
+                    await run_blocking_io(
+                        candidate_extraction.rename,
+                        final_extraction,
+                    )
                 else:
                     handles = _json.loads(row.mcp_handles_json or "{}")
                     handles.update({
@@ -3094,38 +3356,92 @@ def create_vr_router() -> APIRouter:
                         "uploaded_filename": file.filename,
                         "uploaded_sha256": upload_sha256,
                     })
+                    row.mcp_handles_json = _json.dumps(handles)
+                    from .services.stage_tracker import (
+                        load_target_stages,
+                        save_target_stages,
+                    )
 
-                row.mcp_handles_json = _json.dumps(handles)
+                    stages = await load_target_stages(target_id)
+                    for stage_name, status_obj in stages.all_stages():
+                        if status_obj.state == StageState.RUNNING:
+                            continue
+                        status_obj.state = StageState.PENDING
+                        status_obj.error = None
+                        status_obj.started_at = None
+                        status_obj.completed_at = None
+                        stages.set(stage_name, status_obj)
+                    await save_target_stages(target_id, stages)
+
                 uow.session.add(row)
                 await uow.session.commit()
-        except OSError as exc:
-            if candidate_dir is not None:
-                shutil.rmtree(candidate_dir, ignore_errors=True)
-            if final_generation_dir is not None:
+                source_published = True
+        except SQLAlchemyError as exc:
+            if not is_source_archive:
+                raise
+            if not source_published and final_generation_dir is not None:
                 shutil.rmtree(final_generation_dir, ignore_errors=True)
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to publish staged source: {exc}",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Source archive was not published; retry the upload.",
             ) from exc
+        except (OSError, ValueError) as exc:
+            if is_source_archive:
+                if not source_published and final_generation_dir is not None:
+                    shutil.rmtree(final_generation_dir, ignore_errors=True)
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Failed to publish source archive: {exc}",
+                ) from exc
+            raise
+        finally:
+            if candidate_dir is not None and candidate_dir.exists():
+                shutil.rmtree(candidate_dir, ignore_errors=True)
 
-        if candidate_dir is not None:
-            # The extracted tree was renamed into its generation directory;
-            # only the compressed upload remains in the candidate directory.
-            shutil.rmtree(candidate_dir, ignore_errors=True)
-
-        # 4) Queued and DONE re-uploads submit immediately. A running worker
-        # owns the latest-generation follow-up after its generation fence.
         task_id: str | None = None
-        if not active_source_ingestion:
-            task_queue = get_task_queue("vr", request)
-            handle = await task_queue.submit(
-                track="vr",
-                fn=run_target_analysis,
-                kwargs={"target_id": target_id},
-                user_id=auth.user_id,
-                group_id=auth.role,
-                team_id=auth.team_id,
-            )
+        follow_up: str | None = None
+        if active_source_ingestion:
+            # The active worker checks the generation after ingestion and after
+            # stage commit. It resets stale state and submits the latest source.
+            follow_up = "after_active_ingestion"
+        else:
+            try:
+                task_queue = get_task_queue("vr", request)
+                handle = await task_queue.submit(
+                    track="vr",
+                    fn=run_target_analysis,
+                    kwargs={"target_id": target_id},
+                    user_id=auth.user_id,
+                    group_id=auth.role,
+                    team_id=auth.team_id,
+                    icuhub_grant_id=await _root_icuhub_grant(auth),
+                )
+            except (OSError, RuntimeError, HTTPException, SQLAlchemyError) as exc:
+                async with UnitOfWork() as uow:
+                    failed_row = (await uow.session.exec(
+                        _team_filter(
+                            select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                            VRTargetRecord,
+                            auth,
+                        ),
+                    )).first()
+                    if failed_row is not None:
+                        failed_row.analysis_state = AnalysisState.FAILED.value
+                        failed_row.analysis_state_message = (
+                            "Source generation was published, but ingestion dispatch failed; "
+                            "retry the upload or resume analysis."
+                        )
+                        uow.session.add(failed_row)
+                        await uow.session.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "message": "Upload was published, but ingestion dispatch failed.",
+                        "target_id": target_id,
+                        "source_generation": source_generation,
+                        "retry": "Retry this target's upload or resume analysis.",
+                    },
+                ) from exc
             task_id = handle.task_id
         return DataEnvelope(
             data={
@@ -3133,9 +3449,7 @@ def create_vr_router() -> APIRouter:
                 "target_id": target_id,
                 "uploaded_filename": file.filename,
                 "source_generation": source_generation,
-                "follow_up": (
-                    "after_active_ingestion" if active_source_ingestion else "queued"
-                ),
+                "follow_up": follow_up,
             },
         )
 
@@ -3343,6 +3657,7 @@ def create_vr_router() -> APIRouter:
                 user_id=auth.user_id,
                 group_id=auth.role,
                 team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
             )
         except (OSError, RuntimeError, HTTPException) as exc:
             enqueue_error = f"failed to enqueue ingestion: {exc}"
@@ -3691,6 +4006,7 @@ def create_vr_router() -> APIRouter:
             )
             enqueue_errors = {cid: err_msg for cid in child_ids}
         else:
+            root_icuhub_grant = await _root_icuhub_grant(auth)
             for cid in initial_batch:
                 try:
                     await task_queue.submit(
@@ -3700,6 +4016,7 @@ def create_vr_router() -> APIRouter:
                         user_id=auth.user_id,
                         group_id=auth.role,
                         team_id=auth.team_id,
+                        icuhub_grant_id=root_icuhub_grant,
                     )
                 except (OSError, RuntimeError, HTTPException) as exc:
                     err_msg = f"failed to enqueue: {exc}"
@@ -4020,6 +4337,7 @@ def create_vr_router() -> APIRouter:
             )
             enqueue_errors = {cid: err_msg for cid in child_ids}
         else:
+            root_icuhub_grant = await _root_icuhub_grant(auth)
             for cid in initial_batch:
                 try:
                     await task_queue.submit(
@@ -4029,6 +4347,7 @@ def create_vr_router() -> APIRouter:
                         user_id=auth.user_id,
                         group_id=auth.role,
                         team_id=auth.team_id,
+                        icuhub_grant_id=root_icuhub_grant,
                     )
                 except (OSError, RuntimeError, HTTPException) as exc:
                     err_msg = f"failed to enqueue: {exc}"
@@ -4057,33 +4376,23 @@ def create_vr_router() -> APIRouter:
             ),
         )
 
-    @router.get(
+    @router.post(
         "/targets/{target_id}/masvs-report",
+        response_model=TaskActionResponse,
+        status_code=status.HTTP_202_ACCEPTED,
         summary=(
-            "Download the MASVS audit report PDF for one parent "
-            "investigation. Aggregates every child outcome through the "
-            "S-4 verdict mapper, renders the per-group ReportLab PDF "
-            "(cover + executive summary + per-control subsections), "
-            "and streams it back with Content-Type application/pdf and "
-            "Content-Disposition attachment. Partial reports are "
-            "valid -- children still in flight render as INCONCLUSIVE "
-            "rows so an operator can hand the CISO a checkpoint copy "
-            "without waiting for the full ~60min batch."
+            "Queue the MASVS audit report PDF for one parent "
+            "investigation. Returns 202 with a task id. The reporting "
+            "worker aggregates every child outcome through the S-4 "
+            "verdict mapper and renders the per-group ReportLab PDF. "
+            "Fetch GET /tasks/{task_id}/result for the filename and "
+            "artifact id, then GET /tasks/{task_id}/artifact for the "
+            "PDF. Partial reports are valid -- children still in flight "
+            "render as INCONCLUSIVE rows."
         ),
-        response_class=Response,
-        responses={
-            200: {
-                "description": "PDF report ready for download.",
-                "content": {
-                    "application/pdf": {
-                        "schema": {"type": "string", "format": "binary"},
-                    },
-                },
-            },
-        },
     )
     @limiter.limit("10/minute")
-    async def export_masvs_report(
+    async def request_masvs_report(
         request: Request,
         target_id: str,
         audit_id: str = Query(
@@ -4094,33 +4403,23 @@ def create_vr_router() -> APIRouter:
             ),
         ),
         auth: AuthContext = Depends(require_auth),
-    ) -> Response:
-        """Stream the MASVS audit PDF for ``audit_id`` under ``target_id``.
+    ) -> TaskActionResponse:
+        """Validate the target / audit pair and enqueue the MASVS report task.
 
         Refuses with:
 
         * **404** when the target is not visible to the caller's team,
           when the parent investigation does not exist, or when it
-          exists but points at a different target (a defensive guard so
-          an operator with cross-target audit ids can't accidentally
-          download a report under the wrong target context).
+          exists but points at a different target.
         * **409** when the parent exists but its ``kind`` is not
           ``masvs_audit``. The renderer is specific to MASVS batches --
           a one-off audit investigation has its own
-          ``GET /investigations/{id}/report.pdf`` route.
+          ``POST /investigations/{id}/report.pdf`` route.
 
-        The PDF is rendered synchronously via ReportLab; the render is
-        pushed onto a platform worker thread via :func:`run_blocking_io`
-        so a large aggregate (~46 L1 controls plus subsections) doesn't
-        block the event loop while reportlab walks the flow.
+        The render itself runs on the ``reporting`` track; the worker
+        re-validates the same pair before rendering.
         """
-        del request
-
-        from aila.modules.vr.reporting.masvs_report import (
-            build_pdf,
-            collect_findings,
-        )
-        from aila.platform.services.runtime import run_blocking_io
+        from aila.modules.vr.reporting.tasks import run_vr_masvs_report
 
         from .db_models import VRInvestigationRecord, VRTargetRecord
 
@@ -4174,55 +4473,18 @@ def create_vr_router() -> APIRouter:
                         f"target {target_id}."
                     ),
                 )
-            target_summary = _target_summary(target)
-
-        try:
-            aggregate = await collect_findings(audit_id)
-        except ValueError as exc:
-            # collect_findings re-validates parent kind / existence; a
-            # race between the lookup above and the aggregate query
-            # (parent deleted mid-request) surfaces as 404 so the
-            # caller gets the same shape as the up-front guard.
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-
-        handles_dict: dict[str, Any] = {}
-        try:
-            if target.mcp_handles_json:
-                handles_dict = json.loads(target.mcp_handles_json)
-        except (ValueError, TypeError):
-            handles_dict = {}
-
-        # PDF renders cached _report_section if present on the outcome
-        # payload (populated by the report-writer agent as part of
-        # the workflow lifecycle, NOT inline here). When no cached
-        # section is present, the renderer falls back to the raw
-        # agent_summary. The PDF endpoint never makes LLM calls.
-        # build_pdf is sync (CPU-bound ReportLab render); offload it to
-        # the platform worker pool via run_blocking_io so a large
-        # aggregate does not stall the event loop for other requests on
-        # this worker. Matches the investigation-report endpoint, which
-        # offloads its render inside render_investigation_pdf.
-        pdf_bytes = await run_blocking_io(
-            build_pdf, aggregate, target_summary, handles=handles_dict,
+        task_queue = get_task_queue("vr", request)
+        handle = await task_queue.submit(
+            track="reporting",
+            fn=run_vr_masvs_report,
+            kwargs={"target_id": target_id, "audit_id": audit_id},
+            user_id=auth.user_id,
+            group_id=auth.role,
+            team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
+            bypass_dedup=True,
         )
-
-        filename = _masvs_report_filename(
-            target_summary,
-            aggregate.generated_at.strftime("%Y%m%d"),
-        )
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": (
-                    f'attachment; filename="{filename}"'
-                ),
-                "Cache-Control": "no-store",
-            },
-        )
+        return TaskActionResponse(task_id=handle.task_id, status="queued")
 
     @router.get(
         "/targets/{target_id}/masvs-audit-aggregate",
@@ -4458,6 +4720,277 @@ def create_vr_router() -> APIRouter:
 
         return DataEnvelope(data=aggregate)
 
+    # ── SAST prepared-list audits ────────────────────────────────────────
+
+    @router.post(
+        "/targets/{target_id}/sast-audit",
+        response_model=DataEnvelope[SastAuditDispatchResponse],
+        status_code=status.HTTP_201_CREATED,
+    )
+    @limiter.limit("6/minute")
+    async def dispatch_sast_audit(
+        request: Request,
+        target_id: str,
+        response: Response,
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[SastAuditDispatchResponse]:
+        """Create one parent plus all 16 staged SAST skill investigations."""
+        import uuid
+
+        from .db_models import VRTargetRecord
+        from .sast import SAST_CATALOG_VERSION, SAST_SKILLS, SAST_UPSTREAM_COMMIT, SastPhase, SastSeedBuilder
+
+        async with UnitOfWork() as uow:
+            target = (await uow.session.exec(
+                _team_filter(
+                    select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                    VRTargetRecord, auth,
+                ),
+            )).first()
+            if target is None:
+                raise HTTPException(status_code=404, detail="target not found or not owned by your team")
+            if target.kind != TargetKind.SOURCE_REPO.value:
+                raise HTTPException(status_code=422, detail="SAST prepared audits require a source repository target")
+            if target.analysis_state != AnalysisState.READY.value:
+                raise HTTPException(status_code=409, detail="source target must have completed source indexing before SAST dispatch")
+
+            active_parent = (
+                await uow.session.exec(
+                    select(VRInvestigationRecord)
+                    .where(VRInvestigationRecord.target_id == target_id)
+                    .where(VRInvestigationRecord.kind == InvestigationKind.SAST_AUDIT.value)
+                    .where(VRInvestigationRecord.parent_investigation_id.is_(None))
+                    .where(VRInvestigationRecord.status.in_((
+                        InvestigationStatus.CREATED.value,
+                        InvestigationStatus.RUNNING.value,
+                        InvestigationStatus.PAUSED.value,
+                    )))
+                )
+            ).first()
+            if active_parent is not None:
+                refs = _json.loads(active_parent.secondary_target_refs_json or "{}")
+                if isinstance(refs, dict) and refs.get("sast_catalog_version") == SAST_CATALOG_VERSION:
+                    response.status_code = status.HTTP_200_OK
+                    return DataEnvelope(data=SastAuditDispatchResponse(
+                        parent_investigation_id=active_parent.id,
+                        analysis_investigation_id=str(refs["analysis_investigation_id"]),
+                        report_investigation_id=str(refs["report_investigation_id"]),
+                        total_skills=16,
+                        total_detectors=14,
+                        sast_spec_version=SAST_CATALOG_VERSION,
+                        upstream_commit=SAST_UPSTREAM_COMMIT,
+                        cost_budget_total_usd=active_parent.cost_budget_usd,
+                        child_investigation_ids=list(refs.get("child_investigation_ids", [])),
+                        idempotent_reuse=True,
+                        enqueue_errors={},
+                    ))
+
+            parent_id = str(uuid.uuid4())
+            ids = {skill.id: str(uuid.uuid4()) for skill in SAST_SKILLS}
+            child_budget_usd = 30.0
+            total_budget_usd = child_budget_usd * len(SAST_SKILLS)
+            analysis = next(skill for skill in SAST_SKILLS if skill.phase is SastPhase.ANALYSIS)
+            parent = VRInvestigationRecord(
+                id=parent_id,
+                workspace_id=target.workspace_id,
+                target_id=target.id,
+                title=f"SAST prepared audit · {target.display_name}",
+                kind=InvestigationKind.SAST_AUDIT.value,
+                status=InvestigationStatus.CREATED.value,
+                team_id=target.team_id,
+                max_depth=3,
+                cost_budget_usd=total_budget_usd,
+                initial_question="Architecture analysis, 14 vulnerability detectors, then a consolidated report.",
+                secondary_target_refs_json=_json.dumps({
+                    "sast_catalog_version": SAST_CATALOG_VERSION,
+                    "analysis_investigation_id": ids[analysis.id],
+                    "report_investigation_id": ids["sast-report"],
+                    "child_investigation_ids": list(ids.values()),
+                }),
+            )
+            uow.session.add(parent)
+            for skill in SAST_SKILLS:
+                seed = SastSeedBuilder.build(skill)
+                uow.session.add(VRInvestigationRecord(
+                    id=ids[skill.id],
+                    workspace_id=target.workspace_id,
+                    target_id=target.id,
+                    parent_investigation_id=parent_id,
+                    title=f"{skill.title} · {target.display_name}",
+                    kind=InvestigationKind.AUDIT.value,
+                    status=InvestigationStatus.CREATED.value,
+                    team_id=target.team_id,
+                    max_depth=3,
+                    cost_budget_usd=child_budget_usd,
+                    initial_question=seed,
+                    secondary_target_refs_json=_json.dumps([{
+                        "sast_skill_id": skill.id,
+                        "sast_phase": skill.phase.value,
+                        "sast_catalog_version": SAST_CATALOG_VERSION,
+                    }]),
+                ))
+                await uow.session.flush()
+                uow.session.add(VRInvestigationBranchRecord(
+                    investigation_id=ids[skill.id],
+                    status=BranchStatus.ACTIVE.value,
+                    fork_reason="primary",
+                    persona_voice=PersonaVoice.HALVAR.value,
+                ))
+            await uow.commit()
+
+        enqueue_errors: dict[str, str] = {}
+        try:
+            await get_task_queue("vr", request).submit(
+                track="vr",
+                fn=run_vr_investigate,
+                kwargs={"investigation_id": ids[analysis.id]},
+                user_id=auth.user_id,
+                group_id=auth.role,
+                team_id=auth.team_id,
+                icuhub_grant_id=await _root_icuhub_grant(auth),
+            )
+        except (HTTPException, OSError, TimeoutError, RuntimeError, ValueError) as exc:
+            enqueue_errors[ids[analysis.id]] = str(exc)
+        return DataEnvelope(data=SastAuditDispatchResponse(
+            parent_investigation_id=parent_id,
+            analysis_investigation_id=ids[analysis.id],
+            report_investigation_id=ids["sast-report"],
+            total_skills=16,
+            total_detectors=14,
+            sast_spec_version=SAST_CATALOG_VERSION,
+            upstream_commit=SAST_UPSTREAM_COMMIT,
+            cost_budget_total_usd=total_budget_usd,
+            child_investigation_ids=list(ids.values()),
+            idempotent_reuse=False,
+            enqueue_errors=enqueue_errors,
+        ))
+
+    @router.get(
+        "/targets/{target_id}/sast-audit-aggregate",
+        response_model=DataEnvelope[SastAuditAggregate],
+    )
+    @limiter.limit("30/minute")
+    async def get_sast_audit_aggregate(
+        request: Request,
+        target_id: str,
+        audit_id: str = Query(...),
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[SastAuditAggregate]:
+        """Return the selected SAST parent and every skill result."""
+        del request
+        from .db_models import VRTargetRecord
+
+        async with UnitOfWork() as uow:
+            target = (await uow.session.exec(
+                _team_filter(
+                    select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                    VRTargetRecord, auth,
+                ),
+            )).first()
+            parent = (await uow.session.exec(
+                _team_filter(
+                    select(VRInvestigationRecord).where(VRInvestigationRecord.id == audit_id),
+                    VRInvestigationRecord, auth,
+                ),
+            )).first()
+            if target is None or parent is None or parent.target_id != target_id:
+                raise HTTPException(status_code=404, detail="SAST audit not found for this target and team")
+            if parent.kind != InvestigationKind.SAST_AUDIT.value:
+                raise HTTPException(status_code=409, detail="selected investigation is not a SAST audit parent")
+        from .sast.aggregate import collect_sast_audit
+
+        try:
+            aggregate = await collect_sast_audit(audit_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return DataEnvelope(data=aggregate)
+
+    from .sast.contracts import SastSourceFile, SastSourceTree
+    from .sast.source import SastSourceService
+
+    async def _sast_source_context(
+        target_id: str, audit_id: str, auth: AuthContext,
+    ) -> tuple[SastAuditAggregate, SastSourceService]:
+        """Authorize target/parent before exposing any repository bytes."""
+        from aila.platform.mcp.factory import make_bridge
+
+        from .db_models import VRTargetRecord
+        from .sast.aggregate import collect_sast_audit
+
+        async with UnitOfWork() as uow:
+            target = (await uow.session.exec(
+                _team_filter(
+                    select(VRTargetRecord).where(VRTargetRecord.id == target_id),
+                    VRTargetRecord, auth,
+                ),
+            )).first()
+            parent = (await uow.session.exec(
+                _team_filter(
+                    select(VRInvestigationRecord).where(VRInvestigationRecord.id == audit_id),
+                    VRInvestigationRecord, auth,
+                ),
+            )).first()
+            if target is None or parent is None or parent.target_id != target_id:
+                raise HTTPException(status_code=404, detail="SAST audit not found for this target and team")
+            if parent.kind != InvestigationKind.SAST_AUDIT.value:
+                raise HTTPException(status_code=409, detail="selected investigation is not a SAST audit parent")
+            try:
+                handles = _json.loads(target.mcp_handles_json or "{}")
+            except (TypeError, ValueError):
+                handles = {}
+            if not isinstance(handles, dict):
+                handles = {}
+            mcp_path = handles.get("mcp_path")
+            index_id = handles.get("audit_mcp_index_id")
+        aggregate = await collect_sast_audit(audit_id)
+        service = SastSourceService(
+            mcp_path=mcp_path if isinstance(mcp_path, str) else None,
+            index_id=index_id if isinstance(index_id, str) else None,
+            bridge=make_bridge("audit_mcp", module_id="vr"),
+        )
+        return aggregate, service
+
+    @router.get(
+        "/targets/{target_id}/sast-audit-files",
+        response_model=DataEnvelope[SastSourceTree],
+    )
+    @limiter.limit("30/minute")
+    async def get_sast_audit_files(
+        request: Request,
+        target_id: str,
+        audit_id: str = Query(...),
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[SastSourceTree]:
+        del request
+        aggregate, service = await _sast_source_context(target_id, audit_id, auth)
+        return DataEnvelope(data=service.list_files(aggregate.diagnostics))
+
+    @router.get(
+        "/targets/{target_id}/sast-audit-source",
+        response_model=DataEnvelope[SastSourceFile],
+    )
+    @limiter.limit("30/minute")
+    async def get_sast_audit_source(
+        request: Request,
+        target_id: str,
+        path: str = Query(...),
+        audit_id: str = Query(...),
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[SastSourceFile]:
+        del request
+        from .sast.source import SourcePathError
+
+        _aggregate, service = await _sast_source_context(target_id, audit_id, auth)
+        try:
+            source = await service.read_file(path)
+        except SourcePathError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=422, detail="source file could not be read") from exc
+        return DataEnvelope(data=source)
+
     # ── Investigations (M3.R-1 schema, D-43, D-49/D-50) ───────────────
 
     @router.post(
@@ -4539,6 +5072,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
 
         return DataEnvelope(
@@ -4967,6 +5501,7 @@ def create_vr_router() -> APIRouter:
             "re-enqueues run_vr_claim_verifier. Useful when prior "
             "verifier runs hit truncation / had stale prompts / etc."
         ),
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("20/minute")
     async def reverify_investigation(
@@ -5023,6 +5558,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="manual_reverify",
             team_id=team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return {
             "task_id": str(handle),
@@ -5091,6 +5627,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="vr_narrative_manual",
             team_id=team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={
             "investigation_id": investigation_id,
@@ -5197,7 +5734,7 @@ def create_vr_router() -> APIRouter:
             await uow.commit()
 
         dispatcher = OutcomeDispatcher(knowledge=ServiceFactory().knowledge)
-        result = await dispatcher.dispatch(outcome_id)
+        result = await dispatcher.dispatch(outcome_id, user_id=auth.user_id)
         return DataEnvelope(data=PromoteOutcomeResponse(
             outcome_id=outcome_id,
             promoted_to=OutcomeKind.DIRECT_FINDING.value,
@@ -5268,6 +5805,7 @@ def create_vr_router() -> APIRouter:
                     VRInvestigationBranchRecord.investigation_id == investigation_id,
                 ),
             )).all()
+            branch_ids = [branch.id for branch in branch_rows]
             for b in branch_rows:
                 if b.parent_branch_id is not None:
                     b.parent_branch_id = None
@@ -5313,8 +5851,32 @@ def create_vr_router() -> APIRouter:
                 },
             )
 
+            await purge_for_investigation(
+                uow.session,
+                investigation_id,
+                branch_ids=branch_ids,
+            )
+
+            # Cache entries are disposable; cost rows retain team totals after
+            # their investigation, branch, and run joins are detached.
+            cost_predicates = [
+                LLMCostRecord.investigation_id == investigation_id,
+                LLMCostRecord.run_id == investigation_id,
+            ]
+            if branch_ids:
+                cost_table = cast(Table, getattr(LLMCostRecord, "__table__"))
+                cost_predicates.append(cost_table.c.branch_id.in_(branch_ids))
+            cost_rows = (await uow.session.exec(
+                select(LLMCostRecord).where(sa_or(*cost_predicates)),
+            )).all()
+            for cost_row in cost_rows:
+                cost_row.investigation_id = None
+                cost_row.branch_id = None
+                cost_row.run_id = "_no_run"
+                uow.session.add(cost_row)
+
             await uow.session.delete(inv)
-            await uow.session.commit()
+            await uow.commit()
 
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -5344,6 +5906,7 @@ def create_vr_router() -> APIRouter:
         §32/§33/§35/§47.
         """
         del request
+        from aila.platform.services.audit import AuditActor
         from aila.platform.services.investigation_lifecycle import (
             PauseInvestigationError,
             pause_investigation,
@@ -5380,6 +5943,9 @@ def create_vr_router() -> APIRouter:
                 branch_table="vr_investigation_branches",
                 track="vr",
                 pause_reason=InvestigationPauseReason.OPERATOR.value,
+                actor=AuditActor(
+                    stage="vr", user_id=auth.user_id, team_id=auth.team_id,
+                ),
                 user_id=auth.user_id,
             )
         except PauseInvestigationError as exc:
@@ -5406,7 +5972,68 @@ def create_vr_router() -> APIRouter:
             )).first()
         return DataEnvelope(data=_investigation_summary(inv))
 
+    @router.post(
+        "/investigations/{investigation_id}/cancel",
+        response_model=DataEnvelope[VRInvestigationSummary],
+        summary="Cancel an investigation and abandon its active branches.",
+    )
+    @limiter.limit("30/minute")
+    async def cancel_investigation_route(
+        request: Request,
+        investigation_id: str,
+        auth: AuthContext = Depends(require_auth),
+    ) -> DataEnvelope[VRInvestigationSummary]:
+        del request
+        from aila.platform.services.audit import AuditActor
+        from aila.platform.services.investigation_lifecycle import (
+            CancelInvestigationError,
+            cancel_investigation,
+        )
 
+        async with UnitOfWork() as uow:
+            inv_check = (await uow.session.exec(
+                _team_filter(
+                    select(VRInvestigationRecord).where(
+                        VRInvestigationRecord.id == investigation_id,
+                    ),
+                    VRInvestigationRecord,
+                    auth,
+                ),
+            )).first()
+            if inv_check is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Investigation {investigation_id} not found.",
+                )
+
+        try:
+            summary = await cancel_investigation(
+                investigation_id,
+                inv_model=VRInvestigationRecord,
+                branch_model=VRInvestigationBranchRecord,
+                branch_table="vr_investigation_branches",
+                track="vr",
+                actor=AuditActor(
+                    stage="vr",
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                ),
+            )
+        except CancelInvestigationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+
+        async with UnitOfWork() as uow:
+            inv = (await uow.session.exec(
+                select(VRInvestigationRecord).where(
+                    VRInvestigationRecord.id == investigation_id,
+                ),
+            )).first()
+        return DataEnvelope(data=_investigation_summary(inv), meta=dict(summary))
+
+    @router.post(
         "/investigations/{investigation_id}/resume",
         response_model=DataEnvelope[VRInvestigationSummary],
         summary="Operator-initiated resume (D-43 GA-21).",
@@ -5415,6 +6042,7 @@ def create_vr_router() -> APIRouter:
     async def resume_investigation(
         request: Request,
         investigation_id: str,
+        icuhub_grant_id: str | None = Body(default=None, embed=True),
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[VRInvestigationSummary]:
         """Operator-initiated resume via cursor SSOT (Phase B).
@@ -5430,6 +6058,8 @@ def create_vr_router() -> APIRouter:
         Closes §34.
         """
         from aila.api.deps import get_task_queue
+        from aila.platform.services.audit import AuditActor
+        from aila.platform.services.icuhub import IcuHubPrincipalError
         from aila.platform.services.investigation_lifecycle import (
             ResumeInvestigationError,
             resume_investigation,
@@ -5465,13 +6095,22 @@ def create_vr_router() -> APIRouter:
                 branch_model=VRInvestigationBranchRecord,
                 branch_table="vr_investigation_branches",
                 track="vr",
+                actor=AuditActor(
+                    stage="vr", user_id=auth.user_id, team_id=auth.team_id,
+                ),
                 task_fn=run_vr_investigate,
                 task_queue=task_queue,
                 user_id=auth.user_id,
                 auth_user_id=auth.user_id,
                 auth_role=auth.role,
                 auth_team_id=auth.team_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
         except ResumeInvestigationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -5667,6 +6306,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
 
         return DataEnvelope(data=_investigation_summary(inv))
@@ -5883,7 +6523,12 @@ def create_vr_router() -> APIRouter:
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[VRInvestigationSummary]:
         from aila.api.deps import get_task_queue
+        from aila.platform.services.icuhub import (
+            IcuHubPrincipalError,
+            resolve_icuhub_principal,
+        )
         from aila.platform.services.investigation_lifecycle import (
+            PreparedSubmit,
             reenqueue_investigation,
         )
 
@@ -5910,6 +6555,21 @@ def create_vr_router() -> APIRouter:
                     detail=f"Investigation {investigation_id} not found.",
                 )
 
+        icuhub_grant_id = body.icuhub_grant_id if body else None
+
+        if icuhub_grant_id:
+            try:
+                await resolve_icuhub_principal(
+                    auth.user_id,
+                    team_id=auth.team_id,
+                    grant_id=icuhub_grant_id,
+                )
+            except IcuHubPrincipalError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=str(exc),
+                ) from exc
+
         # Resolve the kind change + its strategy default here (the
         # kind-to-strategy map is VR policy); the service applies them.
         new_kind: str | None = None
@@ -5920,25 +6580,39 @@ def create_vr_router() -> APIRouter:
 
         task_queue = get_task_queue("vr", request)
 
-        async def _submit_one(inv_id: str, branch_id: str | None) -> None:
+        async def _prepare_submit(
+            inv_id: str, branch_id: str | None,
+        ) -> PreparedSubmit:
+            # Built before the reset commits; the returned closure only sends.
             del branch_id  # VR submits once; setup owns branch spawn
-            await task_queue.submit(
-                track="vr",
-                fn=run_vr_investigate,
-                kwargs={"investigation_id": inv_id},
-                user_id=auth.user_id,
-                group_id=auth.role,
-                team_id=auth.team_id,
-            )
 
-        await reenqueue_investigation(
-            investigation_id,
-            inv_model=VRInvestigationRecord,
-            fn_path_pattern="%run_vr_investigate%",
-            submit_one=_submit_one,
-            new_kind=new_kind,
-            new_strategy=new_strategy,
-        )
+            async def _send() -> None:
+                await task_queue.submit(
+                    track="vr",
+                    fn=run_vr_investigate,
+                    kwargs={"investigation_id": inv_id},
+                    user_id=auth.user_id,
+                    group_id=auth.role,
+                    team_id=auth.team_id,
+                    icuhub_grant_id=icuhub_grant_id,
+                )
+
+            return _send
+
+        try:
+            await reenqueue_investigation(
+                investigation_id,
+                inv_model=VRInvestigationRecord,
+                fn_path_pattern="%run_vr_investigate%",
+                prepare_submit=_prepare_submit,
+                new_kind=new_kind,
+                new_strategy=new_strategy,
+            )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
 
         async with UnitOfWork() as uow:
             inv = (await uow.session.exec(
@@ -6093,31 +6767,25 @@ def create_vr_router() -> APIRouter:
             meta=PaginatedMeta(total=int(total), offset=offset, limit=limit).model_dump(),
         )
 
-    @router.get(
+    @router.post(
         "/investigations/{investigation_id}/report.pdf",
+        response_model=TaskActionResponse,
+        status_code=status.HTTP_202_ACCEPTED,
         summary=(
-            "Enterprise-grade PDF report for a completed (or in-flight) "
-            "investigation. Calls the writer agent for prose synthesis "
-            "then renders via ReportLab. Returns application/pdf with "
-            "Content-Disposition: attachment."
+            "Queue the PDF report for an investigation. Returns 202 with "
+            "a task id. The reporting worker calls the writer agent for "
+            "prose synthesis and renders via ReportLab. Fetch "
+            "GET /tasks/{task_id}/result for the filename and artifact id, "
+            "then GET /tasks/{task_id}/artifact for the PDF."
         ),
-        response_class=Response,
-        responses={
-            200: {
-                "description": "PDF report ready for download.",
-                "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
-            },
-        },
     )
     @limiter.limit("10/minute")
-    async def export_investigation_report(
+    async def request_investigation_report(
         request: Request,
         investigation_id: str,
         auth: AuthContext = Depends(require_auth),
-    ) -> Response:
-        del request
-
-        from aila.modules.vr.reporting.pdf_report import render_investigation_pdf
+    ) -> TaskActionResponse:
+        from aila.modules.vr.reporting.tasks import run_vr_investigation_report
 
         inv = await _load_investigation(investigation_id, auth)
         if inv is None:
@@ -6125,29 +6793,18 @@ def create_vr_router() -> APIRouter:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Investigation {investigation_id} not found.",
             )
-        try:
-            pdf_bytes = await render_investigation_pdf(investigation_id)
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-        except RuntimeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Report writer unavailable: {exc}",
-            ) from exc
-
-        safe_title = (inv.title or "investigation").replace(" ", "_")[:80]
-        filename = f"AILA_VR_{safe_title}_{investigation_id[:8]}.pdf"
-        return Response(
-            content=pdf_bytes,
-            media_type="application/pdf",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Cache-Control": "no-store",
-            },
+        task_queue = get_task_queue("vr", request)
+        handle = await task_queue.submit(
+            track="reporting",
+            fn=run_vr_investigation_report,
+            kwargs={"investigation_id": investigation_id},
+            user_id=auth.user_id,
+            group_id=auth.role,
+            team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
+            bypass_dedup=True,
         )
+        return TaskActionResponse(task_id=handle.task_id, status="queued")
 
     @router.post(
         "/findings/{finding_id}/draft-poc",
@@ -6159,6 +6816,7 @@ def create_vr_router() -> APIRouter:
             "to call multiple times -- each call overwrites the "
             "previous draft."
         ),
+        openapi_extra={"x-aila-delivery": "task"},
     )
     @limiter.limit("5/minute")
     async def trigger_poc_draft(
@@ -6195,6 +6853,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id="vr_poc_writer",
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(data={
             "finding_id": finding_id,
@@ -6237,9 +6896,6 @@ def create_vr_router() -> APIRouter:
         # #60 global SSE ceiling: refuse new streams when ACTIVE_SSE is
         # at or above the configured cap.
         enforce_sse_cap()
-        del request
-        from datetime import datetime as _dt
-
         from .db_models import VRInvestigationMessageRecord, VRInvestigationRecord
 
         async with UnitOfWork() as uow:
@@ -6257,16 +6913,7 @@ def create_vr_router() -> APIRouter:
                     detail=f"Investigation {investigation_id} not found.",
                 )
 
-        if since_iso:
-            try:
-                cursor = _dt.fromisoformat(since_iso.replace("Z", "+00:00"))
-            except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Invalid since_iso: {since_iso!r}",
-                ) from None
-        else:
-            cursor = utc_now()
+        cursor = resolve_stream_cursor(since_iso, request.headers.get("last-event-id"))
 
         async def _generator() -> AsyncGenerator[str, None]:
             import json as _json
@@ -6291,14 +6938,18 @@ def create_vr_router() -> APIRouter:
                 async with UnitOfWork() as poll_uow:
                     stmt = select(VRInvestigationMessageRecord).where(
                         VRInvestigationMessageRecord.investigation_id == investigation_id,
-                        VRInvestigationMessageRecord.created_at > local_cursor,
+                        local_cursor.sql_after(
+                            VRInvestigationMessageRecord.created_at,
+                            VRInvestigationMessageRecord.id,
+                        ),
                     )
                     if branch_id:
                         stmt = stmt.where(
                             VRInvestigationMessageRecord.branch_id == branch_id,
                         )
                     stmt = stmt.order_by(
-                        VRInvestigationMessageRecord.created_at.asc()
+                        VRInvestigationMessageRecord.created_at.asc(),
+                        VRInvestigationMessageRecord.id.collate("C").asc(),
                     ).limit(_SSE_BATCH_LIMIT)
                     rows = (await poll_uow.session.exec(stmt)).all()
 
@@ -6364,6 +7015,7 @@ def create_vr_router() -> APIRouter:
                             payload=summary.model_dump(mode="json"),
                         )
                         event_data = (
+                            f"id: {format_event_id(row.created_at, row.id)}\n"
                             f"event: {event_type.value}\n"
                             f"data: {_json.dumps(envelope.model_dump(mode='json'))}\n\n"
                         )
@@ -6378,8 +7030,7 @@ def create_vr_router() -> APIRouter:
                     # Advance the cursor past this row whether or not it
                     # serialized, so a bad row is skipped for good instead of
                     # re-crashing / re-logging on every poll.
-                    if row.created_at and row.created_at > local_cursor:
-                        local_cursor = row.created_at
+                    local_cursor = local_cursor.advanced_to(row.created_at, row.id)
 
                 now = utc_now()
                 if (now - last_heartbeat).total_seconds() >= _SSE_HEARTBEAT_S:
@@ -6798,6 +7449,10 @@ def create_vr_router() -> APIRouter:
                 "http_status": r.http_status,
                 "latency_ms": r.latency_ms,
                 "error_excerpt": r.error_excerpt,
+                "args": r.args,
+                "result_bytes": r.result_bytes,
+                "error_kind": r.error_kind,
+                "cached": r.cached,
                 "branch_id": r.branch_id,
                 "turn_number": r.turn_number,
                 "called_at": r.called_at.isoformat() if r.called_at else None,
@@ -6825,15 +7480,36 @@ def create_vr_router() -> APIRouter:
                 detail=f"Investigation {investigation_id} not found.",
             )
         from .db_models import VRInvestigationOutcomeRecord
+        from .services.discovery_outcomes import project_discovery_outcomes
 
         async with UnitOfWork() as uow:
+            created = await project_discovery_outcomes(
+                investigation_id, session=uow.session,
+            )
+            if created:
+                await uow.session.commit()
             rows = (await uow.session.exec(
                 select(VRInvestigationOutcomeRecord)
                 .where(VRInvestigationOutcomeRecord.investigation_id == investigation_id)
                 .order_by(VRInvestigationOutcomeRecord.created_at.asc())
             )).all()
+            vote_counts, quorum_k = await _outcome_vote_counts(
+                uow.session,
+                investigation_id=investigation_id,
+                outcome_ids=[r.id for r in rows],
+            )
 
-        return DataEnvelope(data=[_outcome_summary(r) for r in rows])
+        return DataEnvelope(data=[
+            _outcome_summary(
+                r,
+                approve_count=vote_counts.get(r.id, {}).get("approve", 0),
+                reject_count=vote_counts.get(r.id, {}).get("reject", 0),
+                request_edit_count=vote_counts.get(r.id, {}).get("request_edit", 0),
+                abstain_count=vote_counts.get(r.id, {}).get("abstain", 0),
+                quorum_k=quorum_k,
+            )
+            for r in rows
+        ])
 
     @router.post(
         "/investigations/{investigation_id}/outcomes/{outcome_id}/reviews",
@@ -6884,6 +7560,30 @@ def create_vr_router() -> APIRouter:
                     f"{investigation_id}."
                 ),
             )
+        review_principal = None
+        if body.icuhub_grant_id is not None:
+            if auth.auth_type != "user":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="API-key reviews cannot carry a personal ICUHUB grant.",
+                )
+            from aila.platform.services.icuhub import (
+                IcuHubPrincipalError,
+                resolve_icuhub_principal,
+            )
+
+            try:
+                review_principal = await resolve_icuhub_principal(
+                    auth.user_id,
+                    team_id=auth.team_id,
+                    grant_id=body.icuhub_grant_id,
+                )
+            except IcuHubPrincipalError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=str(exc),
+                ) from exc
+
         from .services.outcome_review import (
             OUTCOME_STATE_APPROVED,
             evaluate_quorum,
@@ -6917,12 +7617,18 @@ def create_vr_router() -> APIRouter:
         if quorum is not None and quorum.new_state == OUTCOME_STATE_APPROVED:
             try:
                 from aila.platform.services.factory import ServiceFactory
+                from aila.platform.services.icuhub import bind_icuhub_principal
 
                 from .agents.outcome_dispatcher import OutcomeDispatcher
                 dispatcher = OutcomeDispatcher(
                     knowledge=ServiceFactory().knowledge,
                 )
-                await dispatcher.dispatch(outcome_id)
+                async with bind_icuhub_principal(review_principal):
+                    await dispatcher.dispatch(
+                        outcome_id,
+                        user_id=auth.user_id,
+                        icuhub_grant_id=body.icuhub_grant_id,
+                    )
             except (OSError, TimeoutError, RuntimeError, ValueError):
                 pass  # logged inside dispatcher
 
@@ -7435,11 +8141,18 @@ def create_vr_router() -> APIRouter:
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
+        from aila.platform.services.audit import AuditActor
 
         await _load_branch_or_404(investigation_id, branch_id, auth)
         mgr = BranchManager(investigation_id=investigation_id)
         return await _wrap_branch_op_call(
-            mgr.pause(branch_id=branch_id, reason=body.reason),
+            mgr.pause(
+                branch_id=branch_id,
+                actor=AuditActor(
+                    stage="vr", user_id=auth.user_id, team_id=auth.team_id,
+                ),
+                reason=body.reason,
+            ),
             "pause",
         )
 
@@ -7458,11 +8171,18 @@ def create_vr_router() -> APIRouter:
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
+        from aila.platform.services.audit import AuditActor
 
         await _load_branch_or_404(investigation_id, branch_id, auth)
         mgr = BranchManager(investigation_id=investigation_id)
         return await _wrap_branch_op_call(
-            mgr.resume(branch_id=branch_id, reason=body.reason),
+            mgr.resume(
+                branch_id=branch_id,
+                actor=AuditActor(
+                    stage="vr", user_id=auth.user_id, team_id=auth.team_id,
+                ),
+                reason=body.reason,
+            ),
             "resume",
         )
 
@@ -8212,6 +8932,7 @@ def create_vr_router() -> APIRouter:
             user_id=auth.user_id,
             group_id=auth.role,
             team_id=auth.team_id,
+            icuhub_grant_id=await _root_icuhub_grant(auth),
         )
         return DataEnvelope(
             data=_LaunchResponse(

@@ -18,6 +18,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import Boolean, DateTime, String
+from sqlalchemy.dialects import postgresql
 
 # ---------------------------------------------------------------------------
 # Async registry stubs
@@ -115,6 +117,65 @@ class TestBudgetAlertThreshold:
         # exec was called at least twice: SUM + INSERT
         assert exec_call_count >= 2
         mock_session.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_insert_binds_are_typed_for_postgresql(self) -> None:
+        registry = _RegistryWithCeiling(ceiling=100.0)
+        mock_session = AsyncMock()
+        sum_mock = AsyncMock()
+        sum_mock.one = MagicMock(return_value=80.0)
+        captured_statement = None
+        exec_call_count = 0
+
+        async def exec_side_effect(stmt, *args, **kwargs):
+            nonlocal captured_statement, exec_call_count
+            exec_call_count += 1
+            if exec_call_count == 1:
+                return sum_mock
+            captured_statement = stmt
+            stmt.compile(dialect=postgresql.dialect())
+            return AsyncMock()
+
+        mock_session.exec.side_effect = exec_side_effect
+        mock_session.commit = AsyncMock()
+
+        from contextlib import asynccontextmanager
+
+        @asynccontextmanager
+        async def mock_scope():
+            yield mock_session
+
+        with patch("aila.platform.llm.budget_alert.async_session_scope", mock_scope):
+            from aila.platform.llm.budget_alert import check_monthly_budget
+            await check_monthly_budget(team_id="team-postgres", registry=registry)
+
+        assert captured_statement is not None
+        bind_types = {
+            name: captured_statement._bindparams[name].type
+            for name in (
+                "id",
+                "user_id",
+                "title",
+                "body",
+                "category",
+                "source_module",
+                "source_entity_id",
+                "is_read",
+                "created_at",
+            )
+        }
+        assert all(isinstance(bind_types[name], String) for name in (
+            "id",
+            "user_id",
+            "title",
+            "body",
+            "category",
+            "source_module",
+            "source_entity_id",
+        ))
+        assert isinstance(bind_types["is_read"], Boolean)
+        assert isinstance(bind_types["created_at"], DateTime)
+        assert bind_types["created_at"].timezone is True
 
     @pytest.mark.asyncio
     async def test_at_81_percent_notification_has_warning_category(self) -> None:

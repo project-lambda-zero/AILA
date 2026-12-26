@@ -6,7 +6,7 @@ session internally BEFORE the handler mutated
 ``InvestigationRunRecord.status`` and called ``uow.commit()`` a second
 time. If that second commit failed, the task row was hard-CANCELLED in
 the DB while the investigation stayed RUNNING -- the 3-sources-of-truth
-desync described in ``docs/GOTCHAS`` and CLAUDE.md.
+desync described in ``docs/DURABLE_STATEMACHINE_DESIGN.md``.
 
 The #63 fix inverts the contract: ``set_cancelled`` only stages the flip
 (``session.add`` + ``session.flush``) and returns; the caller commits

@@ -1,61 +1,73 @@
-# Repository Guidelines
+# AILA repository guide
 
-AILA (AI Lab Assistant) is a modular AI security platform exposing a Typer CLI, a FastAPI REST API, and a Vite + React + TS frontend. The runtime is Python 3.11+, persistence uses SQLModel/Alembic over PostgreSQL, and async work is dispatched through ARQ on Redis. The platform owns infrastructure (routing, runtime, services, contracts, tools); feature modules own domain logic. Four feature modules ship today (alphabetical discovery order): `forensics`, `hello_world` (canonical example), `vr`, and `vulnerability`.
+AILA is a Python 3.11+ FastAPI backend with SQLModel, Alembic, PostgreSQL/pgvector, and ARQ/Redis workers. Its frontend is one React 19, Vite 8, and TypeScript 6 SPA in a pnpm workspace.
 
-## Project Structure & Module Organization
+Use [README.md](README.md) for setup and [CONTRIBUTING.md](CONTRIBUTING.md) for contributor workflow. Normative extension contracts are in [docs/MODULE_STANDARD.md](docs/MODULE_STANDARD.md) and [docs/FRONTEND_MODULE_STANDARD.md](docs/FRONTEND_MODULE_STANDARD.md).
 
-- `src/aila/platform/` -- shared infrastructure (`runtime/`, `routing/`, `services/`, `contracts/`, `tools/`, `tasks/`, `llm/`, `sse/`, `workflows/`, `automation/`, `events/`, `modules/`, `config.py`, `uow.py`, `rate_limiter.py`, `exceptions.py`). Never imports from `modules/`.
-- `src/aila/modules/<module_id>/` -- feature modules. One module never imports from another. Each follows `docs/MODULE_STANDARD.md` (`module.py`, `runtime.py`, `capabilities.py`, `tool_keys.py`, `workflow.py` or `workflow/`, `contracts/`, `tools/`, `services/`, `reporting/`; optional `api_router.py`, `db_models/`, `frontend/`).
-- `src/aila/alembic/versions/` -- append-only migrations; `alembic.ini` lives at `src/aila/alembic.ini`.
-- `src/aila/api/` -- FastAPI app, routers, auth, middleware. CLI entry point is `aila = "aila.cli:app"`.
-- `tests/` -- pytest suite mirroring source layout. `tests/test_e2e*.py` require live infrastructure (DB, Redis, LLM) and are gated.
-- `frontend/` -- top-level Vite + React + TS shell. Module UIs live under `src/aila/modules/<id>/frontend/` and are mounted by the shell.
-- `docs/` -- canonical specs: `ARCHITECTURE.md`, `PLATFORM_INTERNALS.md`, `MODULE_STANDARD.md`, `MODULE_TUTORIAL.md`, `MODULE_AGENT_GUIDE.md`, `FRONTEND_MODULE_STANDARD.md`, `GOLDEN_RULES.md`, `HONESTY_AUDIT.md`, `PITFALL_GUIDE.md`, `PRODUCTION_RUBRIC.md`, `LLM_INTEGRATION.md`, `SSE_GUIDE.md`, `TASK_QUEUE_OPS.md`, `WORKFLOW_GUIDE.md`, `CONFIG_REGISTRY.md`, `ENV_VARS.md`, `SECURITY_MODEL.md`, `DATA_PROTECTION.md`, `API_ERRORS.md`, `OPENAPI_NOTES.md`, `DB_SCHEMA.md`, `DATABASE_MIGRATIONS.md`, `DURABLE_STATEMACHINE_DESIGN.md`, `DEPLOYMENT.md`, `TEST_GUIDE.md`, `QUICKSTART.md`, `CONTRIBUTING.md`, `MASVS_AUDIT.md`, `VR_INSTALLATION_GUIDE.md`, `VR_MODULE_TOOLCHAIN.md`. Module-specific subtrees: `docs/vr/`, `docs/forensics/`.
+## Repository map
 
-## Build, Test, and Development Commands
+- `src/aila/api/`: FastAPI application, routers, authentication, middleware, and schemas.
+- `src/aila/platform/`: shared runtime, routing, contracts, tools, MCP, LLM, agents, tasks, workflows, events, automation, SSE, and services.
+- `src/aila/modules/`: domain modules. Production packages are `vulnerability`, `vr`, `malware`, `forensics`, and `pentest`; `hello_world` is the synchronous reference; `_template` is the non-discovered scaffold.
+- `src/aila/storage/` and `src/aila/alembic/versions/`: persistence, configuration, models, and migrations.
+- `frontend/`: `@aila/shell`, the only frontend application and the home of every module UI.
+- `packages/typescript-config/`, `tools/oxlint/`, and `tools/promptfoo-runner/`: shared workspace support packages.
+- `tests/`: pytest suite. `tests/test_e2e*.py` requires live infrastructure.
+- `docs/`: architecture, operations, security, module, and product documentation.
+
+## Ownership and design rules
+
+1. Platform owns infrastructure and never imports module internals. The only exceptions are package discovery and worker bootstrap registration.
+2. Modules own domain behavior and never import other modules.
+3. Use explicit staged workflows for multi-step behavior. Do not hide state transitions in nested condition chains.
+4. Do not add compatibility shims, aliases, fake implementations, forwarding-only wrappers, or dead code. Complete the cutover and remove superseded paths.
+5. Do not bypass model reasoning with deceptive routing, hidden parsing, fabricated confidence, or fabricated execution results.
+6. Catch specific exception types. Do not silently swallow failures.
+7. Public Python modules and `__init__.py` files define `__all__`; private underscore-prefixed modules do not need it.
+8. Every schema change requires an Alembic migration in the same change. Do not add runtime DDL or use `metadata.create_all()` outside the documented bootstrap and test fixtures.
+9. Module configuration comes from `ConfigRegistry`, using environment, database, then schema-default resolution. Do not introduce direct module-level `os.getenv` configuration.
+10. Prefix named PostgreSQL constraints with the module id because constraint names are schema-global.
+
+## Frontend contract
+
+- All module UI is registered inside `@aila/shell`; do not create per-module frontend packages.
+- Add navigation in `frontend/src/console/nav.ts` and a matching `<moduleId>:<pageId>` renderer in `frontend/src/console/pages/registry.tsx`. Declarative data pages also use `pages/configs.ts`; bespoke pages implement `ModulePageProps` from `console/contract.ts`.
+- Typed API transport belongs in `frontend/src/api/`. Use TanStack Query for asynchronous server state.
+- The shell uses Tailwind 4 and shadcn-based components. Follow existing component and styling patterns.
+- The supported internal path alias is `@/*` to `frontend/src/*`. Navigation uses the History API and query-string deep links, not React Router.
+- Declare every shell bare import in `frontend/package.json`. Use pnpm catalogs for shared versions and regenerate `pnpm-lock.yaml` with `pnpm install`; never hand-edit the lockfile.
+
+## Module and worker contract
+
+Create a module by copying `src/aila/modules/_template/`, renaming its placeholders, and implementing `ModuleProtocol`. Non-underscored packages are auto-discovered; do not add a central registration entry. Defer optional API router imports to `route_specs()`.
+
+Reasoning modules subclass the shared agent and tool-execution bases where appropriate. Binary reverse engineering uses the `rea` and `reverser_belt` MCP servers, normally spawned over stdio. Do not restore archived `ida-headless` or `re_analytics` integrations.
+
+Task and workflow arguments must be JSON serializable. Serialize Pydantic models with `model_dump(mode="json")` before enqueueing or executing durable workflows. ARQ registration uses module-qualified function names; enqueue through the stored qualified path, never a bare `__qualname__`. Construct `TaskQueue(config_registry=..., module_id=...)` and pass `track` to `submit()`.
+
+Run workers for every enabled queue. The launcher inventory is `default`, `vr`, `vulnerability`, `forensics`, `malware`, `pentest`, `pentest_runtime`, `forensics_readiness`, `reporting`, and `sessions`. Workers do not auto-reload after Python changes.
+
+## Setup and verification
 
 ```bash
-make install                                                                  # pip install -e ".[dev]" + corepack enable + pnpm install
-make dev-up                                                                   # docker compose: postgres (pgvector) + redis (idempotent)
-make db-init                                                                  # first run only: create tables + stamp Alembic head
-make migrate                                                                  # subsequent runs: alembic upgrade head
-make backend                                                                  # uvicorn aila.api.app:app --host 0.0.0.0 --port 8000 --reload
-make frontend                                                                 # pnpm --filter @aila/shell run dev (Vite on :3000)
-make worker                                                                   # ARQ worker, default queue
-make worker-vr                                                                # ARQ worker, vr queue
-make worker-vuln                                                              # ARQ worker, vulnerability queue
-make worker-forensics                                                         # ARQ worker, forensics queue
-make check                                                                    # lint + honesty + compile + typecheck (full pre-PR gate)
-make test                                                                     # backend pytest (excludes tests/test_e2e*.py)
-make security-scan                                                            # pip-audit + bandit
+pip install -e ".[dev]"
+corepack enable && pnpm install
+make dev-up
+make db-init                     # Fresh database only
+make migrate                     # Existing database
+
+make check                       # Backend static gates and workspace type-check
+make test                        # Backend suite, excluding live E2E modules
+make security-scan
+pnpm --filter @aila/shell run lint
+pnpm --filter @aila/shell test
+pnpm --filter @aila/shell run build
 ```
 
-For direct invocation when `make` is not available, the equivalent commands are `pip install -e ".[dev]" && corepack enable && pnpm install`; `cd src/aila && alembic upgrade head`; `python -m aila worker [-q <queue>]`; `uvicorn aila.api.app:app --host 0.0.0.0 --port 8000 --reload`; `pnpm --filter @aila/shell run dev`; `pnpm -r run type-check`; `pnpm --filter @aila/shell run build`.
+Run focused tests for changed behavior. Do not describe live, browser, SMTP, IdP, vendor, VM, or external-tool behavior as verified when only mocks or static tests ran. Never commit secrets, private target data, generated runtime state, or real investigation identifiers.
 
-## Coding Style & Naming Conventions
+## Commits and releases
 
-- PEP 8, 4-space indent, Google-style docstrings. Every public function carries type annotations.
-- `__all__` required on every `__init__.py` and public module. Private modules use a `_` prefix and omit `__all__`.
-- Filenames are lowercase (`normalization.py`, not `Normalization.py`). Module IDs: lowercase letters, digits, underscore.
-- Layer order inside `workflow/`: `models -> utils -> states -> orchestrator`. No upward imports.
-- No bare `except Exception`. Catch specific types (e.g. `(OSError, TimeoutError, RuntimeError, AILAError)`).
-- No TODOs, no dead code, no wrapper functions that only forward. Delete; do not shim.
+Use concise Conventional Commit subjects such as `feat(pentest): ...`, `fix(api): ...`, or `docs: ...`. Explain why in the body and reference the relevant issue. Feature work targets `dev`; reviewed releases flow from `dev` to `main`.
 
-## Testing Guidelines
-
-- `pytest` + `pytest-asyncio` + `pytest-cov`. Tests mirror `src/aila/` under `tests/`.
-- Name tests `test_<behavior>.py::test_<case>`. Prefer fixtures over inline setup; clean up sessions.
-- Unit tests are infrastructure-free. Live-DB, live-Redis, and live-LLM tests are gated behind `tests/test_e2e*.py` and skipped by default in CI runs.
-
-## Commit & Pull Request Guidelines
-
-- Subject: imperative, <=72 chars, scoped prefix matching history: `feat(<module>): ...`, `fix(<module>): ...`, `docs: ...`.
-- Body explains *why*, not *what*. Reference issue or phase IDs where relevant.
-- Every PR must clear four gates: unit tests green, honesty audit zero findings (or a justified `honesty_whitelist.py` entry), `ruff` clean, Golden Rules respected (`docs/GOLDEN_RULES.md`).
-
-## Agent-Specific Instructions
-
-- Platform owns infrastructure; modules own domain logic. Do not move module code into `platform/`, and never cross-import between modules.
-- Schema changes go through Alembic migrations only -- never ad-hoc `CREATE TABLE` or implicit metadata create.
-- Module-scoped runtime values come from `ConfigRegistry` (see `docs/CONFIG_REGISTRY.md`), not direct `os.getenv` access.
-- Prefer deletion over compatibility shims. This repo rejects legacy preservation: cut over fully and let the type checker and tests guide the cleanup.
+Keep releases on `0.6.x` and use a patch bump unless the operator explicitly authorizes a different release line. Update all synchronized version sites and `CHANGELOG.md` together. A schema change is incomplete without its migration.

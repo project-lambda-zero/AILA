@@ -9,6 +9,7 @@ service function nor the two column writes existed.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +20,11 @@ from aila.platform.services.journal import (
     JournalAppendResult,
     JournalWriteError,
     replay_deadletters,
+)
+from aila.platform.services.replay import (
+    _build_llm_prompt_payload,
+    _build_llm_response_payload,
+    redact_replay_value,
 )
 
 
@@ -205,3 +211,57 @@ async def test_replay_deadletters_leaves_still_failing_rows_unstamped(
     bad_entry = next(e for e in result.entries if e.deadletter_id == "dl-bad")
     assert bad_entry.replayed is False
     assert bad_entry.error == "JournalWriteError"
+
+
+def test_replay_projections_redact_nested_json_and_credential_text() -> None:
+    secret = "nested-replay-secret"
+    bearer = "replay-bearer-secret"
+    basic = "replay-basic-secret"
+    assigned = "replay-assigned-secret"
+    arguments = json.dumps({
+        "outer": [{"client_secret": secret}],
+        "authorization": f"Authorization: Bearer {bearer}",
+    })
+    response = json.dumps({
+        "action": "tool_run",
+        "command": json.dumps({"tool": "icuhub.operation", "args": json.loads(arguments)}),
+        "reasoning": f"Authorization: Basic {basic}; api_token={assigned}",
+    })
+
+    response_payload = _build_llm_response_payload(
+        run_id="run-1",
+        model_id="model",
+        task_type="researcher",
+        response_text=response,
+        usage={"nested": {"api_key": secret}},
+        duration_ms=1,
+        status="ok",
+        truncate=False,
+    )
+    prompt_payload = _build_llm_prompt_payload(
+        run_id="run-1",
+        model_id="model",
+        task_type="researcher",
+        messages=[{
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "call-1",
+                "function": {"name": "icuhub_alias", "arguments": arguments},
+            }],
+        }],
+        tools=None,
+        truncate=False,
+    )
+    projected = json.dumps([response_payload, prompt_payload])
+
+    for credential in (secret, bearer, basic, assigned):
+        assert credential not in projected
+
+
+def test_recursive_replay_redaction_covers_lists_and_nested_mappings() -> None:
+    secret = "deep-replay-secret"
+    value = {"items": [{"config": [{"private_key": secret}]}]}
+
+    projected = redact_replay_value(value)
+
+    assert secret not in json.dumps(projected)

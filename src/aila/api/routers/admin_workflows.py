@@ -52,7 +52,7 @@ async def _require_admin(
     # read every team's workflow-run state and transition audit logs.
     # Mirror the six sibling admin routers (admin_dead_letter, admin_reconcile,
     # admin_lifecycle, admin_eval, admin_prompts, admin_teams).
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Workflow-run administration is restricted to god-tier administrators.",

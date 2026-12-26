@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.metadata as _importlib_metadata
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Protocol, runtime_checkable
@@ -10,10 +11,12 @@ from pydantic import BaseModel, Field
 from ..storage.registry import DynamicKeyFamily
 
 _AILA_VERSION: str = _importlib_metadata.version("aila")
+DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS = 1_000_000
 
 
 __all__ = [
     "ApplicationSettings",
+    "DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS",
     "PlatformSettings",
     "PlatformSettingsSource",
     "PlatformConfigSchema",
@@ -63,6 +66,100 @@ def _cfg_from_resolved(
     return default
 
 
+def _validate_boot_model_pricing(
+    resolved_config: dict[str, dict[str, object]] | None,
+) -> None:
+    """Fail startup when any configured model lacks usable dynamic pricing.
+
+    The first settings build happens before config registration and has no
+    ``resolved_config``. The post-registration build supplies it; at that point
+    the database is initialized and dynamic model/pricing rows can be read.
+    Environment values are overlaid exactly as ConfigRegistry would resolve
+    them, so a deployment cannot boot with an unpriced env-selected model while
+    a stale DB price makes the configuration look valid.
+    """
+    platform = (resolved_config or {}).get("platform")
+    if not platform or not bool(platform.get("llm_require_configured_pricing")):
+        return
+
+    # Deferred: storage and LLM cost modules resolve platform config during import.
+    from sqlalchemy.exc import SQLAlchemyError  # noqa: PLC0415
+    from sqlmodel import select  # noqa: PLC0415
+
+    from ..storage.database import session_scope  # noqa: PLC0415
+    from ..storage.db_models import ConfigEntryRecord  # noqa: PLC0415
+    from .llm.cost import (  # noqa: PLC0415
+        MissingModelPricingError,
+        _normalize_model_id,
+        validate_model_pricing_values,
+    )
+
+    try:
+        with session_scope() as session:
+            rows = session.exec(
+                select(ConfigEntryRecord).where(
+                    ConfigEntryRecord.namespace == "platform",
+                ),
+            ).all()
+    except (OSError, RuntimeError, SQLAlchemyError) as exc:
+        raise RuntimeError(
+            "Startup config validation failed: enforced LLM pricing could not "
+            f"be read from the platform config store: {exc}",
+        ) from exc
+
+    values: dict[str, object] = {row.key: row.value for row in rows}
+    values.update(platform)
+    dynamic_prefixes = (
+        "AILA_PLATFORM_LLM_MODEL_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_PROMPT_",
+        "AILA_PLATFORM_LLM_COST_PER_1K_COMPLETION_",
+        "AILA_PLATFORM_LLM_PIPELINE_VERIFY_MODEL_",
+        "AILA_PLATFORM_LLM_PIPELINE_GATE_CONSENSUS_MODEL_",
+    )
+    for env_key, env_value in os.environ.items():
+        upper = env_key.upper()
+        if upper.startswith(dynamic_prefixes):
+            values[upper[len("AILA_PLATFORM_"):].lower()] = env_value
+
+    model_ids: set[str] = set()
+    default_model = str(values.get("llm_default_model") or "").strip()
+    if default_model:
+        model_ids.add(default_model)
+    model_prefixes = (
+        "llm_model_",
+        "llm_pipeline_verify_model_",
+        "llm_pipeline_gate_consensus_model_",
+    )
+    for key, raw in values.items():
+        if not key.startswith(model_prefixes) or raw is None:
+            continue
+        for model_id in str(raw).split(","):
+            model_id = model_id.strip()
+            if model_id:
+                model_ids.add(model_id)
+
+    failures: list[str] = []
+    for model_id in sorted(model_ids):
+        slug = _normalize_model_id(model_id)
+        prompt_key = f"llm_cost_per_1k_prompt_{slug}"
+        completion_key = f"llm_cost_per_1k_completion_{slug}"
+        try:
+            validate_model_pricing_values(
+                model_id,
+                values.get(prompt_key),
+                values.get(completion_key),
+            )
+        except MissingModelPricingError as exc:
+            failures.append(str(exc))
+    if failures:
+        detail = "\n".join(f"- {failure}" for failure in failures)
+        raise RuntimeError(
+            "Startup config validation failed: "
+            "platform.llm_require_configured_pricing=true but one or more "
+            f"configured models are unpriced:\n{detail}",
+        )
+
+
 def build_platform_settings(
     source: PlatformSettingsSource,
     resolved_config: dict[str, dict[str, object]] | None = None,
@@ -71,7 +168,8 @@ def build_platform_settings(
     user_agent = _cfg_from_resolved(resolved_config, "user_agent", schema_defaults.user_agent)
     routing_min_confidence = _cfg_from_resolved(resolved_config, "routing_min_confidence", schema_defaults.routing_min_confidence)
     routing_decision_cache_ttl_hours = _cfg_from_resolved(resolved_config, "routing_decision_cache_ttl_hours", schema_defaults.routing_decision_cache_ttl_hours)
-    # Pure factory -- no side effects.  init_directories() in config.py is the sole
+    _validate_boot_model_pricing(resolved_config)
+    # No filesystem side effects. init_directories() in config.py is the sole
     # directory creation point (STD-09).  Callers must invoke init_directories() before
     # writing to report_dir or secret_keyring_path.
     return PlatformSettings(
@@ -93,8 +191,16 @@ _PLATFORM_DYNAMIC_FAMILIES: tuple[DynamicKeyFamily, ...] = (
     DynamicKeyFamily("llm_temperature_", float, description="Per-task-type sampling temperature."),
     DynamicKeyFamily("llm_max_tool_steps_", int, description="Per-task-type tool-call loop cap."),
     DynamicKeyFamily("llm_tool_timeout_s_", float, description="Per-task-type per-tool timeout (s)."),
+    DynamicKeyFamily(
+        "llm_tool_result_max_bytes_", int,
+        description="Per-task-type provider-history budget for one tool result.",
+    ),
     DynamicKeyFamily("llm_data_direction_", str, description="Per-task-type data-direction constraint."),
     DynamicKeyFamily("llm_budget_max_total_tokens_", int, description="Per-task-type token budget ceiling."),
+    DynamicKeyFamily(
+        "llm_seal_store_content_", bool,
+        description="Per-task-type opt-in to store full prompt and response bodies in the LLM seal.",
+    ),
     # Per-team monthly budget ceiling (USD).
     DynamicKeyFamily("llm_monthly_budget_usd_", float, description="Per-team monthly budget ceiling (USD)."),
     # Per-model pricing (USD per 1k tokens). Suffix is the normalized model
@@ -103,9 +209,11 @@ _PLATFORM_DYNAMIC_FAMILIES: tuple[DynamicKeyFamily, ...] = (
     # 'anthropic/claude-sonnet-4-6' registers as
     # 'llm_cost_per_1k_prompt_anthropic_claude-sonnet-4-6'. Declared here so
     # ``ConfigRegistry.set()`` accepts operator writes via PUT /config
-    # (issue #38). Missing suffix => calculate_cost_usd returns (0.0, False)
-    # and the caller warns; a non-numeric value is rejected at set-time by
-    # the family's ``float`` cast.
+    # (issue #38). With pricing enforcement enabled, a missing or invalid
+    # price fails startup/preflight before provider dispatch. Explicitly
+    # disabling enforcement retains the unpriced (0.0, False) accounting
+    # result and warning; a non-numeric value is rejected at set-time by the
+    # family's ``float`` cast.
     DynamicKeyFamily(
         "llm_cost_per_1k_prompt_", float,
         description="Per-model USD per 1k prompt/input tokens (normalized model slug).",
@@ -163,34 +271,6 @@ class PlatformConfigSchema(BaseModel):
     http_proxy: str = ""
     https_proxy: str = ""
 
-    # Standalone ICUHUB consumer. The bearer credential is deliberately absent:
-    # it is stored through SecretStore, never in plaintext ConfigEntryRecord rows.
-    icuhub_enabled: bool = False
-    icuhub_mcp_enabled: bool = False
-    icuhub_mcp_allow_writes: bool = False
-    icuhub_base_url: str = "http://127.0.0.1:8080"
-    icuhub_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
-    icuhub_source_archive_max_bytes: int = Field(
-        default=512 * 1024 * 1024,
-        ge=1024,
-        le=16 * 1024 * 1024 * 1024,
-        description="Maximum compressed bytes downloaded from an ICUHUB source-archive endpoint.",
-    )
-    icuhub_source_archive_max_uncompressed_bytes: int = Field(
-        default=2 * 1024 * 1024 * 1024,
-        ge=1024 * 1024,
-        le=16 * 1024 * 1024 * 1024,
-        description="Maximum total uncompressed bytes extracted from an ICUHUB source archive.",
-    )
-    icuhub_source_archive_max_members: int = Field(
-        default=200_000,
-        ge=1,
-        le=5_000_000,
-        description="Maximum file and directory members accepted in an ICUHUB source archive.",
-    )
-    icuhub_verify_tls: bool = True
-    icuhub_ca_bundle: str = ""
-
     # Redis connection URL for task queue (INFRA-02/D-23) -- empty string means not configured.
     # Set to redis://localhost:6379 or a Redis Cloud URL to enable async task execution.
     # When empty, TaskQueue falls back to synchronous in-process execution (TASK-11/D-19).
@@ -207,6 +287,11 @@ class PlatformConfigSchema(BaseModel):
     arq_job_timeout_s: int = 3600
     arq_max_tries: int = 3
     arq_keep_result_s: int = 3600
+    # Comma-separated ARQ worker tracks that each need a live heartbeat for the
+    # arq_worker health probe to report running. "auto" (default) resolves at probe
+    # time to the worker_tracks declared by the discovered modules.
+    # Env: AILA_PLATFORM_WORKER_HEALTH_TRACKS.
+    worker_health_tracks: str = "auto"
     progress_stream_maxlen: int = 1000
 
     # LLM routing global defaults (previously env-only ghost keys -- #45).
@@ -275,6 +360,11 @@ class PlatformConfigSchema(BaseModel):
     llm_retry_max_delay_s: float = 30.0
     llm_structured_json_max_attempts: int = 3
 
+    # Maximum UTF-8 payload bytes from one tool result appended to the next
+    # provider-bound history. Oversized structured results are represented by
+    # deterministic record/field summaries rather than an unbounded dump.
+    llm_tool_result_max_bytes: int = Field(default=32 * 1024, ge=1024)
+
     # Per-call OpenAI/OmniRoute HTTP timeout in seconds. Previously read
     # via ``os.environ.get("AILA_LLM_TIMEOUT_SECONDS")`` at each call;
     # now resolved through ConfigRegistry so ops can widen the ceiling
@@ -307,9 +397,22 @@ class PlatformConfigSchema(BaseModel):
     llm_seal_hmac_key: str = ""              # Empty = auto-generate on first use (D-04)
     llm_seal_retention_days: int = 90        # Default 90-day retention (D-12)
 
-    # Budget ceiling per task_type (Phase 122). 0 = unlimited.
+    # Budget ceiling per task_type (Phase 122). Every investigation has a
+    # finite ceiling; zero, negative, and malformed dynamic overrides are
+    # rejected by CostTracker rather than disabling enforcement.
     # Per-task-type overrides via PUT /config: llm_budget_max_total_tokens_{task_type}
-    llm_budget_max_total_tokens_default: int = 0
+    llm_budget_max_total_tokens_default: int = Field(
+        default=DEFAULT_LLM_BUDGET_MAX_TOTAL_TOKENS,
+        gt=0,
+    )
+    # Cost-bearing model calls fail before provider dispatch unless both
+    # normalized dynamic pricing keys resolve to finite, non-negative values.
+    # Explicitly disabling this is reserved for non-cost-enforcing deployments.
+    llm_require_configured_pricing: bool = True
+    # Operator accounting rate for one delegated MCP invocation. Zero declares
+    # the deployment's MCP infrastructure free; a positive value is materialized
+    # into the owning investigation's mcp_calls stream after every logged call.
+    mcp_cost_per_call_usd: float = Field(default=0.0, ge=0.0)
 
     # Data Posture Modes (Phase 173 -- DPM-01)
     data_posture_mode: str = "standard"  # transparent | standard | paranoid
@@ -593,10 +696,11 @@ class PlatformConfigSchema(BaseModel):
     # sandbox_allow_network:
     #   Master switch. When False the service forces every ``spec.network``
     #   to False regardless of the caller's request.
-    # sandbox_vcpu / _mem_mb:
+    # sandbox_vcpu / _mem_mb / _pids_limit:
     #   Per-run defaults when the caller left them at the SandboxSpec
-    #   defaults (1 vCPU, 512 MiB). Callers that pass explicit non-default
-    #   values are honoured up to the policy ceiling the backend enforces.
+    #   defaults (1 vCPU, 512 MiB, 4096 pids). Callers that pass explicit
+    #   non-default values are honoured up to the policy ceiling the backend
+    #   enforces. The pids ceiling is 8192 for both config and callers.
     # sandbox_output_max_bytes:
     #   Byte cap applied to stdout, stderr, and every collected output
     #   file. Hitting the cap sets ``SandboxResult.truncated = True``.
@@ -604,6 +708,10 @@ class PlatformConfigSchema(BaseModel):
     #   Binary names or absolute paths on the sandbox host. Resolved via
     #   ``command -v`` before every run; a missing binary raises
     #   ``SandboxExecutionError`` with an actionable message.
+    # sandbox_oci_bin:
+    #   Container runtime (``docker`` or ``podman``). Networked execution
+    #   additionally requires an exact per-run SandboxEgressPolicy; there
+    #   is no shared unrestricted bridge configuration.
     # sandbox_rootfs_path / _kernel_path:
     #   Required for the Firecracker backend. Point at the ext4 rootfs
     #   image + Firecracker-compatible vmlinux on the sandbox host. The
@@ -673,7 +781,10 @@ class PlatformConfigSchema(BaseModel):
             "fallback by design.\n\n"
             "``none`` -- no backend; every ``run`` raises Unavailable.\n"
             "``nsjail`` -- namespace + seccomp sandbox on the host.\n"
-            "``firecracker`` -- microVM (KVM required); needs rootfs + kernel."
+            "``firecracker`` -- microVM (KVM required); needs rootfs + kernel.\n"
+            "``oci`` -- hardened docker/podman container; every run needs an "
+            "immutable ``name@sha256:<digest>`` image already present on the host "
+            "(aila never pulls)."
         ),
     )
     sandbox_system_id: str = ""
@@ -686,12 +797,29 @@ class PlatformConfigSchema(BaseModel):
     sandbox_allow_network: bool = False
     sandbox_vcpu: int = 1
     sandbox_mem_mb: int = 512
+    sandbox_pids_limit: int = Field(
+        default=4096,
+        ge=1,
+        le=8192,
+        description="Default --pids-limit for OCI sandbox runs whose spec leaves pids at the 4096 default.",
+    )
     sandbox_output_max_bytes: int = 1_048_576
     sandbox_nsjail_bin: str = "nsjail"
+    sandbox_oci_bin: str = "docker"
     sandbox_firecracker_bin: str = "firecracker"
     sandbox_jailer_bin: str = "jailer"
     sandbox_rootfs_path: str = ""
     sandbox_kernel_path: str = ""
+
+    # Encrypted evidence store (platform.evidence_store). Chunks are sealed with
+    # the master key from the secret keyring; only artifact metadata is in the DB.
+    # evidence_root_dir: directory holding ciphertext files. Empty resolves to
+    #   ``<secret_keyring_path parent>/evidence``.
+    # evidence_chunk_bytes: plaintext bytes per AES-GCM frame.
+    # evidence_max_artifact_bytes: hard cap on one appended evidence artifact.
+    evidence_root_dir: str = ""
+    evidence_chunk_bytes: int = 262_144
+    evidence_max_artifact_bytes: int = 268_435_456
 
     # Issue #161 consumer -- ``platform.routing_negative_retune``
     # automation action drains new ``router_negative_example`` rows
@@ -878,13 +1006,12 @@ class PlatformConfigSchema(BaseModel):
         ),
     )
 
-    # ENHANCEMENT #155 -- investigation-scoped prompt-cache TTL in
-    # seconds. Forwarded to the provider as a cache-control lifetime
-    # hint where the provider supports it (Anthropic honours the ttl
-    # field on ``cache_control``; OpenAI ignores it and keeps its own
-    # 24 h default, which is safe). ``0`` = provider default (Anthropic
-    # ~5 min ephemeral cache). Set to 3600 or 86400 for longer-lived
-    # investigations. Read via
+    # ENHANCEMENT #155 -- prompt-cache TTL in seconds. Applied as
+    # ``cache_control`` on the stable system prefix of Claude-family
+    # requests; automatic-cache models (OpenAI, Google) receive no marker.
+    # 1..300 selects the 5-minute lifetime, 301 and above the 1-hour
+    # lifetime; 0 sends the bare marker so the provider default (5 minutes)
+    # applies. Read via
     # :func:`aila.platform.llm.prompt_layout.resolve_cache_ttl_seconds`.
     prompt_cache_ttl_seconds: int = 0
 

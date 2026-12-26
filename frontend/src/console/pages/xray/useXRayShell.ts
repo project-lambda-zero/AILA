@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
-import { pad2 } from "./parsers";
 import { KEY_TO_VIEW, isOverviewDrawer, isViewKey, type LayoutPanes, type PaneView, type XRayView } from "./layout";
+import { pad2 } from "./parsers";
+import { PV_HIDE, PV_ZOOM } from "./theme";
 
 // The pause / resume half of an investigation control mutation.
 export interface PauseControl {
@@ -30,18 +31,20 @@ export interface XRayShell {
 // plus the window keyboard model (mirrors the mock's handleKey): 1-5 switch
 // layout, h/k and l/j move pane focus, f zooms the focused pane, P pins an
 // overview drawer, p pauses / resumes, ? toggles the keymap, / or Ctrl-K opens
-// the palette, Esc closes zoom / help. Refs hold the live values so the window
-// listener registers exactly once.
+// the palette, Esc closes the topmost palette / keymap / zoom layer. Refs hold
+// the live values so the window listener registers exactly once.
 export function useXRayShell({
   view,
   panes: layoutPanes,
   status,
+  controllable,
   control,
   onNavigate,
 }: {
   view: XRayView;
   panes: LayoutPanes;
   status: string; // lower-cased investigation status
+  controllable: boolean; // false while the investigation is not loaded: `p` must not mutate
   control: PauseControl;
   onNavigate: (section: string) => void;
 }): XRayShell {
@@ -58,6 +61,7 @@ export function useXRayShell({
   const navRef = useRef(onNavigate);
   const controlRef = useRef(control);
   const statusRef = useRef("");
+  const controllableRef = useRef(controllable);
   const zoomRef = useRef(zoom);
   const helpRef = useRef(help);
   const paletteRef = useRef(palette);
@@ -67,6 +71,7 @@ export function useXRayShell({
   navRef.current = onNavigate;
   controlRef.current = control;
   statusRef.current = status;
+  controllableRef.current = controllable;
   zoomRef.current = zoom;
   helpRef.current = help;
   paletteRef.current = palette;
@@ -97,23 +102,27 @@ export function useXRayShell({
         return;
       if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
-        setHelp(false);
         setPalette(true);
         setPalQuery("");
         setPalSel(0);
         return;
       }
-      // The canonical dialogs own Escape, Tab and all commands while an
-      // overlay is open. Do not let investigation shortcuts leak through them.
-      if (paletteRef.current || helpRef.current) return;
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === "Escape") {
-        // Zoom is local chrome. Modal help/palette Escape is owned by Dialog;
-        // otherwise let Esc reach the surrounding window primitive.
-        if (zoomRef.current) {
+        // Close exactly one layer: palette, then keymap, then zoom. Capture
+        // phase keeps Escape from also closing the containing console window.
+        if (paletteRef.current || helpRef.current || zoomRef.current) {
           e.preventDefault();
           e.stopImmediatePropagation();
-          setZoom(null);
+          if (paletteRef.current) {
+            setPalette(false);
+            setPalQuery("");
+            setPalSel(0);
+          } else if (helpRef.current) {
+            setHelp(false);
+          } else {
+            setZoom(null);
+          }
         }
         return;
       }
@@ -146,7 +155,6 @@ export function useXRayShell({
       }
       if (e.key === "?") {
         e.preventDefault();
-        setPalette(false);
         setHelp((h) => !h);
         return;
       }
@@ -160,6 +168,7 @@ export function useXRayShell({
       }
       if (e.key === "p") {
         e.preventDefault();
+        if (!controllableRef.current) return;
         const st = statusRef.current;
         if (st === "paused") controlRef.current.mutate("resume");
         else if (!["completed", "failed", "cancelled"].includes(st)) controlRef.current.mutate("pause");
@@ -173,11 +182,13 @@ export function useXRayShell({
   const pv: PaneView = (id, className) => {
     const classes = ["xray-pane", className];
     if (zoom) {
-      classes.push(zoom === id ? "xray-pane-focused xray-pane-zoom" : "xray-pane-hidden");
-    } else if (focus === id) {
-      classes.push("xray-pane-focused");
+      const active = zoom === id;
+      classes.push(active ? "xray-pane-focused xray-pane-zoom" : "xray-pane-hidden");
+      return { className: classes.filter(Boolean).join(" "), focused: active, style: active ? PV_ZOOM : PV_HIDE };
     }
-    return { className: classes.filter(Boolean).join(" ") };
+    const active = focus === id;
+    if (active) classes.push("xray-pane-focused");
+    return { className: classes.filter(Boolean).join(" "), focused: active };
   };
 
   return { focus, setFocus, zoom, setZoom, pinned, setPinned, help, setHelp, palette, setPalette, palQuery, setPalQuery, palSel, setPalSel, pv };
@@ -187,7 +198,7 @@ export function useXRayShell({
 export function useWallClock(): string {
   const [clock, setClock] = useState("");
   useEffect(() => {
-    const tick = () => {
+    const tick = (): void => {
       const d = new Date();
       setClock(`${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`);
     };

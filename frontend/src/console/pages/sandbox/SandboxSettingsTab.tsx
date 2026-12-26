@@ -1,180 +1,136 @@
 /** The sandbox Settings & Policy tab: the platform isolation config rows
  * (limits, timeouts, guest binary paths) with inline editing. */
 
-import { useMemo, useRef, useState } from "react";
-import type { FormEvent, JSX } from "react";
+import { useState } from "react";
+import type { JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useSandboxConfig, useUpdateSandboxConfig } from "../../../api/sandbox";
-import { Panel, QueryState } from "../../ui";
-import { RowTable } from "../data/RowTable";
-import type { DataRow, PageColumn, SortState } from "../data/types";
-import { apiErrMessage } from "./helpers";
-
-const HIDDEN_KEYS: Record<string, true> = {
-  sandbox_ssh_host: true,
-  sandbox_ssh_user: true,
-  sandbox_ssh_port: true,
-  sandbox_system_id: true,
-  sandbox_system_name: true,
-};
-const EMPTY_SELECTION = new Set<string>();
-const NUMERIC_FIELDS = new Set<string>();
-const COLUMNS: PageColumn[] = [
-  { field: "key", label: "Setting", essential: true, minWidth: 240 },
-  { field: "effective_value", label: "Effective value", minWidth: 220, render: (value) => <code>{String(value || "—")}</code> },
-  { field: "effective_source", label: "Source", minWidth: 110 },
-  { field: "default_value", label: "Default", minWidth: 160, render: (value) => <code>{String(value || "—")}</code> },
-];
-
-function sortedRows(rows: DataRow[], sort: SortState): DataRow[] {
-  const direction = sort.direction === "ascending" ? 1 : -1;
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort((a, b) => {
-      const av = a.row[sort.field];
-      const bv = b.row[sort.field];
-      const nullA = av == null || av === "";
-      const nullB = bv == null || bv === "";
-      if (nullA !== nullB) return nullA ? 1 : -1;
-      const compared = String(av ?? "").localeCompare(String(bv ?? ""), undefined, { numeric: true });
-      return compared === 0 ? a.index - b.index : compared * direction;
-    })
-    .map(({ row }) => row);
-}
+import type { SandboxConfigRow } from "../../../api/sandbox";
 
 export function SandboxSettingsTab(): JSX.Element {
   const configQ = useSandboxConfig();
   const updateConfig = useUpdateSandboxConfig();
-  const rows = useMemo(
-    () => (configQ.data ?? []).filter((row) => !HIDDEN_KEYS[row.key]),
-    [configQ.data],
-  );
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [editVal, setEditVal] = useState("");
-  const [sort, setSort] = useState<SortState>({ field: "key", direction: "ascending" });
-  const tableRegionRef = useRef<HTMLDivElement>(null);
-  const tableRows = useMemo<DataRow[]>(() => sortedRows(rows.map((row) => ({ ...row })), sort), [rows, sort]);
-  const selectedRow = tableRows.find((row) => String(row["key"]) === selectedKey) ?? null;
-  const selected = rows.find((row) => row.key === selectedKey) ?? null;
+  const rawRows: SandboxConfigRow[] = configQ.data ?? [];
 
-  const inspect = (row: DataRow | null): void => {
-    if (!row) {
-      setSelectedKey(null);
-      return;
-    }
-    const key = String(row["key"]);
-    setSelectedKey(key);
-    setEditVal(String(row["effective_value"] ?? row["value"] ?? ""));
+  // Internal connection strings managed directly by the Systems Registry
+  const hiddenKeys = new Set([
+    "sandbox_ssh_host",
+    "sandbox_ssh_user",
+    "sandbox_ssh_port",
+    "sandbox_system_id",
+    "sandbox_system_name",
+  ]);
+
+  const rows = rawRows.filter((r) => !hiddenKeys.has(r.key));
+
+  const [editKey, setEditKey] = useState<string | null>(null);
+  const [editVal, setEditVal] = useState<string>("");
+
+  const handleStartEdit = (row: SandboxConfigRow) => {
+    setEditKey(row.key);
+    setEditVal(row.effective_value ?? row.value ?? "");
   };
 
-  const closeEditor = (): void => {
-    setSelectedKey(null);
-    tableRegionRef.current?.focus();
-  };
-
-  const handleSave = async (event?: FormEvent): Promise<void> => {
-    event?.preventDefault();
-    if (!selected) return;
+  const handleSave = async (row: SandboxConfigRow) => {
     try {
       await updateConfig.mutateAsync({
-        key: selected.key,
-        body: { value: editVal, value_type: selected.value_type },
+        key: row.key,
+        body: { value: editVal, value_type: row.value_type },
       });
-      closeEditor();
+      setEditKey(null);
     } catch {
-      // The mutation error is rendered beside the preserved input.
+      // handled by mutation state
     }
-  };
-
-  const toggleSort = (field: string): void => {
-    setSort((current) => ({
-      field,
-      direction: current.field === field && current.direction === "ascending" ? "descending" : "ascending",
-    }));
   };
 
   return (
-    <div className="sandbox-stack">
-      <Panel
-        className="sandbox-panel"
-        title="Settings and policy"
-        status={`${rows.length} settings`}
-        padding="none"
-        actions={<button type="button" className="sandbox-button" onClick={() => void configQ.refetch()}>Refresh</button>}
-      >
-        <QueryState
-          loading={configQ.isLoading}
-          error={configQ.isError ? configQ.error : null}
-          empty={!configQ.isLoading && !configQ.isError && rows.length === 0}
-          emptyTitle="No sandbox settings"
-          emptyText="No editable platform isolation settings were returned."
-          onRetry={() => void configQ.refetch()}
-        >
-          <RowTable
-            rows={tableRows}
-            columns={COLUMNS}
-            numericFields={NUMERIC_FIELDS}
-            idField="key"
-            caption="Sandbox settings and policy"
-            preferenceKey="sandbox-settings"
-            sort={sort}
-            onSort={toggleSort}
-            orderNeedsRefresh={false}
-            onReapplySort={() => setSort((current) => ({ ...current }))}
-            regionRef={tableRegionRef}
-            sel={selectedRow}
-            setSel={inspect}
-            selected={EMPTY_SELECTION}
-            toggleRow={inspect}
-            toggleAll={() => setSelectedKey(null)}
-            bulkEnabled={false}
-          />
-        </QueryState>
-      </Panel>
+    <section className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto p-5">
+      <p className="text-[13px] text-muted-foreground">
+        Platform isolation limits, execution timeouts, and guest binary paths:
+      </p>
 
-      {selected ? (
-        <Panel
-          className="sandbox-settings-editor"
-          title="Edit setting"
-          eyebrow={<code>{selected.key}</code>}
-          actions={<button type="button" className="sandbox-button" onClick={closeEditor}>Close</button>}
-        >
-          <form className="sandbox-editor-form" onSubmit={(event) => void handleSave(event)}>
-            <label className="sandbox-field">
-              <span>Value</span>
-              <input
-                className="sandbox-input"
-                type="text"
-                value={selected.overridden_by_env ? selected.effective_value : editVal}
-                onChange={(event) => setEditVal(event.target.value)}
-                disabled={selected.overridden_by_env}
-              />
-            </label>
-            <dl className="sandbox-detail-grid">
-              <dt>Source</dt><dd>{selected.effective_source}</dd>
-              <dt>Default value</dt><dd><code>{selected.default_value ?? "—"}</code></dd>
-              <dt>Environment variable</dt><dd><code>{selected.env_key}</code></dd>
-            </dl>
-            {selected.overridden_by_env ? (
-              <p className="sandbox-note">This value is controlled by the environment. Unset the environment variable before editing it here.</p>
-            ) : null}
-            {updateConfig.isError ? (
-              <p className="sandbox-error" role="alert">{apiErrMessage(updateConfig.error)}. Your input is preserved.</p>
-            ) : null}
-            <div className="sandbox-actions">
-              <button
-                type="submit"
-                className="sandbox-button sandbox-button--primary"
-                disabled={updateConfig.isPending || selected.overridden_by_env || editVal === selected.effective_value}
-                aria-label={`Save ${selected.key}`}
-              >
-                {updateConfig.isPending ? "Saving…" : "Save setting"}
-              </button>
-              <button type="button" className="sandbox-button" onClick={closeEditor}>Cancel</button>
-            </div>
-          </form>
-        </Panel>
+      {configQ.isPending ? (
+        <div className="flex items-center gap-2 text-muted-foreground" role="status">
+          <Spinner aria-hidden="true" /> <span>Loading sandbox settings…</span>
+        </div>
+      ) : configQ.isError ? (
+        <div className="flex flex-col items-start gap-2">
+          <Alert variant="destructive">
+            <AlertTitle>Could not load sandbox settings</AlertTitle>
+            <AlertDescription>{configQ.error instanceof Error ? configQ.error.message : "Request failed"}</AlertDescription>
+          </Alert>
+          <Button variant="outline" size="sm" onClick={() => void configQ.refetch()}>Retry</Button>
+        </div>
+      ) : rows.length === 0 ? (
+        <Empty><EmptyHeader><EmptyTitle>No sandbox settings are available.</EmptyTitle></EmptyHeader></Empty>
+      ) : (
+        <div role="region" aria-label="Sandbox settings" tabIndex={0} className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border">
+          <Table aria-label="Sandbox settings">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Setting key</TableHead>
+                <TableHead scope="col">Effective value</TableHead>
+                <TableHead scope="col">Source</TableHead>
+                <TableHead scope="col" className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.key}>
+                  <TableCell>{row.key}</TableCell>
+                  <TableCell>
+                    {editKey === row.key ? (
+                      <Input
+                        aria-label={`Value for ${row.key}`}
+                        value={editVal}
+                        onChange={(event) => setEditVal(event.target.value)}
+                      />
+                    ) : (
+                      <span>{row.effective_value || row.value || "—"}</span>
+                    )}
+                  </TableCell>
+                  <TableCell>{row.effective_source}</TableCell>
+                  <TableCell className="text-right">
+                    {editKey === row.key ? (
+                      <ButtonGroup>
+                        <Button size="sm" onClick={() => void handleSave(row)} disabled={updateConfig.isPending}>
+                          {updateConfig.isPending ? "Saving…" : "Save"}
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => setEditKey(null)}>
+                          Cancel
+                        </Button>
+                      </ButtonGroup>
+                    ) : (
+                      <Button variant="outline" size="sm" onClick={() => handleStartEdit(row)}>Edit</Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+
+      {updateConfig.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not save the sandbox setting</AlertTitle>
+          <AlertDescription>{updateConfig.error instanceof Error ? updateConfig.error.message : "Request failed"}</AlertDescription>
+        </Alert>
       ) : null}
-    </div>
+    </section>
   );
 }

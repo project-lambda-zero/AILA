@@ -2,11 +2,10 @@
  * are the shared typed, key/value, and chip controls used by guided flows. */
 
 import { useState } from "react";
-import type { JSX, KeyboardEvent } from "react";
+import type { CSSProperties, JSX, KeyboardEvent } from "react";
 
 import type { FieldSpec } from "../pages/FieldForm";
-import { css } from "../css";
-import { fieldCol, helpText, inputStyle, inputStyleRaw, labelStyle, selectStyle } from "./fields";
+import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "./fields";
 
 export interface KVRow {
   key: string;
@@ -25,7 +24,7 @@ export function kvRowsToObject(rows: KVRow[]): Record<string, unknown> {
 export function FieldError({ fieldId, message }: { fieldId: string; message?: string }): JSX.Element | null {
   if (!message) return null;
   return (
-    <span id={`${fieldId}-error`} style={css("font-size:14px;line-height:1.4;color:var(--status-warn);")}>
+    <span id={`${fieldId}-error`} style={{ fontSize: 14, lineHeight: 1.4, color: "var(--destructive)" }}>
       {message}
     </span>
   );
@@ -56,13 +55,13 @@ export function WizardFieldControl({
   let control: JSX.Element;
   if (field.type === "checkbox") {
     control = (
-      <span style={css("display:flex;align-items:center;gap:8px;min-height:40px;font-size:14px;color:var(--text-primary);")}>
+      <span style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 40, fontSize: 14, color: "var(--foreground)" }}>
         <input
           {...common}
           type="checkbox"
           checked={Boolean(value)}
           onChange={(event) => onChange(event.target.checked)}
-          style={css("width:24px;height:24px;margin:0;accent-color:var(--accent);")}
+          style={{ width: 24, height: 24, margin: 0, accentColor: "var(--accent)" }}
         />
         <span>Enabled</span>
       </span>
@@ -106,7 +105,7 @@ export function WizardFieldControl({
         value={value === undefined || value === null ? "" : String(value)}
         placeholder={field.placeholder}
         onChange={(event) => onChange(event.target.value)}
-        style={css(`${inputStyleRaw}min-height:88px;resize:vertical;`)}
+        style={{ ...inputStyle, minHeight: 88, resize: "vertical" }}
       />
     );
   } else {
@@ -134,9 +133,19 @@ export function WizardFieldControl({
   );
 }
 
-const removeButton = css(
-  "min-width:44px;min-height:40px;padding:6px 12px;border:1px solid var(--border-soft);border-radius:3px;background:transparent;color:var(--text-primary);font-family:inherit;font-size:14px;cursor:pointer;align-self:end;",
-);
+const removeButton: CSSProperties = {
+  minWidth: 44,
+  minHeight: 40,
+  padding: "6px 12px",
+  border: "1px solid var(--border)",
+  borderRadius: 6,
+  background: "transparent",
+  color: "var(--foreground)",
+  fontFamily: "inherit",
+  fontSize: 14,
+  cursor: "pointer",
+  alignSelf: "end",
+};
 
 export function KeyValueEditor({
   rows,
@@ -150,10 +159,10 @@ export function KeyValueEditor({
   addLabel?: string;
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:12px;min-width:0;")}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
       {rows.length === 0 ? <span style={helpText}>No entries. Add a pair only when the action needs it.</span> : null}
       {rows.map((row, index) => (
-        <div key={index} style={css("display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;min-width:0;padding:10px;border:1px solid var(--border-soft);border-radius:4px;")}>
+        <div key={index} style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 8, minWidth: 0, padding: 10, border: "1px solid var(--border)", borderRadius: 6 }}>
           <label htmlFor={`${idPrefix}-key-${index}`} style={{ ...fieldCol, flex: "1 1 180px", minWidth: "min(180px, 100%)" }}>
             <span style={labelStyle}>{`Key ${index + 1}`}</span>
             <input
@@ -242,7 +251,7 @@ export function ChipInput({
   return (
     <div style={fieldCol}>
       <label htmlFor={id} style={labelStyle}>{label}</label>
-      <div style={css("display:flex;flex-wrap:wrap;gap:8px;")}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         <input
           id={id}
           value={draft}
@@ -255,22 +264,22 @@ export function ChipInput({
           }}
           onKeyDown={onKeyDown}
           onBlur={commit}
-          style={css(`${inputStyleRaw}flex:1 1 220px;min-width:0;`)}
+          style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
         />
         <button type="button" style={removeButton} onClick={commit}>Add</button>
       </div>
       {help ? <span id={`${id}-help`} style={helpText}>{help}</span> : null}
       <FieldError fieldId={id} message={error ?? externalError} />
       {values.length > 0 ? (
-        <ul style={css("display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none;")}>
+        <ul style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: 0, padding: 0, listStyle: "none" }}>
           {values.map((value, index) => (
-            <li key={`${value}-${index}`} style={css("max-width:100%;display:inline-flex;align-items:center;gap:4px;padding-left:10px;border:1px solid var(--border-soft);border-radius:4px;background:var(--surface-sunk);font-size:14px;overflow-wrap:anywhere;")}>
+            <li key={`${value}-${index}`} style={{ maxWidth: "100%", display: "inline-flex", alignItems: "center", gap: 4, paddingLeft: 10, border: "1px solid var(--border)", borderRadius: 6, background: "var(--muted)", fontSize: 14, overflowWrap: "anywhere" }}>
               <span>{value}</span>
               <button
                 type="button"
                 aria-label={`Remove ${value}`}
                 onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}
-                style={css("min-width:32px;min-height:32px;padding:4px;border:0;background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}
+                style={{ minWidth: 32, minHeight: 32, padding: 4, border: 0, background: "transparent", color: "var(--foreground)", fontSize: 14, cursor: "pointer" }}
               >
                 ×
               </button>

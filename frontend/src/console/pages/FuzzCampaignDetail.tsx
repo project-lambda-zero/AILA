@@ -5,15 +5,14 @@
  * accept/reject controls), and the crashes recorded against the campaign
  * itself (each with a triage control that appends to its triage chain).
  *
- * Renders inline the same envelope + typography the rest of the console uses
- * (css() helper + CSS vars from frontend/src/styles/globals.css). All
- * sections are collapsed by default; each canonical panel has a native
- * disclosure button with `aria-expanded` and named-region relationships.
- * Enter and Space use the button's built-in keyboard behavior.
+ * Renders with shared stock primitives and semantic theme tokens. All
+ * sections are collapsed by default; the button header carries aria-expanded
+ * and toggles on click / Enter / Space (button defaults handle both keys).
  */
 
 import { useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { JSX, KeyboardEvent } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { useAuth } from "../../api/auth";
 import {
@@ -29,9 +28,18 @@ import {
   type FuzzProposalRow,
 } from "../../api/fuzz";
 import { asRecord } from "../../api/parse";
-import { css } from "../css";
 import { errorText, toast } from "../toast";
-import { Panel, QueryState } from "../ui";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import { SeverityBadge, StatusBadge } from "./badges";
 import CodeBlock from "./CodeBlock";
 import FuzzTelemetryChart from "./FuzzTelemetryChart";
@@ -46,67 +54,38 @@ export interface FuzzCampaignDetailProps {
 
 type SectionKey = "telemetry" | "proposals" | "crashes";
 
-const SECTION_BODY_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-sans);font-size:var(--text-body);",
-);
-
-const META_LINE_CSS: CSSProperties = css(
-  "display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-3);margin:0;font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-muted);",
-);
-
-const KEY_CSS: CSSProperties = css(
-  "font-size:var(--text-body);font-weight:var(--weight-medium);color:var(--text-muted);margin-right:var(--space-1);",
-);
-
-const CODE_LABEL_CSS: CSSProperties = css(
-  "font-size:var(--text-body);font-weight:var(--weight-medium);color:var(--text-primary);overflow-wrap:anywhere;",
-);
-
-const ERROR_CSS: CSSProperties = css(
-  "margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--status-err,#d64545);border-radius:var(--radius-sm);background:color-mix(in srgb,var(--status-err,#d64545) 8%,transparent);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);overflow-wrap:anywhere;",
-);
-
-const PROSE_CSS: CSSProperties = css(
-  "margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;",
-);
+const HEADER_CSS = "flex h-auto w-full items-center justify-start gap-2 rounded-none border-b border-border bg-muted/40 px-2.5 py-2 text-left font-mono text-[13px] uppercase tracking-wider";
+const SECTION_BODY_CSS = "flex flex-col gap-2.5 bg-card px-3 py-2.5 text-card-foreground";
+const ROW_CSS = "flex flex-col gap-1.5 rounded-md border border-border bg-muted/30 px-2.5 py-2";
+const META_LINE_CSS = "flex flex-wrap gap-2.5 font-mono text-xs text-muted-foreground";
+const KEY_CSS = "mr-1 text-xs uppercase tracking-wider text-muted-foreground";
+const CODE_LABEL_CSS = "text-xs uppercase tracking-wider text-muted-foreground";
+const STATUS_LINE_CSS = "px-2.5 py-2 font-mono text-[13px] text-muted-foreground";
+const EMPTY_CSS = "gap-0 border-0 px-2.5 py-2 font-mono text-[13px]";
+const PANEL_CSS = "flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-card-foreground";
+const FORM_GRID_CSS = "grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2";
 
 function metaChip(label: string, value: string | number | null | undefined): JSX.Element | null {
   if (value === null || value === undefined || value === "") return null;
   return (
-    <span key={label} style={css("min-width:0;overflow-wrap:anywhere;")}>
-      <span style={KEY_CSS}>{label}</span>
+    <Badge key={label} variant="outline">
+      <span className={KEY_CSS}>{label}</span>
       <span>{String(value)}</span>
-    </span>
+    </Badge>
   );
 }
 
-const INPUT_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);border-radius:var(--radius-sm);min-width:0;box-sizing:border-box;width:100%;",
-);
-
-const FIELD_LABEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-1);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-primary);min-width:0;",
-);
-
-const BTN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;border-radius:var(--radius-sm);",
-);
-
-const BTN_PRIMARY_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-medium);cursor:pointer;border-radius:var(--radius-sm);",
-);
-
-const BTN_WARN_CSS: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--status-warn);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;border-radius:var(--radius-sm);",
-);
-
-const PANEL_CSS: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-3);padding:var(--space-3);border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:var(--radius-sm);min-width:0;",
-);
-
-const FORM_GRID_CSS: CSSProperties = css(
-  "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:var(--space-3);",
-);
+function CodeEvidence({ label, code, language = "text" }: { label: string; code: string; language?: string }): JSX.Element {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={CODE_LABEL_CSS}>{label}</div>
+        <CopyButton text={code} label={`Copy ${label.split(" · ")[0].toLowerCase()}`} />
+      </div>
+      <CodeBlock code={code} language={language} />
+    </div>
+  );
+}
 
 /** Parse an optional JSON-object textarea. Empty -> undefined; anything but a
  * JSON object -> an error string for the inline validation line. */
@@ -181,7 +160,7 @@ function AcceptProposalForm({
       {
         onSuccess: (res) => {
           toast.success(
-            `Proposal accepted · campaign ${res.campaign_id.slice(0, 8)} ${res.auto_launched ? "launched" : "created"}`,
+            `proposal accepted · campaign ${res.campaign_id.slice(0, 8)} ${res.auto_launched ? "launched" : "created"}`,
           );
           onClose();
         },
@@ -191,114 +170,61 @@ function AcceptProposalForm({
   };
 
   return (
-    <form
-      aria-label="Accept proposal"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!accept.isPending) submit();
-      }}
-      style={PANEL_CSS}
-    >
-      <p style={css("margin:0;font-size:var(--text-body);color:var(--text-muted);")}>
-        Blank fields use the proposal, target, and project defaults.
-      </p>
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          Campaign name
-          <input style={INPUT_CSS} value={name} maxLength={255} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Engine ID
-          <input
-            style={INPUT_CSS}
-            value={engineId}
-            maxLength={32}
-            placeholder={row.suggested_engine_id ?? ""}
-            onChange={(e) => setEngineId(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Strategy ID
-          <input
-            style={INPUT_CSS}
-            value={strategyId}
-            maxLength={32}
-            placeholder={row.suggested_strategy_id ?? ""}
-            onChange={(e) => setStrategyId(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Duration hours (1–720)
-          <input
-            style={INPUT_CSS}
-            type="number"
-            min={1}
-            max={720}
-            value={duration}
-            placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""}
-            onChange={(e) => setDuration(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Analysis system ID
-          <input
-            style={INPUT_CSS}
-            type="number"
-            min={1}
-            value={systemId}
-            placeholder="Project default"
-            onChange={(e) => setSystemId(e.target.value)}
-          />
-        </label>
+    <FieldGroup role="group" aria-label="accept proposal" className={PANEL_CSS}>
+      <div className="font-mono text-[13px] text-muted-foreground">accept — blank fields use the proposal / target / project defaults</div>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`accept-name-${row.id}`}>campaign name</FieldLabel>
+          <Input id={`accept-name-${row.id}`} value={name} maxLength={255} onChange={(event) => setName(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-engine-${row.id}`}>engine id</FieldLabel>
+          <Input id={`accept-engine-${row.id}`} value={engineId} maxLength={32} placeholder={row.suggested_engine_id ?? ""} onChange={(event) => setEngineId(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-strategy-${row.id}`}>strategy id</FieldLabel>
+          <Input id={`accept-strategy-${row.id}`} value={strategyId} maxLength={32} placeholder={row.suggested_strategy_id ?? ""} onChange={(event) => setStrategyId(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-duration-${row.id}`}>duration hours (1-720)</FieldLabel>
+          <Input id={`accept-duration-${row.id}`} type="number" min={1} max={720} value={duration} placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""} onChange={(event) => setDuration(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-system-${row.id}`}>analysis system id</FieldLabel>
+          <Input id={`accept-system-${row.id}`} type="number" min={1} value={systemId} placeholder="project default" onChange={(event) => setSystemId(event.target.value)} />
+        </Field>
       </div>
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          Engine config (JSON object)
-          <textarea
-            style={{ ...INPUT_CSS, minHeight: 112, resize: "vertical", fontFamily: "var(--font-mono)" }}
-            value={engineConfig}
-            onChange={(e) => setEngineConfig(e.target.value)}
-          />
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Strategy config (JSON object)
-          <textarea
-            style={{ ...INPUT_CSS, minHeight: 112, resize: "vertical", fontFamily: "var(--font-mono)" }}
-            value={strategyConfig}
-            onChange={(e) => setStrategyConfig(e.target.value)}
-          />
-        </label>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`accept-engine-config-${row.id}`}>engine config (JSON object)</FieldLabel>
+          <Textarea id={`accept-engine-config-${row.id}`} className="min-h-14 resize-y" value={engineConfig} onChange={(event) => setEngineConfig(event.target.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`accept-strategy-config-${row.id}`}>strategy config (JSON object)</FieldLabel>
+          <Textarea id={`accept-strategy-config-${row.id}`} className="min-h-14 resize-y" value={strategyConfig} onChange={(event) => setStrategyConfig(event.target.value)} />
+        </Field>
       </div>
-      <label style={FIELD_LABEL_CSS}>
-        Decision reason
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 80, resize: "vertical" }}
-          value={reason}
-          maxLength={2048}
-          onChange={(e) => setReason(e.target.value)}
-        />
-      </label>
-      <div style={css("display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3);font-size:var(--text-body);color:var(--text-primary);")}>
-        <label style={css("display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h);cursor:pointer;")}>
-          <input type="checkbox" checked={autoLaunch} onChange={(e) => setAutoLaunch(e.target.checked)} />
-          Auto-launch after prepare
-        </label>
-        <label style={css("display:flex;align-items:center;gap:var(--space-2);min-height:var(--control-h);cursor:pointer;")}>
-          <input type="checkbox" checked={skipPrepare} onChange={(e) => setSkipPrepare(e.target.checked)} />
-          Skip prepare (harness already on the workstation)
-        </label>
+      <Field>
+        <FieldLabel htmlFor={`accept-reason-${row.id}`}>decision reason</FieldLabel>
+        <Textarea id={`accept-reason-${row.id}`} className="min-h-12 resize-y" value={reason} maxLength={2048} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+      <div className="flex flex-wrap items-center gap-3.5 font-mono text-[13px] text-muted-foreground">
+        <div className="flex items-center gap-1.5">
+          <Checkbox id={`auto-launch-${row.id}`} checked={autoLaunch} onCheckedChange={setAutoLaunch} />
+          <Label htmlFor={`auto-launch-${row.id}`}>auto-launch after prepare</Label>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Checkbox id={`skip-prepare-${row.id}`} checked={skipPrepare} onCheckedChange={setSkipPrepare} />
+          <Label htmlFor={`skip-prepare-${row.id}`}>skip prepare (harness already on the workstation)</Label>
+        </div>
       </div>
-      {error ? <p role="alert" style={ERROR_CSS}>{error}</p> : null}
-      {accept.isError ? <p role="alert" style={ERROR_CSS}>Could not accept the proposal: {errorText(accept.error)}. Your entries are preserved; try again.</p> : null}
-      <div style={css("display:flex;flex-wrap:wrap;gap:var(--space-2);justify-content:flex-end;")}>
-        <button type="button" style={BTN_CSS} onClick={onClose} disabled={accept.isPending}>
-          Cancel
-        </button>
-        <button type="submit" style={BTN_PRIMARY_CSS} disabled={accept.isPending}>
-          {accept.isPending ? "Preparing…" : "Accept proposal"}
-        </button>
+      {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+      {accept.isError ? <Alert variant="destructive"><AlertDescription>Could not accept the proposal: {errorText(accept.error)}. Your entries are preserved; try again.</AlertDescription></Alert> : null}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onClose} disabled={accept.isPending}>cancel</Button>
+        <Button type="button" onClick={submit} disabled={accept.isPending}>{accept.isPending ? "preparing…" : "accept"}</Button>
       </div>
-    </form>
+    </FieldGroup>
   );
 }
 
@@ -319,7 +245,7 @@ function RejectProposalForm({
       { proposalId: row.id, decisionReason: trimmed },
       {
         onSuccess: () => {
-          toast.success("Proposal rejected");
+          toast.success("proposal rejected");
           onClose();
         },
         onError: (e) => toast.fail("reject proposal", e),
@@ -327,46 +253,17 @@ function RejectProposalForm({
     );
   };
   return (
-    <form
-      aria-label="Reject proposal"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (trimmed && !reject.isPending) submit();
-      }}
-      style={PANEL_CSS}
-    >
-      <label style={FIELD_LABEL_CSS}>
-        Rejection reason
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 96, resize: "vertical" }}
-          value={reason}
-          maxLength={2048}
-          onChange={(e) => setReason(e.target.value)}
-          required
-        />
-      </label>
-      {reject.isError ? <p role="alert" style={ERROR_CSS}>Could not reject the proposal: {errorText(reject.error)}. Your reason is preserved; try again.</p> : null}
-      <div style={css("display:flex;flex-wrap:wrap;gap:var(--space-2);justify-content:flex-end;")}>
-        <button type="button" style={BTN_CSS} onClick={onClose} disabled={reject.isPending}>
-          Cancel
-        </button>
-        <button type="submit" style={BTN_WARN_CSS} disabled={reject.isPending || !trimmed}>
-          {reject.isPending ? "Rejecting…" : "Reject proposal"}
-        </button>
+    <FieldGroup role="group" aria-label="reject proposal" className={PANEL_CSS}>
+      <Field>
+        <FieldLabel htmlFor={`reject-reason-${row.id}`}>reason (required)</FieldLabel>
+        <Textarea id={`reject-reason-${row.id}`} className="min-h-12 resize-y" value={reason} maxLength={2048} onChange={(event) => setReason(event.target.value)} />
+      </Field>
+      {reject.isError ? <Alert variant="destructive"><AlertDescription>Could not reject the proposal: {errorText(reject.error)}. Your reason is preserved; try again.</AlertDescription></Alert> : null}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onClose} disabled={reject.isPending}>cancel</Button>
+        <Button type="button" variant="destructive" onClick={submit} disabled={reject.isPending || !trimmed}>{reject.isPending ? "rejecting…" : "reject"}</Button>
       </div>
-    </form>
-  );
-}
-
-function CodeEvidence({ label, code, language }: { label: string; code: string; language?: string }): JSX.Element {
-  return (
-    <div style={css("display:flex;flex-direction:column;gap:var(--space-2);min-width:0;")}>
-      <div style={css("display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2);")}>
-        <span style={CODE_LABEL_CSS}>{label}</span>
-        <CopyButton text={code} label={`Copy ${label.split(" · ")[0].toLowerCase()}`} />
-      </div>
-      <CodeBlock code={code} language={language} />
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -374,36 +271,33 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
   const [decision, setDecision] = useState<"accept" | "reject" | null>(null);
   const pending = row.status === "pending";
   return (
-    <Panel
-      title={row.profile || "Fuzz proposal"}
-      eyebrow={<code style={css("font-family:var(--font-mono);font-size:var(--text-body);overflow-wrap:anywhere;")}>{row.id}</code>}
-      status={<StatusBadge value={row.status} />}
-      actions={<CopyButton text={row.id} label="Copy proposal ID" />}
-    >
-      <div style={META_LINE_CSS}>
-        {metaChip("Confidence", row.confidence)}
-        {metaChip("Language", row.harness_language)}
-        {metaChip("Engine", row.suggested_engine_id)}
-        {metaChip("Strategy", row.suggested_strategy_id)}
+    <div className={ROW_CSS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="break-all text-xs text-muted-foreground">{row.id}</code>
+        <CopyButton text={row.id} label="Copy proposal ID" />
       </div>
-      {row.harness_build_command ? <CodeEvidence label="Build command" code={row.harness_build_command} language="shell" /> : null}
+      <div className={META_LINE_CSS}>
+        <StatusBadge value={row.status} />
+        {metaChip("profile", row.profile)}
+        {metaChip("confidence", row.confidence)}
+        {metaChip("language", row.harness_language)}
+        {metaChip("engine", row.suggested_engine_id)}
+        {metaChip("strategy", row.suggested_strategy_id)}
+      </div>
+      {row.harness_build_command ? <CodeEvidence label="Build command" code={row.harness_build_command} language="bash" /> : null}
       {row.harness_source ? (
         <CodeEvidence
-          label={row.harness_target_path ? `Harness source · ${row.harness_target_path}` : "Harness source"}
+          label={`Harness source${row.harness_target_path ? ` · ${row.harness_target_path}` : ""}`}
           code={row.harness_source}
-          language={row.harness_language ?? undefined}
+          language={row.harness_language ?? "text"}
         />
       ) : null}
-      {row.rationale ? <p style={PROSE_CSS}>{row.rationale}</p> : null}
-      {row.accepted_campaign_id ? <div style={META_LINE_CSS}>{metaChip("Campaign", row.accepted_campaign_id)}</div> : null}
+      {row.rationale ? <div className="font-mono text-[13px] text-muted-foreground">{row.rationale}</div> : null}
+      {row.accepted_campaign_id ? <div className={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div> : null}
       {pending && decision === null ? (
-        <div style={css("display:flex;flex-wrap:wrap;gap:var(--space-2);")}>
-          <button type="button" style={BTN_PRIMARY_CSS} onClick={() => setDecision("accept")}>
-            Accept proposal…
-          </button>
-          <button type="button" style={BTN_WARN_CSS} onClick={() => setDecision("reject")}>
-            Reject proposal…
-          </button>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" onClick={() => setDecision("accept")}>accept…</Button>
+          <Button type="button" size="sm" variant="destructive" onClick={() => setDecision("reject")}>reject…</Button>
         </div>
       ) : null}
       {pending && decision === "accept" ? (
@@ -412,16 +306,16 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
       {pending && decision === "reject" ? (
         <RejectProposalForm row={row} targetId={targetId} onClose={() => setDecision(null)} />
       ) : null}
-    </Panel>
+    </div>
   );
 }
 
 const VERDICT_LABEL = {
-  untriaged: "Untriaged",
-  security_relevant: "Security relevant",
-  likely_harmless: "Likely harmless",
-  duplicate: "Duplicate",
-  needs_manual_review: "Needs manual review",
+  untriaged: "untriaged",
+  security_relevant: "security relevant",
+  likely_harmless: "likely harmless",
+  duplicate: "duplicate",
+  needs_manual_review: "needs manual review",
 } satisfies Record<CrashTriageVerdict, string>;
 
 function isVerdict(v: string): v is CrashTriageVerdict {
@@ -442,7 +336,7 @@ function CrashTriageControl({ row }: { row: FuzzCrashRow }): JSX.Element {
       },
       {
         onSuccess: () => {
-          toast.success(`Crash triaged · ${VERDICT_LABEL[verdict]}`);
+          toast.success(`crash triaged · ${VERDICT_LABEL[verdict]}`);
           setReason("");
           setNotes("");
         },
@@ -451,52 +345,31 @@ function CrashTriageControl({ row }: { row: FuzzCrashRow }): JSX.Element {
     );
   };
   return (
-    <form
-      aria-label="Triage crash"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (actor && !triage.isPending) submit();
-      }}
-      style={PANEL_CSS}
-    >
-      <div style={FORM_GRID_CSS}>
-        <label style={FIELD_LABEL_CSS}>
-          Verdict
-          <select
-            style={INPUT_CSS}
-            value={verdict}
-            onChange={(e) => {
-              if (isVerdict(e.target.value)) setVerdict(e.target.value);
-            }}
-          >
-            {CRASH_TRIAGE_VERDICTS.map((v) => (
-              <option key={v} value={v}>
-                {VERDICT_LABEL[v]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={FIELD_LABEL_CSS}>
-          Reason
-          <input style={INPUT_CSS} value={reason} onChange={(e) => setReason(e.target.value)} />
-        </label>
+    <FieldGroup role="group" aria-label="triage crash" className={PANEL_CSS}>
+      <div className={FORM_GRID_CSS}>
+        <Field>
+          <FieldLabel htmlFor={`triage-verdict-${row.id}`}>verdict</FieldLabel>
+          <Select value={verdict} onValueChange={(value) => { if (value !== null && isVerdict(value)) setVerdict(value); }}>
+            <SelectTrigger id={`triage-verdict-${row.id}`} className="w-full" aria-label="verdict"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {CRASH_TRIAGE_VERDICTS.map((v) => <SelectItem key={v} value={v}>{VERDICT_LABEL[v]}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor={`triage-reason-${row.id}`}>reason</FieldLabel>
+          <Input id={`triage-reason-${row.id}`} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </Field>
       </div>
-      <label style={FIELD_LABEL_CSS}>
-        Notes
-        <textarea
-          style={{ ...INPUT_CSS, minHeight: 96, resize: "vertical" }}
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-        />
-      </label>
-      {!actor ? <p role="alert" style={ERROR_CSS}>A signed-in operator is required to record triage.</p> : null}
-      {triage.isError ? <p role="alert" style={ERROR_CSS}>Could not record triage: {errorText(triage.error)}. Your entries are preserved; try again.</p> : null}
-      <div style={css("display:flex;justify-content:flex-end;")}>
-        <button type="submit" style={BTN_PRIMARY_CSS} disabled={triage.isPending || !actor}>
-          {triage.isPending ? "Saving…" : "Record triage"}
-        </button>
+      <Field>
+        <FieldLabel htmlFor={`triage-notes-${row.id}`}>notes</FieldLabel>
+        <Textarea id={`triage-notes-${row.id}`} className="min-h-10 resize-y" value={notes} onChange={(event) => setNotes(event.target.value)} />
+      </Field>
+      {triage.isError ? <Alert variant="destructive"><AlertDescription>Could not record triage: {errorText(triage.error)}. Your entries are preserved; try again.</AlertDescription></Alert> : null}
+      <div className="flex justify-end">
+        <Button type="button" onClick={submit} disabled={triage.isPending || !actor}>{triage.isPending ? "saving…" : "record triage"}</Button>
       </div>
-    </form>
+    </FieldGroup>
   );
 }
 
@@ -506,29 +379,27 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
     row.reproducer_head_truncated_size !== null && row.reproducer_head_truncated_size !== undefined
       ? ` (first ${row.reproducer_head_truncated_size} bytes)`
       : "";
-  const triageId = `crash-triage-${row.id}`;
   return (
-    <Panel
-      title={row.crash_type || "Recorded crash"}
-      eyebrow={<code style={css("font-family:var(--font-mono);font-size:var(--text-body);overflow-wrap:anywhere;")}>{row.id}</code>}
-      status={
-        <div style={css("display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);")}>
-          <span>Severity <SeverityBadge value={row.severity} /></span>
-          <span>Verdict <StatusBadge value={VERDICT_LABEL[row.triage_verdict]} /></span>
-        </div>
-      }
-      actions={<CopyButton text={row.id} label="Copy crash ID" />}
-    >
-      <div style={META_LINE_CSS}>{metaChip("Stack hash", row.stack_hash)}</div>
-      {row.triage_reason ? <p style={PROSE_CSS}>{row.triage_reason}</p> : null}
-      {row.stack_trace ? <CodeEvidence label="Stack trace" code={row.stack_trace} language="text" /> : null}
-      {row.reproducer_head_hex ? <CodeEvidence label={`Reproducer head (hex)${hexNote}`} code={row.reproducer_head_hex} language="text" /> : null}
+    <div className={ROW_CSS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="break-all text-xs text-muted-foreground">{row.id}</code>
+        <CopyButton text={row.id} label="Copy crash ID" />
+      </div>
+      <div className={META_LINE_CSS}>
+        <SeverityBadge value={row.severity} />
+        <StatusBadge value={VERDICT_LABEL[row.triage_verdict]} />
+        {metaChip("stack_hash", row.stack_hash)}
+        {metaChip("type", row.crash_type)}
+      </div>
+      {row.triage_reason ? <div className="font-mono text-[13px] text-muted-foreground">{row.triage_reason}</div> : null}
+      {row.stack_trace ? <CodeEvidence label="Stack trace" code={row.stack_trace} /> : null}
+      {row.reproducer_head_hex ? <CodeEvidence label={`Reproducer head (hex)${hexNote}`} code={row.reproducer_head_hex} /> : null}
       {row.triage_chain.length > 0 ? (
-        <div style={css("display:flex;flex-direction:column;gap:var(--space-2);")}>
-          <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Triage history</h3>
-          <ol style={css("margin:0;padding-left:var(--space-5);display:flex;flex-direction:column;gap:var(--space-2);font-size:var(--text-body);color:var(--text-primary);")}>
+        <div>
+          <div className={CODE_LABEL_CSS}>triage chain</div>
+          <ol className="m-0 flex flex-col gap-0.5 pl-5 font-mono text-[13px] text-muted-foreground">
             {row.triage_chain.map((ev, i) => (
-              <li key={`${ev.at}-${i}`} style={css("padding-left:var(--space-1);overflow-wrap:anywhere;")}>
+              <li key={`${ev.at}-${i}`}>
                 {new Date(ev.at).toLocaleString()} · {ev.actor} · {VERDICT_LABEL[ev.verdict]}
                 {ev.reason ? ` · ${ev.reason}` : ""}
                 {ev.notes ? ` · ${ev.notes}` : ""}
@@ -538,18 +409,12 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
         </div>
       ) : null}
       <div>
-        <button
-          type="button"
-          style={BTN_CSS}
-          aria-expanded={triageOpen}
-          aria-controls={triageOpen ? triageId : undefined}
-          onClick={() => setTriageOpen((v) => !v)}
-        >
-          {triageOpen ? "Close triage" : "Triage crash…"}
-        </button>
+        <Button type="button" variant="outline" size="sm" aria-expanded={triageOpen} onClick={() => setTriageOpen((v) => !v)}>
+          {triageOpen ? "close triage" : "triage…"}
+        </Button>
       </div>
-      {triageOpen ? <div id={triageId} role="region" aria-label="Crash triage form"><CrashTriageControl row={row} /></div> : null}
-    </Panel>
+      {triageOpen ? <CrashTriageControl row={row} /> : null}
+    </div>
   );
 }
 
@@ -564,24 +429,33 @@ interface SectionProps {
 
 function Section({ sectionKey, label, count, expanded, onToggle, children }: SectionProps): JSX.Element {
   const bodyId = `fuzz-detail-${sectionKey}-body`;
+  const headerId = `${bodyId}-header`;
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    // <button> already handles Enter/Space activation; keep the handler for
+    // clarity + to guard against user-agent quirks that swallow one of them.
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onToggle();
+    }
+  };
   return (
-    <Panel
-      title={label}
-      status={count !== null ? <span style={css("font-size:var(--text-meta);color:var(--text-muted);")}>{count} items</span> : undefined}
-      actions={
-        <button
-          className="ui-button"
-          type="button"
-          aria-expanded={expanded}
-          aria-controls={expanded ? bodyId : undefined}
-          onClick={onToggle}
-        >
-          {expanded ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
-        </button>
-      }
-    >
-      {expanded ? <div id={bodyId} role="region" aria-label={label} style={SECTION_BODY_CSS}>{children}</div> : null}
-    </Panel>
+    <div className="flex flex-col border border-border bg-card text-card-foreground">
+      <Button
+        type="button"
+        variant="ghost"
+        id={headerId}
+        aria-expanded={expanded}
+        aria-controls={bodyId}
+        onClick={onToggle}
+        onKeyDown={onKey}
+        className={HEADER_CSS}
+      >
+        {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        <span className="flex-1 text-left">{label}</span>
+        {count !== null ? <Badge variant="secondary">{count}</Badge> : null}
+      </Button>
+      {expanded ? <div id={bodyId} role="region" aria-labelledby={headerId} className={SECTION_BODY_CSS}>{children}</div> : null}
+    </div>
   );
 }
 
@@ -596,63 +470,70 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
   const crashes = crashesQ.data ?? [];
 
   const proposalsBody = ((): JSX.Element => {
-    if (!targetId) {
-      return <QueryState empty emptyTitle="No target bound" emptyText="This campaign has no target, so proposal details are unavailable." />;
+    if (!targetId) return <Empty className={EMPTY_CSS}><EmptyDescription>no target bound to this campaign.</EmptyDescription></Empty>;
+    if (proposalsQ.isLoading && !proposalsQ.data) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading proposals" /><span>loading proposals…</span></div>;
+    if (proposalsQ.isError && proposals.length === 0) {
+      const msg = proposalsQ.error instanceof Error ? proposalsQ.error.message : "request failed";
+      return <Alert variant="destructive"><AlertTitle>could not load proposals</AlertTitle><AlertDescription>{msg}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" disabled={proposalsQ.isFetching} onClick={() => void proposalsQ.refetch()}>Retry proposals</Button></AlertAction></Alert>;
     }
-    if (proposalsQ.isLoading && !proposalsQ.data) return <QueryState loading />;
+    if (!proposalsQ.isError && proposals.length === 0) {
+      return <Empty className={EMPTY_CSS}><EmptyDescription>no fuzz proposals for this target yet.</EmptyDescription></Empty>;
+    }
     return (
       <>
-        {proposalsQ.isError ? <QueryState error={proposalsQ.error} onRetry={() => { void proposalsQ.refetch(); }} /> : null}
-        {proposalsQ.isError && proposals.length > 0 ? <p style={css("margin:0;font-size:var(--text-body);color:var(--text-muted);")}>Showing the last loaded proposals.</p> : null}
-        {!proposalsQ.isError && proposals.length === 0 ? (
-          <QueryState empty emptyTitle="No proposals yet" emptyText="No fuzz proposals have been generated for this target." />
+        {proposalsQ.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Showing the last loaded proposals</AlertTitle>
+            <AlertDescription>{proposalsQ.error instanceof Error ? proposalsQ.error.message : "The latest refresh failed."}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" disabled={proposalsQ.isFetching} onClick={() => void proposalsQ.refetch()}>Retry proposals</Button></AlertAction>
+          </Alert>
         ) : null}
-        {proposals.map((p) => <ProposalCard key={p.id} row={p} targetId={targetId} />)}
+        {proposals.map((p) => (
+          <ProposalCard key={p.id} row={p} targetId={targetId} />
+        ))}
       </>
     );
   })();
 
   const crashesBody = ((): JSX.Element => {
-    if (!campaignId) {
-      return <QueryState empty emptyTitle="No campaign selected" emptyText="Select a campaign to inspect its crashes." />;
+    if (!campaignId) return <Empty className={EMPTY_CSS}><EmptyDescription>no campaign selected.</EmptyDescription></Empty>;
+    if (crashesQ.isLoading && !crashesQ.data) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading crashes" /><span>loading crashes…</span></div>;
+    if (crashesQ.isError && crashes.length === 0) {
+      const msg = crashesQ.error instanceof Error ? crashesQ.error.message : "request failed";
+      return <Alert variant="destructive"><AlertTitle>could not load crashes</AlertTitle><AlertDescription>{msg}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" disabled={crashesQ.isFetching} onClick={() => void crashesQ.refetch()}>Retry crashes</Button></AlertAction></Alert>;
     }
-    if (crashesQ.isLoading && !crashesQ.data) return <QueryState loading />;
+    if (!crashesQ.isError && crashes.length === 0) {
+      return <Empty className={EMPTY_CSS}><EmptyDescription>no crashes recorded for this campaign yet.</EmptyDescription></Empty>;
+    }
     return (
       <>
-        {crashesQ.isError ? <QueryState error={crashesQ.error} onRetry={() => { void crashesQ.refetch(); }} /> : null}
-        {crashesQ.isError && crashes.length > 0 ? <p style={css("margin:0;font-size:var(--text-body);color:var(--text-muted);")}>Showing the last loaded crashes.</p> : null}
-        {!crashesQ.isError && crashes.length === 0 ? (
-          <QueryState empty emptyTitle="No crashes recorded" emptyText="This campaign has not recorded any crashes." />
+        {crashesQ.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Showing the last loaded crashes</AlertTitle>
+            <AlertDescription>{crashesQ.error instanceof Error ? crashesQ.error.message : "The latest refresh failed."}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" disabled={crashesQ.isFetching} onClick={() => void crashesQ.refetch()}>Retry crashes</Button></AlertAction>
+          </Alert>
         ) : null}
-        {crashes.map((c) => <CrashCard key={c.id} row={c} />)}
+        {crashes.map((c) => (
+          <CrashCard key={c.id} row={c} />
+        ))}
       </>
     );
   })();
 
-  const proposalsCount = proposalsQ.data !== undefined ? proposals.length : null;
-  const crashesCount = crashesQ.data !== undefined ? crashes.length : null;
+  const proposalsCount = proposalsQ.isSuccess ? proposals.length : null;
+  const crashesCount = crashesQ.isSuccess ? crashes.length : null;
 
   return (
-    <div style={css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-sans);")}>
-      <Panel
-        title="Fuzz campaign"
-        eyebrow={
-          <span style={css("display:flex;flex-direction:column;gap:var(--space-1);overflow-wrap:anywhere;")}>
-            <code style={css("font-family:var(--font-mono);font-size:var(--text-body);")}>{campaignId || "No campaign ID"}</code>
-            <span>Target: <code style={css("font-family:var(--font-mono);font-size:var(--text-body);")}>{targetId || "Not bound"}</code></span>
-          </span>
-        }
-        status={<StatusBadge value={campaignStatus || "Unknown"} />}
-        actions={
-          <>
-            {campaignId ? <CopyButton text={campaignId} label="Copy campaign ID" /> : null}
-            {targetId ? <CopyButton text={targetId} label="Copy target ID" /> : null}
-          </>
-        }
-      />
+    <div className="col-span-full flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 px-1">
+        <StatusBadge value={campaignStatus || "Unknown"} />
+        {campaignId ? <><code className="break-all text-xs text-muted-foreground">Campaign {campaignId}</code><CopyButton text={campaignId} label="Copy campaign ID" /></> : null}
+        {targetId ? <><code className="break-all text-xs text-muted-foreground">Target {targetId}</code><CopyButton text={targetId} label="Copy target ID" /></> : null}
+      </div>
       <Section
         sectionKey="telemetry"
-        label="Telemetry"
+        label="telemetry"
         count={null}
         expanded={open.telemetry}
         onToggle={() => toggle("telemetry")}
@@ -660,12 +541,12 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
         {campaignId ? (
           <FuzzTelemetryChart campaignId={campaignId} live={campaignStatus === "running"} />
         ) : (
-          <QueryState empty emptyTitle="No campaign selected" emptyText="Select a campaign to inspect telemetry." />
+          <Empty className={EMPTY_CSS}><EmptyDescription>no campaign selected.</EmptyDescription></Empty>
         )}
       </Section>
       <Section
         sectionKey="proposals"
-        label="Proposals"
+        label="proposals"
         count={proposalsCount}
         expanded={open.proposals}
         onToggle={() => toggle("proposals")}
@@ -674,7 +555,7 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
       </Section>
       <Section
         sectionKey="crashes"
-        label="Crashes"
+        label="crashes"
         count={crashesCount}
         expanded={open.crashes}
         onToggle={() => toggle("crashes")}

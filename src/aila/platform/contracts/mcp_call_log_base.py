@@ -32,7 +32,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Text
+from sqlalchemy import BigInteger, DateTime, Text
 from sqlmodel import Field, SQLModel
 
 from ._common import utc_now
@@ -56,6 +56,14 @@ class McpCallLogRecordBase(TableDerivedConstraintsMixin, SQLModel):
     http_status: int | None = Field(default=None)
     latency_ms: int | None = Field(default=None)
     error_excerpt: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"nullable": True})
+    # Canonical redacted JSON arguments (bounded by the writer), normalized
+    # response size, deterministic failure class, and replay provenance.
+    # Response bodies stay out of the audit table; these fields make repeat-call
+    # and failure analysis possible without joining through the message store.
+    args: str | None = Field(default=None, sa_type=Text, sa_column_kwargs={"nullable": True})
+    result_bytes: int | None = Field(default=None, sa_type=BigInteger)
+    error_kind: str | None = Field(default=None, max_length=64, index=True)
+    cached: bool = Field(default=False, index=True)
     target_id: str | None = Field(default=None, max_length=36, index=True)
     team_id: str | None = Field(default=None, max_length=36)
     # RFC-11 provenance: which physical catalog row served this call.

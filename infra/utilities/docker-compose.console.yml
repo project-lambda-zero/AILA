@@ -1,0 +1,23 @@
+# Production console TLS proxy overlay for docker-compose.full.yml.
+# Build frontend/dist first, then disable the base Vite development server:
+#   pnpm --filter @aila/shell run build
+#   docker compose --env-file ../../.env \
+#     -f docker-compose.full.yml -f docker-compose.console.yml up -d --scale frontend=0
+# AILA_CORS_ORIGINS must include the exact https://<host>:3080 console origin.
+
+name: aila-full
+
+services:
+  console-proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${AILA_CONSOLE_PORT:-3080}:3080"
+      - "${AILA_API_TLS_PORT:-8000}:8000"
+    volumes:
+      - ../../frontend/dist:/usr/share/nginx/html:ro
+      - ./nginx/console.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${AILA_TLS_CERT_FILE:?set AILA_TLS_CERT_FILE to the PEM certificate chain}:/etc/nginx/tls/aila.crt:ro
+      - ${AILA_TLS_KEY_FILE:?set AILA_TLS_KEY_FILE to the PEM private key}:/etc/nginx/tls/aila.key:ro

@@ -2,29 +2,49 @@
  * DocsPage -- read-only console window over the platform docs corpus.
  *
  *   GET /docs/topics             -- left rail (topics that exist on disk)
- *   GET /docs/topics/{slug}      -- selected topic body
+ *   GET /docs/topics/{slug}      -- right pane raw markdown body
  *
  * The dependency-free document renderer presents headings, prose, lists,
  * tables, links, quotes, and code with narrative typography. Exact code stays
  * in the canonical CodeBlock; raw markdown is never the default view.
  *
  * Follows the SandboxPage window-chrome convention: self-wraps in
- * <ConsoleWindow>, uses the shell-provided focus / minimize / close controls,
- * and keeps document navigation beside a readable prose surface.
+ * <ConsoleWindow>, spreads ModulePageProps for the shell-provided
+ * focus / minimize / close controls, header row with dot + display
+ * title, two-pane body (topic rail | selected topic body).
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
+import { ApiError } from "../../api/client";
 import { useDocTopic, useDocTopics } from "../../api/docs";
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "cn";
 import type { WindowChromeProps } from "../contract";
-import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 import CodeBlock from "./CodeBlock";
 
-import "./DocsPage.css";
+/* ------------------------------- styles ---------------------------------- */
+
+const panelBox = "min-h-0 gap-0 overflow-hidden rounded-md bg-card/85 py-0";
+const panelTitle = "flex flex-row items-center gap-2.5 border-b border-border bg-muted/30 px-3 py-2 font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
+const dot = "size-2 shrink-0 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]";
+const scroll = "min-h-0 flex-1 overflow-auto";
+const emptyNote = "min-h-32 flex-1 border-0 p-5 font-mono text-sm tracking-[0.04em]";
+const docBody = "py-3";
 
 /* ------------------------------- helpers --------------------------------- */
+
+function errMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message || `HTTP ${err.status}`;
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
 
 const INLINE_RE = /(`[^`\n]+`|\[[^\]\n]+\]\([^\s)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*)/g;
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
@@ -41,7 +61,7 @@ function renderInline(text: string): ReactNode[] {
     const token = match[0];
     const key = `inline-${match.index}`;
     if (token.startsWith("`")) {
-      nodes.push(<code className="docs-inline-code" key={key}>{token.slice(1, -1)}</code>);
+      nodes.push(<code className="rounded bg-muted px-1 font-mono text-[0.9em]" key={key}>{token.slice(1, -1)}</code>);
     } else if (token.startsWith("[")) {
       const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       const label = parts?.[1] ?? token;
@@ -57,9 +77,9 @@ function renderInline(text: string): ReactNode[] {
         }
       }
       nodes.push(safeHref ? (
-        <a key={key} href={safeHref} target={safeHref.startsWith("#") ? undefined : "_blank"} rel="noreferrer">{label}</a>
+        <a key={key} href={safeHref} target={safeHref.startsWith("#") ? undefined : "_blank"} rel="noreferrer" className="text-primary underline underline-offset-2">{label}</a>
       ) : (
-        <span key={key}>{label} <code className="docs-inline-code">{href}</code></span>
+        <span key={key}>{label} <code className="rounded bg-muted px-1 font-mono text-[0.9em]">{href}</code></span>
       ));
     } else if (token.startsWith("**") || token.startsWith("__")) {
       nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
@@ -74,12 +94,12 @@ function renderInline(text: string): ReactNode[] {
 
 function renderHeading(level: number, id: string, text: string): JSX.Element {
   const children = renderInline(text);
-  if (level === 1) return <h1 id={id}>{children}</h1>;
-  if (level === 2) return <h2 id={id}>{children}</h2>;
-  if (level === 3) return <h3 id={id}>{children}</h3>;
-  if (level === 4) return <h4 id={id}>{children}</h4>;
-  if (level === 5) return <h5 id={id}>{children}</h5>;
-  return <h6 id={id}>{children}</h6>;
+  if (level === 1) return <h1 id={id} className="mx-0 mb-2 mt-4 px-4 text-2xl font-semibold">{children}</h1>;
+  if (level === 2) return <h2 id={id} className="mx-0 mb-2 mt-4 px-4 text-xl font-semibold">{children}</h2>;
+  if (level === 3) return <h3 id={id} className="mx-0 mb-1 mt-3 px-4 text-lg font-semibold">{children}</h3>;
+  if (level === 4) return <h4 id={id} className="mx-0 mb-1 mt-3 px-4 text-base font-semibold">{children}</h4>;
+  if (level === 5) return <h5 id={id} className="mx-0 mb-1 mt-3 px-4 text-sm font-semibold">{children}</h5>;
+  return <h6 id={id} className="mx-0 mb-1 mt-3 px-4 text-sm font-semibold">{children}</h6>;
 }
 
 function tableCells(line: string): string[] {
@@ -107,10 +127,7 @@ function startsBlock(lines: string[], index: number): boolean {
 }
 
 /** Dependency-free renderer for the console's CommonMark-style documents.
- * It supports the corpus's headings, prose, links, lists, quotes, tables, and
- * fenced/indented code while rendering all text through React (never HTML
- * injection). Unsupported markup remains visible text rather than being
- * silently discarded. */
+ * All text passes through React; links are restricted to HTTP(S) and anchors. */
 function renderDocBody(text: string): JSX.Element[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: JSX.Element[] = [];
@@ -141,7 +158,7 @@ function renderDocBody(text: string): JSX.Element[] {
         index += 1;
       }
       if (index < lines.length) index += 1;
-      out.push(<div className="docs-code" key={`block-${key++}`}><CodeBlock code={code.join("\n")} language={language} /></div>);
+      out.push(<div className="my-3 px-4" key={`block-${key++}`}><CodeBlock code={code.join("\n")} language={language} /></div>);
       continue;
     }
 
@@ -154,15 +171,15 @@ function renderDocBody(text: string): JSX.Element[] {
         index += 1;
       }
       out.push(
-        <div className="docs-table-region" role="region" aria-label="Document table" tabIndex={0} key={`block-${key++}`}>
-          <table>
-            <caption className="ui-sr-only">Table from the selected documentation topic</caption>
-            <thead><tr>{headers.map((cell, cellIndex) => <th scope="col" key={cellIndex}>{renderInline(cell)}</th>)}</tr></thead>
+        <div className="mx-4 my-3 max-w-[calc(100%-2rem)] overflow-x-auto rounded-md border border-border" role="region" aria-label="Document table" tabIndex={0} key={`block-${key++}`}>
+          <table className="w-full border-collapse text-sm">
+            <caption className="sr-only">Table from the selected documentation topic</caption>
+            <thead><tr>{headers.map((cell, cellIndex) => <th scope="col" className="border-b border-border bg-muted/50 px-3 py-2 text-left" key={cellIndex}>{renderInline(cell)}</th>)}</tr></thead>
             <tbody>{rows.map((row, rowIndex) => (
               <tr key={rowIndex}>{headers.map((_, cellIndex) => cellIndex === 0 ? (
-                <th scope="row" key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</th>
+                <th scope="row" className="border-b border-border px-3 py-2 text-left font-medium" key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</th>
               ) : (
-                <td key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</td>
+                <td className="border-b border-border px-3 py-2 align-top" key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</td>
               ))}</tr>
             ))}</tbody>
           </table>
@@ -182,9 +199,9 @@ function renderDocBody(text: string): JSX.Element[] {
         index += 1;
       }
       out.push(ordered ? (
-        <ol key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ol>
+        <ol className="my-2 list-decimal px-12" key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ol>
       ) : (
-        <ul key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ul>
+        <ul className="my-2 list-disc px-12" key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ul>
       ));
       continue;
     }
@@ -195,12 +212,12 @@ function renderDocBody(text: string): JSX.Element[] {
         quote.push((lines[index] ?? "").replace(/^\s*>\s?/, ""));
         index += 1;
       }
-      out.push(<blockquote key={`block-${key++}`}><p>{renderInline(quote.join(" "))}</p></blockquote>);
+      out.push(<blockquote className="mx-4 my-3 border-l-2 border-primary pl-3 text-muted-foreground" key={`block-${key++}`}><p>{renderInline(quote.join(" "))}</p></blockquote>);
       continue;
     }
 
     if (HR_RE.test(line)) {
-      out.push(<hr key={`block-${key++}`} />);
+      out.push(<hr className="mx-4 my-4 border-border" key={`block-${key++}`} />);
       index += 1;
       continue;
     }
@@ -211,7 +228,7 @@ function renderDocBody(text: string): JSX.Element[] {
         code.push((lines[index] ?? "").slice(4));
         index += 1;
       }
-      out.push(<div className="docs-code" key={`block-${key++}`}><CodeBlock code={code.join("\n")} /></div>);
+      out.push(<div className="my-3 px-4" key={`block-${key++}`}><CodeBlock code={code.join("\n")} /></div>);
       continue;
     }
 
@@ -221,7 +238,7 @@ function renderDocBody(text: string): JSX.Element[] {
       paragraph.push((lines[index] ?? "").trim());
       index += 1;
     }
-    out.push(<p key={`block-${key++}`}>{renderInline(paragraph.join(" "))}</p>);
+    out.push(<p className="mx-0 my-2 px-4 leading-relaxed" key={`block-${key++}`}>{renderInline(paragraph.join(" "))}</p>);
   }
   return out;
 }
@@ -253,71 +270,63 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
   }, [topics.data, selected]);
 
   const body = useDocTopic(selected);
-  const renderedBody = useMemo(() => renderDocBody(body.data?.body ?? ""), [body.data?.body]);
 
   const rail = (
-    <Panel className="docs-nav-panel" title="Topics" padding="none">
-      <QueryState
-        loading={topics.isLoading}
-        error={topics.isError ? topics.error : null}
-        empty={!topics.isLoading && !topics.isError && (!topics.data || topics.data.length === 0)}
-        emptyTitle="No documentation available"
-        emptyText="No documentation topics were returned by the platform."
-        onRetry={() => void topics.refetch()}
-      >
-        <nav className="docs-topic-nav" aria-label="Documentation topics">
-          <ul>
-            {(topics.data ?? []).map((topic) => {
-              const active = topic.slug === selected;
-              return (
-                <li key={topic.slug}>
-                  <button
-                    type="button"
-                    className="docs-topic-button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => setSelected(topic.slug)}
-                  >
-                    {topic.title}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
-      </QueryState>
-    </Panel>
+    <Card className={cn(panelBox, "w-56 shrink-0")}>
+      <CardHeader className={panelTitle}>
+        <span className={dot} aria-hidden="true" />
+        <CardTitle className="text-foreground">topics</CardTitle>
+      </CardHeader>
+      <CardContent className={cn(scroll, "px-0")}>
+        {topics.isLoading ? (
+          <div className="flex items-center justify-center gap-2 p-5 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading topics</span></div>
+        ) : topics.isError ? (
+          <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(topics.error)}</AlertTitle></Alert>
+        ) : !topics.data || topics.data.length === 0 ? (
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no docs available</EmptyTitle></EmptyHeader></Empty>
+        ) : (
+          topics.data.map((t) => {
+            const active = t.slug === selected;
+            return (
+              <Button
+                key={t.slug}
+                type="button"
+                variant={active ? "secondary" : "ghost"}
+                aria-pressed={active}
+                className="h-auto w-full justify-start rounded-none border-b border-border px-3 py-[7px] text-left font-mono text-sm tracking-[0.04em]"
+                onClick={() => setSelected(t.slug)}
+              >
+                {t.title}
+              </Button>
+            );
+          })
+        )}
+      </CardContent>
+    </Card>
   );
 
   const bodyPane = (
-    <Panel
-      className="docs-document-panel"
-      title={body.data?.title ?? "Document"}
-      eyebrow={selected ? <code>{selected}</code> : undefined}
-      padding="none"
-    >
-      {!selected ? (
-        <QueryState empty emptyTitle="Select a topic" emptyText="Choose a documentation topic to read it here." />
-      ) : (
-        <QueryState
-          loading={body.isLoading}
-          error={body.isError ? body.error : null}
-          empty={!body.isLoading && !body.isError && (!body.data || !body.data.body.trim())}
-          emptyTitle="This document is empty"
-          emptyText="The selected topic has no content."
-          onRetry={() => void body.refetch()}
-        >
-          {body.data ? (
-            <div key={body.data.slug}>
-              <article className="docs-prose">{renderedBody}</article>
-              <details className="docs-source">
-                <summary>Raw Markdown</summary>
-                <CodeBlock code={body.data.body} language="markdown" />
-              </details>
-            </div>
-          ) : null}
-        </QueryState>
-      )}
-    </Panel>
+    <Card className={cn(panelBox, "min-w-0 flex-1")}>
+      <CardHeader className={panelTitle}>
+        <span className={dot} aria-hidden="true" />
+        <CardTitle className="text-foreground">{body.data?.title ?? (selected ?? "document")}</CardTitle>
+        <span className="flex-1" />
+        {selected ? <span className="normal-case tracking-[0.04em] text-muted-foreground">{selected}</span> : null}
+      </CardHeader>
+      <CardContent className={cn(scroll, "px-0")}>
+        {!selected ? (
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>select a topic</EmptyTitle></EmptyHeader></Empty>
+        ) : body.isLoading ? (
+          <div className="flex items-center justify-center gap-2 p-5 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading document</span></div>
+        ) : body.isError ? (
+          <Alert variant="destructive" className="m-3"><AlertTitle>{errMessage(body.error)}</AlertTitle></Alert>
+        ) : body.data ? (
+          <div className={docBody}>{renderDocBody(body.data.body)}</div>
+        ) : (
+          <Empty className={emptyNote}><EmptyHeader><EmptyTitle>no content</EmptyTitle></EmptyHeader></Empty>
+        )}
+      </CardContent>
+    </Card>
   );
 
   return (
@@ -332,16 +341,15 @@ export default function DocsPage(props: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <header className="docs-page-header">
-        <h1 data-page-heading>Platform documentation</h1>
-        <p>Read-only reference for console and platform operation</p>
+      <header className="flex shrink-0 items-center gap-2.5 border-b border-border bg-card px-3.5 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
+        <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">docs</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">platform reference &mdash; read-only</span>
       </header>
-      <div className="docs-container">
-        <main className="docs-layout">
-          {rail}
-          {bodyPane}
-        </main>
-      </div>
+      <main className="flex min-h-0 flex-1 gap-2.5 bg-background p-3 text-foreground">
+        {rail}
+        {bodyPane}
+      </main>
     </ConsoleWindow>
   );
 }

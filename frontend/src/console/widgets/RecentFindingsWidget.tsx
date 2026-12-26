@@ -8,10 +8,15 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch } from "../../api/client";
 import type { VulnFinding, VulnFindingsPage } from "../../api/vulnerability";
 import { shortCaseId } from "../ids";
-import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 interface VrFindingLike {
@@ -36,9 +41,9 @@ type SeverityBand = "critical" | "high" | "medium" | "low" | "unrated";
 interface Row {
   module: string;
   id: string;
-  shortId: string;
+  title: string;
+  context: string | null;
   severity: SeverityBand;
-  confidence?: string;
   ts: string | null;
 }
 
@@ -60,10 +65,18 @@ function severityFromCvss(score: number | null): SeverityBand {
   return "unrated";
 }
 
+function severityFromConfidence(conf: string | null | undefined): SeverityBand {
+  const v = (conf ?? "").toLowerCase();
+  if (v === "exact" || v === "strong") return "high";
+  if (v === "medium") return "medium";
+  if (v === "caveated") return "low";
+  return "unrated";
+}
+
 function toneFor(sev: SeverityBand): string {
-  if (sev === "critical" || sev === "high") return "var(--status-warn)";
-  if (sev === "medium") return "var(--status-info)";
-  return "var(--text-muted)";
+  if (sev === "critical" || sev === "high") return "border-chart-4/40 text-chart-4";
+  if (sev === "medium") return "border-chart-2/40 text-chart-2";
+  return "text-muted-foreground";
 }
 
 function fmtWhen(iso: string | null): string {
@@ -93,39 +106,52 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   });
 
   const rows: Row[] = [];
+
   if (vulnQ.data?.items) {
-    for (const finding of vulnQ.data.items as VulnFinding[]) {
-      const id = finding.id == null ? "" : String(finding.id);
+    for (const f of vulnQ.data.items as VulnFinding[]) {
+      const idStr = f.id == null ? "" : String(f.id);
+      const cve = f.cve_id?.trim() || null;
+      const packageName = f.package?.trim();
+      const version = f.version?.trim();
+      const host = f.host?.trim();
+      const packageLabel = packageName ? `${packageName}${version ? `@${version}` : ""}` : null;
+      const contextParts = [packageLabel, host].filter((part): part is string => Boolean(part));
+      const context = contextParts.length > 0 ? contextParts.join(" \u00b7 ") : null;
       rows.push({
         module: "vulnerability",
-        id,
-        shortId: finding.cve_id ?? (id ? `#${id}` : "Unknown finding"),
-        severity: severityFromLabel(finding.severity),
-        ts: finding.created_at,
+        id: idStr,
+        title: cve ?? context ?? (idStr ? `#${idStr}` : "?"),
+        context: cve ? context : null,
+        severity: severityFromLabel(f.severity),
+        ts: f.created_at,
       });
     }
   }
   if (vrQ.data) {
-    for (const finding of vrQ.data) {
-      const id = finding.id ?? "";
+    for (const f of vrQ.data) {
+      const idStr = f.id ?? "";
+      const crashType = f.crash_type?.trim();
       rows.push({
         module: "vr",
-        id,
-        shortId: id ? shortCaseId("vr", id) : "Unknown finding",
-        severity: severityFromCvss(finding.cvss_score),
-        ts: finding.reported_at,
+        id: idStr,
+        title: crashType ? crashType.replace(/_/g, " ") : (idStr ? shortCaseId("vr", idStr) : "?"),
+        context: null,
+        severity: severityFromCvss(f.cvss_score),
+        ts: f.reported_at,
       });
     }
   }
   if (malQ.data) {
-    for (const finding of malQ.data) {
+    for (const f of malQ.data) {
+      const ts = f.updated_at ?? f.created_at;
+      const kind = f.kind.trim();
       rows.push({
         module: "malware",
-        id: finding.id,
-        shortId: shortCaseId("malware", finding.id),
-        severity: "unrated",
-        confidence: finding.confidence,
-        ts: finding.updated_at ?? finding.created_at,
+        id: f.id,
+        title: kind ? kind.replace(/_/g, " ") : shortCaseId("malware", f.id),
+        context: null,
+        severity: severityFromConfidence(f.confidence),
+        ts,
       });
     }
   }
@@ -137,72 +163,74 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
     return a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0;
   });
   const top = rows.slice(0, 10);
-  const pending = [
-    vulnQ.isLoading ? "vulnerability" : null,
-    vrQ.isLoading ? "VR" : null,
-    malQ.isLoading ? "malware" : null,
-  ].filter((source): source is string => source !== null);
-  const failures = [
-    vulnQ.isError ? "vulnerability" : null,
-    vrQ.isError ? "VR" : null,
-    malQ.isError ? "malware" : null,
-  ].filter((source): source is string => source !== null);
 
-  const retry = (): void => {
-    void vulnQ.refetch();
-    void vrQ.refetch();
-    void malQ.refetch();
-  };
+  const failures: string[] = [];
+  if (vulnQ.isError) failures.push("vulnerability");
+  if (vrQ.isError) failures.push("vr");
+  if (malQ.isError) failures.push("malware");
+
+  const aggregateLoading = vulnQ.isLoading && vrQ.isLoading && malQ.isLoading;
+
+  if (aggregateLoading) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-14 w-full" />
+        </div>
+      </Card>
+    );
+  }
 
   return (
-    <div className="widget-body" role="region" aria-label="Recent findings content" tabIndex={0}>
-      {rows.length > 10 ? <p className="widget-body__meta">Showing the 10 newest of {rows.length} loaded findings.</p> : null}
-      {pending.length > 0 && !(top.length === 0 && pending.length === 3) ? (
-        <p className="widget-body__value" role="status">
-          {top.length > 0 ? "Refreshing" : "Loading"} findings from {pending.join(", ")}…
-        </p>
-      ) : null}
-      {failures.length > 0 && !(top.length === 0 && failures.length === 3) ? (
-        <div className="widget-body__notice" role="alert">
-          <p>
-            Could not load {failures.join(", ")} findings.
-            {top.length > 0 ? " Showing the last loaded findings." : " Results from other sources remain available."}
-          </p>
-          <button type="button" className="widget-button" onClick={retry}>Retry all sources</button>
-        </div>
-      ) : null}
-      <QueryState
-        loading={top.length === 0 && pending.length === 3}
-        error={top.length === 0 && failures.length === 3 ? "Could not load findings from vulnerability, VR, or malware. Retry all sources." : null}
-        empty={top.length === 0 && pending.length === 0 && failures.length < 3}
-        emptyTitle="No findings"
-        emptyText="No recent findings are available from the sources that loaded."
-        onRetry={retry}
-      >
-        <ul className="widget-record-list">
-          {top.map((row, index) => (
-            <li key={`${row.module}:${row.id || `unknown-${index}`}`}>
-              <button
-                type="button"
-                className="widget-record"
-                onClick={() => props.onOpenPage(row.module, "findings", `${row.module} · findings`)}
-                aria-label={`Open ${row.module} findings; ${row.shortId}; ${row.severity} severity`}
+    <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
+      {top.length === 0 ? (
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">
+              {failures.length === 3 ? "findings unavailable" : failures.length > 0 ? "no findings loaded" : "no findings"}
+            </EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        top.map((row, idx) => (
+          <Button
+            key={`${row.module}:${row.id}:${idx}`}
+            type="button"
+            variant="ghost"
+            className="h-auto w-full shrink-0 flex-col items-stretch justify-start gap-1 whitespace-normal rounded-md p-1.5 text-left font-mono text-[13px] font-normal"
+            onClick={() =>
+              props.onOpenPage(row.module, "findings", `${row.module} · findings`)
+            }
+          >
+            <span className="flex min-w-0 items-start gap-2">
+              <span className="min-w-0 flex-1 whitespace-normal leading-snug [overflow-wrap:anywhere]">{row.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{fmtWhen(row.ts)}</span>
+            </span>
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <Badge
+                variant="outline"
+                className={`min-w-11 justify-center font-mono text-[11px] font-normal uppercase ${toneFor(row.severity)}`}
               >
-                <span className="widget-record__line">
-                  <span className="widget-status" style={{ color: toneFor(row.severity) }}>
-                    {row.severity} severity
-                  </span>
-                  <span className="widget-body__meta">{row.ts ? fmtWhen(row.ts) : "Time unavailable"}</span>
-                </span>
-                <span className="widget-record__id">{row.shortId}</span>
-                <span className="widget-body__meta">
-                  {row.module}{row.confidence ? ` · Confidence: ${row.confidence}` : ""}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </QueryState>
-    </div>
+                {row.severity}
+              </Badge>
+              <span className="uppercase">{row.module}</span>
+              {row.context ? (
+                <span className="min-w-0 flex-[1_1_140px] whitespace-normal [overflow-wrap:anywhere]">{row.context}</span>
+              ) : null}
+            </span>
+          </Button>
+        ))
+      )}
+      {failures.length > 0 ? (
+        <Alert variant="destructive" className="mt-1 border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">{`load failed: ${failures.join(", ")}`}</AlertDescription>
+        </Alert>
+      ) : null}
+    </Card>
   );
 }

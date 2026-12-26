@@ -1,4 +1,6 @@
-"""Cross-module workspace constraint-name test (#56 / CLAUDE.md #21).
+"""Cross-module workspace constraint-name test (#56).
+
+See ``docs/DATABASE_MIGRATIONS.md`` for the module-prefixed constraint rule.
 
 Postgres constraint names are unique per schema, not per table. The malware
 and vr workspace models both declared uq_workspace_team_slug, so create_all

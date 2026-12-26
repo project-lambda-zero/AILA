@@ -136,11 +136,13 @@ _SETTLED_CLAIM_KIND: str = "settled_claim"
 # stalled request that peers never answered.
 _FINALIZE_REAP_TTL_SECONDS: float = 6.0 * 3600.0
 
-# States the aggregator considers when deciding what to merge / promote.
-# ``draft`` is excluded (still under sibling review) and ``rejected`` is
-# excluded (already refused). ``approved`` + ``dispatched`` are the two
-# surviving states after outcome_review evaluates quorum.
-_AGGREGATABLE_STATES: frozenset[str] = frozenset({"approved", "dispatched"})
+# Draft/held rows are visible statements and must appear in aggregate counts
+# and persona coverage. Only approved/dispatched rows may merge branches,
+# promote a finding, or write settled-claim markers.
+_AGGREGATABLE_STATES: frozenset[str] = frozenset({
+    "draft", "held", "approved", "dispatched",
+})
+_PROMOTABLE_STATES: frozenset[str] = frozenset({"approved", "dispatched"})
 
 # Confidence order used to pick the strongest positive when multiple
 # outcomes tie on kind + target signature. Higher is stronger. Kept
@@ -645,6 +647,8 @@ class FinalizeAggregateResult:
 
     investigation_id: str
     scanned_outcomes: int = 0
+    draft_outcome_ids: list[str] = field(default_factory=list)
+    held_outcome_ids: list[str] = field(default_factory=list)
     merged_branch_pairs: list[tuple[str, str, str]] = field(default_factory=list)
     promoted: PromotedFinding | None = None
     settled_claim_ids: list[int] = field(default_factory=list)
@@ -684,8 +688,9 @@ async def finalize_investigation_aggregate(
     1755 branches were merged, 0 were promoted. This spine is that
     caller. Steps:
 
-    1. Load every non-superseded, aggregatable outcome for the
-       investigation (states ``approved`` / ``dispatched``).
+    1. Load every non-superseded visible statement (``draft`` / ``held`` /
+       ``approved`` / ``dispatched``). Draft and held rows contribute to
+       counts and coverage only; they are never promoted or settled.
     2. Group by claim signature (kind + target locus). Within each
        group carrying \u2265 2 outcomes, if a ``branch_pool`` is
        supplied and both branches are still ACTIVE, invoke
@@ -724,19 +729,29 @@ async def finalize_investigation_aggregate(
         outcome_model, investigation_id, session=session,
     )
     result.scanned_outcomes = len(outcomes)
+    result.draft_outcome_ids = [
+        str(row.id) for row in outcomes if row.state == "draft"
+    ]
+    result.held_outcome_ids = [
+        str(row.id) for row in outcomes if row.state == "held"
+    ]
     if not outcomes:
         return result
+    settled_outcomes = [
+        row for row in outcomes if row.state in _PROMOTABLE_STATES
+    ]
 
-    # Group by signature.
-    groups: dict[str, list[Any]] = {}
-    for row in outcomes:
+    # Only approved/dispatched rows feed merge/promotion/settlement. Draft and
+    # held rows remain visible through the result counts and persona coverage.
+    settled_groups: dict[str, list[Any]] = {}
+    for row in settled_outcomes:
         payload = _decode_payload_json(row.payload_json)
         sig = _claim_signature(row.outcome_kind, payload)
-        groups.setdefault(sig, []).append(row)
+        settled_groups.setdefault(sig, []).append(row)
 
     # 1. Merge duplicate-signature branch pairs.
     if branch_pool is not None:
-        for sig, rows in groups.items():
+        for sig, rows in settled_groups.items():
             if len(rows) < 2:
                 continue
             branch_pairs = _distinct_branch_pairs(rows)
@@ -758,7 +773,7 @@ async def finalize_investigation_aggregate(
                 )
 
     # 2. Pick the strongest positive.
-    strongest, supporting = _select_strongest_positive(groups, polarity_fn)
+    strongest, supporting = _select_strongest_positive(settled_groups, polarity_fn)
 
     # 3. Falsifier pass.
     if strongest is not None and falsifier is not None:
@@ -814,7 +829,7 @@ async def finalize_investigation_aggregate(
                 )
 
     # 5. Settle claims so a re-enqueue does not re-propose them.
-    for row in outcomes:
+    for row in settled_outcomes:
         try:
             entry_id = await ledger_svc.append_general(
                 investigation_id,

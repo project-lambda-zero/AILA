@@ -2,7 +2,7 @@
 
 Operator surface for reviewing :class:`PlatformPatchAttemptRecord`
 rows produced by :mod:`aila.platform.services.patching`. Every
-endpoint requires god-tier admin (``team_id=None``): patch attempts
+endpoint requires platform admin (``is_platform_admin=True``): patch attempts
 carry cross-module context (a synthesised diff, sandbox output, cost
 roll-up) and a team-scoped admin has no business reading another
 team's diffs.
@@ -55,7 +55,7 @@ async def _require_admin(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

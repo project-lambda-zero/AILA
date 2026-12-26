@@ -13,6 +13,17 @@ export interface LoginResponse {
   user?: User;
 }
 
+/** Public OIDC provider entry offered on the login page (no secrets). */
+export interface OidcProvider {
+  id: string;
+  name: string;
+  provider_type: string;
+}
+
+export interface OidcAuthorizeResponse {
+  authorization_url: string;
+}
+
 export interface Investigation {
   id: string;
   title: string;
@@ -34,9 +45,9 @@ export interface Investigation {
   outcome_count?: number;
   strategy_family?: string | null;
   cost_budget_usd?: number;
-  cost_actual_usd?: number;
-  llm_tokens_cost_usd?: number;
-  mcp_calls_cost_usd?: number;
+  cost_actual_usd?: number | null;
+  llm_tokens_cost_usd?: number | null;
+  mcp_calls_cost_usd?: number | null;
   primary_outcome_kind?: string | null;
   primary_outcome_confidence?: string | null;
   primary_outcome_verdict_head?: string | null;
@@ -50,6 +61,9 @@ export interface Investigation {
   updated_at?: string;
 }
 
+/** Opaque structured body shared by conversational turns and outcomes. */
+export type Payload = Record<string, unknown>;
+
 /** One conversational turn. `payload` shape depends on `payload_kind`. */
 export interface Message {
   id: string;
@@ -59,7 +73,7 @@ export interface Message {
   sender_id?: string | null;
   persona_voice?: string | null; // owning branch's persona (abandoned branches still resolve)
   payload_kind: string; // text | tool_call | hypothesis_update | taint_flow | ...
-  payload: Record<string, unknown>;
+  payload: Payload;
   operator_intent?: string | null;
   at_turn?: number | null;
   evidence_refs?: string[];
@@ -139,6 +153,7 @@ export interface VrOutcome {
   investigation_id: string;
   branch_id: string;
   outcome_kind: string;
+  payload: Payload;
   confidence: string;
   evidence_refs: string[];
   accepted_by_operator: boolean;
@@ -151,7 +166,6 @@ export interface VrOutcome {
   request_edit_count: number;
   abstain_count: number;
   quorum_k: number;
-  payload: Record<string, unknown>;
 }
 
 /** One sibling review on an outcome (VR and malware share the shape). */

@@ -1,444 +1,248 @@
-# Deployment Guide
+# Deployment and Operations
 
-How to deploy AILA in production with FastAPI, ARQ worker, and Redis.
+AILA deployment consists of a FastAPI API, a separately built React console, PostgreSQL with pgvector, Redis, and queue-specific ARQ workers. Optional audit-mcp, ICUHUB, and sandbox infrastructure have separate trust and lifecycle boundaries.
 
----
+## Prerequisites and production inputs
 
-## Architecture Overview
+- Python 3.11+ for host installations.
+- Node.js 22.22.0+ and pnpm 10.30.0+ for a host frontend build; Corepack selects the root manifest's pnpm 10.30.3.
+- Docker Engine with Compose v2 for the supplied container topology.
+- PostgreSQL with pgvector and Redis. The supplied images use PostgreSQL 16 and Redis 7.
+- Stable JWT signing secret, first-boot admin password, exact CORS origins, persistent secret-keyring storage, and explicitly configured LLM model/pricing.
+- `pg_dump` and `pg_restore` on any host or container where the CLI backup/restore commands will run.
 
-```
-                                +-------------------+
-                                |   Redis / Memurai |
-                                |   (ARQ queues +   |
-                                |    SSE streams)   |
-                                +---------+---------+
-                                          |
-         +-----------+           +--------+---------+
- Clients>|  Reverse  |---------->|  FastAPI server  |
-         |   proxy   |           |  (aila serve)    |
-         +-----------+           +--------+---------+
-                                          |
-                                +---------+---------+
-                                |   PostgreSQL 16   |
-                                |    + pgvector     |
-                                +---------+---------+
-                                          |
-                                +---------+---------+
-                                |   ARQ workers     |
-                                | one per queue:    |
-                                |  default, vr,     |
-                                |  vulnerability,   |
-                                |  forensics        |
-                                +-------------------+
+Do not use the development database password, expose unauthenticated Redis, or rely on a per-process generated JWT secret. See [ENV_VARS.md](ENV_VARS.md) and [CONFIG_REGISTRY.md](CONFIG_REGISTRY.md).
+
+## Runtime topology
+
+```mermaid
+flowchart LR
+    B[Browser] --> C[Host Vite or static Nginx console]
+    B --> A[FastAPI API]
+    A --> P[(PostgreSQL + pgvector)]
+    A --> R[(Redis)]
+    A --> W[Ten queue-specific ARQ worker tracks]
+    W --> P
+    W --> R
+    W --> M[Optional MCP and LLM services]
 ```
 
-Three process classes:
-1. **FastAPI server** -- serves REST API, submits tasks to Redis. One or more replicas.
-2. **ARQ workers** -- execute background tasks (`platform.handle`, scans, VR investigations). One worker per queue; concurrency scales by spawning N workers per queue (see `WORKER_COUNT_<QUEUE>`).
-3. **Redis / Memurai** -- ARQ broker, idempotency cache, SSE progress streams. Redis 6+ on Linux; Memurai 3+ on Windows.
+The ten full-stack worker tracks are:
 
-The two compose files in `infra/utilities/` cover the deployment shapes:
-- `docker-compose.yml` -- dev infra only: PostgreSQL (with pgvector) + Redis. Used by `make dev-up` for local development where the operator runs the API, workers, and frontend on the host.
-- `docker-compose.full.yml` -- full stack: PostgreSQL + Redis + API + one worker container per queue + frontend (Vite dev server). The production-like shape used by `docker compose -f infra/utilities/docker-compose.full.yml up --build`. Credentials and tuning come from the repo-root `.env`.
+| Track | Primary work |
+|---|---|
+| `default` | Platform automation and shared tasks |
+| `vr` | Vulnerability-research execution |
+| `vulnerability` | Vulnerability inventory, analysis, and findings |
+| `forensics` | DFIR evidence and investigation workflows |
+| `malware` | Static malware analysis |
+| `pentest` | Assessment and live-campaign planning/admission |
+| `pentest_runtime` | Fenced pentest runtime actions |
+| `forensics_readiness` | Analyzer readiness and tool preparation |
+| `reporting` | VR and vulnerability report rendering |
+| `sessions` | Durable conversation operations |
 
-Note: the `x-aila-env` block in `docker-compose.full.yml` defines
-`AILA_PLATFORM_DATABASE_URL`, `AILA_PLATFORM_BIND_HOST`, and
-`AILA_PLATFORM_BIND_PORT`. The Python `Settings` class does NOT read these
-names; it reads `AILA_DATABASE_URL`, `AILA_API_HOST`, `AILA_API_PORT`. Actual
-DB and bind config comes from the `env_file: ../../.env` directive on each
-service. The `x-aila-env` overrides are dead -- leave them for now (they
-document intent) but do not rely on them taking effect.
+One worker process executes one job at a time. Add processes or Compose replicas to increase concurrency. Every process must receive the same database, Redis, JWT, keyring, provider, trust, and shared-path configuration appropriate to its work.
 
----
+## Compose layers
 
-## Prerequisites
+Run the following commands from `infra/utilities/`. Pass the repository-root `.env` explicitly with `--env-file ../../.env`.
 
-- Python 3.11+
-- Docker Engine (for `make dev-up` / the compose files) OR a managed PostgreSQL 16 with the pgvector extension
-- Redis 6+ (Linux) or Memurai 3+ (Windows)
-- pnpm 10.x (`corepack enable && corepack prepare pnpm@10.30.3 --activate`) for the frontend
-- SSH access to target systems (for vulnerability scanning)
-- OpenAI-compatible LLM provider (OpenRouter / OpenAI / Anthropic via OpenAI-compatible endpoint)
+| File | Purpose |
+|---|---|
+| `docker-compose.yml` | Development-only PostgreSQL and Redis, loopback host ports, health checks, and named volumes |
+| `docker-compose.full.yml` | Full API, audit-mcp, PostgreSQL, Redis, Vite frontend, and ten worker services; no host ports published |
+| `docker-compose.full.dev.yml` | Adds development ports to the full stack; API 8000 and frontend 3000, PostgreSQL/Redis on loopback |
+| `docker-compose.console.yml` | Adds TLS Nginx for the prebuilt static console and API/SSE proxy; used with the full base |
+| `docker-compose.full.icuhub.yml` | Optional separate ICUHUB database, migration job, API, and worker; not an AILA startup dependency |
+| `docker-compose.sandbox-host.yml` | Optional privileged, disposable nested-DinD acceptance host behind an explicit profile; not part of production full stack |
 
----
+The full base file supplies in-cluster database and Redis defaults when their URLs are unset. Explicit `.env` URLs override those defaults. Compose `environment:` entries override values supplied by `env_file:`; `--env-file` also drives `${...}` interpolation.
 
-## 1. Install AILA
+**Frontend support limitation:** the root manifest requires Node.js 22.22.0 or newer, but `docker-compose.full.yml` currently runs its Vite frontend in `node:20-bookworm-slim`. That container does not satisfy the declared frontend engine requirement and is not a supported production console path as shipped. This limitation applies wherever the full base or its development/ICUHUB layers start `frontend`. Use a host-built static console with the Nginx overlay and `--scale frontend=0` for the supported production path. Do not describe the Vite container as supported until its image is updated and the resulting frontend is verified. The API, database, Redis, audit-mcp, and worker services do not depend on that frontend image.
+
+### Fresh full-stack bootstrap
+
+The base image entrypoint does not initialize or migrate the database. Perform that step explicitly before starting the application fleet:
 
 ```bash
-git clone <repo-url>
-cd AILA
-pip install -e ".[dev]"          # backend + dev deps
-corepack enable && pnpm install  # frontend pnpm workspace
+cd infra/utilities
+docker compose --env-file ../../.env -f docker-compose.full.yml \
+  up -d --build postgres redis audit-mcp
+
+# Fresh AILA database only
+docker compose --env-file ../../.env -f docker-compose.full.yml \
+  run --rm --no-deps --build --entrypoint python api scripts/db_init.py
+
+docker compose --env-file ../../.env -f docker-compose.full.yml \
+  up -d --build --scale frontend=0
 ```
 
----
+The final command deliberately disables the Node.js 20 Vite service. Build and serve the static console through the supported Nginx procedure below.
 
-## 2. Redis Setup
+`db_init.py` always creates missing tables from current SQLModel metadata and stamps the repository head whenever the stored revision differs. It does not run pending migrations. Never substitute it for an upgrade of a populated database.
 
-### Linux
+### Existing installation upgrade
+
+1. Take and verify a database backup; include the keyring and persistent artifact data.
+2. Stop old API and worker writers, or follow a separately validated backward-compatible rolling-migration plan.
+3. Apply the current migration chain:
+
+   ```bash
+   cd infra/utilities
+   docker compose --env-file ../../.env -f docker-compose.full.yml \
+     run --rm --no-deps --build --entrypoint alembic \
+     api -c /app/src/aila/alembic.ini upgrade head
+   ```
+
+4. Recreate the API, workers, and console with the same reviewed source/image set.
+5. Inspect `/health`, worker logs, and migration revision before admitting traffic.
+
+For host installations, `make migrate` is the equivalent upgrade command. Do not pin operational runbooks to a revision ID; query the checked-out chain with `cd src/aila && alembic heads`. See [DATABASE_MIGRATIONS.md](DATABASE_MIGRATIONS.md).
+
+### Development full stack
+
+The full development layers inherit the same unsupported Node.js 20 Vite image. Keep that service disabled and run Vite on a host that satisfies the declared Node.js requirement:
 
 ```bash
-# Install Redis
-sudo apt install redis-server  # Debian/Ubuntu
-sudo pacman -S redis            # Arch
+docker compose --env-file ../../.env \
+  -f docker-compose.full.yml -f docker-compose.full.dev.yml \
+  up --build --scale frontend=0
 
-# Start Redis
-sudo systemctl enable redis
-sudo systemctl start redis
-
-# Verify
-redis-cli ping  # Should return PONG
+# In a separate terminal on the Node.js 22.22.0+ host
+pnpm dev
 ```
 
-### Windows (Memurai)
+The Compose override publishes API port 8000 and retains the development database credentials. Host Vite supplies frontend port 3000. This override is not a production exposure policy. An alternative is the prebuilt static Nginx console below; do not start the Compose `frontend` service until its Node.js image is updated and verified.
 
-Memurai is a Redis-compatible server for Windows.
-
-1. Download from https://www.memurai.com/
-2. Install with the MSI installer
-3. Memurai runs as a Windows service automatically
-
-```powershell
-# Verify
-memurai-cli ping  # Should return PONG
-```
-
-### Connection URL
-
-Set the Redis URL in ConfigRegistry:
+### Scaling and inspection
 
 ```bash
-# Via environment variable
-export AILA_PLATFORM_REDIS_URL=redis://localhost:6379
-
-# Or via API
-curl -X PUT http://localhost:8000/config/platform/redis_url \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"value": "redis://localhost:6379"}'
+docker compose --env-file ../../.env -f docker-compose.full.yml ps
+docker compose --env-file ../../.env -f docker-compose.full.yml logs -f api worker-vr
+docker compose --env-file ../../.env -f docker-compose.full.yml \
+  up -d --scale worker-vr=5
 ```
 
----
+Scale only services intended for replication. Named volumes provide sharing on one Docker host, not across hosts. Multi-host cells need shared storage and a common secret/key-management design.
 
+## Static Nginx console option
 
-## 3. PostgreSQL Setup
+The base frontend service runs Vite in a Node.js 20 image that does not meet the current workspace engine requirement. The supported production console path is a host-built static bundle served by Nginx with the base Vite service disabled:
 
-`docker-compose.yml` brings up `pgvector/pgvector:pg16` with the `vector` extension
-pre-installed (`infra/postgres-init/` runs on first volume creation). For managed
-PostgreSQL (RDS, Cloud SQL, Aurora, etc.), enable the `vector` extension manually:
+1. Build on a host with the declared Node/pnpm prerequisites:
 
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-```
+   ```bash
+   corepack enable
+   pnpm install --frozen-lockfile
+   pnpm --filter @aila/shell run build
+   ```
 
-Then point `AILA_DATABASE_URL` at the production database (`postgresql+asyncpg://`
-scheme -- the asyncpg driver is required at runtime; Alembic uses psycopg via the
-transparent driver swap in `src/aila/alembic/env.py`).
+2. Provision a PEM certificate chain and private key outside the repository, then set `AILA_TLS_CERT_FILE` and `AILA_TLS_KEY_FILE` to absolute host paths.
+3. Set `AILA_CORS_ORIGINS` to the exact console origin, including `https` and port 3080 when used.
+4. Start the full base plus console overlay with Vite disabled:
 
-Bootstrap a brand-new database (creates every table, stamps Alembic head):
+   ```bash
+   cd infra/utilities
+   docker compose --env-file ../../.env \
+     -f docker-compose.full.yml -f docker-compose.console.yml \
+     up -d --scale frontend=0
+   ```
+
+Nginx serves `frontend/dist` read-only on TLS port 3080 and proxies API/SSE on TLS port 8000. The console derives its API origin from the browser's scheme and hostname at port 8000; `VITE_API_BASE_URL` is not consumed by the current client. The supplied proxy disables buffering/caching and uses long read/send timeouts for streams. Do not also expose a conflicting plaintext API listener.
+
+The Nginx configuration includes CSP, HSTS, frame denial, nosniff, and referrer headers. Its SPA fallback serves `index.html` for unknown non-file paths.
+
+## Host launcher operations
+
+Windows Git Bash uses `start.sh`; Linux/macOS uses `start-linux.sh`. Neither launcher replaces migration review.
+
+| Behavior | Windows `start.sh` | `start-linux.sh` |
+|---|---|---|
+| API | Uvicorn with selector `asyncio` loop, no reload | `aila serve --reload` |
+| Workers | All ten queues | Eight queues; no `vr` or `malware` |
+| audit-mcp | Optional sibling checkout launch | Not launched |
+| State/logs | `.run/` PID and log files | `/tmp/aila*` |
+| Control | Start/status/stop, full and per-service restart | Start and stop |
+
+Use explicit worker commands for any omitted queue. Set `AILA_PLATFORM_WORKER_HEALTH_TRACKS` to the queues actually expected in a partial host deployment. The default `auto` value derives module-declared tracks and does not include `sessions`; the Linux launcher supplies its own eight-track list.
+
+## Health, metrics, and logs
+
+### Health
 
 ```bash
-make db-init                 # one-time, fresh database only
-```
-
-Apply migrations on subsequent updates:
-
-```bash
-make migrate                 # or: cd src/aila && alembic upgrade head
-```
-
----
-
-## 4. Environment Variables
-
-Set these before starting the server. See `docs/ENV_VARS.md` for full reference.
-
-### Required for Production
-
-```bash
-# JWT signing secret -- MUST be set, otherwise tokens invalidate on restart
-export AILA_JWT_SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
-
-# Database on persistent storage
-export AILA_DATABASE_URL=postgresql+asyncpg://aila:STRONG_PW@db.internal:5432/aila
-
-# Redis for task queue + SSE
-export AILA_PLATFORM_REDIS_URL=redis://redis.internal:6379/0
-
-# Report output directory + secret keyring (persistent volume)
-export AILA_REPORT_DIR=/data/aila/reports
-export AILA_SECRET_KEYRING_PATH=/data/aila/secrets/keyring.json
-
-# CORS origins (your frontend URL -- exact match, never `*`)
-export AILA_CORS_ORIGINS=https://aila.example.com
-
-# First-boot admin user (remove from env after the admin user exists)
-export AILA_ADMIN_PASSWORD=$(openssl rand -base64 24)
-
-# LLM provider
-export OPENAI_API_KEY=sk-...
-export AILA_PLATFORM_LLM_BASE_URL=https://api.openai.com/v1
-export AILA_PLATFORM_LLM_DEFAULT_MODEL=gpt-4o
-```
-
-### Optional
-
-```bash
-# Listen on all interfaces (default 127.0.0.1)
-export AILA_API_HOST=0.0.0.0
-export AILA_API_PORT=8000
-
-# Per-queue worker concurrency (start.sh / non-docker only -- docker-compose.full.yml
-# scales by replicating the worker-<queue> service)
-export WORKER_COUNT_VR=5
-export WORKER_COUNT_VULNERABILITY=1
-export WORKER_COUNT_FORENSICS=1
-
-# Structured JSON logs (ELK / Datadog / CloudWatch)
-export AILA_JSON_LOGS=1
-```
-
-The full env reference -- including the platform `ConfigRegistry` namespace and the
-VR / audit-mcp dev knobs -- lives in [`docs/ENV_VARS.md`](ENV_VARS.md).
-
----
-
-## 5. Start the FastAPI Server
-
-### Using the CLI
-
-```bash
-aila serve
-```
-
-This runs `uvicorn aila.api.app:app` with the host and port from Settings.
-
-### Using uvicorn directly
-
-```bash
-uvicorn aila.api.app:app --host 0.0.0.0 --port 8000 --loop asyncio
-```
-
-On Windows the `--loop asyncio` flag is required: uvicorn's default Proactor loop
-leaks IOCP socket handles on abnormal exit and the port appears owned by a
-phantom PID until reboot. The selector loop closes sockets cleanly. On Linux the
-default loop is already fine; the flag is harmless either way.
-
-For multi-replica deployments (or multi-worker uvicorn), point every replica at
-the same Redis and PostgreSQL and share `AILA_JWT_SECRET_KEY`. PostgreSQL
-absorbs concurrent writes from many backend processes without per-row
-contention.
-
-### First Start
-
-On first start:
-1. `make db-init` (or the container entrypoint when using `docker-compose.full.yml`) creates every SQLModel-registered table and stamps Alembic at the current head (`067_workflow_state_cursor_archived_state`).
-2. If `AILA_ADMIN_PASSWORD` is set and no `UserRecord` row exists, the lifespan hook creates the `admin` user with that password (argon2id-hashed). When neither condition is met, startup raises `RuntimeError` to refuse an unprotected admin account.
-3. If `AILA_BOOTSTRAP_KEY` is set and no `ApiKeyRecord` row exists, an admin API key is created from the bootstrap value.
-4. The platform discovers and loads every installed module (`default`, `vr`, `vulnerability`, `forensics`, plus `hello_world` as the reference).
-
-After first start, remove `AILA_ADMIN_PASSWORD` (and `AILA_BOOTSTRAP_KEY` if set) from the environment.
-
----
-
-## 6. Start the ARQ Workers
-
-Each module owns a queue; one worker process drains one queue. The CLI takes a
-`-q` flag:
-
-```bash
-python -m aila worker -q default
-python -m aila worker -q vr
-python -m aila worker -q vulnerability
-python -m aila worker -q forensics
-```
-
-The Make targets (`make worker`, `make worker-vr`, `make worker-vuln`,
-`make worker-forensics`) wrap the same calls and also bring
-up the dev infra (`make dev-up`) + run `make db-init` if needed.
-
-Workers process:
-- Vulnerability scans submitted via `POST /vulnerability/analyze`
-- Forensics investigations submitted via `POST /forensics/...`
-- VR investigations dispatched from the VR module
-- Cross-cutting platform tasks on the `default` queue (cron automation, report explanations, etc.)
-
-Worker behavior:
-- Heartbeat every 30s (`AILA_PLATFORM_HEARTBEAT_INTERVAL_S`)
-- Worker-side zombie reaper at 3300s (`AILA_PLATFORM_REAPER_ZOMBIE_THRESHOLD_S`); DB-side stale-heartbeat reaper at 86400s (`AILA_PLATFORM_REAPER_HEARTBEAT_THRESHOLD_S`)
-- Checkpoint / resume for long-running tasks
-- Per-call LLM idempotency cache (`llm_idempotency_cache` table) -- retries replay the cached response instead of paying for Claude again
-
-### Scaling
-
-Spawn more workers per queue when one is not enough:
-
-```bash
-WORKER_COUNT_VR=5 bash start.sh        # 5 vr workers, plus 1 each on default / vuln / forensics / sbd
-```
-
-`start.sh` reads `WORKER_COUNT_<QUEUE>` for every entry in `WORKERS` and spawns
-that many workers, recording each under `.run/worker-<queue>-<i>.pid` so `stop`
-can tree-kill them. The `docker-compose.full.yml` deployment scales by
-replicating the per-queue worker service via `docker compose up --scale worker-vr=5`.
-
-### Without Redis
-
-Redis is required. When `AILA_PLATFORM_REDIS_URL` is empty or the broker is
-unreachable, `TaskQueue.submit()` raises `WorkerUnreachableError` (HTTP 503
-through the standard envelope pipeline). The previous in-process synchronous
-fallback was removed in Phase 178 (D-19) because it blocked the event loop,
-defeated retries and checkpoints, and created orphan DB records.
-
----
-
-## 7. Authenticate
-
-Two paths to a JWT -- pick whichever fits your environment.
-
-### Username + password
-
-The first-boot bootstrap creates the `admin` user from `AILA_ADMIN_PASSWORD`.
-Trade those credentials for a JWT:
-
-```bash
-curl -X POST http://localhost:8000/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "..."}'
-# -> { "data": { "access_token": "eyJ...", "refresh_token": "eyJ..." } }
-```
-
-Dev credentials on a fresh checkout are `admin` / `admin` (see `.env.example`).
-Change the password (and rotate the refresh tokens) before exposing the
-deployment to the network.
-
-### API key (machine clients, CI)
-
-Mint an API key -- once via the CLI for the first admin key, then via the API
-for everything else:
-
-```bash
-# First key, from the host
-aila create-api-key --role admin --label "ops-team"
-
-# Subsequent keys via the API (requires admin JWT)
-curl -X POST http://localhost:8000/auth/keys \
-  -H "Authorization: Bearer $ADMIN_JWT" \
-  -H "Content-Type: application/json" \
-  -d '{"role": "operator", "label": "ci-pipeline"}'
-```
-
-Exchange the raw key for a JWT:
-
-```bash
-curl -X POST http://localhost:8000/auth/token \
-  -H "Content-Type: application/json" \
-  -d '{"api_key": "aila_sk_..."}'
-```
-
-The raw key is displayed once and never stored. Save it securely.
-
----
-
-## 8. Reverse Proxy
-
-### nginx
-
-```nginx
-server {
-    listen 443 ssl;
-    server_name aila.example.com;
-
-    ssl_certificate     /etc/ssl/aila.crt;
-    ssl_certificate_key /etc/ssl/aila.key;
-
-    location / {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-
-        # SSE support
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-    }
-}
-```
-
-Key SSE settings:
-- `proxy_buffering off` -- prevents nginx from buffering SSE events
-- `proxy_read_timeout 3600s` -- long timeout for SSE connections
-- `X-Accel-Buffering: no` is set by AILA on SSE responses
-
----
-
-## 9. Production Checklist
-
-- [ ] `AILA_JWT_SECRET_KEY` set to a stable 64-char hex string
-- [ ] `AILA_DATABASE_URL` points to managed PostgreSQL 16 with pgvector
-- [ ] `AILA_PLATFORM_REDIS_URL` points to managed Redis 6+ / Memurai 3+
-- [ ] `AILA_ADMIN_PASSWORD` set on first boot, removed afterwards
-- [ ] `AILA_CORS_ORIGINS` matches the exact frontend origin(s); never `*`
-- [ ] `AILA_BOOTSTRAP_KEY` only set during initial API-key bootstrap, then removed
-- [ ] `AILA_SECRET_KEYRING_PATH` on secure, backed-up storage
-- [ ] `AILA_API_HOST=0.0.0.0` (when exposing beyond localhost via a reverse proxy)
-- [ ] All required workers running (one per queue, scaled via `WORKER_COUNT_<QUEUE>` or compose replicas)
-- [ ] Reverse proxy configured with SSE-friendly settings (`proxy_buffering off`, long read timeout)
-- [ ] Postgres backup + WAL archiving in place
-- [ ] Log aggregation configured (`AILA_JSON_LOGS=1`)
-
----
-
-## 10. Monitoring
-
-### Health Checks
-
-```bash
-curl http://localhost:8000/health
+curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/status
 curl -H "Authorization: Bearer $ADMIN_JWT" \
-     http://localhost:8000/health/comprehensive
+  http://127.0.0.1:8000/health/comprehensive
 ```
 
-Per-check status is `up` / `down` / `degraded`. The top-level `status` field rolls
-them up to `healthy` / `degraded` / `unhealthy`. `unhealthy` fires when any
-critical check (database, primary subsystems) is `down`. Use `/health/comprehensive`
-for the admin-only deep probe across every module.
+- `/health` is public and returns HTTP 200 from its handler even when dependencies fail. Parse `data.status` (`healthy`, `degraded`, or `unhealthy`) and `data.checks`. Database, Redis, and worker checks are critical; module checks are bounded individually.
+- Worker health reads ARQ per-replica health-check keys. A track is live while at least one replica has a fresh key.
+- `/status` is public and reports version and uptime under `data`.
+- `/health/comprehensive` requires an admin bearer token and performs bounded Redis, worker, module, external HTTP, and managed-system probes.
 
-### Task Queue Status
+An HTTP 200 alone is liveness of the API handler, not proof that the deployment is ready for work.
+
+### Metrics and telemetry
+
+`GET /metrics` is a mounted Prometheus ASGI endpoint. It exposes HTTP, LLM, task/reaper, SSE, error, and resilience series. The mount has no application authentication dependency, so restrict its network exposure at the reverse proxy or service network.
+
+Set `AILA_ENV=production` for JSON application logs. The CLI also accepts `--json-logs` / `AILA_JSON_LOGS`. Aggregate API and every worker log; a healthy API cannot reveal a worker that failed before heartbeat publication.
+
+OpenTelemetry is opt-in. Install the `otel` extra plus an operator-selected SDK/exporter, configure the OTLP environment, and enable `platform.otel_enabled`. AILA does not install an exporter itself.
+
+## Backup and restore
+
+### What to back up
+
+- PostgreSQL, including `alembic_version`.
+- The secret keyring at `AILA_SECRET_KEYRING_PATH` and any external KMS/file-KEK material.
+- Evidence/data, reports, and backup volumes. In the full Compose stack these include `aila_data`, `aila_reports`, `aila_backups`, `vr_source_staging`, and `malware_source_staging` as required by retention policy.
+- Configuration needed to recreate TLS, private CA trust, and server-owned Git credentials, stored separately from dumps with appropriate access control.
+
+Redis AOF is enabled in the supplied stack, but Redis is not the system of record for PostgreSQL content or encryption keys.
+
+### Create a database archive
 
 ```bash
-# List tasks
-curl -H "Authorization: Bearer $JWT" http://localhost:8000/tasks
-
-# Filter by status
-curl -H "Authorization: Bearer $JWT" "http://localhost:8000/tasks?status=failed"
+python -m aila backup-db backups/aila-before-upgrade.dump
 ```
 
-### Audit Trail
+Without a destination, the CLI creates a timestamped custom-format file under `backups/`. It invokes `pg_dump --format=custom` against `AILA_DATABASE_URL` with a 300-second subprocess timeout. The CLI does not provide a Make target or upload/encryption lifecycle; protect and copy the resulting file using operator-owned storage.
+
+### Restore
+
+A restore is destructive to objects present in the target database. Stop API/worker writers and verify the archive and target URL before running:
 
 ```bash
-curl -H "Authorization: Bearer $JWT" http://localhost:8000/audit/events
+python -m aila restore-db /secure/path/aila-before-upgrade.dump
 ```
 
-`AuditEventRecord` is append-only; no UPDATE statements run against it. Use the
-audit trail to reconstruct who triggered what across modules.
+The command runs `pg_restore --clean --if-exists --no-owner` against the configured database with a 600-second timeout. It drops/recreates objects represented by the archive; it is not a point-in-time WAL recovery tool. Restore matching keyring material separately, verify the restored Alembic revision, then apply any intentionally newer migrations before restarting services. Test restores on isolated infrastructure regularly.
 
----
+## Optional combined ICUHUB deployment
 
-## Troubleshooting
+The combined installer uses the full base and ICUHUB overlay, including the base Vite `frontend` service. It therefore inherits the Node.js 20 engine mismatch described above and is not a complete supported production-console procedure while that image remains unchanged. The installer does not apply the static Nginx console overlay. Use the separately documented host-built static console for supported production frontend delivery, or update and verify the combined frontend image before claiming that path.
 
-| Symptom | Cause | Fix |
-|---------|-------|-----|
-| Tokens invalid after restart | `AILA_JWT_SECRET_KEY` not set | Set a stable 64-char hex secret |
-| SSE / task endpoints return "Redis not configured" | `AILA_PLATFORM_REDIS_URL` empty | Point at a real Redis URL |
-| Tasks stay in `queued` | No worker draining the queue | Start the matching `python -m aila worker -q <queue>` (or scale the compose service) |
-| 503 on module endpoints | Platform init failed | Check server logs for `RuntimeError`; usually missing `AILA_ADMIN_PASSWORD` on first boot |
-| `relation "X" does not exist` | Module's tables never created | Run `make db-init` (one-time) so SQLModel creates the missing tables; `make migrate` does not back-fill module DDL |
-| `AILA_ADMIN_PASSWORD is required` at startup | First boot with no admin user and no env var | Set `AILA_ADMIN_PASSWORD`, start once, remove the env var |
-| Phantom port owner on Windows after a crash | uvicorn ran without `--loop asyncio` | Restart with `--loop asyncio` (or `bash start.sh restart-backend`) |
+```bash
+./scripts/deploy_icuhub.sh --fresh
+./scripts/deploy_icuhub.sh --upgrade
+./scripts/deploy_icuhub.sh --down
+```
 
----
+`--fresh` refuses an existing ICUHUB volume and bootstraps AILA. `--upgrade` requires the existing volume, checks ICUHUB migration safety, runs AILA Alembic through head, then migrates ICUHUB. `--down` preserves volumes. The script requires a populated `.env`, readable absolute secret-file paths, and a reachable Docker daemon. `DEPLOY_ICUHUB_HEALTH_TIMEOUT` controls its positive-integer health deadline in seconds.
 
-*Last updated: 2026-06-21 (head: `067_workflow_state_cursor_archived_state`).*
+This path has staged migration restrictions for older ICUHUB databases. Follow the pinned upstream runbook when the installer refuses an unsafe direct-head upgrade; never infer connection owners or repeat a credential-rewrap stage blindly. The combined stack requires separate live identity-provider and vendor acceptance.
+
+## Operational checklist
+
+- [ ] Fresh bootstrap and existing-database migration paths were not confused.
+- [ ] All intended worker queues have live replicas and matching health tracks.
+- [ ] JWT, database, Redis, CORS, provider, and model-pricing settings are deliberate.
+- [ ] First-boot admin/API-key bootstrap variables were removed after account provisioning.
+- [ ] Database, keyring, evidence, reports, and configuration backups have tested restore procedures.
+- [ ] Static console/API origins, certificate names, CORS, SSE proxy behavior, and metrics exposure were verified.
+- [ ] API and worker logs show the same deployed source set; workers were recreated after Python changes.
+- [ ] Optional MCP, sandbox, private Git, CA, and ICUHUB prerequisites were independently validated.

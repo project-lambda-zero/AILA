@@ -24,15 +24,13 @@ class BudgetConfig(BaseModel):
     Reusable by any module running multi-turn LLM loops with expensive tool
     calls. The turn budget bounds reasoning depth; the tool-time budget bounds
     wall-clock work spent in long-running tools (decompilation, symbolic
-    execution, scans). Extensions add fixed increments to both ceilings.
+    execution, scans). Both ceilings are fixed for the lifetime of the value.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    max_turns: int = 30
-    max_tool_time_seconds: float = 14400.0  # 4 hours
-    extension_turns: int = 15
-    extension_tool_time_seconds: float = 7200.0  # 2 hours
+    max_turns: int = Field(default=30, gt=0)
+    max_tool_time_seconds: float = Field(default=14400.0, gt=0.0)  # 4 hours
     # A-priori estimate: dollars per turn used before any measured cost has
     # landed. Once ``BudgetState.actual_cost_usd`` becomes positive (via
     # ``record_cost`` or ``reconcile_actual_cost``), ``estimated_cost_usd``
@@ -44,7 +42,7 @@ class BudgetConfig(BaseModel):
 class BudgetState(BaseModel):
     """Mutable dual-budget tracker.
 
-    Records consumption and grants extensions. Pure value type -- persistence
+    Records consumption against fixed ceilings. Pure value type -- persistence
     is the caller's responsibility via `to_json` / `from_json`. Concurrent
     mutation is the caller's responsibility (typically owned by a single
     workflow run).
@@ -55,7 +53,6 @@ class BudgetState(BaseModel):
     config: BudgetConfig = Field(default_factory=BudgetConfig)
     turns_used: int = 0
     tool_time_used_seconds: float = 0.0
-    extensions_granted: int = 0
     # Measured USD spend accumulated by ``record_cost`` (per-call) and by
     # ``reconcile_actual_cost`` (durable-ledger sync). Grows monotonically so
     # a stale/partial ledger read can never clobber in-flight per-call
@@ -65,14 +62,11 @@ class BudgetState(BaseModel):
 
     @property
     def _max_turns(self) -> int:
-        return self.config.max_turns + self.extensions_granted * self.config.extension_turns
+        return self.config.max_turns
 
     @property
     def _max_tool_time_seconds(self) -> float:
-        return (
-            self.config.max_tool_time_seconds
-            + self.extensions_granted * self.config.extension_tool_time_seconds
-        )
+        return self.config.max_tool_time_seconds
 
     @property
     def turns_remaining(self) -> int:
@@ -104,10 +98,6 @@ class BudgetState(BaseModel):
         if seconds < 0.0:
             raise ValueError("tool time delta must be non-negative")
         self.tool_time_used_seconds += seconds
-
-    def grant_extension(self) -> None:
-        """Grant one extension -- bumps both ceilings, leaves consumption alone."""
-        self.extensions_granted += 1
 
     def record_cost(self, usd: float) -> None:
         """Charge a measured LLM call cost against the actual-spend accumulator.

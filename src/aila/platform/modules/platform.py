@@ -372,6 +372,7 @@ class PlatformModule(ModuleProtocol):
     """
 
     module_id = "platform"
+    worker_tracks = ("default",)
     list_action_id = action_id_for(module_id, "list_integrations")
     add_action_id = action_id_for(module_id, "add_integration")
     delete_action_id = action_id_for(module_id, "delete_integration")
@@ -389,6 +390,9 @@ class PlatformModule(ModuleProtocol):
                     "execute uname -a on ubuntu-vm",
                     "run df -h on all registered systems",
                 ],
+                payload_model=ExecuteRemoteCommandPayload,
+                risk="external",
+                required_role="operator",
             ),
             ModuleCapabilityProfile(
                 module_id=self.module_id,
@@ -400,6 +404,8 @@ class PlatformModule(ModuleProtocol):
                     "count the registered ssh hosts",
                     "list the available ssh targets",
                 ],
+                risk="read",
+                required_role="reader",
             ),
             ModuleCapabilityProfile(
                 module_id=self.module_id,
@@ -411,6 +417,9 @@ class PlatformModule(ModuleProtocol):
                     "register a new host",
                     "save a server connection",
                 ],
+                payload_model=AddIntegrationPayload,
+                risk="sensitive",
+                required_role="operator",
             ),
             ModuleCapabilityProfile(
                 module_id=self.module_id,
@@ -422,6 +431,9 @@ class PlatformModule(ModuleProtocol):
                     "remove a host from the registry",
                     "unregister an ssh target",
                 ],
+                payload_model=DeleteIntegrationsPayload,
+                risk="destructive",
+                required_role="operator",
             ),
         ]
 

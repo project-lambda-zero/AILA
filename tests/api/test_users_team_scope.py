@@ -27,16 +27,18 @@ tests/api/conftest.py.
 from __future__ import annotations
 
 import types
+from dataclasses import replace
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from aila.api.auth import AuthContext
+from aila.api.auth import AuthContext, TeamContext
 from aila.api.routers.users import router as users_router
 from aila.api.schemas.users import UserCreateRequest, UserUpdateRequest
 from aila.platform.contracts._common import utc_now
+from aila.platform.services.team_scope import team_context_scope
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import UserRecord
 
@@ -47,6 +49,8 @@ def _auth(team_id: str | None) -> AuthContext:
         role="admin",
         auth_type="user",
         team_id=team_id,
+        home_team_id=team_id,
+        is_platform_admin=team_id is None,
     )
 
 
@@ -316,3 +320,66 @@ async def test_update_user_god_tier_edits_any_team() -> None:
         caller=_auth(None),
     )
     assert env.data.email == "godset@example.test"
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_selected_platform_admin_retains_global_user_administration() -> None:
+    selected = replace(_auth(None), team_id="team-a")
+    target_id = await _seed_user("team-b", f"ub-{uuid4().hex[:6]}")
+    await _seed_user("team-a", f"ua-{uuid4().hex[:6]}")
+
+    with team_context_scope(TeamContext.from_auth(selected)):
+        listed = await _list(selected)
+    assert target_id in {user.id for user in listed.data}
+
+    get_ep = _endpoint("/users/{user_id}", "GET")
+    with team_context_scope(TeamContext.from_auth(selected)):
+        fetched = await get_ep(user_id=target_id, caller=selected)
+    assert fetched.data.id == target_id
+
+    update_ep = _endpoint("/users/{user_id}", "PATCH")
+    with team_context_scope(TeamContext.from_auth(selected)):
+        updated = await update_ep(
+            request=_stub_request(),
+            user_id=target_id,
+            body=UserUpdateRequest(email="selected-admin@example.test"),
+            caller=selected,
+        )
+    assert updated.data.email == "selected-admin@example.test"
+
+    create_ep = _endpoint("/users", "POST")
+    username = f"new-{uuid4().hex[:6]}"
+    with patch("aila.api.routers.users._check_hibp", return_value=False), team_context_scope(
+        TeamContext.from_auth(selected)
+    ):
+        created = await create_ep(
+            request=_stub_request(),
+            body=UserCreateRequest(
+                username=username,
+                password="Str0ngPassw0rd!xyz",
+                role="operator",
+                team_id="team-b",
+            ),
+            caller=selected,
+        )
+    assert created.data.team_id == "team-b"
+
+
+@pytest.mark.usefixtures("test_db")
+async def test_team_admin_cannot_reassign_user_to_another_team() -> None:
+    target_id = await _seed_user("team-a", f"ua-{uuid4().hex[:6]}")
+    ep = _endpoint("/users/{user_id}", "PATCH")
+
+    with pytest.raises(HTTPException) as exc:
+        await ep(
+            request=_stub_request(),
+            user_id=target_id,
+            body=UserUpdateRequest(team_id="team-b"),
+            caller=_auth("team-a"),
+        )
+    assert exc.value.status_code == 403
+
+    async with async_session_scope() as session:
+        row = await session.get(UserRecord, target_id)
+    assert row is not None
+    assert row.team_id == "team-a"

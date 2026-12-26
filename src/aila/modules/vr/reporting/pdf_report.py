@@ -73,7 +73,7 @@ from aila.modules.vr.reporting.writer_agent import ReportContent, ReportWriter
 from aila.modules.vr.services.mcp_call_logger import record_call
 from aila.platform.config_base import _shared_registry
 from aila.platform.mcp.factory import make_bridge
-from aila.platform.services.runtime import run_blocking_io
+from aila.platform.services.git_source import redact_git_source_text
 from aila.platform.tasks.runtime_stats import active_task_runtime_seconds
 from aila.platform.uow import UnitOfWork
 
@@ -87,13 +87,17 @@ _log = logging.getLogger(__name__)
 # ----------------------------------------------------------------------
 
 
-async def render_investigation_pdf(investigation_id: str) -> bytes:
+async def render_investigation_pdf(
+    investigation_id: str,
+    *,
+    run_id: str | None = None,
+) -> bytes:
     """Build a PDF report for one investigation.
 
-    Returns the PDF as bytes ready to write to a Response. Raises
-    ``ValueError`` when the investigation is missing, ``RuntimeError``
-    when the writer agent can't produce content. Caller wraps in a
-    FastAPI Response with the right Content-Type / Disposition.
+    Returns the PDF as bytes. Raises ``ValueError`` when the investigation
+    is missing, ``RuntimeError`` when the writer agent can't produce
+    content. ``run_id`` attributes every LLM call made for this render to
+    the owning reporting task.
 
     When the investigation has a confirmed finding (terminal
     DIRECT_FINDING) but NO PoC has been drafted yet, we run the
@@ -115,17 +119,14 @@ async def render_investigation_pdf(investigation_id: str) -> bytes:
     # the PoC persisted should hit POST /vr/findings/{id}/draft-poc
     # on a finding-backed investigation.
     if facts.get("final_answer") and not facts.get("poc_drafts"):
-        inline_poc = await _draft_poc_inline(facts)
+        inline_poc = await _draft_poc_inline(facts, run_id=run_id)
         if inline_poc is not None:
             facts["poc_drafts"] = [inline_poc]
 
     writer = ReportWriter()
-    content = await writer.write(facts)
+    content = await writer.write(facts, run_id=run_id)
 
-    # ReportLab is CPU-bound and synchronous; running it inline stalls the
-    # event loop for the whole render. Offload to the platform worker pool
-    # so a large report does not block other requests on the same worker.
-    return await run_blocking_io(_render_pdf, facts=facts, content=content)
+    return _render_pdf(facts=facts, content=content)
 
 
 def _extract_poc_draft_meta(evidence_refs_json: str | None) -> dict[str, Any]:
@@ -153,7 +154,11 @@ def _extract_poc_draft_meta(evidence_refs_json: str | None) -> dict[str, Any]:
     return {}
 
 
-async def _draft_poc_inline(facts: dict[str, Any]) -> dict[str, Any] | None:
+async def _draft_poc_inline(
+    facts: dict[str, Any],
+    *,
+    run_id: str | None = None,
+) -> dict[str, Any] | None:
     """Run PocWriter against the investigation facts and return a
     poc_drafts-shaped dict for in-memory inclusion in the PDF.
 
@@ -167,7 +172,7 @@ async def _draft_poc_inline(facts: dict[str, Any]) -> dict[str, Any] | None:
         "root_cause_summary": (facts.get("final_reasoning") or "")[:2000],
     }
     try:
-        draft = await PocWriter().write(poc_facts)
+        draft = await PocWriter().write(poc_facts, run_id=run_id)
     except (RuntimeError, ValueError) as exc:
         _log.warning("inline PocWriter failed for export: %s", exc)
         return None
@@ -294,7 +299,7 @@ async def _collect_facts(investigation_id: str) -> dict[str, Any] | None:
             .select_from(VRInvestigationMessageRecord)
             .where(VRInvestigationMessageRecord.investigation_id == investigation_id)
         )).first()
-        message_count = int(msg_count_row[0]) if msg_count_row else 0
+        message_count = int(msg_count_row) if msg_count_row is not None else 0
 
         # Variant-hunt children spawned by this investigation, with
         # their findings + PoC drafts. When the user exports the
@@ -428,11 +433,7 @@ async def _collect_facts(investigation_id: str) -> dict[str, Any] | None:
             "created_at": o.created_at.isoformat() if o.created_at else None,
         })
 
-    # _resolve_audit_metadata shells out to git (subprocess) and opens a
-    # sync psycopg connection; both block the event loop. Offload to the
-    # platform worker pool. It takes already-loaded plain data (inv record
-    # + descriptor dict), so it is safe to run off-thread.
-    audit_metadata = await run_blocking_io(_resolve_audit_metadata, inv, descriptor)
+    audit_metadata = _resolve_audit_metadata(inv, descriptor)
 
     facts: dict[str, Any] = {
         "investigation_id": investigation_id,
@@ -445,8 +446,10 @@ async def _collect_facts(investigation_id: str) -> dict[str, Any] | None:
         "cve_id": _extract_cve_id(inv.initial_question or inv.title or ""),
         "target_kind": target.kind if target else "unknown",
         "target_display": target.display_name if target else "(unknown)",
-        "target_repo": descriptor.get("repo_url"),
-        "target_ref": descriptor.get("vulnerable_ref") or descriptor.get("ref"),
+        "target_repo": redact_git_source_text(str(descriptor.get("repo_url") or "")) or None,
+        "target_ref": redact_git_source_text(str(
+            descriptor.get("vulnerable_ref") or descriptor.get("ref") or "",
+        )) or None,
         "hypotheses": hypotheses,
         "rejected_hypotheses": rejected,
         "key_insights": insights,
@@ -519,8 +522,11 @@ def _resolve_audit_metadata(
     # wants "how long was the agent actually working".
     duration_seconds = active_task_runtime_seconds(inv.id)
 
-    repo_url = descriptor.get("repo_url") or ""
-    ref = descriptor.get("vulnerable_ref") or descriptor.get("ref") or "HEAD"
+    repo_url_raw = str(descriptor.get("repo_url") or "")
+    repo_url = redact_git_source_text(repo_url_raw)
+    ref = redact_git_source_text(str(
+        descriptor.get("vulnerable_ref") or descriptor.get("ref") or "HEAD",
+    ))
 
     commit_hash: str | None = None
     commit_date: str | None = None
@@ -541,16 +547,27 @@ def _resolve_audit_metadata(
                 timeout=timeout, check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            _log.warning("git subcommand %s FAILED reason=%s", args, exc)
+            _log.warning(
+                "git subcommand %s FAILED reason=%s",
+                redact_git_source_text(str(args)),
+                redact_git_source_text(str(exc)),
+            )
             return None
         if result.returncode != 0:
             return None
         return result.stdout.strip() or None
 
     if repo_url:
-        parsed = urlparse(repo_url)
-        host = parsed.hostname or "unknown"
-        path = (parsed.path or "").lstrip("/").replace("/", "_").replace(".git", "")
+        try:
+            # Parse the original only to derive non-secret host/path cache
+            # components. Redacted userinfo placeholders are intentionally not
+            # valid URL authorities on every urllib version.
+            parsed = urlparse(repo_url_raw)
+            host = parsed.hostname or "unknown"
+            path = (parsed.path or "").lstrip("/").replace("/", "_").replace(".git", "")
+        except ValueError:
+            host = "unknown"
+            path = ""
         clone_dirname = f"{host}_{path}@{ref}"
         candidate = _audit_mcp_clone_dir() / clone_dirname
         if candidate.is_dir():
@@ -720,7 +737,7 @@ def _summarize_tool_calls(
             tool = cmd.get("tool", "?")
             args = cmd.get("args") or {}
             kv = [
-                f"{k}={str(v)[:60]}"
+                f"{k}={redact_git_source_text(str(v))[:60]}"
                 for k, v in args.items()
                 if k not in noise_keys
             ]
@@ -1384,9 +1401,11 @@ def _append_cover_meta_table(
         ["Target kind", facts.get("target_kind") or "unknown"],
     ]
     if meta.get("repo_url") or facts.get("target_repo"):
-        cover_meta.append(["Repository", meta.get("repo_url") or facts["target_repo"]])
+        repository = meta.get("repo_url") or facts["target_repo"]
+        cover_meta.append(["Repository", redact_git_source_text(str(repository))])
     if meta.get("ref") or facts.get("target_ref"):
-        cover_meta.append(["Ref", meta.get("ref") or facts["target_ref"]])
+        ref = meta.get("ref") or facts["target_ref"]
+        cover_meta.append(["Ref", redact_git_source_text(str(ref))])
     if meta.get("commit_hash"):
         cover_meta.append(["Commit (audited)", meta["commit_hash"]])
     if meta.get("commit_date"):

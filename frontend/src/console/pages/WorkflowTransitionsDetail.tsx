@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { useWorkflowTransition } from "../../api/admin";
 import { apiFetch } from "../../api/client";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
-import StructuredValue from "./StructuredValue";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { KvGrid } from "./admin/kit";
 
 /** One row of GET /admin/workflows/runs/{run_id}/transitions
  * (schemas/transitions.py TransitionView). `input_hash`/`output_hash` are
@@ -24,9 +26,6 @@ interface Transition {
   happened_at: string;
   task_id: string | null;
 }
-
-const FAINT = "color:var(--text-faint);";
-const MONO = "font-family:var(--font-mono);";
 
 /** A collapsed timeline segment: a single transition, or a run of >=2
  * consecutive transitions sharing the same `to_state` (repeat retries into the
@@ -60,41 +59,36 @@ function fmtDuration(ms: number | null): string {
 /** One transition rendered as a card: seq gutter, from -> to, timestamp, the
  * triggering event, duration, and (when present) the redacted error class +
  * message. */
-function TransitionCard({ t, selected, onSelect }: { t: Transition; selected: boolean; onSelect: (t: Transition) => void }): JSX.Element {
+function TransitionCard({ t, selected = false, onSelect }: { t: Transition; selected?: boolean; onSelect?: (t: Transition) => void }): JSX.Element {
   return (
-    <button
+    <Button
       type="button"
-      onClick={() => onSelect(t)}
-      aria-pressed={selected}
-      style={css(
-        `width:100%;min-height:44px;text-align:left;border:1px solid ${selected ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;padding:8px 12px;display:flex;flex-direction:column;gap:4px;min-width:0;cursor:pointer;font-family:var(--font-sans);font-size:0.875rem;color:var(--text-primary);${selected ? "background:color-mix(in srgb,var(--accent) 8%,transparent);" : "background:transparent;"}`,
-      )}
+      variant={selected ? "secondary" : "outline"}
+      aria-pressed={onSelect ? selected : undefined}
+      onClick={onSelect ? () => onSelect(t) : undefined}
+      className="h-auto w-full min-w-0 flex-col items-stretch justify-start gap-1 whitespace-normal rounded-md px-2 py-2 text-left"
     >
-      <span style={css("display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0;")}>
-        <span style={css(MONO + "font-size:0.75rem;flex:0 0 auto;" + FAINT)}>#{t.seq}</span>
-        <span style={css(MONO + "font-size:0.875rem;color:var(--text-primary);min-width:0;overflow-wrap:anywhere;")}>
-          {t.from_state ?? "\u2205"} {"\u2192"} {t.to_state}
-        </span>
-        <span style={css("flex:1;")} />
-        <time style={css(MONO + "font-size:0.75rem;" + FAINT)}>{t.happened_at}</time>
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span className="shrink-0 font-mono text-xs text-muted-foreground">#{t.seq}</span>
+        <span className="min-w-0 break-words font-mono text-sm text-foreground">{t.from_state ?? "∅"} → {t.to_state}</span>
+        <span className="flex-1" />
+        <span className="shrink-0 font-mono text-xs text-muted-foreground">{t.happened_at}</span>
       </span>
-      <span style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:0.875rem;")}>
-        <span style={css(FAINT)}>Event</span>
-        <span style={css(MONO + "color:var(--text-muted);")}>{t.event}</span>
+      <span className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-muted-foreground">event</span>
+        <span className="font-mono text-muted-foreground">{t.event}</span>
         {t.duration_ms != null ? (
           <>
-            <span style={css(FAINT)}>Duration</span>
-            <span style={css(MONO + "color:var(--text-muted);")}>{fmtDuration(t.duration_ms)}</span>
+            <span className="text-muted-foreground">took</span>
+            <span className="font-mono text-muted-foreground">{fmtDuration(t.duration_ms)}</span>
           </>
         ) : null}
-        {t.error_class ? <span style={css(MONO + "color:var(--status-warn);")}>{t.error_class}</span> : null}
+        {t.error_class ? <span className="font-mono text-[var(--status-warn-text)]">{t.error_class}</span> : null}
       </span>
       {t.error_message ? (
-        <span style={css("font-size:0.875rem;color:var(--status-warn);white-space:pre-wrap;overflow-wrap:anywhere;border-radius:2px;padding:4px 6px;background:color-mix(in srgb,var(--status-warn) 8%,transparent);")}>
-          {t.error_message}
-        </span>
+        <span className="whitespace-pre-wrap break-words rounded-sm bg-[color-mix(in_srgb,var(--status-warn)_8%,transparent)] px-2 py-1 font-mono text-sm text-[var(--status-warn-text)]">{t.error_message}</span>
       ) : null}
-    </button>
+    </Button>
   );
 }
 
@@ -107,24 +101,23 @@ function SegmentRow({ seg, selectedSeq, onSelect }: { seg: Segment; selectedSeq:
   const first = seg.items[0];
   const last = seg.items[seg.items.length - 1];
   return (
-    <div style={css("display:flex;flex-direction:column;gap:4px;min-width:0;")}>
-      <button
+    <div className="flex min-w-0 flex-col gap-1">
+      <Button
         type="button"
+        variant="outline"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        style={css("width:100%;min-height:44px;text-align:left;border:1px dashed var(--border-soft);border-radius:2px;padding:8px 12px;background:transparent;color:var(--text-primary);cursor:pointer;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0;font-family:var(--font-sans);")}
+        className="h-auto w-full min-w-0 justify-start gap-2 whitespace-normal border-dashed px-2 py-2 text-left"
       >
-        <span style={css(MONO + "font-size:0.875rem;flex:0 0 auto;" + FAINT)}>
-          {open ? "\u25be" : "\u25b8"} #{first.seq}{"\u2013"}{last.seq}
+        <span className="shrink-0 font-mono text-xs text-muted-foreground">
+          <span aria-hidden="true">{open ? "▾" : "▸"} </span>#{first.seq}–{last.seq}
         </span>
-        <span style={css(MONO + "font-size:0.875rem;color:var(--text-primary);min-width:0;word-break:break-word;")}>
-          {first.from_state ?? "\u2205"} {"\u2192"} {first.to_state}
-        </span>
-        <span style={css("flex:1;")} />
-        <span style={css(MONO + "font-size:0.875rem;color:var(--accent);flex:0 0 auto;")}>{"\u00d7"}{seg.items.length}</span>
-      </button>
+        <span className="min-w-0 break-words font-mono text-sm text-foreground">{first.from_state ?? "∅"} → {first.to_state}</span>
+        <span className="flex-1" />
+        <span className="shrink-0 font-mono text-sm text-primary">×{seg.items.length}</span>
+      </Button>
       {open ? (
-        <div style={css("display:flex;flex-direction:column;gap:4px;padding-left:10px;margin-left:4px;border-left:1px solid var(--border-soft);")}>
+        <div className="ml-1 flex flex-col gap-1 border-l border-border pl-3">
           {seg.items.map((t) => (
             <TransitionCard key={`${t.run_id}:${t.seq}`} t={t} selected={t.seq === selectedSeq} onSelect={onSelect} />
           ))}
@@ -165,9 +158,9 @@ function buildStateMachine(rows: Transition[]): { nodes: StateNode[]; edges: Sta
   return { nodes, edges: [...edgeCounts.values()] };
 }
 
-const NODE_W = 190;
-const NODE_H = 32;
-const DIAGRAM_W = 560;
+const NODE_W = 150;
+const NODE_H = 30;
+const DIAGRAM_W = 480;
 const NODE_X = 24;
 
 function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
@@ -180,10 +173,10 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
   return (
     <svg
       role="img"
-      aria-label={`Observed state machine with states: ${nodes.map((node) => node.state).join(", ")}`}
+      aria-label="observed state machine"
       width={DIAGRAM_W}
       height={height}
-      style={{ maxWidth: "none", display: "block" }}
+      className="block max-w-full"
     >
       <defs>
         <marker id="wfd-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
@@ -206,7 +199,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
                 opacity={0.75}
                 markerEnd="url(#wfd-arrow)"
               />
-              <text x={cx + 30} y={y1 + 4} fontSize={12} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+              <text x={cx + 30} y={y1 + 4} fontSize={13} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
                 {"×"}{e.count}
               </text>
             </g>
@@ -231,7 +224,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
               opacity={0.75}
               markerEnd="url(#wfd-arrow)"
             />
-            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={12} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
+            <text x={x2 + (forward ? 8 : 38)} y={midY + 3} fontSize={13} style={{ fill: "var(--text-muted)" }} fontFamily="var(--font-mono)">
               {"×"}{e.count}
             </text>
           </g>
@@ -240,7 +233,7 @@ function StateMachineDiagram({ rows }: { rows: Transition[] }): JSX.Element {
       {nodes.map((n) => (
         <g key={n.state}>
           <rect x={NODE_X} y={n.y - NODE_H / 2} width={NODE_W} height={NODE_H} rx={2} style={{ fill: "var(--surface-card)", stroke: "var(--border)" }} />
-          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={14} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
+          <text x={NODE_X + 8} y={n.y + 3.5} fontSize={13} style={{ fill: "var(--text-primary)" }} fontFamily="var(--font-mono)">
             {n.state}
           </text>
         </g>
@@ -273,14 +266,23 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
 
   let body: JSX.Element;
   if (q.isLoading) {
-    body = <QueryState loading />;
+    body = (
+      <div className="flex items-center gap-2 font-mono text-sm text-muted-foreground" aria-busy="true">
+        <Spinner /><span>loading transitions…</span>
+      </div>
+    );
   } else if (q.error) {
-    body = <QueryState error={q.error} onRetry={() => void q.refetch()} />;
+    body = (
+      <Alert variant="destructive">
+        <AlertTitle>could not load transitions</AlertTitle>
+        <AlertDescription>{(q.error as Error).message}</AlertDescription>
+      </Alert>
+    );
   } else if (rows.length === 0) {
-    body = <QueryState empty emptyTitle="No transitions recorded" emptyText="This workflow run has not emitted any transition history." />;
+    body = <Empty className="min-h-20 p-3"><EmptyHeader><EmptyTitle>no transitions recorded</EmptyTitle></EmptyHeader></Empty>;
   } else {
     body = (
-      <div style={css("display:flex;flex-direction:column;gap:4px;")}>
+      <div className="flex flex-col gap-1">
         {collapse(rows).map((s) => (
           <SegmentRow key={s.key} seg={s} selectedSeq={selectedSeq} onSelect={onSelect} />
         ))}
@@ -289,47 +291,50 @@ export function WorkflowTransitionsDetail({ row }: { row: Record<string, unknown
   }
 
   const selected = seqQ.data ?? null;
+  const selectedRows: (readonly [string, ReactNode])[] = selected ? [
+    ["from", selected.from_state ?? "∅"],
+    ["to", selected.to_state],
+    ["event", selected.event],
+    ["duration", fmtDuration(selected.duration_ms) || "—"],
+    ["task", selected.task_id ?? "—"],
+    ["happened", selected.happened_at],
+  ] : [];
+  if (selected?.error_class) selectedRows.push(["error", selected.error_class]);
+  if (selected?.error_message) selectedRows.push(["detail", <span className="whitespace-pre-wrap text-[var(--status-warn-text)]">{selected.error_message}</span>]);
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
-      <Panel title="Workflow run">
-        <StructuredValue
-          value={{
-            run_id: runId || null,
-            current_state: row["current_state"] ?? null,
-            definition_id: row["definition_id"] ?? null,
-            version: row["version"] ?? null,
-            retries_in_state: row["retries_in_state"] ?? 0,
-            updated_at: row["updated_at"] ?? null,
-          }}
-        />
-      </Panel>
-      <Panel title={`Transitions${rows.length > 0 ? ` (${rows.length})` : ""}`}>{body}</Panel>
+    <div className="col-span-full flex min-w-0 flex-col gap-3">
+      <KvGrid rows={[
+        ["run", runId || "—"],
+        ["state", String(row["current_state"] ?? "—")],
+        ["definition", `${String(row["definition_id"] ?? "—")} · v${String(row["version"] ?? "?")}`],
+        ["retries", String(row["retries_in_state"] ?? "0")],
+        ["updated", String(row["updated_at"] ?? "—")],
+      ]} />
+      <div className="flex flex-col gap-2">
+        <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">transitions{rows.length > 0 ? ` (${rows.length})` : ""}</div>
+        {body}
+      </div>
       {selectedSeq !== null ? (
-        <Panel title={`Transition #${selectedSeq}`}>
-          <QueryState
-            loading={seqQ.isLoading}
-            error={seqQ.error}
-            empty={!selected}
-            emptyTitle="Transition unavailable"
-            emptyText="The selected transition could not be found."
-            onRetry={() => void seqQ.refetch()}
-          >
-            {selected ? <StructuredValue value={selected} /> : null}
-          </QueryState>
-        </Panel>
+        <div className="flex flex-col gap-2">
+          <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">transition #{selectedSeq}</div>
+          {seqQ.isLoading ? (
+            <div className="flex items-center gap-2 font-mono text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading…</span></div>
+          ) : seqQ.error ? (
+            <Alert variant="destructive">
+              <AlertTitle>could not load transition</AlertTitle>
+              <AlertDescription>{(seqQ.error as Error).message}</AlertDescription>
+            </Alert>
+          ) : selected ? (
+            <KvGrid rows={selectedRows} />
+          ) : null}
+        </div>
       ) : null}
       {rows.length > 0 ? (
-        <Panel title="Observed state machine">
-          <div
-            role="region"
-            aria-label="Observed state machine diagram"
-            tabIndex={0}
-            style={css("max-width:100%;overflow:auto;overscroll-behavior:contain;")}
-          >
-            <StateMachineDiagram rows={rows} />
-          </div>
-        </Panel>
+        <div className="flex flex-col gap-2">
+          <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">state machine</div>
+          <StateMachineDiagram rows={rows} />
+        </div>
       ) : null}
     </div>
   );

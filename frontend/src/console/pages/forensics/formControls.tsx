@@ -6,45 +6,60 @@
  * ad-hoc styling.
  */
 import type { ChangeEvent, JSX, KeyboardEvent, ReactNode } from "react";
-import { createContext, useContext, useId, useState } from "react";
+import { createContext, useContext, useId, useRef, useState } from "react";
+import { X } from "lucide-react";
 
-import { css } from "../../css";
-import { Dialog } from "../../ui/Dialog";
-import { CtlBtn, H } from "./panels";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox as StockCheckbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Field as StockField,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import {
+  Select as SelectRoot,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 
-interface FieldA11y {
+interface FieldContextValue {
   labelId: string;
-  hintId?: string;
+  hintId: string | undefined;
 }
 
-const FieldA11yContext = createContext<FieldA11y | null>(null);
+const FieldContext = createContext<FieldContextValue | null>(null);
 
-function useFieldA11yProps(): { "aria-labelledby"?: string; "aria-describedby"?: string } {
-  const field = useContext(FieldA11yContext);
-  return {
-    "aria-labelledby": field?.labelId,
-    "aria-describedby": field?.hintId,
-  };
-}
-
-const inputBase =
-  "width:100%;box-sizing:border-box;min-height:32px;background:var(--surface-sunk);border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);padding:6px 8px;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.4;color:var(--text-primary);";
+/* --- typed form primitives -------------------------------------------- */
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }): JSX.Element {
-  const labelId = useId();
-  const hintId = useId();
+  const id = useId();
+  const labelId = `${id}-label`;
+  const hintId = hint ? `${id}-hint` : undefined;
   return (
-    <FieldA11yContext.Provider value={{ labelId, hintId: hint ? hintId : undefined }}>
-      <div style={css("display:flex;flex-direction:column;gap:6px;min-width:0;font-family:var(--font-sans,system-ui);")}>
-        <span id={labelId} style={css("font-size:var(--text-body,0.875rem);font-weight:600;line-height:1.4;color:var(--text-primary);")}>
-          {label}
-        </span>
+    <FieldContext.Provider value={{ labelId, hintId }}>
+      <StockField>
+        <FieldLabel id={labelId} className="forensics-field-label text-xs uppercase tracking-wide text-muted-foreground">{label}</FieldLabel>
         {children}
-        {hint ? (
-          <span id={hintId} style={css("font-size:var(--text-meta,0.75rem);line-height:1.4;color:var(--text-muted);")}>{hint}</span>
-        ) : null}
-      </div>
-    </FieldA11yContext.Provider>
+        {hint ? <FieldDescription id={hintId} className="text-xs">{hint}</FieldDescription> : null}
+      </StockField>
+    </FieldContext.Provider>
   );
 }
 
@@ -53,22 +68,21 @@ export function TextInput({
   onChange,
   placeholder,
   onEnter,
-  readOnly,
 }: {
   value: string;
-  onChange?: (v: string) => void;
+  onChange: (v: string) => void;
   placeholder?: string;
   onEnter?: () => void;
-  readOnly?: boolean;
 }): JSX.Element {
+  const field = useContext(FieldContext);
   return (
-    <input
+    <Input
       type="text"
       value={value}
       placeholder={placeholder}
-      readOnly={readOnly}
-      {...useFieldA11yProps()}
-      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange?.(e.target.value)}
+      aria-labelledby={field?.labelId}
+      aria-describedby={field?.hintId}
+      onChange={(e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
       onKeyDown={
         onEnter
           ? (e: KeyboardEvent<HTMLInputElement>) => {
@@ -79,7 +93,6 @@ export function TextInput({
             }
           : undefined
       }
-      style={css(inputBase)}
     />
   );
 }
@@ -95,18 +108,19 @@ export function NumberInput({
   min?: number;
   max?: number;
 }): JSX.Element {
+  const field = useContext(FieldContext);
   return (
-    <input
+    <Input
       type="number"
       value={value}
       min={min}
       max={max}
-      {...useFieldA11yProps()}
+      aria-labelledby={field?.labelId}
+      aria-describedby={field?.hintId}
       onChange={(e: ChangeEvent<HTMLInputElement>) => {
         const n = Number(e.target.value);
         if (Number.isFinite(n)) onChange(n);
       }}
-      style={css(inputBase)}
     />
   );
 }
@@ -122,43 +136,52 @@ export function TextArea({
   rows?: number;
   placeholder?: string;
 }): JSX.Element {
+  const field = useContext(FieldContext);
   return (
-    <textarea
+    <Textarea
       value={value}
       rows={rows ?? 4}
       placeholder={placeholder}
-      {...useFieldA11yProps()}
+      aria-labelledby={field?.labelId}
+      aria-describedby={field?.hintId}
       onChange={(e: ChangeEvent<HTMLTextAreaElement>) => onChange(e.target.value)}
-      style={css(inputBase + "resize:vertical;font-family:var(--font-mono);line-height:1.5;")}
     />
   );
 }
 
 export function Select<T extends string>({
+  ariaLabel,
   value,
   onChange,
   options,
-  ariaLabel,
 }: {
+  ariaLabel: string;
   value: T | "";
   onChange: (v: T | "") => void;
   options: { value: T | ""; label: string }[];
-  ariaLabel?: string;
 }): JSX.Element {
+  const field = useContext(FieldContext);
   return (
-    <select
+    <SelectRoot<T | "">
+      items={options}
       value={value}
-      aria-label={ariaLabel}
-      {...useFieldA11yProps()}
-      onChange={(e: ChangeEvent<HTMLSelectElement>) => onChange(e.target.value as T | "")}
-      style={css(inputBase + "cursor:pointer;")}
+      onValueChange={(next) => onChange(next ?? "")}
     >
-      {options.map((o) => (
-        <option key={String(o.value)} value={o.value}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger
+        aria-label={ariaLabel}
+        aria-describedby={field?.hintId}
+        className="w-full"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((option) => (
+          <SelectItem key={String(option.value)} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </SelectRoot>
   );
 }
 
@@ -171,15 +194,17 @@ export function Checkbox({
   onChange: (v: boolean) => void;
   label: string;
 }): JSX.Element {
+  const id = useId();
   return (
-    <label
-      style={css(
-        "display:inline-flex;align-items:center;gap:8px;min-height:32px;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);color:var(--text-primary);cursor:pointer;",
-      )}
-    >
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-      {label}
-    </label>
+    <StockField orientation="horizontal" className="w-fit items-center">
+      <StockCheckbox
+        id={id}
+        aria-label={label}
+        checked={checked}
+        onCheckedChange={(next) => onChange(next)}
+      />
+      <FieldLabel htmlFor={id} className="cursor-pointer">{label}</FieldLabel>
+    </StockField>
   );
 }
 
@@ -194,6 +219,7 @@ export function ChipInput({
   placeholder?: string;
 }): JSX.Element {
   const [text, setText] = useState("");
+  const field = useContext(FieldContext);
   const commit = (raw: string): void => {
     const t = raw.trim();
     if (!t) return;
@@ -202,35 +228,29 @@ export function ChipInput({
     setText("");
   };
   return (
-    <div
-      style={css(
-        inputBase + "display:flex;flex-wrap:wrap;gap:5px;padding:5px 6px;min-height:32px;align-items:center;",
-      )}
-    >
-      {values.map((v, i) => (
-        <span
-          key={v + i}
-          style={css(
-            "display:inline-flex;align-items:center;gap:5px;padding:1px 7px;border:1px solid var(--border-soft);border-radius:2px;font-size:var(--text-body,0.875rem);color:var(--text-primary);background:var(--surface-chrome);",
-          )}
-        >
-          {v}
-          <button
+    <div className="forensics-chip-input flex min-h-9 w-full min-w-0 flex-wrap items-center gap-1 rounded-lg border border-input bg-transparent p-1 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50 dark:bg-input/30">
+      {values.map((value, index) => (
+        <Badge key={value + index} variant="secondary" className="h-8 max-w-full gap-0 pl-2 text-xs">
+          <span className="min-w-0 overflow-hidden text-ellipsis">{value}</span>
+          <Button
             type="button"
-            aria-label={`Remove ${v}`}
-            onClick={() => onChange(values.filter((_, j) => j !== i))}
-            style={css("min-width:24px;min-height:24px;background:transparent;border:0;color:var(--text-muted);cursor:pointer;font-size:var(--text-body,0.875rem);line-height:1;")}
+            variant="ghost"
+            size="icon"
+            className="forensics-chip-action ml-1 rounded-full"
+            aria-label={`Remove ${value}`}
+            onClick={() => onChange(values.filter((_, candidate) => candidate !== index))}
           >
-            {"\u2715"}
-          </button>
-        </span>
+            <X aria-hidden="true" />
+          </Button>
+        </Badge>
       ))}
-      <input
+      <Input
         type="text"
+        className="h-7 min-h-8 min-w-20 flex-1 border-0 bg-transparent px-1 text-[13px] shadow-none focus-visible:border-0 focus-visible:ring-0 dark:bg-transparent"
         value={text}
         placeholder={placeholder}
-        aria-label={placeholder ?? "Add value"}
-        {...useFieldA11yProps()}
+        aria-label={placeholder ?? "Add chip"}
+        aria-describedby={field?.hintId}
         onChange={(e: ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
         onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
           if (e.key === "Enter" || e.key === ",") {
@@ -240,9 +260,6 @@ export function ChipInput({
             onChange(values.slice(0, -1));
           }
         }}
-        style={css(
-          "flex:1;min-width:8rem;min-height:28px;border:0;background:transparent;color:var(--text-primary);font-family:var(--font-mono);font-size:var(--text-body,0.875rem);",
-        )}
       />
     </div>
   );
@@ -258,16 +275,26 @@ export function Radio<T extends string>({
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
 }): JSX.Element {
-  const name = useId();
+  const id = useId();
+  const field = useContext(FieldContext);
   return (
-    <div role="radiogroup" {...useFieldA11yProps()} style={css("display:flex;flex-wrap:wrap;gap:12px;font-size:var(--text-body,0.875rem);color:var(--text-primary);")}>
-      {options.map((o) => (
-        <label key={o.value} style={css("display:inline-flex;align-items:center;gap:6px;cursor:pointer;")}>
-          <input type="radio" name={name} checked={value === o.value} onChange={() => onChange(o.value)} />
-          {o.label}
-        </label>
-      ))}
-    </div>
+    <RadioGroup
+      value={value}
+      onValueChange={(next) => onChange(next)}
+      aria-labelledby={field?.labelId}
+      aria-describedby={field?.hintId}
+      className="flex flex-row flex-wrap gap-3"
+    >
+      {options.map((option) => {
+        const optionId = `${id}-${option.value}`;
+        return (
+          <div key={option.value} className="flex min-h-8 items-center gap-2">
+            <RadioGroupItem id={optionId} value={option.value} aria-label={option.label} />
+            <Label htmlFor={optionId} className="cursor-pointer">{option.label}</Label>
+          </div>
+        );
+      })}
+    </RadioGroup>
   );
 }
 
@@ -288,44 +315,80 @@ export function FormBox({
   error?: string | null;
   children: ReactNode;
 }): JSX.Element {
-  const formId = useId();
+  const closeRef = useRef<HTMLButtonElement>(null);
+  // FormBox is conditionally mounted by its caller rather than opened through
+  // DialogTrigger, so capture the actual invoking control for Base UI to return
+  // to after unmount.
+  const invokerRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  const containTab = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Tab" || event.defaultPrevented) return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter((control) =>
+      control.tabIndex >= 0 && control.getAttribute("aria-hidden") !== "true" && !control.closest("[inert]"),
+    );
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   return (
     <Dialog
-      title={title}
-      onClose={onCancel}
-      footer={
-        <>
-          <CtlBtn label="Cancel" tone="muted" onClick={onCancel} />
-          <CtlBtn
-            label={submitting ? "Submitting\u2026" : submitLabel}
-            tone="accent"
-            type="submit"
-            form={formId}
-            disabled={submitting}
-          />
-        </>
-      }
+      open
+      modal
+      disablePointerDismissal={submitting}
+      onOpenChange={(open, details) => {
+        if (open) return;
+        if (submitting) {
+          details.cancel();
+          return;
+        }
+        onCancel();
+      }}
     >
-      <form
-        id={formId}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!submitting) onSubmit();
-        }}
-        style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}
+      <DialogContent
+        aria-modal="true"
+        initialFocus={closeRef}
+        finalFocus={invokerRef}
+        onKeyDown={containTab}
+        showCloseButton={false}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       >
-        {children}
-        {error ? (
-          <div
-            role="alert"
-            style={css(
-              `padding:10px 12px;border:1px solid ${H.danger};border-radius:var(--radius-md,3px);color:var(--text-primary);background:color-mix(in srgb,${H.danger} 12%,transparent);font-size:var(--text-body,0.875rem);line-height:1.5;overflow-wrap:anywhere;`,
-            )}
+        <DialogHeader className="border-b border-border pb-3 pr-8">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogClose
+            ref={closeRef}
+            render={<Button variant="ghost" size="icon" />}
+            className="forensics-dialog-close absolute top-2 right-2"
+            aria-label={`Close ${title}`}
+            disabled={submitting}
           >
-            {error}
-          </div>
+            <X aria-hidden="true" />
+          </DialogClose>
+        </DialogHeader>
+        <FieldGroup>{children}</FieldGroup>
+        {error ? (
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         ) : null}
-      </form>
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" />} disabled={submitting}>
+            cancel
+          </DialogClose>
+          <Button type="button" onClick={onSubmit} disabled={submitting}>
+            {submitting ? "submitting…" : submitLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
     </Dialog>
   );
 }

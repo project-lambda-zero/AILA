@@ -19,7 +19,7 @@ describe("VR Oracle request records", () => {
     render(
       <QueryClientProvider client={client}>
         <OraclePanel
-          pane={{}}
+          pane={{ focused: false }}
           invId="inv-1"
           requestRows={[request]}
           decisionRows={[]}

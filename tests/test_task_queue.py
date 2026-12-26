@@ -63,11 +63,13 @@ class MockRegistry:
         return None
 
 
-def _install_fake_enqueue(tq, *, ok: bool = True) -> AsyncMock:
-    """Replace ``tq._arq_enqueue_async`` with an AsyncMock that returns ``ok``.
+def _install_fake_broker(tq, *, ok: bool = True) -> AsyncMock:
+    """Replace the queue's Redis touchpoints: the drain-flag read reports no
+    drain, and ``tq._arq_enqueue_async`` becomes an AsyncMock returning ``ok``.
 
-    Returned mock lets tests assert the enqueue was awaited when needed.
+    Returned enqueue mock lets tests assert the enqueue was awaited when needed.
     """
+    tq._drain_requested = AsyncMock(return_value=False)  # type: ignore[method-assign]
     fake = AsyncMock(return_value=ok)
     tq._arq_enqueue_async = fake  # type: ignore[method-assign]
     return fake
@@ -350,7 +352,7 @@ class TestSubmit:
             config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
             module_id="vulnerability",
         )
-        _install_fake_enqueue(tq, ok=True)
+        _install_fake_broker(tq, ok=True)
         handle = await tq.submit(track="vuln", fn=fn, kwargs={"target": "192.168.1.1"})
 
         assert isinstance(handle, TaskHandle)
@@ -368,7 +370,7 @@ class TestSubmit:
             config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
             module_id="vulnerability",
         )
-        _install_fake_enqueue(tq, ok=True)
+        _install_fake_broker(tq, ok=True)
         handle = await tq.submit(
             track="vuln",
             fn=fn,
@@ -396,7 +398,7 @@ class TestSubmit:
             config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
             module_id="vulnerability",
         )
-        _install_fake_enqueue(tq, ok=True)
+        _install_fake_broker(tq, ok=True)
 
         # Distinct kwargs per task: the dedup hash is over {fn, kwargs} and
         # excludes depends_on, so identical kwargs would collapse B into A's
@@ -425,12 +427,40 @@ class TestSubmit:
             config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
             module_id="vulnerability",
         )
-        _install_fake_enqueue(tq, ok=True)
+        _install_fake_broker(tq, ok=True)
         handle = await tq.submit(track="vuln", fn=fn, kwargs={})
 
         with session_scope() as s:
             record = s.exec(select(TaskRecord).where(TaskRecord.id == handle.task_id)).first()
             assert record.status == TaskStatus.QUEUED
+
+    async def test_terminal_predecessor_does_not_swallow_identical_enqueue(self, test_db) -> None:
+        from aila.platform.tasks import TaskQueue, TaskRecord, TaskStatus
+
+        fn, _mod = _make_module_fn(
+            "aila.modules.vulnerability.tasks.terminal_dedup_mod", "terminal_fn",
+        )
+
+        tq = TaskQueue(
+            config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
+            module_id="vulnerability",
+        )
+        _install_fake_broker(tq, ok=True)
+        first = await tq.submit(track="vuln", fn=fn, kwargs={"target": "10.0.0.9"})
+
+        with session_scope() as s:
+            record = s.exec(select(TaskRecord).where(TaskRecord.id == first.task_id)).first()
+            record.status = TaskStatus.DONE
+            s.add(record)
+            s.commit()
+
+        # The terminal predecessor is no longer an active dedup candidate.
+        second = await tq.submit(track="vuln", fn=fn, kwargs={"target": "10.0.0.9"})
+        assert second.task_id != first.task_id
+
+        # While the new row is still queued, an identical enqueue dedups to it.
+        third = await tq.submit(track="vuln", fn=fn, kwargs={"target": "10.0.0.9"})
+        assert third.task_id == second.task_id
 
     async def test_submit_raises_on_cross_module_fn(self, test_db) -> None:
         from aila.platform.tasks import TaskQueue
@@ -486,7 +516,7 @@ class TestSubmit:
             config_registry=MockRegistry(redis_url="redis://127.0.0.1:6379/0"),
             module_id="vulnerability",
         )
-        _install_fake_enqueue(tq, ok=False)
+        _install_fake_broker(tq, ok=False)
 
         with pytest.raises(WorkerUnreachableError):
             await tq.submit(track="vuln", fn=fn, kwargs={})

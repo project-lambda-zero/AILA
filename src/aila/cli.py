@@ -34,7 +34,7 @@ from .modules.vulnerability.db_models import (
     CacheRecord,
     InventoryArtifactRecord,
 )
-from .modules.vulnerability.module import VulnerabilityModule
+from .modules.vulnerability.module import VulnerabilityModule, vulnerability_action_id
 from .modules.vulnerability.runtime import VulnerabilityRuntime
 from .modules.vulnerability.tools.baseline import baseline_compare as _baseline_compare
 from .modules.vulnerability.tools.baseline import baseline_create as _baseline_create
@@ -62,6 +62,7 @@ from .platform.config import PlatformConfigSchema, build_platform_settings
 from .platform.contracts.platform import ProgressUpdate, SSHIntegrationInput
 from .platform.exceptions import AILAError
 from .platform.modules import load_builtin_modules
+from .platform.operations.models import OperationContext
 from .platform.routing import get_agent_stats, get_registered_schemas
 from .platform.runtime import AILAPlatform
 from .platform.runtime.tools import ToolRegistry
@@ -325,7 +326,7 @@ def worker_start(
 
     import arq
 
-    from aila.platform.tasks.worker import WorkerSettings, reaper
+    from aila.platform.tasks.worker import WorkerSettings, reaper, replica_health_check_key
     _resolved_url = redis_url or os.environ.get("AILA_PLATFORM_REDIS_URL") or "redis://127.0.0.1:6379"
     parsed = urlparse(_resolved_url)
     redis_host = parsed.hostname or "127.0.0.1"
@@ -344,7 +345,8 @@ def worker_start(
     # reaper cron satisfying ARQ's "at least one job" requirement.
     class _BoundWorkerSettings(WorkerSettings):
         queue_name = f"arq:queue:{queue}"
-        redis_settings = arq.connections.RedisSettings(host=redis_host, port=redis_port)
+        redis_settings = arq.connections.RedisSettings.from_dsn(_resolved_url)
+        health_check_key = replica_health_check_key(queue_name)
         cron_jobs = [arq.cron(reaper, second=0)]
         job_timeout = get_task_tuning("arq_job_timeout_s", ARQ_JOB_TIMEOUT_S)
         keep_result = get_task_tuning("arq_keep_result_s", ARQ_KEEP_RESULT_S)
@@ -353,7 +355,12 @@ def worker_start(
         # are invisible to it. Without these lines WorkerSettings attributes never
         # reach arq.Worker. Explicitly shadowing them forces them into __dict__.
         functions = WorkerSettings.functions
+        max_jobs = WorkerSettings.max_jobs
+        retry_jobs = WorkerSettings.retry_jobs
+        allow_abort_jobs = WorkerSettings.allow_abort_jobs
+        health_check_interval = WorkerSettings.health_check_interval
         on_startup = WorkerSettings.on_startup
+        on_shutdown = WorkerSettings.on_shutdown
         on_job_start = WorkerSettings.on_job_start
         on_job_end = WorkerSettings.on_job_end
 
@@ -1129,16 +1136,37 @@ def analyze(
             raise typer.Exit(code=1)
         typer.echo("\nAll connections succeeded. No packages collected.")
         return
+    selected_mode = "full_analysis" if execution_mode == "auto" else execution_mode
     try:
-        response = asyncio.run(AILAPlatform(progress_callback=emit_progress).handle(
-            query="analyze the registered fleet for package cves",
-            module_payload={"target_names": list(target or [])},
-            module_options={
-                "execution_mode": execution_mode,
-                "refresh_intel": refresh_intel,
-                "refresh_advisories": refresh_advisories,
-                "refresh_scoring": refresh_scoring,
-            },
+        action_id = vulnerability_action_id(selected_mode)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--execution-mode") from exc
+    if selected_mode != "full_analysis" and any(
+        (refresh_intel, refresh_advisories, refresh_scoring)
+    ):
+        raise typer.BadParameter(
+            "Refresh flags require --execution-mode full_analysis.",
+            param_hint="--execution-mode",
+        )
+    try:
+        response = asyncio.run(AILAPlatform(progress_callback=emit_progress).execute_action(
+            action_id=action_id,
+            payload={"target_names": list(target or [])},
+            options=(
+                {
+                    "refresh_intel": refresh_intel,
+                    "refresh_advisories": refresh_advisories,
+                    "refresh_scoring": refresh_scoring,
+                }
+                if selected_mode == "full_analysis"
+                else {}
+            ),
+            operation_context=OperationContext(
+                user_id="system",
+                team_id=None,
+                role="admin",
+                auth_type="system",
+            ),
         ))
     except AILAError as exc:  # pragma: no cover - typer surface
         fail(exc)

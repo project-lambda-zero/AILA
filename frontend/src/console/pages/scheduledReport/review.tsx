@@ -1,20 +1,23 @@
-/** Final scheduled-report review and post-create confirmation. */
+/** Step 5 (review) and the post-create confirmation panel for the
+ * scheduled-report wizard. */
 
 import type { JSX } from "react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup } from "@/components/ui/field";
 import type { ScheduledReportKind, ScheduledReportRow } from "../../../api/scheduledReports";
-import CodeBlock from "../CodeBlock";
-import { StructuredValue } from "../StructuredValue";
-import { Panel } from "../../ui";
-import { css } from "../../css";
-import { helpText, WizardSummaryList } from "../../wizards";
-import type { WizardSummaryItem } from "../../wizards";
 import { formatFireTime, humanizeCron } from "../cronPreview";
+import { kvObjectFromRows } from "./fields";
+import type { KVRow } from "./fields";
 
+/** Step 5: the review grid the operator confirms before submit. */
 export function ReportReview({
   name,
   selectedKind,
-  config,
+  typedOptions,
+  kvRows,
   recipients,
   cronExpr,
   cronRuns,
@@ -23,78 +26,68 @@ export function ReportReview({
 }: {
   name: string;
   selectedKind: ScheduledReportKind | null;
-  config: Record<string, unknown>;
+  typedOptions: Record<string, string | boolean>;
+  kvRows: KVRow[];
   recipients: string[];
   cronExpr: string;
   cronRuns: Date[];
   isActive: boolean;
   onToggleActive: (active: boolean) => void;
 }): JSX.Element {
-  const items: WizardSummaryItem[] = [
-    { label: "Report name", value: name },
-    { label: "Report kind", value: selectedKind ? `${selectedKind.name} (${selectedKind.report_type})` : "—" },
-    {
-      label: "Recipients",
-      value: (
-        <ul style={css("display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:0;list-style:none;")}>
-          {recipients.map((recipient, index) => (
-            <li key={`${recipient}-${index}`} style={css("padding:4px 8px;border:1px solid var(--border-soft);border-radius:4px;overflow-wrap:anywhere;")}>{recipient}</li>
-          ))}
-        </ul>
-      ),
-    },
-    { label: "Cron", value: cronExpr || "—" },
-    { label: "In plain English", value: cronExpr ? humanizeCron(cronExpr) : "—" },
-    {
-      label: "Next runs",
-      value: cronRuns.length > 0
-        ? <span style={css("display:flex;flex-direction:column;gap:4px;")}>{cronRuns.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>)}</span>
-        : "No fire time in the next 370 days",
-    },
-  ];
+  const humanCron = cronExpr ? humanizeCron(cronExpr) : "\u2014";
+  const optionLines: Array<[string, string]> =
+    selectedKind && selectedKind.config_schema.length > 0
+      ? Object.entries(typedOptions).map(([k, v]) => [k, String(v)] as [string, string])
+      : Object.entries(kvObjectFromRows(kvRows)).map(([k, v]) => [k, String(v)] as [string, string]);
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
-      <p style={helpText}>Review every value. Creating this report schedules delivery to every listed recipient. Use Back to change any earlier choice.</p>
-      <WizardSummaryList title="Report review" items={items} />
-      <section aria-labelledby="scheduled-report-config-review" style={css("min-width:0;")}>
-        <h4 id="scheduled-report-config-review" style={css("margin:0 0 8px;font-size:14px;")}>Report options</h4>
-        {Object.keys(config).length > 0 ? <StructuredValue value={config} /> : <span style={css("font-size:14px;color:var(--text-muted);")}>No options</span>}
-        <details style={css("margin-top:12px;font-size:14px;")}>
-          <summary style={css("padding:4px 0;cursor:pointer;")}>View raw JSON</summary>
-          <div style={css("margin-top:8px;max-width:100%;overflow:auto;")}>
-            <CodeBlock code={JSON.stringify(config, null, 2)} language="json" />
-          </div>
-        </details>
-      </section>
-      <label htmlFor="scheduled-report-review-active" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;color:var(--text-primary);cursor:pointer;")}>
-        <input
-          id="scheduled-report-review-active"
-          type="checkbox"
-          checked={isActive}
-          onChange={(event) => onToggleActive(event.target.checked)}
-          style={css("width:24px;height:24px;accent-color:var(--accent);")}
-        />
-        <span>{isActive ? "Active — the scheduler will deliver this report" : "Paused — create the report without scheduling delivery"}</span>
-      </label>
-    </div>
+    <FieldGroup>
+      <FieldDescription>
+        review the report below; step 5 submits `POST /scheduled-reports`. the server re-validates the cron and stores the recipient + config payloads as serialized JSON.
+      </FieldDescription>
+      <dl className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-1.5 rounded-md border border-border bg-muted/30 p-3 text-[13px]">
+        <dt className="text-xs text-muted-foreground">name</dt><dd>{name}</dd>
+        <dt className="text-xs text-muted-foreground">report kind</dt>
+        <dd>{selectedKind ? <>{selectedKind.name} <span className="font-mono text-xs text-muted-foreground">{selectedKind.report_type}</span></> : "—"}</dd>
+        <dt className="text-xs text-muted-foreground">options</dt>
+        <dd className="flex flex-col gap-0.5 font-mono">
+          {optionLines.length > 0 ? optionLines.map(([key, value]) => <span key={key}>{`${key} = ${value}`}</span>) : <span className="text-muted-foreground">(none)</span>}
+        </dd>
+        <dt className="text-xs text-muted-foreground">recipients</dt>
+        <dd className="flex flex-wrap gap-1">{recipients.map((recipient) => <Badge key={recipient} variant="secondary">{recipient}</Badge>)}</dd>
+        <dt className="text-xs text-muted-foreground">cron</dt><dd className="font-mono">{cronExpr || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">plain english</dt><dd>{humanCron}</dd>
+        <dt className="text-xs text-muted-foreground">next runs</dt>
+        <dd className="flex flex-col gap-0.5">
+          {cronRuns.length > 0 ? cronRuns.map((date) => <span key={date.toISOString()}>{formatFireTime(date)}</span>) : <span className="text-destructive">no fire time in the next 370 days</span>}
+        </dd>
+        <dt className="text-xs text-muted-foreground">active</dt>
+        <dd>
+          <Field orientation="horizontal" className="items-center">
+            <Checkbox aria-label="Report active" checked={isActive} onCheckedChange={onToggleActive} />
+            <span className="text-muted-foreground">{isActive ? "yes -- the scheduler will pick this up on its next tick" : "no -- created but paused"}</span>
+          </Field>
+        </dd>
+      </dl>
+    </FieldGroup>
   );
 }
 
+/** Post-submit confirmation panel: the created report's server-side fields. */
 export function CreatedPanel({ created, recipients }: { created: ScheduledReportRow; recipients: string[] }): JSX.Element {
   return (
-    <Panel title="Scheduled report created" status={<span style={css("color:var(--status-ok);font-size:14px;")}>Saved</span>}>
-      <WizardSummaryList
-        title="Created report"
-        items={[
-          { label: "ID", value: String(created.id) },
-          { label: "Name", value: created.name },
-          { label: "Report type", value: created.report_type },
-          { label: "Cron", value: created.cron_expression },
-          { label: "In plain English", value: humanizeCron(created.cron_expression) },
-          { label: "Recipients", value: `${recipients.length} address${recipients.length === 1 ? "" : "es"}` },
-          { label: "Active", value: created.is_active ? "Yes" : "No" },
-        ]}
-      />
-    </Panel>
+    <Alert className="border-primary bg-primary/10" role="status">
+      <AlertTitle className="uppercase tracking-[0.14em] text-primary">report created</AlertTitle>
+      <AlertDescription>
+        <dl className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-1.5 text-[13px] text-foreground">
+          <dt className="text-xs text-muted-foreground">id</dt><dd className="break-all">{String(created.id)}</dd>
+          <dt className="text-xs text-muted-foreground">name</dt><dd>{created.name}</dd>
+          <dt className="text-xs text-muted-foreground">report type</dt><dd className="font-mono">{created.report_type}</dd>
+          <dt className="text-xs text-muted-foreground">cron</dt><dd className="font-mono">{created.cron_expression}</dd>
+          <dt className="text-xs text-muted-foreground">plain english</dt><dd>{humanizeCron(created.cron_expression)}</dd>
+          <dt className="text-xs text-muted-foreground">recipients</dt><dd>{recipients.length} address{recipients.length === 1 ? "" : "es"}</dd>
+          <dt className="text-xs text-muted-foreground">active</dt><dd>{created.is_active ? "yes" : "no"}</dd>
+        </dl>
+      </AlertDescription>
+    </Alert>
   );
 }

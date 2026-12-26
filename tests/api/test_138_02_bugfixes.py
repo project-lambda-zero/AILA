@@ -152,7 +152,7 @@ async def test_health_endpoint_with_async_module_checks(
             )
 
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["status"] in ("healthy", "degraded", "unhealthy")
     # Check for the async check result
     assert "test_async_module_async_ping" in data["checks"]
@@ -225,7 +225,7 @@ async def test_systems_endpoint_returns_correct_shape(
     assert response.status_code == 200, (
         f"Expected 200, got {response.status_code}: {response.text}"
     )
-    data = response.json()
+    data = response.json()["data"]
 
     # SYS-04: These keys must always be present so the frontend can bind data?.items
     assert "items" in data, f"Response missing 'items' key: {data.keys()}"
@@ -285,7 +285,7 @@ async def test_systems_endpoint_always_has_items_key(
         )
 
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     # SYS-04: These keys must always be present for frontend binding to work
     assert "items" in data, "GET /systems must always return 'items' key"
     assert isinstance(data["items"], list), "'items' must be a list (not null/undefined)"

@@ -6,6 +6,7 @@
 import type { JSX } from "react";
 import { useEffect, useState } from "react";
 
+import { Card } from "@/components/ui/card";
 import type { WidgetProps } from "./types";
 
 export default function ClockWidget(_props: WidgetProps): JSX.Element {
@@ -25,16 +26,16 @@ export default function ClockWidget(_props: WidgetProps): JSX.Element {
   const utcTime = `${p(now.getUTCHours())}:${p(now.getUTCMinutes())}:${p(now.getUTCSeconds())}`;
 
   return (
-    <div className="widget-body widget-clock" role="region" aria-label="Clock content" tabIndex={0}>
+    <Card className="min-h-0 flex-1 justify-center gap-1.5 overflow-hidden rounded-none p-2.5 font-mono ring-0">
       <div>
-        <p className="widget-clock__zone">Local time</p>
-        <time className="widget-clock__time" dateTime={now.toISOString()}>{localTime}</time>
-        <p className="widget-body__meta">{localDate}</p>
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">local</div>
+        <div className="text-[22px] tracking-[0.05em] text-foreground tabular-nums">{localTime}</div>
+        <div className="text-[13px] tracking-[0.05em] text-muted-foreground tabular-nums">{localDate}</div>
       </div>
       <div>
-        <p className="widget-clock__zone">UTC</p>
-        <time className="widget-clock__time" dateTime={now.toISOString()}>{utcTime}</time>
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">utc</div>
+        <div className="text-[13px] tracking-[0.05em] text-muted-foreground tabular-nums">{utcTime}</div>
       </div>
-    </div>
+    </Card>
   );
 }

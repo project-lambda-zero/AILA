@@ -6,6 +6,7 @@ directly -- all wiring happens here.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -27,6 +28,7 @@ from aila.platform.modules import (
     action_id_for,
 )
 from aila.platform.runtime import ToolRegistry
+from aila.platform.services.branch_reaper import sweep_orphan_active_branches
 from aila.platform.tasks.sweeps import (
     SweepPriority,
     all_periodic_sweeps,
@@ -34,8 +36,15 @@ from aila.platform.tasks.sweeps import (
 )
 
 from .capabilities import CAPABILITY_DESCRIPTION, CAPABILITY_EXAMPLES
+from .contracts import (
+    ForensicsAnalysisPayload,
+    ForensicsInvestigationPayload,
+    ForensicsOptions,
+)
+from .db_models import ForensicsInvestigationBranchRecord, InvestigationRunRecord
 from .services.investigation_reconciler import sweep_investigations_reconcile
 from .services.stuck_healer import sweep_stuck_investigations
+from .workflow.panel.finalize import sweep_finalizable_panel_investigations
 
 __all__ = ["ForensicsModule", "create_module"]
 
@@ -70,6 +79,7 @@ class ForensicsModule(ModuleProtocol):
     """
 
     module_id = MODULE_ID
+    worker_tracks = ("forensics", "forensics_readiness")
     analyze_action_id = ANALYZE_ACTION_ID
     investigate_action_id = INVESTIGATE_ACTION_ID
 
@@ -179,6 +189,10 @@ class ForensicsModule(ModuleProtocol):
                 description=CAPABILITY_DESCRIPTION,
                 tools=["registry.systems", "ssh.command", *all_tool_keys()],
                 examples=list(CAPABILITY_EXAMPLES[:3]),
+                payload_model=ForensicsAnalysisPayload,
+                options_model=None,
+                risk="sensitive",
+                required_role="operator",
             ),
             ModuleCapabilityProfile(
                 module_id=self.module_id,
@@ -190,6 +204,10 @@ class ForensicsModule(ModuleProtocol):
                 ),
                 tools=["ssh.command", *all_tool_keys()],
                 examples=list(CAPABILITY_EXAMPLES[3:]),
+                payload_model=ForensicsInvestigationPayload,
+                options_model=ForensicsOptions,
+                risk="sensitive",
+                required_role="operator",
             ),
         ]
 
@@ -224,6 +242,27 @@ class ForensicsModule(ModuleProtocol):
                 },
             },
         }
+
+    async def finding_exists(self, finding_id: str, session: Any) -> bool:
+        """Return True when the project findings list has recorded ``finding_id``.
+
+        Forensics findings are derived from artifacts at read time and have
+        no table of their own. The findings list persists the initial
+        workflow row for each finding's fingerprint, stamped with the
+        project's team, so that row is the finding's persisted identity; the
+        session's team scope hides other teams' rows.
+        """
+        from sqlmodel import select
+
+        from aila.storage.db_models import FindingWorkflowRecord
+
+        row = (await session.exec(
+            select(FindingWorkflowRecord.id)
+            .where(FindingWorkflowRecord.module_id == self.module_id)
+            .where(FindingWorkflowRecord.finding_id == finding_id)
+            .limit(1),
+        )).first()
+        return row is not None
 
     async def register_tools(
         self,
@@ -265,23 +304,13 @@ class ForensicsModule(ModuleProtocol):
             from aila.modules.forensics.config_schema import ForensicsConfigSchema
             await registry.register(self.module_id, ForensicsConfigSchema)
 
-            # fix #131 -- forensics.llm_model is a module-scoped operator
-            # override, resolved live via ``ConfigRegistry.get("forensics",
-            # "llm_model")`` at each LLM call site. The earlier bootstrap
-            # copied this value into per-task-type ``os.environ`` entries
-            # so it could ride the platform LLM router's env-first
-            # resolution chain, but that write poisoned the chain for the
-            # matching ``platform.llm_model_forensics_*`` keys: a later
-            # ``PUT /config/platform/llm_model_forensics_freeflow`` could
-            # not win against the env variable this bootstrap seeded. The
-            # write is removed. Operators pin a forensics-specific model
-            # via ``PUT /config/platform/llm_model_forensics_freeflow``
-            # (or resolver / writeup) directly, which participates in
-            # the standard env > DB > default chain with cross-process
-            # Redis invalidation. The ``forensics.llm_model`` field
-            # remains registered so it can be listed / set through the
-            # config API for downstream consumers that want a single
-            # module-scoped knob.
+            # Forensics agents pick their model through the platform per
+            # task type keys (``platform.llm_model_forensics_freeflow``,
+            # ``_resolver``, ``_writeup``, falling back to
+            # ``platform.llm_default_model``), resolved env > DB > default
+            # with cross-process invalidation. The module namespace has no
+            # model key, and registration never writes model ids into
+            # ``os.environ`` (#131: that shadowed later config writes).
 
         for spec in iter_tool_specs():
             tool_registry.register(spec.key(), spec.factory(settings))
@@ -398,18 +427,19 @@ class ForensicsModule(ModuleProtocol):
         return {}
 
     async def seed_prompts(self) -> int:
-        """RFC-09 activation: seed the forensics free-flow prompts into the
-        version store and set production aliases where none exist.
+        """RFC-09 activation: seed the forensics free-flow and panel prompts
+        into the version store and set production aliases where none exist.
 
         Discovered by :func:`aila.platform.prompts.bootstrap.seed_module_prompts`
         at app startup. Delegates to
         :func:`aila.modules.forensics.agents.investigator.seed_prompt_versions`
-        so the prompt inventory lives with the agent that consumes it --
+        and :func:`aila.modules.forensics.agents.panel_prompts.seed_prompt_versions`
+        so each prompt inventory lives with the agent that consumes it --
         same shape vr and malware use.
         """
-        from .agents.investigator import seed_prompt_versions
+        from .agents import investigator, panel_prompts
 
-        return await seed_prompt_versions()
+        return await investigator.seed_prompt_versions() + await panel_prompts.seed_prompt_versions()
 
     def health_checks(self) -> dict[str, object]:
         """Return SSH reachability probe callable for the platform health router.
@@ -509,8 +539,28 @@ def _register_forensics_periodic_sweeps() -> None:
     the registry in an autouse fixture automatically re-register on
     the next ``create_module()`` call.
     """
-    if "forensics.stuck_healer" in all_periodic_sweeps():
+    if "forensics.finalize" in all_periodic_sweeps():
         return
+
+    # Close branches left active after their investigation became terminal.
+    # The shared reaper binds module models only; it contains no module logic.
+    register_periodic_sweep(
+        "forensics.branch_reaper",
+        partial(
+            sweep_orphan_active_branches,
+            branch_model=ForensicsInvestigationBranchRecord,
+            investigation_model=InvestigationRunRecord,
+        ),
+        order=SweepPriority.ORPHAN_BRANCH_REAPER,
+    )
+
+    # Settle a panel after its last branch closes, including when the worker
+    # stopped between branch closure and the emit state's finalize call.
+    register_periodic_sweep(
+        "forensics.finalize",
+        sweep_finalizable_panel_investigations,
+        order=SweepPriority.NO_FINDING_SYNTHESIS,
+    )
 
     # forensics.stuck_healer -- RFC-07 #31 criterion 6. Detects
     # investigations stuck at ``running`` with no live task and no
@@ -525,8 +575,8 @@ def _register_forensics_periodic_sweeps() -> None:
     )
 
     # forensics.investigation_reconciler -- RFC-07 reconcile wave (L3.4):
-    # the investigation-scoped reconciler authority pass. Runs AFTER
-    # stall(500) / stuck(600) as the last-resort convergence step: it
+    # the investigation-scoped reconciler authority pass. Runs after
+    # stall recovery (500) and stuck healing (600) as the last-resort step: it
     # reconciles every task + cursor of each non-terminal, non-paused
     # investigation and drives recovery (same-job-id resume or full
     # re-enqueue) when the row is RUNNING/CREATED-but-dead, so no path

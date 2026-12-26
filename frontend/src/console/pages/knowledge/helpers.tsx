@@ -7,27 +7,17 @@ import CodeBlock from "../CodeBlock";
 import StructuredValue from "../StructuredValue";
 
 function Prose({ text }: { text: string }): JSX.Element {
-  return <div className="knowledge-prose">{text}</div>;
+  return <div className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">{text}</div>;
 }
 
 export function ContentBody({ text }: { text: string }): JSX.Element {
-  if (text === "") return <span className="knowledge-muted">None</span>;
+  if (text === "") return <span className="text-muted-foreground">None</span>;
 
   const trimmed = text.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (parsed !== null && typeof parsed === "object") {
-        return (
-          <div className="knowledge-structured-content">
-            <StructuredValue value={parsed} />
-            <details className="knowledge-raw-json">
-              <summary>Raw JSON</summary>
-              <CodeBlock code={trimmed} language="json" />
-            </details>
-          </div>
-        );
-      }
+      if (parsed !== null && typeof parsed === "object") return <StructuredValue value={parsed} />;
     } catch {
       // JSON-shaped prose remains readable prose when it is not valid JSON.
     }
@@ -41,38 +31,23 @@ export function ContentBody({ text }: { text: string }): JSX.Element {
     const before = text.slice(cursor, match.index).trim();
     if (before) blocks.push(<Prose key={`prose-${cursor}`} text={before} />);
     blocks.push(
-      <div className="knowledge-code" key={`code-${match.index}`}>
-        <CodeBlock code={match[2].replace(/\n$/, "")} language={match[1].trim() || undefined} />
-      </div>,
+      <CodeBlock
+        key={`code-${match.index}`}
+        code={match[2].replace(/\n$/, "")}
+        language={match[1].trim() || undefined}
+      />,
     );
     cursor = match.index + match[0].length;
   }
   if (blocks.length > 0) {
     const remaining = text.slice(cursor).trim();
     if (remaining) blocks.push(<Prose key={`prose-${cursor}`} text={remaining} />);
-    return <div className="knowledge-content-blocks">{blocks}</div>;
+    return <div className="flex min-w-0 flex-col gap-2">{blocks}</div>;
+  }
+  if (text.length > 4000 || /[\r\n]/.test(text)) {
+    return <pre className="m-0 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[13px] leading-normal text-foreground">{text}</pre>;
   }
   return <Prose text={text} />;
-}
-
-export function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) {
-    try {
-      const parsed: unknown = JSON.parse(error.message);
-      if (typeof parsed === "string") return parsed;
-      if (parsed && typeof parsed === "object") {
-        const detail = "detail" in parsed ? parsed.detail : null;
-        const message = "message" in parsed ? parsed.message : null;
-        if (typeof detail === "string") return detail;
-        if (typeof message === "string") return message;
-        return "The note could not be stored. Your input is preserved; try again.";
-      }
-    } catch {
-      // Plain-text errors are already readable.
-    }
-    return error.message;
-  }
-  return "The note could not be stored. Your input is preserved; try again.";
 }
 
 export function fmtScore(score: number): string {
@@ -87,5 +62,5 @@ export function fmtInt(n: number): string {
 
 export function ellipsize(text: string, max = 140): string {
   const single = text.replace(/\s+/g, " ").trim();
-  return single.length <= max ? single : `${single.slice(0, max - 1)}\u2026`;
+  return single.length <= max ? single : `${single.slice(0, max - 1)}…`;
 }

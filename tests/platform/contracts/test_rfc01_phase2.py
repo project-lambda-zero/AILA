@@ -169,3 +169,27 @@ def test_concrete_mro_preserves_team_scoped_order() -> None:
             assert mro.index(TeamScopedMixin) < mro.index(SQLModel), (
                 f"{concrete.__name__}: TeamScopedMixin must precede SQLModel in MRO"
             )
+
+
+def test_every_outcome_concrete_shares_content_signature_column() -> None:
+    from aila.modules._template.db_models.outcome import (
+        TemplateInvestigationOutcomeRecord,
+    )
+    from aila.modules.forensics.db_models.outcome import (
+        ForensicsInvestigationOutcomeRecord,
+    )
+    from aila.modules.malware.db_models.outcome import (
+        MalwareInvestigationOutcomeRecord,
+    )
+
+    models = (
+        VRInvestigationOutcomeRecord,
+        MalwareInvestigationOutcomeRecord,
+        TemplateInvestigationOutcomeRecord,
+        ForensicsInvestigationOutcomeRecord,
+    )
+    for model in models:
+        assert "content_signature" in model.model_fields
+        column = model.__table__.c.content_signature
+        assert column.type.length == 64
+        assert column.nullable

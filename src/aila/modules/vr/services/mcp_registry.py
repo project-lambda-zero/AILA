@@ -28,16 +28,6 @@ __all__ = [
 
 MCP_SERVERS: tuple[dict[str, str], ...] = (
     {
-        "id": "icuhub",
-        "name": "icuhub",
-        "description": "Standalone security operations integration hub with tenant-scoped dynamic read and governed action tools.",
-        "env_var": "ICUHUB_URL",
-        "config_key": "icuhub_base_url",
-        "config_namespace": "platform",
-        "default_url": "http://127.0.0.1:8080",
-        "transport": "mcp-http",
-    },
-    {
         "id": "audit_mcp",
         "name": "audit-mcp",
         "description": (
@@ -118,7 +108,6 @@ MODULE_CAPABILITIES: dict[str, tuple[str, ...]] = {
 # endpoint; the map here is only the initial fallback the researcher
 # uses when a catalog row is missing a ``capability_tags`` set.
 SERVER_CAPABILITY_DEFAULTS: dict[str, tuple[str, ...]] = {
-    "icuhub": ("security_integrations",),
     "audit_mcp": ("source_audit",),
     "reverser_belt": ("binary_audit",),
     "rea": ("binary_audit",),

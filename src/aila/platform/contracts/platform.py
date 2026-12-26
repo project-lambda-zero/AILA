@@ -67,9 +67,15 @@ class AsyncTaskQueue(Protocol):
         fn: Callable[..., Any],
         kwargs: dict[str, Any],
         depends_on: list[str] | None = None,
-        user_id: str = "system",
+        user_id: str | None = None,
         group_id: str = "system",
         team_id: str | None = None,
+        owner_user_id: str | None = None,
+        execution_user_id: str | None = None,
+        icuhub_grant_id: str | None = None,
+        recover_identity: bool = False,
+        bypass_dedup: bool = False,
+        defer_seconds: float = 0.0,
     ) -> TaskHandle:
         """Submit a background task; returns a TaskHandle for status polling."""
         ...

@@ -144,7 +144,7 @@ class TestHealthStateMachine:
         with _patch_critical_infra_up():
             resp = await health_client.get("/health")
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "healthy"
         assert body["checks"]["database"]["status"] == "up"
 
@@ -164,7 +164,7 @@ class TestHealthStateMachine:
         with _patch_critical_infra_up():
             resp = await health_client.get("/health")
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "healthy"
 
     @pytest.mark.asyncio
@@ -181,7 +181,7 @@ class TestHealthStateMachine:
         with _patch_critical_infra_up():
             resp = await health_client.get("/health")
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "degraded", (
             f"Expected 'degraded' for DB up + module down, got '{body['status']}'"
         )
@@ -200,7 +200,7 @@ class TestHealthStateMachine:
         with _patch_critical_infra_up():
             resp = await health_client.get("/health")
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "degraded"
 
     @pytest.mark.asyncio
@@ -221,7 +221,7 @@ class TestHealthStateMachine:
         with _patch_critical_infra_up():
             resp = await health_client.get("/health")
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "degraded"
 
     @pytest.mark.asyncio
@@ -236,7 +236,7 @@ class TestHealthStateMachine:
             resp = await health_client.get("/health")
 
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "unhealthy"
         assert body["checks"]["database"]["status"] == "down"
 
@@ -256,7 +256,7 @@ class TestHealthStateMachine:
             resp = await health_client.get("/health")
 
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "unhealthy"
 
     @pytest.mark.asyncio
@@ -277,7 +277,7 @@ class TestHealthStateMachine:
             resp = await health_client.get("/health")
 
         assert resp.status_code == 200
-        body = resp.json()
+        body = resp.json()["data"]
         assert body["status"] == "unhealthy"
 
 

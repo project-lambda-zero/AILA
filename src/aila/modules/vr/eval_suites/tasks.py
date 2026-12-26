@@ -4,7 +4,7 @@
 investigation per benchmark task). ``run_vr_eval_collect`` scores the run
 once its investigations have finished. Both are module-prefixed so they do
 not collide with other modules' task names on the shared ARQ function table
-(CLAUDE.md #19).
+(see the qualified-name contract in ``docs/TASK_QUEUE_OPS.md``).
 """
 from __future__ import annotations
 

@@ -15,6 +15,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
+import pytest
+
 from aila.modules.vulnerability.config_schema import VulnerabilityConfigSchema
 from aila.modules.vulnerability.contracts import (
     CVEKnowledge,
@@ -23,7 +26,7 @@ from aila.modules.vulnerability.contracts import (
     VulnerabilityMatch,
 )
 from aila.modules.vulnerability.services.intel import IntelService, _select_primary_cvss_metric
-from aila.platform.exceptions import RateLimitError
+from aila.platform.exceptions import RateLimitError, UpstreamError
 
 # Cache freshness now enforces cve_cache_ttl_hours, so cached payloads must carry
 # a recent last_synced_at to be treated as a hit (previously keep-forever).
@@ -367,7 +370,6 @@ class TestFetchFromNvd:
         # NOTE: production catches AILAError (not bare Exception).
         # ConnectionError is not an AILAError, so use an AILA-derived error
         # subclass to exercise the "generic" fallback branch.
-        from aila.platform.exceptions import UpstreamError
         service = _make_service(nvd_side_effect=UpstreamError("Connection refused"))
 
         result = await service._fetch_from_nvd("CVE-2023-CONN")
@@ -410,6 +412,88 @@ class TestFetchFromNvd:
         service = _make_service(nvd_return=payload)
         result = await service._fetch_from_nvd("CVE-2023-NOEN")
         assert result.description == ""
+
+
+class TestFetchCveIntelUpstreamErrors:
+    @staticmethod
+    def _status_error(status_code: int) -> httpx.HTTPStatusError:
+        request = httpx.Request("GET", "https://services.nvd.nist.gov/rest/json/cves/2.0")
+        return httpx.HTTPStatusError(
+            f"NVD returned {status_code}",
+            request=request,
+            response=httpx.Response(status_code, request=request),
+        )
+
+    async def test_nvd_404_is_an_unresolvable_cve(self):
+        service = _make_service(nvd_side_effect=self._status_error(404))
+
+        assert await service.fetch_cve_intel("CVE-2099-99999") is None
+
+    @pytest.mark.parametrize("action", ["epss_lookup", "kev_catalog"])
+    async def test_epss_kev_404_is_not_an_unresolvable_cve(self, action: str):
+        error = self._status_error(404)
+        if action == "epss_lookup":
+            service = _make_service(epss_side_effect=error)
+        else:
+            service = _make_service(kev_side_effect=error)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await service.fetch_cve_intel("CVE-2024-1234")
+        assert caught.value.response.status_code == 404
+        service.nvd_tool.forward.assert_not_awaited()
+
+    async def test_cache_404_is_not_an_unresolvable_cve(self):
+        service = _make_service()
+        service.cache_tool.forward.side_effect = self._status_error(404)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await service.fetch_cve_intel("CVE-2024-1234")
+        assert caught.value.response.status_code == 404
+
+    @staticmethod
+    def _cached_fallback(cve_id: str) -> dict:
+        payload = _make_service()._build_fallback_intel(
+            cve_id,
+            "NVD temporarily unavailable",
+            reason="nvd_lookup_error",
+        ).model_dump(mode="json")
+        payload["last_synced_at"] = _FRESH_TS
+        return payload
+
+    async def test_cached_fallback_without_nvd_data_is_unresolved(self):
+        cve_id = "CVE-2024-1234"
+        service = _make_service(cache_batch_return={cve_id: self._cached_fallback(cve_id)})
+
+        assert await service.fetch_cve_intel(cve_id) is None
+        service.nvd_tool.forward.assert_not_awaited()
+
+    async def test_cached_fallback_force_refresh_uses_current_nvd_404(self):
+        cve_id = "CVE-2024-1234"
+        service = _make_service(
+            nvd_side_effect=self._status_error(404),
+            cache_batch_return={cve_id: self._cached_fallback(cve_id)},
+        )
+
+        assert await service.fetch_cve_intel(cve_id, force_refresh=True) is None
+        service.nvd_tool.forward.assert_awaited_once_with(action="nvd_lookup", cve_id=cve_id)
+
+    @pytest.mark.parametrize("status_code", [400, 500, 503])
+    async def test_other_nvd_http_failures_are_not_hidden(self, status_code: int):
+        service = _make_service(nvd_side_effect=self._status_error(status_code))
+
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await service.fetch_cve_intel("CVE-2024-1234")
+        assert caught.value.response.status_code == status_code
+
+    @pytest.mark.parametrize(
+        "error",
+        [RateLimitError("rate limited"), UpstreamError("upstream unavailable")],
+    )
+    async def test_provider_failures_are_not_hidden_as_missing_cves(self, error: Exception):
+        service = _make_service(nvd_side_effect=error)
+
+        with pytest.raises(type(error)):
+            await service.fetch_cve_intel("CVE-2024-1234")
 
 
 # ===========================================================================
@@ -514,7 +598,6 @@ class TestEnrich:
         """EPSS failure should be swallowed; enrichment continues."""
         # Production catches AILAError inside enrich(), so raise an AILA-derived
         # error to exercise the "swallow and continue" branch.
-        from aila.platform.exceptions import UpstreamError
         nvd_payload = _make_nvd_payload(cve_id="CVE-2023-EPSSFAIL", metrics={})
         service = _make_service(
             nvd_return=nvd_payload,
@@ -528,7 +611,6 @@ class TestEnrich:
 
     async def test_kev_failure_does_not_block_enrichment(self):
         """KEV failure should be swallowed; enrichment continues."""
-        from aila.platform.exceptions import UpstreamError
         nvd_payload = _make_nvd_payload(cve_id="CVE-2023-KEVFAIL", metrics={})
         service = _make_service(
             nvd_return=nvd_payload,
@@ -797,7 +879,6 @@ class TestEnrichCveIds:
         """When both EPSS and KEV fail, enrichment still completes."""
         # Production catches AILAError, so use an AILA-derived error to exercise
         # the fallback branch (a bare RuntimeError would propagate uncaught).
-        from aila.platform.exceptions import UpstreamError
         nvd_payload = _make_nvd_payload(cve_id="CVE-2023-BOTHFAIL", metrics={})
         service = _make_service(
             nvd_return=nvd_payload,

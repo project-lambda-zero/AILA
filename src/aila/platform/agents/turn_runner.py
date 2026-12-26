@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -39,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select as _select
 
 from aila.platform.agents.sibling_consensus import inject_sibling_consensus
+from aila.platform.agents.tool_execution import parse_command
 from aila.platform.agents.turn_helpers import (
     auto_resolve_live_on_terminal,
     decode_case_state,
@@ -58,12 +60,23 @@ from aila.platform.llm.idempotency_cache import (
     make_request_key,
     store_response,
 )
+from aila.platform.mcp.icuhub_gateway import list_current_icuhub_tool_specs
+from aila.platform.mcp.icuhub_safety import (
+    IcuHubSecretArgumentError,
+    assert_safe_agent_arguments,
+    redact_icuhub_sensitive,
+)
 from aila.platform.routing.persona_model import resolve_effective_task_type
 from aila.platform.services.ledger import LedgerPermissionError, LedgerService
 from aila.platform.services.oracle import Oracle, OracleError
 from aila.platform.uow import UnitOfWork
 
-__all__ = ["AgentTurnResult", "AgentTurnRunnerBase", "UnresolvedHypGateProse"]
+__all__ = [
+    "AgentTurnResult",
+    "AgentTurnRunnerBase",
+    "UnresolvedHypGateProse",
+    "guard_personal_tool_decision",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -77,6 +90,60 @@ _log = logging.getLogger(__name__)
 # window and matches the RFC-12 Phase 1 refresh-query ceiling VR
 # uses on the private retrieved path.
 _RFC24_QUERY_MAX_CHARS = 2000
+
+
+def guard_personal_tool_decision(
+    decision: ReasoningTurnDecision,
+) -> ReasoningTurnDecision:
+    """Reject unsafe personal tool arguments before any decision persistence.
+
+    The returned decision carries a recursively redacted command projection.
+    Non-ICUHUB commands are returned byte-for-byte unchanged. A malformed
+    command that nevertheless names ICUHUB fails closed because its argument
+    boundary cannot be established safely.
+    """
+    raw = decision.command or ""
+    if not raw.strip():
+        return decision
+    parsed = parse_command(raw)
+    if parsed is None:
+        if re.search(r"(?<![A-Za-z0-9_])icuhub(?:\.|\b)", raw):
+            raise IcuHubSecretArgumentError(
+                "Personal ICUHUB tool command must have valid tool and argument fields"
+            )
+        return decision
+    tool_id, arguments = parsed
+    server_id, separator, operation = tool_id.partition(".")
+    if server_id != "icuhub":
+        return decision
+    if not separator or not operation:
+        raise IcuHubSecretArgumentError("Personal ICUHUB tool name is incomplete")
+    assert_safe_agent_arguments(arguments, tool_name=operation)
+    safe_command = json.dumps(
+        {
+            "tool": tool_id,
+            "args": redact_icuhub_sensitive(arguments),
+        },
+        separators=(",", ":"),
+        default=str,
+    )
+    if safe_command == raw:
+        return decision
+    return decision.model_copy(update={"command": safe_command})
+
+
+def _answer_cites_hypothesis(answer: Any, hyp_id: str) -> bool:
+    """True when ``hyp_id`` occurs in ``answer`` as an exact token.
+
+    Exact token: a case-sensitive occurrence of the id that is not
+    immediately preceded or followed by ``[A-Za-z0-9_-]``. ``h1`` is
+    cited by ``h1``, ``(h1)``, ``h1.`` or ``h1,`` but not by ``h10``,
+    ``h1_b``, ``xh1`` or ``h1-b``. A non-string answer cites nothing.
+    """
+    if not isinstance(answer, str) or not hyp_id:
+        return False
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(hyp_id)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, answer) is not None
 
 
 def _rfc24_query_from_case_state(case_state: Any) -> str:
@@ -266,6 +333,7 @@ class AgentTurnRunnerBase:
         inv: Any,
         target_snapshot: dict[str, Any] | None,
         case_state: Any,
+        turn_number: int,
     ) -> None:
         """RFC-12 Phase 1: per-pivot refresh of the RETRIEVED prompt tier.
 
@@ -276,7 +344,7 @@ class AgentTurnRunnerBase:
         the prompt is built. Best-effort by contract: an override must swallow
         its own failures and never raise into the turn.
         """
-        del inv, target_snapshot, case_state
+        del inv, target_snapshot, case_state, turn_number
         return None
 
     async def _rfc24_populate_retrieved_tier(
@@ -412,7 +480,9 @@ class AgentTurnRunnerBase:
         provider = KnowledgeRetrievalProvider()
         try:
             sections = await provider.fetch(request)
-        except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        except (
+            SQLAlchemyError, ImportError, OSError, RuntimeError, ValueError, TypeError,
+        ) as exc:
             _log.debug(
                 "%s: rfc24 retrieved-tier fetch failed inv=%s branch=%s "
                 "(%s: %s); assembling prompt without RETRIEVED tier",
@@ -550,8 +620,6 @@ class AgentTurnRunnerBase:
         turn_number: int,
         session: AsyncSession,
         case_state: Any,
-        *,
-        new_case_state: Any = None,
     ) -> None:
         """Append the turn's capped ledger writes inside the post-turn UoW.
 
@@ -610,65 +678,42 @@ class AgentTurnRunnerBase:
                     session=session,
                 )
         else:
-            # Audit & deep analysis phases: auto-promote strong/exact hypotheses
-            # with concrete taint/mechanism to shared ledger discoveries marked
-            # with source="taint_confirmed". This allows downstream gated exploit
-            # states (poc_development, exploit_primitive_composition, filter_bypass)
-            # to activate in discovery-driven graphs without requiring manual
-            # ledger_writes JSON emission.
+            # Audit & deep analysis phases: auto-promote hypotheses carrying
+            # concrete confirmed_by provenance to shared ledger discoveries.
+            # Plausibility or model confidence alone is not confirmation.
             for hyp in decision.hypotheses:
                 hid = (hyp.id or "").strip()
                 if not hid:
                     continue
-                conf = getattr(decision, "confidence", None) or "strong"
-                if conf in ("exact", "strong") or bool(hyp.why_plausible):
-                    discovery_id = await service.append_general(
-                        self.investigation_id,
-                        self.branch_id,
-                        "discovery",
-                        {
-                            "hypothesis_id": hid,
-                            "claim": hyp.claim,
-                            "why_plausible": hyp.why_plausible,
-                            "kill_criterion": hyp.kill_criterion,
-                            "source": "taint_confirmed",
-                            "phase_mission": phase_mission[:64] if phase_mission else "audit",
-                        },
-                        idempotency_key=f"{self.branch_id}:discovery:{hid}",
-                        session=session,
-                    )
-                    # A3 / Contract C2: stamp taint-confirmed provenance on
-                    # the authoritative in-memory hypothesis so this turn's
-                    # single case_state_json write (see fix §103 below)
-                    # carries the confirmed_by marker into the persisted
-                    # branch row. new_case_state is the post-absorb state
-                    # the caller will encode inside this same UoW, so
-                    # mutating its hypotheses list is what makes the
-                    # provenance durable. Only set when confirmed_by is
-                    # currently empty -- a prior agent-supplied cite (a
-                    # concrete file:line) is more informative than the
-                    # discovery id marker and must not be overwritten.
-                    if new_case_state is not None and discovery_id is not None:
-                        target_hyps = getattr(
-                            new_case_state, "hypotheses", None,
-                        ) or []
-                        for target in target_hyps:
-                            if getattr(target, "id", "") != hid:
-                                continue
-                            existing = (
-                                getattr(target, "confirmed_by", "") or ""
-                            ).strip()
-                            if not existing:
-                                target.confirmed_by = (
-                                    f"taint-confirmed discovery {int(discovery_id)}"
-                                )
-                            break
+                confirmed_by = (getattr(hyp, "confirmed_by", "") or "").strip()
+                if not confirmed_by:
+                    continue
+                await service.append_general(
+                    self.investigation_id,
+                    self.branch_id,
+                    "discovery",
+                    {
+                        "hypothesis_id": hid,
+                        "claim": hyp.claim,
+                        "why_plausible": hyp.why_plausible,
+                        "kill_criterion": hyp.kill_criterion,
+                        "confirmed_by": confirmed_by,
+                        "source": "taint_confirmed",
+                        "phase_mission": phase_mission[:64] if phase_mission else "audit",
+                    },
+                    idempotency_key=f"{self.branch_id}:discovery:{hid}",
+                    session=session,
+                )
         writes = decision.ledger_writes[:_MAX_LEDGER_WRITES_PER_TURN]
         if not writes:
             return
         for index, write in enumerate(writes):
             # An empty-payload ledger write carries no information and only creates a noise row, so it is dropped at the source.
             if not write.payload:
+                _log.warning(
+                    "ledger write dropped: empty payload inv=%s branch=%s turn=%d index=%d kind=%s",
+                    self.investigation_id, self.branch_id, turn_number, index, write.kind,
+                )
                 continue
             kind = write.kind
             if in_recon and kind == "note":
@@ -744,6 +789,21 @@ class AgentTurnRunnerBase:
                 # request id does not exist; skip without failing the turn.
                 continue
 
+    def _maybe_reject_unsupported_action(
+        self, *, decision: Any, case_state: Any, turn_number: int,
+    ) -> Any:
+        """Reject a schema-valid action this module has no handler for.
+
+        Runs first after the decision is validated, before any gate. A
+        module that does not implement an action in the shared
+        ``ReasoningAction`` set overrides this to write a corrective
+        ``_directive.*`` observable into ``case_state`` and return the
+        decision (its payload mapper then records the explicit error).
+        Default: every action is supported.
+        """
+        del case_state, turn_number
+        return decision
+
     def _maybe_reject_fanout_submit(
         self, *, decision: Any, inv: Any, case_state: Any, turn_number: int,
     ) -> Any:
@@ -798,9 +858,13 @@ class AgentTurnRunnerBase:
         """Intercept any terminal submit emitted while live hypotheses
         remain unresolved.
 
-        A hypothesis is resolved by this turn when it appears in
-        ``decision.rejected[]`` with the same id. Anything in
-        ``case_state.hypotheses`` whose id is not in that set is an
+        A hypothesis is resolved by this turn when either:
+          - it appears in ``decision.rejected[]`` with the same id, or
+          - its id is cited in ``decision.answer`` as an exact token
+            (see :func:`_answer_cites_hypothesis`), which is the
+            "fold the hypothesis into your answer" option the directive
+            offers.
+        Anything in ``case_state.hypotheses`` that is neither is an
         unresolved live hypothesis.
 
         Three-way outcome:
@@ -822,7 +886,12 @@ class AgentTurnRunnerBase:
 
         live_ids = [h.id for h in case_state.hypotheses if h.id]
         newly_rejected_ids = {r.id for r in decision.rejected if r.id}
-        unresolved = [hid for hid in live_ids if hid not in newly_rejected_ids]
+        unresolved = [
+            hid
+            for hid in live_ids
+            if hid not in newly_rejected_ids
+            and not _answer_cites_hypothesis(decision.answer, hid)
+        ]
 
         if not unresolved:
             # Passes the gate. Clear any prior rejection counter so a
@@ -1019,6 +1088,20 @@ class AgentTurnRunnerBase:
         del outcome_id
         raise NotImplementedError
 
+    def _resolve_live_hypotheses_on_terminal(
+        self,
+        *,
+        case_state: ReasoningCaseState,
+        turn_number: int,
+        outcome_kind: str,
+    ) -> None:
+        """Close remaining live hypotheses using the module's terminal semantics."""
+        auto_resolve_live_on_terminal(
+            case_state,
+            turn=turn_number,
+            outcome_kind=outcome_kind,
+        )
+
     async def _handle_edit_outcome(self, decision: Any) -> str | None:
         """Apply an ``edit_outcome`` action, returning an edit-state label.
 
@@ -1138,11 +1221,20 @@ class AgentTurnRunnerBase:
             target_kind=(target_snapshot or {}).get("kind"),
             primary_language=(target_snapshot or {}).get("primary_language"),
         )
+        # Personal ICUHUB tools are resolved from the execution context on
+        # EVERY turn. They never enter the process-global bridge/adapter
+        # registries, and an unlinked/system execution receives no tools.
+        personal_specs = await list_current_icuhub_tool_specs()
+        if personal_specs:
+            tool_specs = {**tool_specs, "icuhub": personal_specs}
+        elif "icuhub" in tool_specs:
+            tool_specs = {key: value for key, value in tool_specs.items() if key != "icuhub"}
         # RFC-12 Phase 1: refresh the RETRIEVED tier on the branch's current
         # focus before the prompt is built, so recalled knowledge tracks the
         # live pivot instead of the boot question. No-op by default.
         await self._refresh_retrieved_knowledge(
             inv=inv, target_snapshot=target_snapshot, case_state=case_state,
+            turn_number=turn_number,
         )
         # RFC-24 step 3+4: populate the assembler's RETRIEVED tier from
         # the per-investigation observation namespaces + shared
@@ -1296,6 +1388,16 @@ class AgentTurnRunnerBase:
                 f"turn={turn_number}) -- logic bug",
             )
 
+        # This is the structured-decision boundary: rejection happens before
+        # absorb(), idempotency storage, message mapping, or any branch write.
+        decision = guard_personal_tool_decision(decision)
+
+        decision = self._maybe_reject_unsupported_action(
+            decision=decision,
+            case_state=case_state,
+            turn_number=turn_number,
+        )
+
         # ── variant_hunt submit gate ────────────────────────────────────
         # When the agent terminal-submits on a kind=variant_hunt
         # investigation, the dispatcher spawns ONE CHILD investigation
@@ -1330,8 +1432,9 @@ class AgentTurnRunnerBase:
         # on the payload so the operator can audit and the agent
         # doesn't loop forever.
         # Pre-submit: every live hypothesis must be either explicitly
-        # rejected (in decision.rejected[]) or folded into the answer
-        # as supported evidence. Runs BEFORE the variant_hunt gate so
+        # rejected (in decision.rejected[]) or cited in the answer as an
+        # exact id token (folded in as supported evidence; see
+        # _answer_cites_hypothesis). Runs BEFORE the variant_hunt gate so
         # the agent fixes the hypothesis-resolution issue first; once
         # resolved cleanly, the variant_hunt gate (if applicable)
         # evaluates against the cleaned decision.
@@ -1474,6 +1577,10 @@ class AgentTurnRunnerBase:
                 "action": "reasoning",
                 "command": "",
                 "script_content": "",
+                "payload": {
+                    **(decision.payload or {}),
+                    "_loop_gate_no_op": True,
+                },
             })
 
         # Recall durable-history backing. When the agent recalls a key
@@ -1627,7 +1734,6 @@ class AgentTurnRunnerBase:
 
             await self._post_ledger_writes(
                 decision, persisted_turn, uow.session, case_state,
-                new_case_state=new_case_state,
             )
             await self._post_ledger_approvals(decision, uow.session)
 
@@ -1635,16 +1741,13 @@ class AgentTurnRunnerBase:
                 outcome_kind = self._terminal_outcome_kind(decision)
                 new_payload = self._outcome_payload(decision)
                 new_confidence = to_outcome_confidence(decision).value
-                # Auto-reject any hypothesis still in `hypotheses` at
-                # submit time. The agent had every prior turn to call
-                # reject_hypothesis manually; whatever survives to the
-                # terminal turn is "unresolved" and stays "live" in the
-                # frontend forever unless we close it here. Carries an
-                # explicit reason so the audit trail shows it was
-                # auto-closed rather than reasoned-through.
-                auto_resolve_live_on_terminal(
-                    new_case_state,
-                    turn=persisted_turn,
+                # Close any hypothesis still in `hypotheses` at submit
+                # time. The module hook records negative closes as explicit
+                # disproofs and retains neutral resolution for other kinds,
+                # so no claim remains live after the terminal transition.
+                self._resolve_live_hypotheses_on_terminal(
+                    case_state=new_case_state,
+                    turn_number=persisted_turn,
                     outcome_kind=outcome_kind.value,
                 )
                 outcome_id = await self._upsert_canonical_outcome(

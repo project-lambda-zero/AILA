@@ -42,6 +42,7 @@ from aila.platform.contracts.enums import (
 )
 from aila.platform.services.knowledge import KnowledgeService
 from aila.platform.services.knowledge_router import Route
+from aila.platform.services.team_scope import team_context_scope
 from aila.platform.uow import UnitOfWork
 from aila.storage.registry import ConfigRegistry
 
@@ -501,27 +502,30 @@ class PatternStoreBase:
         the v1.1 success-rate tracker has the base counters ready.
         """
         model = self._record_model
-        # Stage 1 -- structured candidate pool
-        async with UnitOfWork() as uow:
-            stmt = _select(model).where(
-                model.status == PatternStatus.ACTIVE.value,
-            )
-            scope_chain = [
-                PatternScope.WORKSPACE.value,
-                PatternScope.TEAM.value,
-                PatternScope.GLOBAL.value,
-            ]
-            stmt = stmt.where(model.scope.in_(scope_chain))
-            stmt = stmt.where(
-                (model.scope != PatternScope.WORKSPACE.value)
-                | (model.workspace_id == workspace_id),
-            )
-            if team_id:
-                stmt = stmt.where(
-                    (model.scope != PatternScope.TEAM.value)
-                    | (model.team_id == team_id),
+        # Stage 1 -- structured candidate pool. GLOBAL patterns are shared
+        # cross-team by contract, so the ambient team listener must not add
+        # a second team_id predicate on top of the explicit scope chain.
+        with team_context_scope(None):
+            async with UnitOfWork() as uow:
+                stmt = _select(model).where(
+                    model.status == PatternStatus.ACTIVE.value,
                 )
-            rows = (await uow.session.exec(stmt)).all()
+                scope_chain = [
+                    PatternScope.WORKSPACE.value,
+                    PatternScope.TEAM.value,
+                    PatternScope.GLOBAL.value,
+                ]
+                stmt = stmt.where(model.scope.in_(scope_chain))
+                stmt = stmt.where(
+                    (model.scope != PatternScope.WORKSPACE.value)
+                    | (model.workspace_id == workspace_id),
+                )
+                if team_id:
+                    stmt = stmt.where(
+                        (model.scope != PatternScope.TEAM.value)
+                        | (model.team_id == team_id),
+                    )
+                rows = (await uow.session.exec(stmt)).all()
 
         # Split into positive + negative candidate pools by trust_tier.
         # NEGATIVE patterns are RFC-08 poisoning-defense priors: they
@@ -682,18 +686,21 @@ class PatternStoreBase:
                 results = penalised
 
         # Update usage counters for retrieved patterns (single-shot UoW).
+        # The ids came from the authorized pool above; clear the listener so
+        # cross-team GLOBAL hits are counted rather than silently skipped.
         if results:
             now = utc_now()
             ids = [r.pattern.id for r in results]
-            async with UnitOfWork() as uow:
-                update_rows = (await uow.session.exec(
-                    _select(model).where(model.id.in_(ids)),
-                )).all()
-                for ur in update_rows:
-                    ur.times_retrieved = (ur.times_retrieved or 0) + 1
-                    ur.last_used_at = now
-                    uow.session.add(ur)
-                await uow.session.commit()
+            with team_context_scope(None):
+                async with UnitOfWork() as uow:
+                    update_rows = (await uow.session.exec(
+                        _select(model).where(model.id.in_(ids)),
+                    )).all()
+                    for ur in update_rows:
+                        ur.times_retrieved = (ur.times_retrieved or 0) + 1
+                        ur.last_used_at = now
+                        uow.session.add(ur)
+                    await uow.session.commit()
 
         return results
 

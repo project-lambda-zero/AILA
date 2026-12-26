@@ -6,7 +6,7 @@ UI but insufficient to REPLAY a turn (rebuild the exact prompt, verify
 the exact response). This module writes the FULL prompt payload
 (messages list + tool spec) and the FULL response body to the platform
 journal under ``kind=\"llm_prompt\"`` and ``kind=\"llm_response\"``, and
-raw tool-call inputs + outputs under ``kind=\"tool_call\"``. These are
+redacted tool-call inputs + outputs under ``kind=\"tool_call\"``. These are
 already declared JOURNAL_KINDS -- persistence lands into the existing
 hash-chained table so a new migration is unnecessary.
 
@@ -19,12 +19,9 @@ Size / secret handling:
   ``truncate=False`` and accepts the wire cost. Default is FULL
   capture -- the replay-first bias trumps the storage bias, which is
   the acceptance criterion for #39.
-- The journal writer already redacts secret-classed top-level keys
-  (:func:`aila.platform.services.journal._redact_payload`), so
-  prompts carrying operator-set secret values do not leak into the
-  chain in plaintext. Nested-body redaction is out of scope; secret
-  material embedded deep in a tool result body is the caller's
-  problem (upstream sanitize path).
+- Replay projections recursively redact structured secret values and credential
+  text before serialization. This includes JSON nested inside command strings,
+  so an agent decision cannot bypass redaction by stringifying its arguments.
 
 All helpers are best-effort: journal-write failures route through
 :func:`append_or_deadletter` so the LLM call / tool execution never
@@ -37,11 +34,13 @@ import logging
 from typing import Any
 
 from aila.platform.exceptions import AILAError
+from aila.platform.mcp.icuhub_safety import redact_icuhub_sensitive
 
 __all__ = [
     "record_llm_call_bodies",
     "record_llm_call_bodies_sync",
     "record_tool_call_body",
+    "redact_replay_value",
 ]
 
 
@@ -70,6 +69,35 @@ _REPLAY_ERRORS: tuple[type[BaseException], ...] = (
     ImportError,
     AILAError,
 )
+
+
+def redact_replay_value(value: Any) -> Any:
+    """Recursively scrub structured values, including stringified JSON bodies."""
+    def expand_encoded(item: Any) -> Any:
+        if isinstance(item, dict):
+            return {key: expand_encoded(nested) for key, nested in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [expand_encoded(nested) for nested in item]
+        if not isinstance(item, str):
+            return item
+        stripped = item.strip()
+        if not stripped or stripped[0] not in ("{", "["):
+            return item
+        try:
+            decoded = json.loads(item)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return item
+        # The decoded body is a new structured boundary: apply the shared
+        # redactor once to it, then expand any JSON strings it contains.
+        safe_decoded = redact_icuhub_sensitive(decoded)
+        return json.dumps(
+            expand_encoded(safe_decoded),
+            default=str,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    return expand_encoded(redact_icuhub_sensitive(value))
 
 
 def _truncate_text(text: str | None, *, truncate: bool) -> tuple[str | None, dict[str, Any]]:
@@ -103,7 +131,7 @@ def _messages_body(messages: list[dict[str, Any]] | None) -> tuple[str, dict[str
     """
     if messages is None:
         return "", {"truncated": False, "original_bytes": 0}
-    body = json.dumps(messages, default=str, ensure_ascii=False)
+    body = json.dumps(redact_replay_value(messages), default=str, ensure_ascii=False)
     text, meta = _truncate_text(body, truncate=True)
     return text or "", meta
 
@@ -147,14 +175,17 @@ def _build_llm_response_payload(
     truncate: bool,
 ) -> dict[str, Any]:
     """Compose the journal payload for kind=llm_response."""
-    body, meta = _truncate_text(response_text, truncate=truncate)
+    redacted_response = (
+        redact_replay_value(response_text) if response_text is not None else None
+    )
+    body, meta = _truncate_text(redacted_response, truncate=truncate)
     return {
         "run_id": run_id or "",
         "model_id": model_id,
         "task_type": task_type,
         "response": body,
         "response_meta": meta,
-        "usage": usage or {},
+        "usage": redact_replay_value(usage or {}),
         "duration_ms": duration_ms,
         "status": status or "ok",
     }
@@ -348,8 +379,8 @@ async def record_tool_call_body(
 ) -> None:
     """Persist a tool-call round-trip to the platform journal for replay.
 
-    Writes one ``tool_call`` entry per call; the payload carries the
-    arguments dict (as-is), the raw result body (soft-capped to
+    Writes one ``tool_call`` entry per call; the payload carries recursively
+    redacted arguments and a redacted result body (soft-capped to
     :data:`_MAX_BODY_BYTES`), status, and duration. Correlation ids
     are pulled from the ambient ContextVar so replay joins back to
     the LLM call that requested the tool.
@@ -363,21 +394,22 @@ async def record_tool_call_body(
         from aila.storage.database import async_session_scope
 
         inv, branch, turn = current_join_keys()
-        if isinstance(result_body, dict):
-            body_str = json.dumps(result_body, default=str, ensure_ascii=False)
-        elif result_body is None:
+        safe_result = redact_replay_value(result_body)
+        if isinstance(safe_result, (dict, list)):
+            body_str = json.dumps(safe_result, default=str, ensure_ascii=False)
+        elif safe_result is None:
             body_str = None
         else:
-            body_str = str(result_body)
+            body_str = str(safe_result)
         body_captured, body_meta = _truncate_text(body_str, truncate=truncate)
         payload = {
             "server_id": server_id,
             "tool_name": tool_name,
-            "arguments": arguments or {},
+            "arguments": redact_replay_value(arguments or {}),
             "result": body_captured,
             "result_meta": body_meta,
             "status": status,
-            "error": error,
+            "error": redact_replay_value(error),
             "duration_ms": duration_ms,
         }
         async with async_session_scope() as session:

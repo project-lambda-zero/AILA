@@ -62,6 +62,7 @@ from aila.platform.prompts.seeds import (
 )
 from aila.platform.prompts.version_store import PromptVersionStore
 from aila.platform.services.factory import ServiceFactory
+from aila.platform.services.outcome_review import set_outcome_state
 from aila.platform.uow import UnitOfWork
 
 __all__ = [
@@ -676,6 +677,84 @@ class ClaimVerifierAgentBase:
             substrings=self._NEGATIVE_ANSWER_SUBSTRINGS,
         )
 
+    def _has_negative_settlement_evidence(
+        self,
+        canonical: Any,
+        payload: dict[str, Any],
+    ) -> bool:
+        """Require structured evidence before accepting a clean negative."""
+        try:
+            refs = json.loads(getattr(canonical, "evidence_refs_json", None) or "[]")
+        except (ValueError, TypeError):
+            refs = []
+        if refs or payload.get("negative_settlement"):
+            return True
+        return any(
+            isinstance(contribution, dict)
+            and bool(contribution.get("evidence_refs"))
+            for contribution in payload.get("panel_contributions") or []
+        )
+
+    async def _stamp_verifier_skipped(
+        self,
+        canonical_id: str,
+        reason: str,
+        *,
+        settle_no_finding: bool = False,
+    ) -> dict[str, Any]:
+        """Persist an explicit terminal verifier disposition on the statement.
+
+        Negative claims with cited evidence settle as an approved no-finding
+        statement with dispatch SKIPPED; they are never promoted to a positive
+        finding. Other deterministic skips leave review state untouched.
+        """
+        stamp = f"verifier_skipped:{reason}"
+        async with UnitOfWork() as uow:
+            row = (await uow.session.exec(
+                _select(self._outcome_model)
+                .where(self._outcome_model.id == canonical_id)
+                .with_for_update()
+            )).first()
+            if row is None:
+                return {"status": "failed", "reason": "canonical_disappeared"}
+            try:
+                payload = json.loads(row.payload_json or "{}")
+            except (ValueError, TypeError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            if not payload.get("verifier_skipped"):
+                payload["verifier_skipped"] = {
+                    "reason": stamp,
+                    "recorded_at": utc_now().isoformat(),
+                }
+            if settle_no_finding:
+                payload["verdict"] = "no_finding"
+                payload["no_finding_settlement"] = {
+                    "state": "settled",
+                    "reason": "evidence_backed_negative_claim",
+                    "settled_at": utc_now().isoformat(),
+                }
+                set_outcome_state(
+                    uow,
+                    row,
+                    self._outcome_state_approved,
+                    reason=stamp,
+                    audit_stage=f"{self._MODULE_ID}.outcome",
+                )
+                row.dispatch_status = self._dispatch_status_skipped
+                row.dispatch_target = None
+            row.payload_json = json.dumps(payload)
+            uow.session.add(row)
+            await self._after_verifier_report_persisted(uow, row, payload)
+            await uow.commit()
+        return {
+            "status": "skipped",
+            "reason": stamp,
+            "canonical_outcome_id": canonical_id,
+            "no_finding_settled": settle_no_finding,
+        }
+
     # ---- Pipeline entry point ----
 
     async def run(self) -> dict[str, Any]:
@@ -683,6 +762,11 @@ class ClaimVerifierAgentBase:
         # Stage 0: load canonical outcome + target index_id
         loaded = await self._load_context()
         if loaded.get("status") != "ok":
+            canonical = loaded.get("canonical")
+            if canonical is not None and loaded.get("reason"):
+                return await self._stamp_verifier_skipped(
+                    canonical.id, str(loaded["reason"]),
+                )
             return loaded
         canonical = loaded["canonical"]
         canonical_payload = loaded["canonical_payload"]
@@ -695,16 +779,19 @@ class ClaimVerifierAgentBase:
                 "reason": "already_verified",
                 "canonical_outcome_id": canonical.id,
             }
+        skipped = canonical_payload.get("verifier_skipped")
+        if isinstance(skipped, dict) and skipped.get("reason"):
+            return {
+                "status": "skipped",
+                "reason": str(skipped["reason"]),
+                "canonical_outcome_id": canonical.id,
+            }
 
         # Short-circuit on outcome kinds whose payload is not a
         # source-grounded claim.
         skip_reason = self._check_verifiable_outcome_kind(canonical_kind)
         if skip_reason is not None:
-            return {
-                "status": "skipped",
-                "reason": skip_reason,
-                "canonical_outcome_id": canonical.id,
-            }
+            return await self._stamp_verifier_skipped(canonical.id, skip_reason)
 
         # Build the source text the extractor will reason about.
         # Claim and panel narrative cap INDEPENDENTLY so a long panel
@@ -718,7 +805,20 @@ class ClaimVerifierAgentBase:
         if isinstance(ps, dict):
             narrative_full = str(ps.get("narrative") or "")
         if not (claim_full.strip() or narrative_full.strip()):
-            return {"status": "skipped", "reason": "no_finding_text"}
+            return await self._stamp_verifier_skipped(canonical.id, "no_finding_text")
+        if (
+            self.is_negative_finding_claim(claim_full)
+            and self._has_negative_settlement_evidence(canonical, canonical_payload)
+        ):
+            return await self._stamp_verifier_skipped(
+                canonical.id,
+                "negative_no_finding",
+                settle_no_finding=True,
+            )
+        if not index_id:
+            return await self._stamp_verifier_skipped(
+                canonical.id, "target_has_no_audit_mcp_index",
+            )
 
         claim_cap = 16000
         panel_cap = 8000
@@ -1249,12 +1349,20 @@ class ClaimVerifierAgentBase:
                 # Run only on terminal-state investigations so we never
                 # verify a moving target.
                 return {"status": "skipped", "reason": f"status_not_terminal:{inv.status}"}
-            canonical = (await uow.session.exec(
-                _select(self._outcome_model)
-                .where(self._outcome_model.investigation_id == self.investigation_id)
-                .order_by(self._outcome_model.created_at.asc())
-                .limit(1)
-            )).first()
+            canonical_query = _select(self._outcome_model).where(
+                self._outcome_model.investigation_id == self.investigation_id,
+                self._outcome_model.superseded_at.is_(None),
+                self._outcome_model.id.not_like("ledger-discovery-%"),
+            )
+            if inv.primary_outcome_id:
+                canonical_query = canonical_query.where(
+                    self._outcome_model.id == inv.primary_outcome_id,
+                )
+            else:
+                canonical_query = canonical_query.order_by(
+                    self._outcome_model.created_at.desc(),
+                ).limit(1)
+            canonical = (await uow.session.exec(canonical_query)).first()
             if canonical is None:
                 return {"status": "skipped", "reason": "no_canonical_outcome"}
             try:
@@ -1275,8 +1383,6 @@ class ClaimVerifierAgentBase:
                         index_id = str(handles.get("audit_mcp_index_id") or "")
                     except (ValueError, TypeError):
                         pass
-            if not index_id:
-                return {"status": "skipped", "reason": "target_has_no_audit_mcp_index"}
             return {
                 "status": "ok",
                 "canonical": canonical,

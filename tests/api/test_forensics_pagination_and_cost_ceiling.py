@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -29,6 +30,7 @@ from sqlmodel import select
 from aila.api.auth import AuthContext
 from aila.modules.forensics.api_router import create_forensics_router
 from aila.modules.forensics.api_router import limiter as _forensics_limiter
+from aila.modules.forensics.contracts.machine import MachineReadinessResult
 from aila.modules.forensics.contracts.status import InvestigationStatus
 from aila.modules.forensics.db_models import (
     ArtifactRecord,
@@ -36,12 +38,16 @@ from aila.modules.forensics.db_models import (
     InvestigationRunRecord,
     ProjectEvidenceRecord,
 )
-from aila.modules.forensics.workflow.states.freeflow import (
-    _cost_ceiling_monitor,
-    _freeflow_actual_cost_usd,
-    _freeflow_cost_ceiling_exceeded,
+from aila.modules.forensics.services.cost_ceiling import (
+    actual_cost_usd,
+    cost_ceiling_exceeded,
+    cost_ceiling_monitor,
 )
+from aila.modules.forensics.workflow.task import run_forensics_readiness
 from aila.platform.llm.cost_record import LLMCostRecord
+from aila.platform.tasks.context import TaskContext
+from aila.platform.tasks.models import TaskRecord
+from aila.platform.tasks.queue import qualified_task_name
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ManagedSystemRecord
 
@@ -163,7 +169,7 @@ async def test_list_investigations_returns_bounded_page(test_db) -> None:
 
 
 async def test_list_evidence_returns_bounded_page(test_db) -> None:
-    """list_evidence honours ``page_size`` at the SQL layer."""
+    """list_evidence honours ``page_size`` and reports the project total."""
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix)
     async with async_session_scope() as session:
@@ -182,8 +188,66 @@ async def test_list_evidence_returns_bounded_page(test_db) -> None:
         auth=_admin(),
         page=1,
         page_size=2,
+        evidence_type=None,
     )
-    assert len(envelope.data) == 2
+    assert len(envelope.data.items) == 2
+    assert envelope.data.total == 5
+    assert envelope.data.pages == 3
+
+    last = await list_evidence(
+        request=_Req(),
+        project_id=pid,
+        auth=_admin(),
+        page=3,
+        page_size=2,
+        evidence_type=None,
+    )
+    assert len(last.data.items) == 1
+    assert last.data.total == 5
+
+
+async def test_list_evidence_filters_by_evidence_type(test_db) -> None:
+    """evidence_type narrows both the page and the reported total."""
+    suffix = uuid4().hex[:8]
+    pid = await _seed_project(suffix)
+    async with async_session_scope() as session:
+        for i in range(2):
+            session.add(ProjectEvidenceRecord(
+                project_id=pid,
+                file_path=f"/evidence/disk-{i}.raw",
+                evidence_type="disk_image",
+            ))
+        for i in range(3):
+            session.add(ProjectEvidenceRecord(
+                project_id=pid,
+                file_path=f"/evidence/other-{i}.bin",
+                evidence_type="memory_dump",
+            ))
+        await session.commit()
+
+    list_evidence = _endpoint("/projects/{project_id}/evidence", "GET")
+    filtered = await list_evidence(
+        request=_Req(),
+        project_id=pid,
+        auth=_admin(),
+        page=1,
+        page_size=100,
+        evidence_type="disk_image",
+    )
+    assert len(filtered.data.items) == 2
+    assert filtered.data.total == 2
+    assert {item.evidence_type for item in filtered.data.items} == {"disk_image"}
+
+    unfiltered = await list_evidence(
+        request=_Req(),
+        project_id=pid,
+        auth=_admin(),
+        page=1,
+        page_size=100,
+        evidence_type=None,
+    )
+    assert len(unfiltered.data.items) == 5
+    assert unfiltered.data.total == 5
 
 
 async def test_list_findings_page_caps_artifact_fetch(test_db) -> None:
@@ -233,14 +297,14 @@ async def test_list_findings_page_caps_artifact_fetch(test_db) -> None:
 def test_freeflow_cost_ceiling_exceeded_pure() -> None:
     """The pure check treats cap<=0 as disabled and fires on cap crossing."""
     # Cap disabled: any actual reads as under the ceiling.
-    assert _freeflow_cost_ceiling_exceeded(0.0, 0.0) is False
-    assert _freeflow_cost_ceiling_exceeded(1000.0, 0.0) is False
-    assert _freeflow_cost_ceiling_exceeded(1000.0, -1.0) is False
+    assert cost_ceiling_exceeded(0.0, 0.0) is False
+    assert cost_ceiling_exceeded(1000.0, 0.0) is False
+    assert cost_ceiling_exceeded(1000.0, -1.0) is False
 
     # Cap active: strict-less is safe, equal-or-greater fires.
-    assert _freeflow_cost_ceiling_exceeded(0.99, 1.0) is False
-    assert _freeflow_cost_ceiling_exceeded(1.0, 1.0) is True
-    assert _freeflow_cost_ceiling_exceeded(1.5, 1.0) is True
+    assert cost_ceiling_exceeded(0.99, 1.0) is False
+    assert cost_ceiling_exceeded(1.0, 1.0) is True
+    assert cost_ceiling_exceeded(1.5, 1.0) is True
 
 
 async def test_freeflow_actual_cost_sums_llm_cost_records(test_db) -> None:
@@ -255,9 +319,9 @@ async def test_freeflow_actual_cost_sums_llm_cost_records(test_db) -> None:
     cap_usd = 1.0
 
     # Empty run: no cost, ceiling not tripped.
-    initial = await _freeflow_actual_cost_usd(investigation_id)
+    initial = await actual_cost_usd(investigation_id)
     assert initial == pytest.approx(0.0)
-    assert _freeflow_cost_ceiling_exceeded(initial, cap_usd) is False
+    assert cost_ceiling_exceeded(initial, cap_usd) is False
 
     # Under cap: two cheap calls sum to $0.60.
     async with async_session_scope() as session:
@@ -275,9 +339,9 @@ async def test_freeflow_actual_cost_sums_llm_cost_records(test_db) -> None:
         ))
         await session.commit()
 
-    under = await _freeflow_actual_cost_usd(investigation_id)
+    under = await actual_cost_usd(investigation_id)
     assert under == pytest.approx(0.60)
-    assert _freeflow_cost_ceiling_exceeded(under, cap_usd) is False
+    assert cost_ceiling_exceeded(under, cap_usd) is False
 
     # Over cap: one more call pushes cumulative cost past $1.00.
     async with async_session_scope() as session:
@@ -289,28 +353,28 @@ async def test_freeflow_actual_cost_sums_llm_cost_records(test_db) -> None:
         ))
         await session.commit()
 
-    over = await _freeflow_actual_cost_usd(investigation_id)
+    over = await actual_cost_usd(investigation_id)
     assert over == pytest.approx(1.10)
-    assert _freeflow_cost_ceiling_exceeded(over, cap_usd) is True
+    assert cost_ceiling_exceeded(over, cap_usd) is True
 
     # Cross-investigation isolation: a second run stays at zero.
     other_id = f"inv-{uuid4().hex[:8]}"
-    other = await _freeflow_actual_cost_usd(other_id)
+    other = await actual_cost_usd(other_id)
     assert other == pytest.approx(0.0)
 
 
 async def test_freeflow_actual_cost_is_zero_for_empty_investigation_id() -> None:
     """Empty investigation_id shortcuts to 0.0 without touching the DB."""
-    assert await _freeflow_actual_cost_usd("") == pytest.approx(0.0)
+    assert await actual_cost_usd("") == pytest.approx(0.0)
 
 
 async def test_freeflow_cost_ceiling_triggers_investigation_cancel(test_db) -> None:
     """The monitor loop flips the investigation to ``cancelled`` on breach.
 
     This exercises the integration path documented in freeflow.py:
-    ``_cost_ceiling_monitor`` is expected to see the seeded cost sum,
-    invoke ``_flip_investigation_cancelled``, and set the outcome flag
-    so the caller can override the final status to ``exhausted``.
+    ``cost_ceiling_monitor`` is expected to see the seeded cost sum,
+    flip the row to ``cancelled``, and set the outcome flag so the
+    caller can override the final status to ``exhausted``.
     """
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix)
@@ -346,10 +410,11 @@ async def test_freeflow_cost_ceiling_triggers_investigation_cancel(test_db) -> N
     # cap_usd = 1.0, actual = 2.0 -> ceiling should trip on the first
     # poll and the monitor should exit without waiting a full interval.
     await asyncio.wait_for(
-        _cost_ceiling_monitor(
+        cost_ceiling_monitor(
             investigation_id=inv_id,
             cap_usd=1.0,
             emitter=emitter,
+            source="freeflow",
             stop_event=stop_event,
             outcome=outcome,
         ),
@@ -360,7 +425,7 @@ async def test_freeflow_cost_ceiling_triggers_investigation_cancel(test_db) -> N
     assert float(outcome["actual_usd"]) == pytest.approx(2.0)
 
     # The investigation row is flipped to CANCELLED so the investigator
-    # loop halts at its next _is_cancelled check.
+    # loop halts at its next _stop_status check.
     async with async_session_scope() as session:
         row = (await session.exec(
             select(InvestigationRunRecord).where(InvestigationRunRecord.id == inv_id)
@@ -378,6 +443,40 @@ async def test_freeflow_cost_ceiling_triggers_investigation_cancel(test_db) -> N
 # --------------------------------------------------------------------------
 
 
+async def _seed_readiness_task(project_id: str) -> str:
+    """Persist the readiness TaskRecord the worker reads ``group_id`` from."""
+    task_id = str(uuid4())
+    async with async_session_scope() as session:
+        session.add(TaskRecord(
+            id=task_id,
+            track="forensics_readiness",
+            fn_path=qualified_task_name(run_forensics_readiness),
+            fn_module="forensics",
+            status="running",
+            user_id="admin",
+            group_id="admin",
+            team_id=None,
+            kwargs_json=json.dumps({"project_id": project_id}),
+        ))
+        await session.commit()
+    return task_id
+
+
+async def _run_readiness_worker(project_id: str, *, ready: bool, queue: MagicMock) -> None:
+    task_id = await _seed_readiness_task(project_id)
+    with (
+        patch(
+            "aila.modules.forensics.services.machine_readiness."
+            "MachineReadinessService.check_readiness",
+            new=AsyncMock(return_value=MachineReadinessResult(ready=ready, system_id=1, system_name="sys")),
+        ),
+        patch("aila.modules.forensics.workflow.task.default_task_queue", return_value=queue),
+        patch("aila.modules.forensics.workflow.task.store_task_json_result", new=AsyncMock()),
+    ):
+        ctx = TaskContext(task_id=task_id, job_try=1, user_id="admin", team_id=None)
+        await run_forensics_readiness.__wrapped__(ctx, project_id=project_id)
+
+
 async def test_readiness_enqueues_analysis_after_flip(test_db) -> None:
     """A ready machine flips CREATED->READY and enqueues the analysis task.
 
@@ -385,24 +484,13 @@ async def test_readiness_enqueues_analysis_after_flip(test_db) -> None:
     closes; this pins that the status flip still commits and the enqueue still
     fires with the project id.
     """
-    from unittest.mock import AsyncMock, MagicMock, patch
-
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix)
     submit = AsyncMock()
     fake_queue = MagicMock()
     fake_queue.submit = submit
 
-    handler = _endpoint("/projects/{project_id}/readiness-check", "POST")
-    with (
-        patch(
-            "aila.modules.forensics.services.machine_readiness."
-            "MachineReadinessService.check_readiness",
-            new=AsyncMock(return_value=MagicMock(ready=True)),
-        ),
-        patch("aila.api.deps.get_task_queue", return_value=fake_queue),
-    ):
-        await handler(_Req(), pid, auth=_admin())
+    await _run_readiness_worker(pid, ready=True, queue=fake_queue)
 
     async with async_session_scope() as session:
         proj = (await session.exec(
@@ -416,24 +504,13 @@ async def test_readiness_enqueues_analysis_after_flip(test_db) -> None:
 
 async def test_readiness_not_ready_does_not_enqueue(test_db) -> None:
     """A not-ready machine leaves the project CREATED and enqueues nothing."""
-    from unittest.mock import AsyncMock, MagicMock, patch
-
     suffix = uuid4().hex[:8]
     pid = await _seed_project(suffix)
     submit = AsyncMock()
     fake_queue = MagicMock()
     fake_queue.submit = submit
 
-    handler = _endpoint("/projects/{project_id}/readiness-check", "POST")
-    with (
-        patch(
-            "aila.modules.forensics.services.machine_readiness."
-            "MachineReadinessService.check_readiness",
-            new=AsyncMock(return_value=MagicMock(ready=False)),
-        ),
-        patch("aila.api.deps.get_task_queue", return_value=fake_queue),
-    ):
-        await handler(_Req(), pid, auth=_admin())
+    await _run_readiness_worker(pid, ready=False, queue=fake_queue)
 
     async with async_session_scope() as session:
         proj = (await session.exec(

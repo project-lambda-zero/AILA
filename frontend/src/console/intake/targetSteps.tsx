@@ -1,21 +1,23 @@
-/** Step bodies for VR and malware target intake. */
+/** The step bodies for the generic (vr / malware) intake wizard: kind grid,
+ * registered-target picker with workspace filter, review form, and the
+ * launch-stage animation list. */
 
 import type { JSX } from "react";
+import { Check, Plus } from "lucide-react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
 import type { TargetRow } from "../../api/intake";
-import { css } from "../css";
-import {
-  FieldError,
-  FieldHelp,
-  WizardSummaryList,
-  fieldCol,
-  helpText,
-  inputStyle,
-  inputStyleRaw,
-  labelStyle,
-  selectStyle,
-} from "../wizards";
-import type { WizardFieldIssue, WizardSummaryItem } from "../wizards";
+import { FieldHelp } from "../wizards";
 import type { GenericCfg } from "./config";
 
 export interface TargetStepsProps {
@@ -25,52 +27,59 @@ export interface TargetStepsProps {
   kd: GenericCfg["kinds"][number] | null;
   hasInv: boolean;
   invKind: string;
-  setInvKind: (kind: string) => void;
+  setInvKind: (k: string) => void;
   auto: boolean;
-  setAuto: (update: (value: boolean) => boolean) => void;
+  setAuto: (fn: (a: boolean) => boolean) => void;
   budget: number;
-  setBudget: (value: number) => void;
+  setBudget: (n: number) => void;
   question: string;
-  setQuestion: (value: string) => void;
+  setQuestion: (q: string) => void;
   targetId: string | null;
   targetName: string;
   targetLine: string;
   workspaceFilter: string;
   setWorkspaceFilter: (id: string) => void;
   workspaceRows: Array<{ id: string; name: string }>;
-  targetsState: { isLoading: boolean; isError: boolean; matches: TargetRow[] };
-  onRetryTargets: () => void;
-  onPickKind: (kind: string) => void;
-  onPickTarget: (target: TargetRow) => void;
+  targetsState: {
+    isLoading: boolean;
+    isError: boolean;
+    matches: TargetRow[];
+  };
+  onPickKind: (k: string) => void;
+  onPickTarget: (t: TargetRow) => void;
   onRequestUpload?: () => void;
-  issues: WizardFieldIssue[];
+  launchError: string | null;
   stage: number;
 }
-
-const choiceButton = (active: boolean): string =>
-  `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:${active ? "color-mix(in srgb,var(--accent) 12%,transparent)" : "var(--surface-card)"};border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:4px;cursor:pointer;`;
 
 export function TargetSteps(props: TargetStepsProps): JSX.Element {
   const {
     cfg, step, kd, hasInv, invKind, setInvKind, auto, setAuto, budget, setBudget,
-    question, setQuestion, targetId, targetName, targetLine, workspaceFilter,
-    setWorkspaceFilter, workspaceRows, targetsState, onRetryTargets, onPickKind,
-    onPickTarget, onRequestUpload, issues, stage,
+    question, setQuestion, targetId, targetName, targetLine,
+    workspaceFilter, setWorkspaceFilter, workspaceRows, targetsState,
+    onPickKind, onPickTarget, onRequestUpload, launchError, stage,
   } = props;
 
   if (step === 0) {
     return (
-      <div id="target-kind-picker" tabIndex={-1} style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <div className="flex flex-col gap-3">
         {cfg.groups.map((group) => {
-          const items = cfg.kinds.filter((kind) => kind.g === group[0]);
+          const items = cfg.kinds.filter((kindDef) => kindDef.g === group[0]);
           return (
             <section key={group[0]} aria-label={group[1]}>
-              <h4 style={css("margin:0 0 8px;font-size:14px;color:var(--text-primary);text-transform:none;")}>{group[1]}</h4>
-              <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;")}>
-                {items.map((kind) => (
-                  <button key={kind.k} type="button" aria-pressed={kd?.k === kind.k} onClick={() => onPickKind(kind.k)} style={css(choiceButton(kd?.k === kind.k))}>
-                    {kind.l}
-                  </button>
+              <h3 className="mb-2 text-xs font-normal uppercase tracking-[0.16em] text-muted-foreground">{group[1]}</h3>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {items.map((kindDef) => (
+                  <Card key={kindDef.k} size="sm" className="gap-0 py-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-auto min-h-12 justify-start whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                      onClick={(): void => onPickKind(kindDef.k)}
+                    >
+                      {kindDef.l}
+                    </Button>
+                  </Card>
                 ))}
               </div>
             </section>
@@ -82,145 +91,194 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
 
   if (step === 1 && kd !== null) {
     return (
-      <div id="target-picker" tabIndex={-1} style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <div style={css("display:flex;align-items:end;gap:12px;flex-wrap:wrap;")}>
-          {workspaceRows.length > 0 ? (
-            <div style={{ ...fieldCol, flex: "1 1 220px" }}>
-              <label htmlFor="target-workspace-filter" style={labelStyle}>Workspace filter</label>
-              <select id="target-workspace-filter" value={workspaceFilter} onChange={(event) => setWorkspaceFilter(event.target.value)} style={selectStyle}>
-                <option value="">All workspaces</option>
-                {workspaceRows.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-              </select>
-            </div>
-          ) : null}
-          {onRequestUpload ? (
-            <button type="button" onClick={onRequestUpload} style={css(choiceButton(false))}>Upload a new target</button>
-          ) : null}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            <span className="text-primary">kind ·</span> {kd.l}
+          </span>
+          <span className="min-w-2 flex-1" />
+          {workspaceRows.length > 0 && (
+            <Select
+              value={workspaceFilter || "__all_workspaces__"}
+              onValueChange={(value) => setWorkspaceFilter(value === null || value === "__all_workspaces__" ? "" : value)}
+            >
+              <SelectTrigger aria-label="filter by workspace" title="filter by workspace" className="font-mono text-[13px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all_workspaces__">all workspaces</SelectItem>
+                {workspaceRows.map((workspace) => (
+                  <SelectItem key={workspace.id} value={workspace.id}>{workspace.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          {onRequestUpload && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-8 font-mono text-[13px] uppercase"
+              onClick={onRequestUpload}
+              title="close and open the upload window"
+            >
+              <Plus aria-hidden="true" />
+              upload new target
+            </Button>
+          )}
         </div>
-        {targetsState.isLoading ? <p role="status" style={helpText}>Loading targets…</p> : null}
-        {targetsState.isError ? (
-          <div role="alert" style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px;border:1px solid var(--status-warn);font-size:14px;")}>
-            <span>Could not load the registered targets. Your earlier kind selection is preserved.</span>
-            <button type="button" onClick={onRetryTargets} style={css(choiceButton(false))}>Retry loading targets</button>
+        {targetsState.isLoading ? (
+          <div className="flex items-center justify-center gap-2 p-6 text-[13px] text-muted-foreground">
+            <Spinner aria-label="loading targets" />
+            <span>loading targets…</span>
           </div>
-        ) : null}
-        {!targetsState.isLoading && !targetsState.isError && targetsState.matches.length === 0 ? (
-          <p style={css("padding:16px;font-size:14px;color:var(--text-muted);line-height:1.5;")}>
-            No {kd.l} targets are registered{workspaceFilter ? " in this workspace" : ""}. {onRequestUpload ? "Choose Upload a new target to create one." : ""}
-          </p>
-        ) : null}
-        <div style={css("display:flex;flex-direction:column;gap:8px;")}>
-          {targetsState.matches.map((target) => {
-            const selected = target.id === targetId;
-            return (
-              <button key={target.id} type="button" aria-pressed={selected} onClick={() => onPickTarget(target)} style={css(`${choiceButton(selected)}display:flex;align-items:center;gap:12px;`)}>
-                <span style={css("flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;")}>
-                  <span style={css("color:inherit;overflow-wrap:anywhere;")}>{target.display_name}</span>
-                  <span>
-                    <span style={css("font-size:12px;color:var(--text-muted);")}>{target.workspace_name ?? target.workspace_id ?? ""}</span>
-                    {target.analysis_state ? <span style={css("font-size:14px;color:var(--text-muted);")}>{` · ${target.analysis_state}`}</span> : null}
-                  </span>
-                </span>
-                <span style={css("font-size:12px;color:var(--text-muted);")}>{target.kind}</span>
-              </button>
-            );
-          })}
-        </div>
+        ) : targetsState.isError ? (
+          <Alert variant="destructive">
+            <AlertDescription>failed to load targets</AlertDescription>
+          </Alert>
+        ) : targetsState.matches.length === 0 ? (
+          <Card size="sm" className="p-6 text-center text-[13px] leading-relaxed text-muted-foreground">
+            no {kd.l} targets yet.
+            {onRequestUpload ? " use “upload new target” above to create one." : ""}
+          </Card>
+        ) : (
+          <div className="flex max-h-[340px] flex-col gap-1 overflow-auto">
+            {targetsState.matches.map((target) => {
+              const selected = target.id === targetId;
+              return (
+                <Card key={target.id} size="sm" className={`gap-0 py-0 ${selected ? "ring-primary" : ""}`}>
+                  <Button
+                    type="button"
+                    variant={selected ? "secondary" : "ghost"}
+                    className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                    aria-pressed={selected}
+                    onClick={(): void => onPickTarget(target)}
+                  >
+                    <span className={`size-1.5 shrink-0 rounded-sm ${selected ? "bg-primary" : "bg-muted-foreground"}`} aria-hidden="true" />
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate text-foreground">{target.display_name}</span>
+                      <span className="text-xs tracking-wide text-muted-foreground">
+                        {target.workspace_name ?? target.workspace_id ?? ""}
+                        {target.analysis_state ? ` · ${target.analysis_state}` : ""}
+                      </span>
+                      {target.analysis_state?.toLowerCase() === "failed" && target.analysis_state_message?.trim() ? (
+                        <span
+                          data-testid="intake-target-failure-reason"
+                          className="max-h-[66px] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-snug text-destructive"
+                        >
+                          {target.analysis_state_message}
+                        </span>
+                      ) : null}
+                    </span>
+                    <Badge variant="outline">{target.kind}</Badge>
+                  </Button>
+                </Card>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }
 
   if (step === 2) {
-    const questionIssue = issues.find((issue) => issue.fieldId === "target-question")?.reason;
     return (
-      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-        <div style={fieldCol}>
-          <label htmlFor="target-question" style={labelStyle}>Initial question</label>
-          <textarea
-            id="target-question"
+      <FieldGroup>
+        <Card size="sm" className="gap-1 p-3">
+          <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">target</div>
+          <div className="text-[13px] text-foreground">
+            {kd?.l ?? "—"} <span className="text-muted-foreground">·</span> {targetLine}
+          </div>
+        </Card>
+        <Field>
+          <FieldLabel htmlFor="initial-question">initial question</FieldLabel>
+          <Textarea
+            id="initial-question"
             value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-            placeholder="What should AILA find? For example, memory-safety bugs reachable before authentication."
-            rows={4}
-            aria-invalid={Boolean(questionIssue)}
-            aria-describedby={questionIssue ? "target-question-error" : undefined}
-            style={css(`${inputStyleRaw}min-height:96px;resize:vertical;`)}
+            onChange={(event): void => setQuestion(event.target.value)}
+            placeholder="what should AILA find? e.g. memory-safety bugs reachable pre-auth"
+            rows={2}
+            className="resize-none text-[13px]"
           />
-          <FieldError fieldId="target-question" message={questionIssue} />
-        </div>
-        {hasInv ? (
-          <fieldset style={css("margin:0;padding:0;border:0;")}>
-            <legend style={labelStyle}>Investigation kind</legend>
-            <div style={css("display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;")}>
-              {cfg.invKinds.map((kind) => (
-                <button key={kind} type="button" aria-pressed={kind === invKind} onClick={() => setInvKind(kind)} style={css(choiceButton(kind === invKind))}>
-                  {kind.replace(/_/g, " ")}
-                </button>
+        </Field>
+        {hasInv && (
+          <FieldSet>
+            <FieldLegend variant="label">investigation kind</FieldLegend>
+            <RadioGroup
+              aria-label="investigation kind"
+              value={invKind}
+              onValueChange={(value) => setInvKind(value)}
+              className="flex flex-wrap gap-3"
+            >
+              {cfg.invKinds.map((kindOption) => (
+                <Field key={kindOption} orientation="horizontal" className="w-auto">
+                  <RadioGroupItem id={`inv-kind-${kindOption}`} value={kindOption} aria-label={kindOption} />
+                  <FieldLabel htmlFor={`inv-kind-${kindOption}`} className="font-mono text-xs font-normal normal-case">
+                    {kindOption}
+                  </FieldLabel>
+                </Field>
               ))}
-            </div>
-          </fieldset>
-        ) : null}
-        <div style={css("display:flex;align-items:center;gap:12px;flex-wrap:wrap;")}>
-          <button type="button" aria-pressed={auto} onClick={() => setAuto((value) => !value)} style={css(choiceButton(auto))}>
-            Auto-pilot: {auto ? "on" : "off"}
-          </button>
-          <FieldHelp label="About auto-pilot" text="Auto-pilot lets AILA plan and run turns without asking for confirmation each step. Turn it off to approve every turn manually." />
-          <div style={{ ...fieldCol, flex: "1 1 180px" }}>
-            <label htmlFor="target-budget" style={labelStyle}>Budget (USD)</label>
-            <input
-              id="target-budget"
+            </RadioGroup>
+          </FieldSet>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <Field orientation="horizontal" className="w-auto">
+            <Checkbox
+              id="auto-pilot"
+              aria-label="auto-pilot"
+              checked={auto}
+              onCheckedChange={(checked) => setAuto(() => checked)}
+            />
+            <FieldLabel htmlFor="auto-pilot" className="font-mono text-[13px] font-normal uppercase">auto-pilot</FieldLabel>
+            <Badge variant={auto ? "default" : "secondary"}>{auto ? "on" : "off"}</Badge>
+            <FieldHelp text="auto-pilot lets AILA plan and run turns without asking for confirmation each step. turn off to step through every turn manually." />
+          </Field>
+          <Field orientation="horizontal" className="w-auto">
+            <FieldLabel htmlFor="budget-usd" className="font-mono text-xs font-normal uppercase text-muted-foreground">budget usd</FieldLabel>
+            <Input
+              id="budget-usd"
+              aria-label="budget usd"
               type="number"
-              min={0}
-              step={1}
               value={String(budget)}
-              onChange={(event) => {
+              onChange={(event): void => {
                 const value = Number(event.target.value);
                 setBudget(Number.isFinite(value) ? value : 0);
               }}
-              style={inputStyle}
+              className="w-24 font-mono text-[13px]"
             />
-          </div>
-          <FieldHelp label="About the investigation budget" text="This is a hard ceiling for LLM spend on this investigation in USD. The default is 50." />
+            <FieldHelp text="hard ceiling for LLM spend on this investigation in USD. defaults to 50; edit before launching to override." />
+          </Field>
         </div>
-      </div>
-    );
-  }
-
-  if (step === 3) {
-    const items: WizardSummaryItem[] = [
-      { label: "Target kind", value: kd?.l ?? "—" },
-      { label: "Target", value: targetLine },
-      { label: "Initial question", value: question },
-      { label: "Investigation kind", value: hasInv ? invKind.replace(/_/g, " ") : "Default" },
-      { label: "Auto-pilot", value: auto ? "On" : "Off" },
-      { label: "Budget", value: `$${budget.toFixed(2)} USD` },
-    ];
-    return (
-      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-        <p style={helpText}>Launching creates the investigation with these exact values. Use Back to change any choice.</p>
-        <WizardSummaryList title="Investigation review" items={items} />
-      </div>
+      </FieldGroup>
     );
   }
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:10px;")}>
-      <p role="status" style={css("margin:0 0 4px;font-size:14px;color:var(--text-muted);")}>
-        Creating investigation for {targetName || kd?.l || "the selected target"}. Keep this window open while the backend prepares it.
-      </p>
+    <div className="flex flex-col gap-2">
+      <div className="text-[13px] tracking-wide text-muted-foreground">
+        {`creating investigation · ${targetName || kd?.l || ""}`}
+      </div>
+      {launchError ? (
+        <Alert variant="destructive">
+          <AlertDescription className="whitespace-pre-wrap break-words">{launchError}</AlertDescription>
+        </Alert>
+      ) : null}
       {cfg.stages.map((stageDef, index) => {
         const done = stage > index;
         const running = stage === index;
-        const state = done ? "Done" : running ? "Running" : "Pending";
+        const status = done ? "done" : running ? "running" : "pending";
         return (
-          <div key={stageDef[0]} style={css("display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--border-soft);background:var(--surface-sunk);border-radius:4px;")}>
-            <span aria-hidden="true" style={css(`width:10px;height:10px;flex:0 0 auto;border-radius:50%;background:${done ? "var(--status-ok)" : running ? "var(--accent)" : "var(--text-faint)"};`)} />
-            <span style={css("display:flex;flex-direction:column;flex:1;min-width:0;gap:4px;")}>
-              <span style={css("font-size:14px;color:var(--text-primary);")}>{stageDef[0].replace(/_/g, " ")}</span>
-              <span style={css("font-size:12px;color:var(--text-muted);")}>{stageDef[1]}</span>
+          <Card key={stageDef[0]} size="sm" className="flex-row items-center gap-2 px-3 py-2">
+            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true">
+              {done ? <Check className="size-4 text-primary" /> : running ? <Spinner /> : <span className="size-3 rounded-full border border-border" />}
             </span>
-            <span style={css("font-size:14px;color:var(--text-muted);")}>{state}</span>
-          </div>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className={done || running ? "text-[13px] text-foreground" : "text-[13px] text-muted-foreground"}>
+                {stageDef[0].replace(/_/g, " ")}
+              </span>
+              <span className="text-[13px] text-muted-foreground">{stageDef[1]}</span>
+            </span>
+            <Badge variant={done ? "secondary" : running ? "default" : "outline"}>{status}</Badge>
+          </Card>
         );
       })}
     </div>

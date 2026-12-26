@@ -1,21 +1,15 @@
 import type { Dispatch, JSX, SetStateAction } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyContent, EmptyDescription } from "@/components/ui/empty";
 import type { Branch, Hypothesis, LedgerRow } from "../../../../api/types";
 import { css } from "../../../css";
-import { Panel } from "../../../ui/Panel";
-import { QueryState } from "../../../ui/QueryState";
 import { HypothesisDetailPanel, HypothesisListPanel } from "../hypotheses";
 import { grid2, type PaneView } from "../layout";
+import { Panel } from "../Panel";
 import { clockTime, ledgerText } from "../parsers";
 import { personaTone } from "../persona";
-import { H } from "../theme";
-
-const ledgerList = css("list-style:none;margin:0;padding:0;");
-const ledgerButton = css("width:100%;display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 12px;border:0;border-bottom:1px solid var(--border-faint);background:transparent;color:var(--text-primary);text-align:left;cursor:pointer;font-family:var(--font-sans,system-ui);");
-const ledgerMeta = css("flex:0 0 auto;font-size:12px;line-height:1.5;color:var(--text-faint);overflow-wrap:anywhere;");
-const detailGrid = css("display:grid;grid-template-columns:minmax(6rem,auto) minmax(0,1fr);gap:8px 14px;font-size:14px;line-height:1.5;align-items:start;");
-const detailLabel = css("color:var(--text-muted);overflow-wrap:anywhere;");
-const detailValue = css("color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;");
+import { H, kLabel, kVal, kv } from "../theme";
 
 // 2 RECORDS: LEDGER + LEDGER ENTRY + HYPOTHESES + HYPOTHESIS.
 export function RecordsView({
@@ -49,87 +43,77 @@ export function RecordsView({
 }): JSX.Element {
   return (
     <div className={grid2}>
-      <Panel
-        {...pv("ledger")}
-        title="Ledger"
-        eyebrow="Append-only investigation record"
-        status={`${narrativeLedger.length} narrative entries`}
-        actions={auditLedger.length > 0 ? (
-          <button
-            type="button"
-            aria-pressed={showAudit}
-            onClick={() => setShowAudit((v) => !v)}
-            style={css(`min-height:36px;padding:4px 9px;border-radius:3px;border:1px solid ${showAudit ? `color-mix(in srgb,${H.amber} 55%,transparent)` : "var(--border-faint)"};background:transparent;color:${showAudit ? H.amber : "var(--text-muted)"};font-size:14px;cursor:pointer;`)}
-          >
-            {showAudit ? "Hide audit events" : `Show ${auditLedger.length} audit events`}
-          </button>
-        ) : undefined}
-        padding="none"
-      >
-        <QueryState
-          empty={visibleLedger.length === 0}
-          emptyTitle={auditLedger.length > 0 && !showAudit ? "No narrative entries yet" : "No ledger entries yet"}
-          emptyText={auditLedger.length > 0 && !showAudit
-            ? `${auditLedger.length} recovery and audit events are hidden. Use Show audit events to include them.`
-            : "Narrative and audit entries will appear here as the investigation records them."}
-        >
-          <ul style={ledgerList}>
-            {visibleLedger.map((e) => {
-              const voice = branchMap.get(e.author_branch_id ?? "")?.persona_voice ?? "";
-              const isAudit = e.kind === "recovery";
-              const selected = ledgerSel?.id === e.id;
-              return (
-                <li key={e.id}>
-                  <button
-                    type="button"
-                    aria-current={selected ? "true" : undefined}
-                    onClick={() => setLedgerSel(e)}
-                    style={{
-                      ...ledgerButton,
-                      background: selected ? "color-mix(in srgb,var(--accent) 8%,transparent)" : "transparent",
-                      opacity: isAudit ? 0.7 : 1,
-                    }}
-                  >
-                    <span style={{ ...ledgerMeta, fontVariantNumeric: "tabular-nums" }}>{clockTime(e.created_at) || "Unavailable"}</span>
-                    <span style={{ ...ledgerMeta, fontSize: 14, color: e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream }}>
-                      {e.intent ? e.intent.replace(/_/g, " ") : e.kind}
-                    </span>
-                    <span style={{ ...ledgerMeta, fontWeight: 700, color: voice ? personaTone(voice.toUpperCase()) : "var(--text-faint)" }}>{voice || "Unavailable"}</span>
-                    <span style={css("flex:1 1 14rem;min-width:0;font-size:14px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;")}>{ledgerText(e.text)}</span>
-                    {e.status ? <span style={{ ...ledgerMeta, fontSize: 14 }}>{e.status}</span> : null}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </QueryState>
-      </Panel>
-      <Panel {...pv("ldetail")} title="Ledger entry" eyebrow="Selected record in plain terms">
-        <QueryState
-          empty={!ledgerSel}
-          emptyTitle="No ledger entry selected"
-          emptyText="Choose an entry from the ledger to inspect its author, intent, status, and full text."
-        >
-          {ledgerSel ? (
-            <div style={detailGrid}>
-              <span style={detailLabel}>Kind</span><span style={detailValue}>{ledgerSel.kind}</span>
-              {ledgerSel.created_at ? (<><span style={detailLabel}>When</span><span style={detailValue}>{clockTime(ledgerSel.created_at) || ledgerSel.created_at}</span></>) : null}
-              {ledgerSel.intent ? (<><span style={detailLabel}>Intent</span><span style={detailValue}>{ledgerSel.intent.replace(/_/g, " ")}</span></>) : null}
-              <span style={detailLabel}>By</span><span style={{ ...detailValue, color: personaTone((branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase()), fontWeight: 700 }}>{branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "Unknown"}</span>
-              {ledgerSel.owner_branch_id ? (<><span style={detailLabel}>Owner</span><span style={detailValue}>{branchMap.get(ledgerSel.owner_branch_id)?.persona_voice ?? ledgerSel.owner_branch_id}</span></>) : null}
-              {ledgerSel.objective_key ? (<><span style={detailLabel}>Objective</span><span style={detailValue}>{ledgerSel.objective_key}</span></>) : null}
-              {ledgerSel.target_capability ? (<><span style={detailLabel}>Capability</span><span style={detailValue}>{ledgerSel.target_capability}</span></>) : null}
-              {ledgerSel.status ? (<><span style={detailLabel}>Status</span><span style={detailValue}>{ledgerSel.status}</span></>) : null}
-              <span style={detailLabel}>Text</span><span style={{ ...detailValue, fontSize: 16 }}>{ledgerText(ledgerSel.text)}</span>
-            </div>
+      <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
+        <span style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--text-faint);")}>
+          <span>{narrativeLedger.length} entries</span>
+          {auditLedger.length > 0 ? (
+            <Button
+              type="button"
+              variant={showAudit ? "secondary" : "ghost"}
+              size="xs"
+              aria-pressed={showAudit}
+              onClick={(ev) => { ev.stopPropagation(); setShowAudit((v) => !v); }}
+              className="h-7 rounded-sm px-2 font-mono text-xs font-normal"
+              title={showAudit ? "hide recovery / audit events" : "show recovery / audit events"}
+            >{auditLedger.length} audit</Button>
           ) : null}
-        </QueryState>
-        {!ledgerSel ? (
-          <div style={{ ...detailGrid, marginTop: 16, paddingTop: 16, borderTop: "1px solid var(--border-faint)" }}>
-            <span style={detailLabel}>Entries</span><span style={detailValue}>{narrativeLedger.length} narrative, {auditLedger.length} audit</span>
-            <span style={detailLabel}>Kinds</span><span style={detailValue}>Discovery, request, decision, objective, note, recovery</span>
+        </span>
+      }>
+        {visibleLedger.length === 0 ? (
+          <Empty className="gap-0 border-0 p-4">
+            <EmptyDescription>
+              {auditLedger.length > 0
+                ? `no narrative ledger entries yet - ${auditLedger.length} recovery/audit events hidden (use the "audit" toggle above).`
+                : "no ledger entries yet - append-only."}
+            </EmptyDescription>
+          </Empty>
+        ) : (
+          visibleLedger.map((e) => {
+            const who = (branchMap.get(e.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase();
+            const isAudit = e.kind === "recovery";
+            return (
+              <button
+                key={e.id}
+                type="button"
+                aria-pressed={ledgerSel?.id === e.id}
+                onClick={() => setLedgerSel(e)}
+                className="xray-record-button"
+                style={css(`display:flex;align-items:center;gap:var(--space-2);${isAudit ? "opacity:0.55;" : ""}`)}
+              >
+                <span style={css("flex:0 0 auto;min-width:52px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--text-faint);")}>{clockTime(e.created_at) || "\u2014"}</span>
+                <span style={css(`flex:0 0 auto;font-size:12px;letter-spacing:0.08em;text-transform:uppercase;min-width:64px;color:${e.kind === "request" ? H.lav : e.kind === "decision" ? H.mint : e.kind === "objective" ? H.amber : isAudit ? "var(--text-faint)" : H.cream};`)}>{e.intent ? e.intent.replace(/_/g, " ") : e.kind}</span>
+                <span style={css(`flex:0 0 auto;min-width:50px;font-size:12px;font-weight:700;letter-spacing:0.06em;color:${who ? personaTone(who) : "var(--text-faint)"};`)}>{who || "\u2014"}</span>
+                <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{ledgerText(e.text)}</span>
+                {e.status ? <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.06em;text-transform:uppercase;color:var(--text-faint);")}>{e.status}</span> : null}
+              </button>
+            );
+          })
+        )}
+      </Panel>
+      <Panel {...pv("ldetail")} title="ledger entry" tag="E" signature="in plain terms">
+        {ledgerSel ? (
+          <div style={kv}>
+            <span style={kLabel}>kind</span><span style={kVal}>{ledgerSel.kind}</span>
+            {ledgerSel.created_at ? (<><span style={kLabel}>when</span><span style={kVal}>{clockTime(ledgerSel.created_at) || ledgerSel.created_at}</span></>) : null}
+            {ledgerSel.intent ? (<><span style={kLabel}>intent</span><span style={kVal}>{ledgerSel.intent.replace(/_/g, " ")}</span></>) : null}
+            <span style={kLabel}>by</span><span style={css(`color:${personaTone((branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase())};font-weight:700;letter-spacing:0.06em;`)}>{(branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "unknown").toUpperCase()}</span>
+            {ledgerSel.owner_branch_id ? (<><span style={kLabel}>owner</span><span style={kVal}>{(branchMap.get(ledgerSel.owner_branch_id)?.persona_voice ?? ledgerSel.owner_branch_id).toUpperCase()}</span></>) : null}
+            {ledgerSel.objective_key ? (<><span style={kLabel}>objective</span><span style={kVal}>{ledgerSel.objective_key}</span></>) : null}
+            {ledgerSel.target_capability ? (<><span style={kLabel}>capability</span><span style={kVal}>{ledgerSel.target_capability}</span></>) : null}
+            {ledgerSel.status ? (<><span style={kLabel}>status</span><span style={kVal}>{ledgerSel.status}</span></>) : null}
+            <span style={kLabel}>text</span><span style={kVal}>{ledgerText(ledgerSel.text)}</span>
           </div>
-        ) : null}
+        ) : (
+          <Empty className="items-start justify-start gap-3 border-0 p-3 text-left">
+            <EmptyDescription>Select an entry on the left.</EmptyDescription>
+            <EmptyContent className="max-w-none items-start">
+              <div style={kv}>
+                <span style={kLabel}>entries</span><span style={kVal}>{narrativeLedger.length} narrative, {auditLedger.length} audit</span>
+                <span style={kLabel}>kinds</span><span style={kVal}>discovery, request, decision, objective, note, recovery</span>
+              </div>
+            </EmptyContent>
+          </Empty>
+        )}
       </Panel>
       <HypothesisListPanel pane={pv("hypotheses")} hypList={hypList} liveHyps={liveHyps} selected={hypSel} onSelect={setHypSel} />
       <HypothesisDetailPanel pane={pv("hdetail")} hyp={hypSel} branchMap={branchMap} />

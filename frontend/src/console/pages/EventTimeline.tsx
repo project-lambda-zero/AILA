@@ -1,10 +1,14 @@
 import type { JSX } from "react";
-import { useId } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
+
 import { apiFetch } from "../../api/client";
-import { QueryState } from "../ui";
-import { StructuredValue } from "./StructuredValue";
+import { StructuredData } from "../StructuredData";
+import { displayAuditActor, formatTimestamp, humanizeAction, StatusBadge } from "./badges";
 
 interface TimelineEvent {
   created_at?: string;
@@ -13,20 +17,18 @@ interface TimelineEvent {
   status?: string;
   target?: string;
   user_id?: string;
+  user_name?: string | null;
   run_id?: string;
   details?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
 
-function EventTime({ value }: { value?: string }): JSX.Element {
-  if (!value) return <span className="ui-timeline__time">Time not recorded</span>;
-  const timestamp = Date.parse(value);
-  if (Number.isNaN(timestamp)) return <span className="ui-timeline__time">{value}</span>;
-  const date = new Date(timestamp);
-  return <time className="ui-timeline__time" dateTime={date.toISOString()}>{date.toLocaleString()}</time>;
-}
-
-/** Newest-first, readable activity history with retryable query states. */
+/**
+ * EventTimeline -- newest-first activity history for one entity, rendered in
+ * the DataPage detail panel when a config declares `detailEvents`. Feeds off
+ * paginated audit-style envelopes ({items:[...], total}) such as
+ * /audit/events?run_id=...; each row shows when/what/status/who.
+ */
 export function EventTimeline({
   endpoint,
   itemsKey = "items",
@@ -34,13 +36,16 @@ export function EventTimeline({
   endpoint: string;
   itemsKey?: string;
 }): JSX.Element {
-  const headingId = useId();
   const q = useQuery({
     queryKey: ["detail-events", endpoint, itemsKey],
     queryFn: async () => {
       const data = await apiFetch<Record<string, unknown>>(endpoint);
-      const items = Array.isArray(data) ? data : Array.isArray(data[itemsKey]) ? data[itemsKey] : [];
-      return (items as TimelineEvent[]).slice().sort((a, b) => {
+      const arr = Array.isArray(data)
+        ? data
+        : Array.isArray(data[itemsKey])
+          ? (data[itemsKey] as unknown[])
+          : [];
+      return (arr as TimelineEvent[]).slice().sort((a, b) => {
         const aTime = Date.parse(a.created_at ?? "");
         const bTime = Date.parse(b.created_at ?? "");
         if (!Number.isNaN(aTime) && !Number.isNaN(bTime)) return bTime - aTime;
@@ -52,54 +57,67 @@ export function EventTimeline({
     retry: false,
   });
 
+  if (q.isLoading) {
+    return (
+      <div role="status" className="flex flex-col gap-2 border-t border-border pt-2 text-[13px] text-muted-foreground">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+        <span>loading events…</span>
+      </div>
+    );
+  }
+  if (q.isError) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription className="flex flex-wrap items-center gap-2 text-destructive">
+          <span className="flex-1">Could not load events.</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
   const events = q.data ?? [];
-  const hasEvents = events.length > 0;
-  const retry = () => { void q.refetch(); };
+  if (events.length === 0) {
+    return (
+      <Empty className="min-h-28 border border-dashed border-border">
+        <EmptyHeader><EmptyTitle className="font-mono text-sm font-normal">No activity yet. Events for this record will appear here.</EmptyTitle></EmptyHeader>
+      </Empty>
+    );
+  }
 
   return (
-    <section className="ui-timeline" aria-labelledby={headingId}>
-      <h3 id={headingId}>Activity</h3>
-      {q.isFetching && hasEvents && !q.isError ? <p className="ui-inline-status" role="status">Refreshing activity…</p> : null}
-      {q.isError && hasEvents ? <QueryState error={q.error} onRetry={retry} /> : null}
-      <QueryState
-        loading={q.isLoading}
-        error={q.isError && !hasEvents ? q.error : null}
-        empty={!q.isLoading && !q.isError && !hasEvents}
-        emptyTitle="No activity yet"
-        emptyText="Events for this record will appear here."
-        onRetry={retry}
-      >
-        <ol className="ui-timeline__list">
-          {events.map((event, index) => {
-            const action = event.action?.trim() || event.target?.trim() || "Event recorded";
-            return (
-              <li key={`${event.created_at ?? ""}-${event.stage ?? ""}-${event.run_id ?? ""}-${index}`}>
-                <article className="ui-timeline__event">
-                  <header className="ui-timeline__event-header">
-                    <EventTime value={event.created_at} />
-                    {event.status ? <span className="ui-timeline__status">Status: <strong>{event.status}</strong></span> : null}
-                  </header>
-                  <p className="ui-timeline__message">{action}</p>
-                  {event.stage ? <p className="ui-timeline__stage">Stage: {event.stage}</p> : null}
-                  {event.action && event.target ? <p className="ui-timeline__target">Target: {event.target}</p> : null}
-                  {event.user_id || event.run_id ? (
-                    <dl className="ui-timeline__meta">
-                      {event.user_id ? <div><dt>Actor</dt><dd>{event.user_id}</dd></div> : null}
-                      {event.run_id ? <div><dt>Run ID</dt><dd>{event.run_id}</dd></div> : null}
-                    </dl>
-                  ) : null}
-                  {event.details && Object.keys(event.details).length > 0 ? (
-                    <details className="ui-value-disclosure">
-                      <summary>View event details</summary>
-                      <StructuredValue value={event.details} />
-                    </details>
-                  ) : null}
-                </article>
-              </li>
-            );
-          })}
-        </ol>
-      </QueryState>
+    <section aria-label="Activity" className="flex flex-col gap-1.5 border-t border-border pt-2">
+      <h3 className="m-0 text-xs font-normal uppercase tracking-widest text-muted-foreground">activity</h3>
+      <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {events.map((ev, i) => {
+          const timestamp = typeof ev.created_at === "string" ? formatTimestamp(ev.created_at) : "";
+          const action = ev.action ? humanizeAction(ev.action) : ev.target ?? "";
+          return (
+            <li
+              key={`${ev.created_at ?? ""}-${ev.stage ?? ""}-${ev.run_id ?? ""}-${i}`}
+              className="rounded-md border border-border bg-card px-1.5 py-1 text-[13px] text-card-foreground"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <time dateTime={typeof ev.created_at === "string" ? ev.created_at : undefined} className="whitespace-nowrap text-muted-foreground tabular-nums">
+                  {timestamp || "Time not recorded"}
+                </time>
+                <span className="text-[13px] uppercase tracking-wider text-muted-foreground">{ev.stage ?? ""}</span>
+                <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-foreground">
+                  {action || "Event recorded"}
+                </span>
+                <StatusBadge value={ev.status} />
+                <span className="whitespace-nowrap text-muted-foreground">{displayAuditActor(ev)}</span>
+              </div>
+              {ev.details && Object.keys(ev.details).length > 0 ? (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-muted-foreground">View event details</summary>
+                  <StructuredData label="Event details" value={ev.details} detail />
+                </details>
+              ) : null}
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }

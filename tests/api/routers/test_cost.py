@@ -38,10 +38,10 @@ def _utc_now() -> datetime:
 
 
 async def _seed_cost_records(records: list[dict]) -> None:
-    """Insert LLMCostRecord rows for testing."""
+    """Insert rows, configured for dollar fixtures unless a test overrides status."""
     async with async_session_scope() as session:
         for r in records:
-            rec = LLMCostRecord(**r)
+            rec = LLMCostRecord(**{"pricing_status": "configured", **r})
             session.add(rec)
         await session.commit()
 
@@ -183,6 +183,8 @@ async def test_run_breakdown_returns_per_model_data(cost_client, admin_token):
     data = body["data"]
     assert data["run_id"] == run_id
     assert data["total_cost_usd"] > 0
+    assert data["known_legacy_cost_usd"] == 0.0
+    assert data["known_cost_usd"] == data["total_cost_usd"]
     assert data["total_tokens"] > 0
     models = data["models"]
     assert len(models) == 2
@@ -256,6 +258,8 @@ async def test_history_returns_monthly_aggregated_data(cost_client, admin_token)
     assert "months" in data
     assert "grand_total_usd" in data
     assert data["grand_total_usd"] >= 0.03
+    assert data["known_legacy_cost_usd"] == 0.0
+    assert data["known_cost_usd"] == data["grand_total_usd"]
     assert len(data["months"]) >= 1
     month = data["months"][0]
     assert "year_month" in month
@@ -491,6 +495,8 @@ async def test_roi_returns_llm_and_human_cost(cost_client, admin_token):
     assert "period_end" in data
     assert "run_count" in data
     assert data["llm_cost_usd"] >= 0.05
+    assert data["known_legacy_cost_usd"] == 0.0
+    assert data["known_cost_usd"] == data["llm_cost_usd"]
     assert data["human_equivalent_cost_usd"] >= 300.0
     assert data["human_equivalent_hours"] >= 2.0
     # ROI should be high: (300 - 0.05) / 300 * 100 ≈ 99.98%
@@ -613,3 +619,186 @@ async def test_estimate_requires_team_context_for_admin_token(cost_client, admin
     body = resp.json()
     # ErrorResponse envelope: {"detail": str, "code": None, "errors": None} (app.py:_http_exception_handler)
     assert body["detail"] == "Team context required for cost estimation", body
+
+
+@pytest.mark.asyncio
+async def test_run_breakdown_preserves_known_legacy_and_counts_unpriced(cost_client, admin_token):
+    run_id = "run-mixed-pricing"
+    await _seed_cost_records([
+        {
+            "run_id": run_id,
+            "model_id": "configured-free",
+            "task_type": "scoring",
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "cost_usd": 0.0,
+            "pricing_status": "configured",
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": run_id,
+            "model_id": "unpriced-model",
+            "task_type": "scoring",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cost_usd": 50.0,
+            "pricing_status": "unpriced",
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": run_id,
+            "model_id": "legacy-unknown",
+            "task_type": "scoring",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cost_usd": 75.0,
+            "pricing_status": None,
+            "created_at": _utc_now(),
+        },
+    ])
+
+    resp = await cost_client.get(
+        f"/cost/runs/{run_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["total_cost_usd"] == 0.0
+    assert data["known_legacy_cost_usd"] == pytest.approx(125.0)
+    assert data["known_cost_usd"] == pytest.approx(125.0)
+    assert data["unpriced_count"] == 1
+    assert data["unknown_pricing_count"] == 1
+    assert len(data["models"]) == 3
+    models = {model["model_id"]: model for model in data["models"]}
+    free = models["configured-free"]
+    assert free["cost_usd"] == 0.0
+    assert free["known_legacy_cost_usd"] == 0.0
+    assert free["known_cost_usd"] == 0.0
+    assert free["call_count"] == 1
+    unpriced = models["unpriced-model"]
+    assert unpriced["cost_usd"] == 0.0
+    assert unpriced["known_legacy_cost_usd"] == pytest.approx(50.0)
+    assert unpriced["known_cost_usd"] == pytest.approx(50.0)
+    assert unpriced["call_count"] == 0
+    legacy = models["legacy-unknown"]
+    assert legacy["known_legacy_cost_usd"] == pytest.approx(75.0)
+    assert legacy["known_cost_usd"] == pytest.approx(75.0)
+
+
+@pytest.mark.asyncio
+async def test_history_preserves_known_legacy_and_counts_unpriced(cost_client, admin_token):
+    await _seed_cost_records([
+        {
+            "run_id": "run-history-free",
+            "model_id": "configured-free-month",
+            "task_type": "scoring",
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "cost_usd": 0.0,
+            "pricing_status": "configured",
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": "run-history-unpriced",
+            "model_id": "unpriced-month",
+            "task_type": "scoring",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cost_usd": 50.0,
+            "pricing_status": "unpriced",
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": "run-history-unknown",
+            "model_id": "legacy-unknown-month",
+            "task_type": "scoring",
+            "prompt_tokens": 100,
+            "completion_tokens": 50,
+            "cost_usd": 75.0,
+            "pricing_status": None,
+            "created_at": _utc_now(),
+        },
+    ])
+
+    resp = await cost_client.get(
+        "/cost/history?months=6",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["grand_total_usd"] == 0.0
+    assert data["known_legacy_cost_usd"] == pytest.approx(125.0)
+    assert data["known_cost_usd"] == pytest.approx(125.0)
+    assert data["unpriced_count"] == 1
+    assert data["unknown_pricing_count"] == 1
+    assert len(data["months"]) == 1
+    month = data["months"][0]
+    assert month["total_cost_usd"] == 0.0
+    assert month["known_legacy_cost_usd"] == pytest.approx(125.0)
+    assert month["known_cost_usd"] == pytest.approx(125.0)
+    assert month["total_tokens"] == 15
+    assert len(month["models"]) == 3
+    models = {model["model_id"]: model for model in month["models"]}
+    free = models["configured-free-month"]
+    assert free["cost_usd"] == 0.0
+    assert free["known_cost_usd"] == 0.0
+    assert free["call_count"] == 1
+    unpriced = models["unpriced-month"]
+    assert unpriced["known_legacy_cost_usd"] == pytest.approx(50.0)
+    assert unpriced["known_cost_usd"] == pytest.approx(50.0)
+    assert unpriced["call_count"] == 0
+    legacy = models["legacy-unknown-month"]
+    assert legacy["known_legacy_cost_usd"] == pytest.approx(75.0)
+    assert legacy["known_cost_usd"] == pytest.approx(75.0)
+
+
+@pytest.mark.asyncio
+async def test_roi_uses_known_legacy_llm_dollars(cost_client, admin_token):
+    await _seed_cost_records([
+        {
+            "run_id": "run-roi-free",
+            "model_id": "configured-free-roi",
+            "task_type": "scoring",
+            "cost_usd": 0.0,
+            "pricing_status": "configured",
+            "human_cost_usd": 300.0,
+            "human_cost_hours": 2.0,
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": "run-roi-unpriced",
+            "model_id": "unpriced-roi",
+            "task_type": "scoring",
+            "cost_usd": 50.0,
+            "pricing_status": "unpriced",
+            "human_cost_usd": 1000.0,
+            "human_cost_hours": 10.0,
+            "created_at": _utc_now(),
+        },
+        {
+            "run_id": "run-roi-unknown",
+            "model_id": "legacy-unknown-roi",
+            "task_type": "scoring",
+            "cost_usd": 75.0,
+            "pricing_status": None,
+            "human_cost_usd": 2000.0,
+            "human_cost_hours": 20.0,
+            "created_at": _utc_now(),
+        },
+    ])
+
+    resp = await cost_client.get(
+        "/cost/roi?months=3",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["llm_cost_usd"] == 0.0
+    assert data["known_legacy_cost_usd"] == pytest.approx(125.0)
+    assert data["known_cost_usd"] == pytest.approx(125.0)
+    assert data["human_equivalent_cost_usd"] == 3300.0
+    assert data["human_equivalent_hours"] == 32.0
+    assert data["roi_percentage"] == pytest.approx(96.21)
+    assert data["run_count"] == 3
+    assert data["unpriced_count"] == 1
+    assert data["unknown_pricing_count"] == 1

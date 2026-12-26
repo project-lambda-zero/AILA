@@ -3,8 +3,11 @@ import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
 import { asRecord } from "../../api/parse";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { KvGrid } from "./admin/kit";
 import { StatusBadge } from "./badges";
 import StructuredValue from "./StructuredValue";
 
@@ -50,42 +53,54 @@ export function McpInstanceToolsDetail({
       ? "in sync"
       : "unapproved";
   return (
-    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;font-size:0.875rem;")}>
-      <Panel title="MCP instance schema" status={<StatusBadge value={driftLabel} tone={driftTone} />}>
-        <StructuredValue
-          value={{
-            instance_id: instanceId,
-            approval_state: approvalState,
-            schema_hash: body?.schema_hash ?? null,
-            approved_hash: body?.approved_hash ?? null,
-          }}
-        />
-      </Panel>
-      <Panel title={`Tools (${tools.length})`}>
-        <QueryState
-          loading={q.isLoading}
-          error={q.error}
-          empty={!body || tools.length === 0}
-          emptyTitle="No tools returned"
-          emptyText="The bridge returned no tools for this instance."
-          onRetry={() => void q.refetch()}
-        >
-          <ul style={css("list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px;")}>
-            {tools.map((tool, index) => {
-              const name = String(tool["name"] ?? `tool-${index}`);
-              const description = String(tool["description"] ?? "");
-              const details = Object.fromEntries(Object.entries(tool).filter(([key]) => key !== "name" && key !== "description"));
-              return (
-                <li key={`${name}:${index}`} style={css("border:1px solid var(--border-soft);border-radius:2px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0;")}>
-                  <strong style={css("font-family:var(--font-mono);font-size:0.875rem;color:var(--text-primary);overflow-wrap:anywhere;")}>{name}</strong>
-                  {description ? <p style={css("margin:0;font-size:1rem;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere;")}>{description}</p> : null}
-                  {Object.keys(details).length > 0 ? <StructuredValue value={details} /> : null}
-                </li>
-              );
-            })}
-          </ul>
-        </QueryState>
-      </Panel>
+    <div className="col-span-full flex min-w-0 flex-col gap-3">
+      <KvGrid rows={[
+        ["instance", instanceId],
+        ["approval", approvalState],
+        ["schema hash", body?.schema_hash ?? "—"],
+        ["approved hash", body?.approved_hash ?? "—"],
+        ["drift", <StatusBadge value={driftLabel} tone={driftTone} />],
+      ]} />
+      {q.isLoading ? (
+        <div className="flex items-center gap-2 font-mono text-sm text-muted-foreground" aria-busy="true">
+          <Spinner /><span>loading live tool schema...</span>
+        </div>
+      ) : null}
+      {q.error ? (
+        <Alert variant="destructive">
+          <AlertTitle>failed to load tools</AlertTitle>
+          <AlertDescription>{(q.error as Error).message}</AlertDescription>
+        </Alert>
+      ) : null}
+      {body ? (
+        <div className="flex flex-col gap-1.5">
+          <div className="font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground">tools ({tools.length})</div>
+          <div className="flex flex-col gap-1">
+            {tools.length === 0 ? (
+              <Empty className="min-h-20 p-3"><EmptyHeader><EmptyTitle>the bridge returned no tools</EmptyTitle></EmptyHeader></Empty>
+            ) : (
+              tools.map((t, i) => {
+                const name = String(t["name"] ?? `tool-${i}`);
+                const desc = String(t["description"] ?? "");
+                const details = Object.fromEntries(
+                  Object.entries(t).filter(([key]) => key !== "name" && key !== "description"),
+                );
+                return (
+                  <Card key={name + ":" + i} size="sm" className="gap-1 rounded-md py-2">
+                    <CardHeader className="px-2"><CardTitle className="font-mono text-sm font-normal">{name}</CardTitle></CardHeader>
+                    {desc ? <CardContent className="px-2 text-sm leading-relaxed text-muted-foreground">{desc}</CardContent> : null}
+                    {Object.keys(details).length > 0 ? (
+                      <CardContent className="min-w-0 overflow-auto px-2 pb-2">
+                        <StructuredValue value={details} />
+                      </CardContent>
+                    ) : null}
+                  </Card>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

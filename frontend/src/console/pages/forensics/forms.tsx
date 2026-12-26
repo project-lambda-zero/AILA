@@ -7,6 +7,8 @@
  */
 import type { JSX } from "react";
 import { useState } from "react";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
@@ -23,8 +25,8 @@ import {
 } from "../../../api/forensics";
 import type { Directive, ForensicsFinding, InvestigationSummary, SolidEvidence, Suppression } from "../../../api/forensics";
 import {
-  ChipInput,
   Checkbox,
+  ChipInput,
   Field,
   FormBox,
   NumberInput,
@@ -48,13 +50,14 @@ export function InvestigateForm({
   const qc = useQueryClient();
   const [question, setQuestion] = useState("");
   const [maxAttempts, setMaxAttempts] = useState(10);
+  const [mode, setMode] = useState<"freeflow" | "panel">("freeflow");
   const [err, setErr] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: async (): Promise<InvestigationSummary> =>
       parseOne(
         await apiFetch<unknown>(`/forensics/projects/${projectId}/investigate`, {
           method: "POST",
-          body: JSON.stringify({ question, max_attempts: maxAttempts }),
+          body: JSON.stringify({ question, max_attempts: maxAttempts, mode }),
         }),
         parseInvestigationSummary,
       ),
@@ -81,12 +84,24 @@ export function InvestigateForm({
       submitting={m.isPending}
       error={err}
     >
-      <Field label="question" hint={"1 to 4000 chars. Frames the free-flow agent's investigation."}>
+      <Field label="mode" hint="Free-flow uses one examiner. Panel uses three examiners with sibling review before an answer is recorded.">
+        <Radio
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: "freeflow", label: "free-flow" },
+            { value: "panel", label: "panel (3 examiners)" },
+          ]}
+        />
+      </Field>
+      <Field label="question" hint={"1\u20134000 chars. Frames the selected investigation."}>
         <TextArea value={question} onChange={setQuestion} rows={5} placeholder="What executed on host X between 12:00 and 13:00 UTC?" />
       </Field>
-      <Field label="max attempts" hint={"Turn budget for the agent. 1 to 50; default 10."}>
-        <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} />
-      </Field>
+      {mode === "freeflow" ? (
+        <Field label="max attempts" hint={"Turn budget for the free-flow agent. 1\u201350; default 10."}>
+          <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} />
+        </Field>
+      ) : null}
     </FormBox>
   );
 }
@@ -155,18 +170,19 @@ export function DirectiveCreateForm({
       submitting={m.isPending}
       error={err}
     >
-      <Field label="directive" hint={"1 to 4000 chars. Standing rule the reasoning engine must honour."}>
+      <Field label="directive" hint={"1\u20134000 chars. Standing rule the reasoning engine must honour."}>
         <TextArea value={text} onChange={setText} rows={5} placeholder="Always verify the persistence mechanism before submitting a verdict." />
       </Field>
       <Field label="scope" hint="Leave empty for project-wide. Otherwise pin to one investigation.">
         <Select
+          ariaLabel="Directive scope"
           value={investigationId}
           onChange={(v) => setInvestigationId(v)}
           options={[
             { value: "", label: "project-wide (all investigations)" },
             ...invOpts.map((i) => ({
               value: i.id,
-              label: `${i.id.slice(0, 8)}, ${i.question.slice(0, 60)}`,
+              label: `${i.id.slice(0, 8)} \u00b7 ${i.question.slice(0, 60)}`,
             })),
           ]}
         />
@@ -259,35 +275,27 @@ export function SuppressFindingForm({
       error={err}
     >
       <Field label="fingerprint" hint="Identity hash of the finding (from row).">
-        <TextInput value={fingerprint} readOnly placeholder={"Unavailable"} />
+        <TextInput value={fingerprint} onChange={() => {}} placeholder="Not recorded" />
       </Field>
       <Field label="artifact type"><TextInput value={artifactType} onChange={setArtifactType} /></Field>
       <Field label="executable"><TextInput value={executable} onChange={setExecutable} /></Field>
       <Field label="path"><TextInput value={path} onChange={setPath} /></Field>
       <Field label="name"><TextInput value={name} onChange={setName} /></Field>
       <Field label="finding user"><TextInput value={findingUser} onChange={setFindingUser} /></Field>
-      <Field label="reasons" hint="Free-form tags. Press Enter or comma to add. Presets suggested below.">
+      <Field label="reasons" hint="Free-form tags. Press Enter or , to add. Presets suggested below.">
         <ChipInput values={reasons} onChange={setReasons} placeholder={"reason\u2026"} />
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 4 }}>
+        <div className="forensics-chip-presets">
           {REASON_PRESETS.map((r) => (
-            <button
+            <Button
               key={r}
               type="button"
+              variant="outline"
+              size="xs"
+              aria-label={`+ ${r}`}
               onClick={() => reasons.includes(r) || setReasons([...reasons, r])}
-              style={{
-                background: "transparent",
-                border: "1px dashed var(--border-soft)",
-                color: "var(--text-primary)",
-                fontFamily: "var(--font-sans,system-ui)",
-                fontSize: "var(--text-body,0.875rem)",
-                minHeight: 32,
-                padding: "4px 8px",
-                borderRadius: 3,
-                cursor: "pointer",
-              }}
             >
-              + {r}
-            </button>
+              <Plus aria-hidden="true" /> {r}
+            </Button>
           ))}
         </div>
       </Field>
@@ -370,13 +378,14 @@ export function TagInvestigationForm({
       </Field>
       <Field label="bind to answer" hint="Optional. When set, the tag binds to a specific answer candidate.">
         <Select
+          ariaLabel="Answer candidate binding"
           value={answerId}
           onChange={(v) => setAnswerId(v)}
           options={[
             { value: "", label: "use investigation final_answer" },
             ...answers.map((a) => ({
               value: a.id,
-              label: `${(a.question_text || "Unavailable").slice(0, 40)}: ${a.answer_text.slice(0, 40)}`,
+              label: `${(a.question_text || "Not recorded").slice(0, 40)} \u2192 ${a.answer_text.slice(0, 40)}`,
             })),
           ]}
         />
@@ -439,11 +448,11 @@ export function RerunForm({
       error={err}
     >
       <Field label="question override" hint="Optional. Leave off to reuse the original question.">
-        <Checkbox checked={useOverride} onChange={setUseOverride} label="Override question" />
+        <Checkbox checked={useOverride} onChange={setUseOverride} label="override question" />
         {useOverride ? <TextArea value={override} onChange={setOverride} rows={4} /> : null}
       </Field>
       <Field label="max attempts" hint="Optional. Overrides the original attempt budget.">
-        <Checkbox checked={useMax} onChange={setUseMax} label="Override max attempts" />
+        <Checkbox checked={useMax} onChange={setUseMax} label="override max attempts" />
         {useMax ? <NumberInput value={maxAttempts} onChange={setMaxAttempts} min={1} max={50} /> : null}
       </Field>
     </FormBox>

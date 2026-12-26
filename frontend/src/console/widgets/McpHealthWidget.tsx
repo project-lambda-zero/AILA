@@ -7,8 +7,12 @@
 import type { JSX } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { apiFetch } from "../../api/client";
-import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 interface McpServerRow {
@@ -38,49 +42,73 @@ export default function McpHealthWidget(_props: WidgetProps): JSX.Element {
     queryFn: () => apiFetch<McpServerRow[]>("/platform/mcp/servers"),
     staleTime: 20000,
   });
-  const hasData = q.data !== undefined;
+
+  if (q.isLoading) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">mcp servers</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">probing...</span>
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+      </Card>
+    );
+  }
+  if (q.isError) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">mcp servers</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">failed to load</AlertDescription>
+        </Alert>
+      </Card>
+    );
+  }
+
   const rows = q.data ?? [];
+  if (rows.length === 0) {
+    return (
+      <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+        <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">mcp servers</div>
+        <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
+          <EmptyHeader className="max-w-none items-start">
+            <EmptyTitle className="font-mono text-xs font-normal text-muted-foreground">no servers declared</EmptyTitle>
+          </EmptyHeader>
+        </Empty>
+      </Card>
+    );
+  }
 
   return (
-    <div className="widget-body" role="region" aria-label="MCP health content" tabIndex={0}>
-      {q.isError && hasData ? (
-        <div className="widget-body__notice" role="alert">
-          <p>Probe refresh failed. Showing the last loaded server status.</p>
-          <button type="button" className="widget-button" onClick={() => void q.refetch()}>Retry probes</button>
-        </div>
-      ) : null}
-      <QueryState
-        loading={q.isLoading && !hasData}
-        error={q.isError && !hasData ? "Could not probe MCP servers. Check the connection and retry." : null}
-        empty={hasData && rows.length === 0}
-        emptyTitle="No MCP servers declared"
-        emptyText="Declared servers and their live probe results will appear here."
-        onRetry={() => void q.refetch()}
-      >
-        <p className="widget-body__meta">{rows.length} declared {rows.length === 1 ? "server" : "servers"}</p>
-        <ul className="widget-record-list">
-          {rows.map((row) => {
-            const reachable = row.status === "reachable";
-            const probeTime = fmtWhen(row.last_probed_at);
-            return (
-              <li key={row.id} className="widget-record widget-record--static">
-                <div className="widget-record__line">
-                  <strong>{row.name}</strong>
-                  <span className={`widget-status ${reachable ? "widget-status--ok" : "widget-status--warn"}`}>
-                    {row.status}
-                  </span>
-                </div>
-                <div className="widget-body__meta">
-                  {row.tool_count} tools · Scope: {row.module_scope}
-                  {row.latency_ms !== null ? ` · Latency: ${row.latency_ms} ms` : ""}
-                </div>
-                <div className="widget-body__meta">Last probed: {probeTime || "Not available"}</div>
-                {!reachable && row.error ? <p className="widget-body__notice">{row.error}</p> : null}
-              </li>
-            );
-          })}
-        </ul>
-      </QueryState>
-    </div>
+    <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
+      <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">mcp servers</div>
+      {rows.map((row) => {
+        const ok = row.status === "reachable";
+        return (
+          <div key={row.id} className="flex flex-col gap-0.5 border-t border-border py-1 text-[13px]">
+            <div className="flex items-center gap-2">
+              <Badge
+                variant="outline"
+                className={`font-mono text-[11px] font-normal uppercase ${ok ? "border-chart-3/40 text-chart-3" : "border-chart-4/40 text-chart-4"}`}
+              >
+                {row.status}
+              </Badge>
+              <span className="min-w-0 flex-1 truncate text-foreground">{row.name}</span>
+              <span className="shrink-0 text-muted-foreground tabular-nums">{`${row.tool_count} tools`}</span>
+            </div>
+            <div className="flex justify-between gap-2 text-xs text-muted-foreground">
+              <span>{row.module_scope}</span>
+              <span className="tabular-nums">{fmtWhen(row.last_probed_at)}</span>
+            </div>
+            {!ok && row.error ? (
+              <div className="truncate text-[13px] text-muted-foreground">
+                {row.error.length > 120 ? `${row.error.slice(0, 117)}...` : row.error}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </Card>
   );
 }

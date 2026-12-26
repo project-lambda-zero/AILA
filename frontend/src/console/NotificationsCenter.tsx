@@ -1,6 +1,30 @@
-import { useId, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import { useRef, useState } from "react";
+import { Bell, X } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useDeleteNotification,
   useMarkAllNotificationsRead,
@@ -9,26 +33,68 @@ import {
   useUnreadNotifications,
   type Notification,
 } from "../api/notifications";
-import { useModalFocus } from "./window/useModalFocus";
+import { moduleLabel } from "./nav";
+import { useInertDialogPortal } from "./useDialogFocus";
 
-type Filter = "unread" | "all";
+// First-class alerts center for the console shell. A bell affordance in the
+// menu bar carries an unread badge; clicking it opens a panel that reads,
+// acks, and deletes the rows the platform already writes (cost.py missing
+// pricing, budget_alert.py 80%/100%). Pure consumer of the /notifications
+// router -- no backend change, no new delivery channel.
+
+type Tab = "unread" | "all";
+type BadgeVariant = "secondary" | "destructive" | "outline";
 
 interface Kind {
   label: string;
-  tone: string;
+  variant: BadgeVariant;
+  className: string;
+  indicatorClassName: string;
 }
 
-function classify(notification: Notification): Kind {
-  if (notification.source_entity_id?.startsWith("pricing_missing:")) {
-    return { label: "Config", tone: "var(--status-info)" };
+// A row's display kind so a spend alert reads differently from a config
+// warning. Budget alerts arrive from budget_alert.py with category "warning";
+// missing-pricing rows arrive from cost.py carrying a "pricing_missing:<slug>"
+// source_entity_id.
+function classify(n: Notification): Kind {
+  const info = {
+    variant: "secondary" as const,
+    className: "border-[var(--status-info-text)]/30 text-[var(--status-info-text)]",
+    indicatorClassName: "bg-[var(--status-info-text)]",
+  };
+  if (n.source_entity_id?.startsWith("pricing_missing:")) {
+    return { label: "config", ...info };
   }
-  const category = notification.category.toLowerCase();
-  if (category === "warning") return { label: "Budget", tone: "var(--status-warn)" };
-  if (category === "error" || category === "critical") return { label: category, tone: "var(--accent)" };
-  if (category === "success") return { label: category, tone: "var(--status-ok)" };
-  return { label: category || "Info", tone: "var(--status-signal)" };
+  const category = n.category.toLowerCase();
+  if (category === "warning") {
+    return {
+      label: "budget",
+      variant: "secondary",
+      className: "border-[var(--status-warn-text)]/30 text-[var(--status-warn-text)]",
+      indicatorClassName: "bg-[var(--status-warn-text)]",
+    };
+  }
+  if (category === "error" || category === "critical") {
+    return {
+      label: category,
+      variant: "destructive",
+      className: "text-destructive",
+      indicatorClassName: "bg-destructive",
+    };
+  }
+  if (category === "success") {
+    return {
+      label: category,
+      variant: "outline",
+      className: "border-[var(--status-ok-text)]/30 text-[var(--status-ok-text)]",
+      indicatorClassName: "bg-[var(--status-ok-text)]",
+    };
+  }
+  return { label: category || "info", ...info };
 }
 
+// Compact relative age ("3m" / "2h" / "5d"), with an absolute date past a
+// month and a raw-string fallback on an unparseable timestamp (never "NaN").
 function relAge(iso: string): string {
   const time = Date.parse(iso);
   if (Number.isNaN(time)) return iso;
@@ -43,81 +109,92 @@ function relAge(iso: string): string {
   return new Date(time).toLocaleDateString();
 }
 
-function CenterMessage({ text, error = false }: { text: string; error?: boolean }) {
-  return <p className="notifications-message" role={error ? "alert" : "status"}>{text}</p>;
-}
-
-function NotificationRow({ notification, onRead, onDelete }: {
-  notification: Notification;
+function NotificationRow({
+  n,
+  onRead,
+  onDelete,
+}: {
+  n: Notification;
   onRead: (id: string) => void;
-  onDelete: (id: string) => void;
+  onDelete: (n: Notification) => void;
 }) {
-  const kind = classify(notification);
-  const toneStyle = { "--notification-tone": kind.tone } as CSSProperties;
-
+  const kind = classify(n);
   return (
     <article
-      className={`notification-row${notification.is_read ? "" : " notification-row--unread"}`}
-      data-notification-row={notification.id}
-      role="listitem"
-      style={toneStyle}
+      aria-label={n.title}
+      data-notification-row={n.id}
+      className={`flex border-b border-border/60 ${n.is_read ? "bg-transparent" : "bg-primary/5"}`}
     >
-      <span className="notification-tone" aria-hidden="true" />
-      <div className="notification-content">
-        <div className="notification-meta">
-          <span className="notification-kind">{kind.label}</span>
-          <span>{notification.is_read ? "Read" : "Unread"}</span>
-          <span className="notification-time" title={notification.created_at}>{relAge(notification.created_at)}</span>
+      <span aria-hidden="true" className={`w-[3px] shrink-0 ${kind.indicatorClassName}`} />
+      <div className="min-w-0 flex-1 px-3 py-3">
+        <div className="flex items-center gap-2">
+          <Badge variant={kind.variant} className={`tracking-widest uppercase ${kind.className}`}>
+            {kind.label}
+          </Badge>
+          <time
+            className="ml-auto text-xs text-muted-foreground"
+            dateTime={n.created_at}
+            title={n.created_at}
+          >
+            {relAge(n.created_at)}
+          </time>
         </div>
-        <h3 className="notification-title">{notification.title}</h3>
-        {notification.body ? <p className="notification-body">{notification.body}</p> : null}
-        <div className="notification-footer">
-          {notification.source_module ? <span className="notification-source">{notification.source_module}</span> : null}
-          {notification.source_entity_id ? (
-            <span className="notification-source technical-value" title={notification.source_entity_id}>
-              {notification.source_entity_id}
+        <div className={`mt-1 text-sm leading-relaxed font-semibold break-words ${n.is_read ? "text-muted-foreground" : "text-foreground"}`}>
+          {n.title}
+        </div>
+        {n.body ? (
+          <div className="mt-1 text-sm leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+            {n.body}
+          </div>
+        ) : null}
+        <div className="mt-2 flex items-center gap-2">
+          {n.source_module ? (
+            <span className="text-xs text-muted-foreground">{moduleLabel(n.source_module)}</span>
+          ) : null}
+          {n.source_entity_id ? (
+            <span
+              className="max-w-44 overflow-hidden text-xs text-ellipsis whitespace-nowrap text-muted-foreground"
+              title={n.source_entity_id}
+            >
+              {n.source_entity_id}
             </span>
           ) : null}
-          <span className="notification-footer-spacer" />
-          {!notification.is_read ? (
-            <button
-              className="notifications-action"
+          <div className="ml-auto flex items-center gap-2">
+            {!n.is_read ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(event) => {
+                  const row = event.currentTarget.closest<HTMLElement>("[data-notification-row]");
+                  const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
+                  const siblingId = sibling?.getAttribute("data-notification-row");
+                  onRead(n.id);
+                  window.requestAnimationFrame(() => {
+                    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
+                    const nextRow = row?.isConnected
+                      ? row
+                      : rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
+                    const target = nextRow?.querySelector<HTMLElement>("button")
+                      ?? document.querySelector<HTMLElement>("[aria-label='close notifications']");
+                    target?.focus();
+                  });
+                }}
+              >
+                mark read
+              </Button>
+            ) : null}
+            <Button
               type="button"
-              onClick={(event) => {
-                const row = event.currentTarget.closest<HTMLElement>("[data-notification-row]");
-                const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
-                const siblingId = sibling?.getAttribute("data-notification-row");
-                onRead(notification.id);
-                window.requestAnimationFrame(() => {
-                  const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
-                  const nextRow = row?.isConnected ? row : rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
-                  const target = nextRow?.querySelector<HTMLElement>(".notification-delete") ?? document.querySelector<HTMLElement>(".notifications-panel .dialog-close");
-                  target?.focus();
-                });
-              }}
+              variant="destructive"
+              size="icon"
+              aria-label={`Delete notification: ${n.title}`}
+              title={`Delete notification: ${n.title}`}
+              onClick={() => onDelete(n)}
             >
-              Mark read
-            </button>
-          ) : null}
-          <button
-            className="notifications-action notification-delete"
-            type="button"
-            aria-label={`Delete notification: ${notification.title}`}
-            onClick={(event) => {
-              const row = event.currentTarget.closest<HTMLElement>("[data-notification-row]");
-              const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
-              const siblingId = sibling?.getAttribute("data-notification-row");
-              onDelete(notification.id);
-              window.requestAnimationFrame(() => {
-                const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
-                const nextRow = rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
-                const target = nextRow?.querySelector<HTMLElement>("button") ?? document.querySelector<HTMLElement>(".notifications-panel .dialog-close");
-                target?.focus();
-              });
-            }}
-          >
-            Delete
-          </button>
+              <X aria-hidden="true" />
+            </Button>
+          </div>
         </div>
       </div>
     </article>
@@ -126,106 +203,227 @@ function NotificationRow({ notification, onRead, onDelete }: {
 
 export default function NotificationsCenter() {
   const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState<Filter>("unread");
-  const id = useId();
+  const [tab, setTab] = useState<Tab>("unread");
+  const [deleteTarget, setDeleteTarget] = useState<Notification | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useModalFocus<HTMLDivElement>(open, () => setOpen(false), { initialFocus: closeRef });
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteInvokerRef = useRef<HTMLElement>(null);
+  const dialogRef = useInertDialogPortal<HTMLDivElement>(triggerRef);
+  const deleteDialogRef = useInertDialogPortal<HTMLDivElement>(deleteInvokerRef);
 
   const unread = useUnreadNotifications();
   const unreadCount = unread.data?.unread_count ?? 0;
-  const list = useNotifications(filter === "unread" ? false : null, open);
+  const list = useNotifications(tab === "unread" ? false : null, open);
   const markRead = useMarkNotificationRead();
   const markAll = useMarkAllNotificationsRead();
-  const deleteNotification = useDeleteNotification();
+  const del = useDeleteNotification();
+  const closeDelete = () => {
+    if (del.isPending) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  };
+
   const rows = list.data ?? [];
+  const unreadTabName = unreadCount > 0 ? `unread (${unreadCount})` : "unread";
+  const listContent = list.isLoading ? (
+    <div role="status" className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-muted-foreground">
+      <Spinner role="presentation" aria-hidden="true" />
+      loading notifications...
+    </div>
+  ) : list.isError ? (
+    <Alert variant="destructive" className="m-4 w-auto">
+      <AlertDescription>could not load notifications.</AlertDescription>
+    </Alert>
+  ) : rows.length === 0 ? (
+    <Empty>
+      <EmptyHeader>
+        <EmptyTitle>{tab === "unread" ? "no unread notifications." : "no notifications yet."}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  ) : (
+    rows.map((notification) => (
+      <NotificationRow
+        key={notification.id}
+        n={notification}
+        onRead={(id) => markRead.mutate(id)}
+        onDelete={(notification) => {
+          deleteInvokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          setDeleteError(null);
+          setDeleteTarget(notification);
+        }}
+      />
+    ))
+  );
 
   return (
-    <div className="notifications-host">
-      <button
-        className="notifications-trigger"
-        type="button"
-        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : "Notifications"}
-        aria-expanded={open}
-        aria-controls={open ? `${id}-panel` : undefined}
-        aria-haspopup="dialog"
-        onClick={() => setOpen((current) => !current)}
-      >
-        <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 1.8a1 1 0 0 1 1 1v.5c1.8.45 3 2.03 3 4.02v2.4l1 1.5H3l1-1.5V7.32C4 5.33 5.2 3.75 7 3.3v-.5a1 1 0 0 1 1-1z" />
-          <path d="M6.3 12.8a1.7 1.7 0 0 0 3.4 0" />
-        </svg>
-        {unreadCount > 0 ? <span className="notifications-badge" aria-hidden="true">{unreadCount > 99 ? "99+" : unreadCount}</span> : null}
-      </button>
+    <div
+      className="relative flex items-stretch"
+      onClick={(event) => {
+        const slot = event.target instanceof HTMLElement ? event.target.dataset.slot : undefined;
+        if (deleteTarget && (slot === "alert-dialog-overlay" || slot === "dialog-overlay")) {
+          closeDelete();
+        }
+      }}
+    >
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger
+          render={<Button ref={triggerRef} type="button" variant={open ? "default" : "ghost"} size="icon" />}
+          className="relative min-h-8 min-w-8 rounded-none border-l border-border"
+          aria-label={unreadCount > 0 ? `notifications, ${unreadCount} unread` : "notifications"}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          title="notifications"
+        >
+          <Bell aria-hidden="true" />
+          {unreadCount > 0 ? (
+            <Badge aria-hidden="true" className="absolute top-0.5 right-0.5 h-4 min-w-3.5 px-1 text-[10px]">
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </Badge>
+          ) : null}
+        </DialogTrigger>
 
-      {open ? (
-        <>
-          <div className="notifications-backdrop" aria-hidden="true" onMouseDown={() => setOpen(false)} />
-          <div
-            className="notifications-panel"
-            id={`${id}-panel`}
-            ref={panelRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={`${id}-title`}
-            tabIndex={-1}
-          >
-            <div className="notifications-header">
-              <h2 id={`${id}-title`}>Notifications</h2>
-              <div className="notifications-actions">
-                <button
-                  className="notifications-action"
-                  type="button"
-                  disabled={unreadCount === 0 || markAll.isPending}
-                  onClick={() => markAll.mutate()}
-                >
-                  Mark all read
-                </button>
-                <button ref={closeRef} className="dialog-close" type="button" onClick={() => setOpen(false)}>
-                  Close
-                </button>
-              </div>
-            </div>
-
-            <div className="notification-filters" role="group" aria-label="Notification filter">
-              {(["unread", "all"] as Filter[]).map((value) => (
-                <button
-                  key={value}
-                  className="notification-filter"
-                  type="button"
-                  onClick={() => setFilter(value)}
-                  aria-pressed={filter === value}
-                >
-                  {value === "unread" && unreadCount > 0 ? `Unread (${unreadCount})` : value === "unread" ? "Unread" : "All"}
-                </button>
-              ))}
-            </div>
-
-            <div
-              className="notifications-list"
-              role={!list.isLoading && !list.isError && rows.length > 0 ? "list" : undefined}
-              aria-label={filter === "unread" ? "Unread notifications" : "All notifications"}
-              tabIndex={0}
-            >
-              {list.isLoading ? (
-                <CenterMessage text="Loading notifications…" />
-              ) : list.isError ? (
-                <CenterMessage text="Could not load notifications. Close and reopen the panel to retry." error />
-              ) : rows.length === 0 ? (
-                <CenterMessage text={filter === "unread" ? "No unread notifications." : "No notifications yet."} />
-              ) : (
-                rows.map((notification) => (
-                  <NotificationRow
-                    key={notification.id}
-                    notification={notification}
-                    onRead={(notificationId) => markRead.mutate(notificationId)}
-                    onDelete={(notificationId) => deleteNotification.mutate(notificationId)}
-                  />
-                ))
-              )}
+        <DialogContent
+          ref={dialogRef}
+          showCloseButton={false}
+          initialFocus={closeRef}
+          finalFocus={false}
+          aria-modal="true"
+          className="top-[var(--menubar-h,32px)] right-0 bottom-auto left-auto flex max-h-[calc(100vh_-_var(--menubar-h,32px)_-_var(--statusbar-h,24px)_-_16px)] w-[400px] max-w-[96vw] translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none border-border border-t-2 border-t-primary bg-card p-0 font-mono text-card-foreground sm:max-w-[96vw]"
+        >
+          <DialogTitle className="sr-only">notifications center</DialogTitle>
+          <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+            <span className="text-sm font-bold tracking-widest uppercase">notifications</span>
+            <div className="ml-auto flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={unreadCount === 0 || markAll.isPending}
+                onClick={() => markAll.mutate()}
+              >
+                mark all read
+              </Button>
+              <DialogClose
+                render={<Button ref={closeRef} type="button" variant="ghost" size="icon" />}
+                aria-label="close notifications"
+                title="close notifications"
+              >
+                <X aria-hidden="true" />
+              </DialogClose>
             </div>
           </div>
-        </>
-      ) : null}
+
+          <Tabs
+            value={tab}
+            onValueChange={(nextTab) => setTab(nextTab as Tab)}
+            className="min-h-0 flex-1 gap-0"
+          >
+            <TabsList
+              variant="line"
+              aria-label="Notification filters"
+              className="grid h-9 w-full grid-cols-2 rounded-none border-b border-border p-0"
+            >
+              <TabsTrigger value="unread" aria-label={unreadTabName} className="font-mono uppercase">
+                unread
+                {unreadCount > 0 ? (
+                  <Badge aria-hidden="true" variant="secondary">({unreadCount})</Badge>
+                ) : null}
+              </TabsTrigger>
+              <TabsTrigger value="all" className="font-mono uppercase">all</TabsTrigger>
+            </TabsList>
+            <TabsContent value="unread" className="min-h-0 overflow-hidden">
+              <ScrollArea className="h-full max-h-[60vh]">
+                {listContent}
+              </ScrollArea>
+            </TabsContent>
+            <TabsContent value="all" className="min-h-0 overflow-hidden">
+              <ScrollArea className="h-full max-h-[60vh]">
+                {listContent}
+              </ScrollArea>
+            </TabsContent>
+          </Tabs>
+
+          <AlertDialog
+            open={deleteTarget !== null}
+            onOpenChange={(nextOpen, eventDetails) => {
+              if (nextOpen) return;
+              if (del.isPending) {
+                eventDetails.cancel();
+                return;
+              }
+              closeDelete();
+            }}
+          >
+            {deleteTarget ? (
+              <AlertDialogContent
+                ref={deleteDialogRef}
+                initialFocus={deleteCancelRef}
+                finalFocus={false}
+                aria-modal="true"
+                aria-busy={del.isPending}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && del.isPending) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                }}
+                className="font-mono"
+              >
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete notification?</AlertDialogTitle>
+                  <AlertDialogDescription className="break-words">
+                    This permanently deletes <strong className="text-foreground">{deleteTarget.title}</strong> (notification record <code>{deleteTarget.id}</code>) and its read state. The related source record is not deleted. This cannot be undone.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                {deleteError ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{deleteError}</AlertDescription>
+                  </Alert>
+                ) : null}
+                {del.isPending ? (
+                  <div role="status" className="text-sm text-muted-foreground">Deleting notification…</div>
+                ) : null}
+                <AlertDialogFooter>
+                  <AlertDialogCancel ref={deleteCancelRef} disabled={del.isPending}>
+                    Keep notification
+                  </AlertDialogCancel>
+                  <AlertDialogAction
+                    variant="destructive"
+                    disabled={del.isPending}
+                    onClick={() => {
+                      const target = deleteTarget;
+                      if (!target || del.isPending) return;
+                      setDeleteError(null);
+                      del.mutate(target.id, {
+                        onSuccess: () => {
+                          const row = deleteInvokerRef.current?.closest<HTMLElement>("[data-notification-row]");
+                          const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
+                          const siblingId = sibling?.getAttribute("data-notification-row");
+                          setDeleteTarget(null);
+                          setDeleteError(null);
+                          window.requestAnimationFrame(() => {
+                            const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
+                            const nextRow = rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
+                            const target = nextRow?.querySelector<HTMLElement>("button") ?? closeRef.current;
+                            target?.focus();
+                          });
+                        },
+                        onError: () => {
+                          setDeleteError(`Could not delete "${target.title}". The notification was not removed.`);
+                        },
+                      });
+                    }}
+                  >
+                    {del.isPending ? "Deleting…" : "Delete notification"}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            ) : null}
+          </AlertDialog>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

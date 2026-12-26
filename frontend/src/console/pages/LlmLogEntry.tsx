@@ -1,15 +1,45 @@
-/** Role-labelled transcript and structured response rendering for the LLM log. */
+/**
+ * Chat transcript renderer for the admin LLM interaction log.
+ *
+ * The row-preview one-liners were retired with req 52: the DataPage list no
+ * longer surfaces raw prompt/response snippets (they leaked opaque JSON
+ * fragments). Full stored bodies are now fetched on demand by the floating
+ * LlmLogViewer via /admin/llm-log/{id}/content, which delegates the actual
+ * body render to `LlmChatTranscript` below.
+ *
+ * The transcript component picks the chat-bubble shape when the value parses
+ * as a role/content array, and falls back to a mono block otherwise -- a
+ * structured-output response still gets an honest indented view rather than
+ * a fabricated turn split.
+ */
 import type { JSX } from "react";
 
-import { StructuredValue } from "./StructuredValue";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+
+import { StructuredData } from "../StructuredData";
 
 export interface ChatMessage {
   role: string;
-  content: unknown;
+  content: string;
+  structured?: unknown;
 }
 
-/** Parse only a real role/content array. Other response shapes remain intact
- * for structured or prose rendering instead of receiving a fabricated split. */
+/** Roles rendered with a stronger label colour; anything else falls back to
+ * the neutral bubble styling. Static string-keyed table. */
+const KNOWN_ROLES: Record<string, true> = {
+  system: true,
+  user: true,
+  assistant: true,
+  tool: true,
+  function: true,
+  developer: true,
+};
+
+/** Parse a value into a chat-messages array when it looks like one. Accepts
+ * either a parsed array or a JSON string. Returns null when the value is not
+ * recognisably a chat transcript so callers fall back to plain-text rendering
+ * instead of forcing a wrong shape. */
 export function parseChatMessages(value: unknown): ChatMessage[] | null {
   const parsed = typeof value === "string" ? tryJson(value) : value;
   if (!Array.isArray(parsed) || parsed.length === 0) return null;
@@ -18,7 +48,29 @@ export function parseChatMessages(value: unknown): ChatMessage[] | null {
   for (const raw of parsed) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     if (!("role" in raw) || typeof raw.role !== "string") return null;
-    messages.push({ role: raw.role, content: "content" in raw ? raw.content : "" });
+    const role = raw.role;
+    const content: unknown = "content" in raw ? raw.content : "";
+
+    let text: string;
+    if (typeof content === "string") {
+      text = content;
+    } else if (Array.isArray(content)) {
+      // OpenAI multi-part content list -- keep the text parts only, drop
+      // image/audio parts (they carry no readable body here).
+      const parts: string[] = [];
+      for (const p of content) {
+        if (p && typeof p === "object" && "text" in p && typeof p.text === "string") {
+          parts.push(p.text);
+        }
+      }
+      text = parts.join(" ");
+    } else if (content === null || content === undefined) {
+      text = "";
+    } else {
+      messages.push({ role, content: "", structured: content });
+      continue;
+    }
+    messages.push({ role, content: text });
   }
   return messages;
 }
@@ -35,57 +87,59 @@ function tryJson(text: string): unknown {
   }
 }
 
-function MessageContent({ value }: { value: unknown }): JSX.Element {
-  if (typeof value === "string") {
-    const parsed = tryJson(value);
-    if (parsed !== null && typeof parsed === "object") return <StructuredValue value={parsed} />;
-    if (!value) return <StructuredValue value={value} />;
-    return <div className="ui-transcript__prose">{value}</div>;
-  }
+const BUBBLE_LABEL_CLASS: Record<string, string> = {
+  user: "border-primary/40 text-primary",
+  assistant: "border-[var(--status-ok)] text-[var(--status-ok)]",
+  system: "border-border text-muted-foreground",
+};
 
-  if (Array.isArray(value) && value.length > 0) {
-    const textParts = value.map((part) => {
-      if (!part || typeof part !== "object" || !("text" in part) || typeof part.text !== "string") return null;
-      return part.text;
-    });
-    if (textParts.every((part): part is string => part !== null)) {
-      return <div className="ui-transcript__prose">{textParts.join("\n\n")}</div>;
-    }
-  }
-
-  return <StructuredValue value={value} />;
-}
-
-/** Full transcript view. Structured non-chat responses use labelled fields and
- * tables; plain and multiline model output remains readable prose. */
+/** Full transcript view: role-labeled bubbles (system / user / assistant /
+ * tool). Falls back to a mono block when the value isn't a chat array so
+ * callers get an honest render for structured-output responses instead of a
+ * fabricated transcript. Reusable in any detail panel that surfaces an LLM
+ * prompt or response. */
 export function LlmChatTranscript({ value }: { value: unknown }): JSX.Element {
   const messages = parseChatMessages(value);
   if (messages) {
     return (
-      <ol className="ui-transcript">
-        {messages.map((message, index) => {
-          const role = message.role.toLowerCase();
-          const label = message.role ? message.role.charAt(0).toUpperCase() + message.role.slice(1) : "Unknown";
+      <div className="flex min-w-0 flex-col gap-1.5">
+        {messages.map((m, i) => {
+          const role = m.role.toLowerCase();
           return (
-            <li key={index}>
-              <article className="ui-transcript__message" data-role={role} aria-label={`${label} message`}>
-                <h3>{label}</h3>
-                <MessageContent value={message.content} />
-              </article>
-            </li>
+            <div
+              key={i}
+              className={cn(
+                "flex min-w-0 flex-col gap-1 rounded-md border bg-muted/30 px-2 py-1.5",
+                KNOWN_ROLES[role] ? "border-border" : "border-border/60",
+              )}
+            >
+              <Badge
+                variant="outline"
+                className={cn("font-mono text-xs font-normal uppercase tracking-widest", BUBBLE_LABEL_CLASS[role] ?? "border-border/60 text-muted-foreground")}
+              >
+                {m.role}
+              </Badge>
+              {"structured" in m ? (
+                <StructuredData label={`${m.role} content`} value={m.structured} />
+              ) : (
+                <div className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-foreground">{m.content === "" ? "—" : m.content}</div>
+              )}
+            </div>
           );
         })}
-      </ol>
+      </div>
     );
   }
-
-  if (typeof value === "string") {
-    const parsed = tryJson(value);
-    if (parsed !== null && typeof parsed === "object") return <StructuredValue value={parsed} />;
-    if (!value) return <StructuredValue value={value} />;
-    return <div className="ui-transcript__prose">{value}</div>;
-  }
-  return <StructuredValue value={value} />;
+  if (value === null || value === undefined) return <span className="text-muted-foreground">—</span>;
+  const parsed = typeof value === "string" ? tryJson(value) : value;
+  if (parsed !== null && typeof parsed === "object") return <StructuredData label="LLM content" value={parsed} />;
+  const display = typeof value === "string" ? value : String(value);
+  if (display.trim() === "") return <span className="text-muted-foreground">—</span>;
+  return (
+    <pre className="m-0 max-h-full overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 px-2 py-1.5 font-mono text-[13px] leading-snug text-foreground">
+      {display}
+    </pre>
+  );
 }
 
 export default LlmChatTranscript;

@@ -1,50 +1,98 @@
-/** Global Ctrl/Cmd+K navigation with an ARIA combobox and contained dialog focus. */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+/** Global Ctrl/Cmd+K command palette (#212): jump to any nav page (module
+ * pages + every admin settings entry) or open the global search window.
+ * Registered in the bubble phase so capture-phase handlers that already ran
+ * (the X-Ray palettes, which preventDefault Ctrl+K) keep ownership of the
+ * shortcut inside their windows; this palette only fires on unhandled events. */
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
+import { X } from "lucide-react";
 
-import { ADMIN_CATS, MODULES } from "./nav";
-import { isEditableTarget, useModalFocus } from "./window/useModalFocus";
+import { Button } from "@/components/ui/button";
+import {
+  Command,
+  CommandEmpty,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandShortcut,
+} from "@/components/ui/command";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import "./CommandPalette.css";
+import { useIsGodTierAdmin } from "../api/admin";
+import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
+import { useInertDialogPortal } from "./useDialogFocus";
 
-interface Command {
+interface CommandAction {
   key: string;
   label: string;
   hint: string;
   run: () => void;
 }
 
-export default function CommandPalette({ onNavigate, onOpen }: {
-  onNavigate: (moduleKey: string, section: string, label: string) => void;
-  onOpen?: () => void;
-}): JSX.Element | null {
+function isEditableTarget(tgt: EventTarget | null): boolean {
+  return (
+    tgt instanceof HTMLInputElement ||
+    tgt instanceof HTMLTextAreaElement ||
+    tgt instanceof HTMLSelectElement ||
+    (tgt instanceof HTMLElement && (tgt.isContentEditable || tgt.getAttribute("role") === "combobox"))
+  );
+}
+
+export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavigate: (moduleKey: string, section: string, label: string) => void; openRequest?: number }): JSX.Element {
   const [open, setOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [selectedKey, setSelectedKey] = useState("");
+  const isGodTierAdmin = useIsGodTierAdmin();
   const inputRef = useRef<HTMLInputElement>(null);
-  const id = useId();
-  const listId = `${id}-commands`;
-  const dialogRef = useModalFocus<HTMLDivElement>(open, () => setOpen(false), { initialFocus: inputRef });
+  const invokerRef = useRef<HTMLElement>(null);
+  const dialogRef = useInertDialogPortal<HTMLDivElement>(invokerRef);
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (!(event.ctrlKey || event.metaKey) || (event.key !== "k" && event.key !== "K")) return;
-      if (event.defaultPrevented || isEditableTarget(event.target)) return;
-      event.preventDefault();
-      onOpen?.();
-      setOpen((current) => {
-        if (!current) {
-          setQuery("");
-          setSelected(0);
-        }
-        return !current;
-      });
+    if (openRequest > 0) {
+      if (!openRef.current) {
+        invokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }
+      setQuery("");
+      setSelectedKey("");
+      setOpen(true);
+    }
+  }, [openRequest]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+        if (e.defaultPrevented || isEditableTarget(e.target)) return;
+        e.preventDefault();
+        setOpen((current) => {
+          if (!current) {
+            invokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            setQuery("");
+            setSelectedKey("");
+          }
+          return !current;
+        });
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onOpen]);
+  }, []);
 
-  const commands = useMemo<Command[]>(() => {
-    const out: Command[] = [
-      { key: "search", label: "Open global search", hint: "Admin", run: () => onNavigate("admin", "global-search", "global search") },
+  const commands = useMemo<CommandAction[]>(() => {
+    const out: CommandAction[] = [
+      {
+        key: "search",
+        label: "open global search",
+        hint: "admin",
+        run: () => onNavigate("admin", "global-search", "global search"),
+      },
     ];
     for (const module of MODULES) {
       for (const page of module.pages) {
@@ -52,13 +100,14 @@ export default function CommandPalette({ onNavigate, onOpen }: {
         out.push({ key: `${module.id}:${page.id}`, label: page.label, hint: module.label, run: () => onNavigate(module.id, page.id, page.label) });
       }
     }
-    for (const group of ADMIN_CATS) {
-      for (const item of group.items) {
-        out.push({ key: `admin:${item}`, label: item, hint: `Admin · ${group.cat}`, run: () => onNavigate("admin", item.replace(/\s+/g, "-"), item) });
+    for (const g of ADMIN_CATS) {
+      for (const item of g.items) {
+        if (!isGodTierAdmin && GOD_TIER_ADMIN_ITEMS.includes(item)) continue;
+        out.push({ key: `admin:${item}`, label: item, hint: `admin · ${g.cat}`, run: () => onNavigate("admin", item.replace(/\s+/g, "-"), item) });
       }
     }
     return out;
-  }, [onNavigate]);
+  }, [onNavigate, isGodTierAdmin]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -66,84 +115,94 @@ export default function CommandPalette({ onNavigate, onOpen }: {
     return commands.filter((command) => command.label.toLowerCase().includes(normalized) || command.hint.toLowerCase().includes(normalized));
   }, [commands, query]);
 
-  const activeIndex = filtered.length > 0 ? Math.min(selected, filtered.length - 1) : -1;
-  const activeOptionId = activeIndex >= 0 ? `${id}-option-${activeIndex}` : undefined;
+  const activeKey = filtered.some((command) => command.key === selectedKey)
+    ? selectedKey
+    : (filtered[0]?.key ?? "");
 
-  useEffect(() => {
-    if (!open || !activeOptionId) return;
-    document.getElementById(activeOptionId)?.scrollIntoView({ block: "nearest" });
-  }, [activeOptionId, open]);
-
-  if (!open) return null;
-
-  const pick = (command: Command): void => {
+  const pick = (command: CommandAction): void => {
     setOpen(false);
     command.run();
   };
 
+  const updateQuery = (nextQuery: string): void => {
+    setQuery(nextQuery);
+  };
+
   return (
-    <div
-      className="command-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) setOpen(false);
-      }}
-    >
-      <div className="command-dialog" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} tabIndex={-1}>
-        <div className="command-header">
-          <h2 id={`${id}-title`}>Command palette</h2>
-          <button className="dialog-close" type="button" onClick={() => setOpen(false)}>Close</button>
-        </div>
-        <div className="command-field">
-          <label htmlFor={`${id}-input`}>Search pages and actions</label>
-          <input
-            id={`${id}-input`}
-            ref={inputRef}
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded="true"
-            aria-controls={listId}
-            aria-activedescendant={activeOptionId}
-            className="command-input"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setSelected(0);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent
+        ref={dialogRef}
+        showCloseButton={false}
+        initialFocus={inputRef}
+        finalFocus={false}
+        aria-modal="true"
+        className="command-palette__dialog top-[12vh] bottom-auto w-[min(560px,90vw)] max-w-none translate-y-0 gap-0 overflow-hidden rounded-xl border-border bg-card p-0 font-mono text-card-foreground sm:max-w-none"
+      >
+        <DialogHeader className="sr-only">
+          <DialogTitle>command palette</DialogTitle>
+          <DialogDescription>Jump to a page or action.</DialogDescription>
+        </DialogHeader>
+        <Command
+          label="filter commands"
+          shouldFilter={false}
+          vimBindings={false}
+          value={activeKey}
+          onValueChange={setSelectedKey}
+          className="rounded-none bg-card p-0 font-mono"
+        >
+          <div className="relative border-b border-border">
+            <CommandInput
+              ref={inputRef}
+              value={query}
+              onValueChange={updateQuery}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
                 event.preventDefault();
-                setSelected((current) => Math.min(filtered.length - 1, current + 1));
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setSelected((current) => Math.max(0, current - 1));
-              } else if (event.key === "Enter" && activeIndex >= 0) {
-                event.preventDefault();
-                pick(filtered[activeIndex]);
-              }
-            }}
-            placeholder="Type a page name or area"
-          />
-        </div>
-        <div className="command-list" id={listId} role="listbox" aria-label="Matching commands">
-          {filtered.map((command, index) => (
-            <button
-              id={`${id}-option-${index}`}
-              key={command.key}
-              className="command-option"
-              type="button"
-              role="option"
-              aria-selected={index === activeIndex}
-              tabIndex={-1}
-              onMouseEnter={() => setSelected(index)}
-              onClick={() => pick(command)}
-            >
-              <span className="command-option-label">{command.label}</span>
-              <span className="command-option-hint">{command.hint}</span>
-            </button>
-          ))}
-        </div>
-        {filtered.length === 0 ? <p className="command-empty" role="status">No matching page or action.</p> : null}
-      </div>
-    </div>
+                event.stopPropagation();
+                setOpen(false);
+              }}
+              placeholder="jump to a page or action"
+              autoComplete="off"
+              className="h-9 pr-9 font-mono"
+            />
+            {query ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Clear command filter"
+                title="Clear command filter"
+                className="absolute top-1.5 right-1.5"
+                onClick={() => {
+                  updateQuery("");
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+          <CommandList label="commands" className="max-h-80">
+            <CommandEmpty className="px-3 py-2.5 font-mono text-[13px] text-muted-foreground">
+              no matching page
+            </CommandEmpty>
+            {filtered.map((command) => (
+              <CommandItem
+                key={command.key}
+                value={command.key}
+                onSelect={() => pick(command)}
+                onMouseEnter={() => setSelectedKey(command.key)}
+                className="command-palette__result min-h-8 cursor-pointer font-mono"
+              >
+                <span className="min-w-0 flex-1 truncate text-left">{command.label}</span>
+                <CommandShortcut className="max-w-[45%] shrink-0 truncate font-mono">
+                  {command.hint}
+                </CommandShortcut>
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+      </DialogContent>
+    </Dialog>
   );
 }

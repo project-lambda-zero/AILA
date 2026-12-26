@@ -1,9 +1,10 @@
 /**
  * Ops War Room (#212) -- one admin view of what the platform is doing now.
  *
- *   - vitals: task queue depth by status (GET /tasks/queue-depth), the
- *     dead-letter count (GET /admin/tasks/dead-letter), and the state of the
- *     shell's /events/stream connection;
+ *   - vitals: authoritative task queue depth by status (GET
+ *     /tasks/queue-depth), including dead_letter TaskRecords, and the state of
+ *     the shell's /events/stream connection; dead-letter entry rows remain
+ *     isolated in their own table page;
  *   - active runs: running tasks (GET /tasks?status=running) and running VR /
  *     malware investigations (list endpoints filtered by status=running); a
  *     row opens the existing task queue or X-Ray window;
@@ -16,18 +17,23 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
 
-import { useAuth } from "../../api/auth";
+import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
 import { useLiveEvents, type LiveEvent } from "../../api/liveEvents";
-import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
+import { asRecord, readNum, readStr } from "../../api/parse";
 import type { SseConnectionState } from "../../api/sse";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Spinner } from "@/components/ui/spinner";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "cn";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
-import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
-import StructuredValue from "./StructuredValue";
+import { StructuredData } from "../StructuredData";
 
 /* ------------------------------- data ------------------------------------ */
 
@@ -49,11 +55,11 @@ interface RunningInvestigation {
 }
 
 function parseRunningTasks(raw: unknown): RunningTask[] {
-  const o = asRecord(raw);
-  if (!o) throw new Error("Unexpected /tasks response shape");
-  return readRecordArray(o, "tasks").flatMap((t) => {
-    const taskId = readStr(t, "task_id");
-    if (taskId === null) return [];
+  if (!Array.isArray(raw)) throw new Error("Unexpected /tasks response shape");
+  return raw.flatMap((value) => {
+    const t = asRecord(value);
+    const taskId = t ? readStr(t, "task_id") : null;
+    if (!t || taskId === null) return [];
     return [{
       taskId,
       track: readStr(t, "track") ?? "",
@@ -94,157 +100,12 @@ function useRunningInvestigations(module: "vr" | "malware") {
 
 /* ------------------------------ styling ---------------------------------- */
 
-const pageBody: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "var(--space-4)",
-  padding: "var(--space-4)",
-  overflow: "auto",
-  height: "100%",
-  minWidth: 0,
-};
-
-const vitalsGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
-  gap: "var(--space-4)",
-  minWidth: 0,
-};
-
-const mutedCss: CSSProperties = {
-  fontSize: "var(--text-meta)",
-  lineHeight: "var(--line-height-body)",
-  color: "var(--text-muted)",
-  overflowWrap: "anywhere",
-};
-
-const operationalCss: CSSProperties = {
-  fontSize: "var(--text-body)",
-  lineHeight: "var(--line-height-body)",
-  color: "var(--text-primary)",
-  overflowWrap: "anywhere",
-};
-
-const runGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 18rem), 1fr))",
-  gap: "var(--space-4)",
-  minWidth: 0,
-};
-
-const runColumnCss: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "var(--space-2)",
-  minWidth: 0,
-};
-
-const runHeadingCss: CSSProperties = {
-  margin: 0,
-  fontSize: "var(--text-section)",
-  lineHeight: "var(--line-height-heading)",
-  color: "var(--text-primary)",
-};
-
-const runListCss: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "var(--space-2)",
-  minWidth: 0,
-};
-
-const rowButtonCss: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 8rem), 1fr))",
-  gap: "var(--space-2)",
-  alignItems: "center",
-  minHeight: "var(--control-h)",
-  width: "100%",
-  minWidth: 0,
-  padding: "var(--space-2) var(--space-3)",
-  border: "1px solid var(--border-soft)",
-  borderRadius: "var(--radius-sm)",
-  background: "transparent",
-  color: "var(--text-primary)",
-  fontSize: "var(--text-body)",
-  lineHeight: "var(--line-height-body)",
-  textAlign: "left",
-  cursor: "pointer",
-};
-
-const filterRowCss: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  gap: "var(--space-2)",
-  margin: 0,
-  padding: 0,
-  border: 0,
-  minWidth: 0,
-};
-
-const filterLegendCss: CSSProperties = {
-  width: "100%",
-  marginBottom: "var(--space-2)",
-  padding: 0,
-  color: "var(--text-muted)",
-  fontSize: "var(--text-body)",
-  fontWeight: "var(--weight-semibold)",
-};
-
-const eventListCss: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "var(--space-3)",
-  margin: 0,
-  padding: 0,
-  listStyle: "none",
-  minWidth: 0,
-};
-
-const eventItemCss: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  gap: "var(--space-2)",
-  padding: "var(--space-3) 0",
-  borderTop: "1px solid var(--border-soft)",
-  minWidth: 0,
-};
-
-const eventHeaderCss: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  alignItems: "baseline",
-  gap: "var(--space-2) var(--space-3)",
-  minWidth: 0,
-};
-
-const eventTypeCss: CSSProperties = {
-  color: "var(--accent)",
-  fontSize: "var(--text-body)",
-  fontWeight: "var(--weight-semibold)",
-  overflowWrap: "anywhere",
-};
-
-const STATE_COLOR = {
-  open: "var(--status-ok)",
-  connecting: "var(--status-warn)",
-  reconnecting: "var(--status-warn)",
-  closed: "var(--status-signal)",
+const STATE_TONE = {
+  open: "text-[var(--status-ok-text)]",
+  connecting: "text-[var(--status-warn-text)]",
+  reconnecting: "text-[var(--status-warn-text)]",
+  closed: "text-[var(--status-signal-text)]",
 } satisfies Record<SseConnectionState, string>;
-
-function chipCss(active: boolean): CSSProperties {
-  return {
-    minHeight: "var(--control-h)",
-    padding: "var(--space-1) var(--space-3)",
-    fontSize: "var(--text-body)",
-    lineHeight: "var(--line-height-body)",
-    border: `1px solid ${active ? "var(--accent)" : "var(--border-soft)"}`,
-    borderRadius: "var(--radius-sm)",
-    background: active ? "var(--surface-hover)" : "transparent",
-    color: active ? "var(--accent)" : "var(--text-primary)",
-    cursor: "pointer",
-  };
-}
 
 function since(iso: string | null): string {
   if (!iso) return "\u2014";
@@ -258,11 +119,6 @@ function since(iso: string | null): string {
 
 function errorLine(err: unknown): string {
   return err instanceof Error ? err.message : "request failed";
-}
-
-function eventTime(iso: string): string {
-  const parsed = new Date(iso);
-  return Number.isNaN(parsed.getTime()) ? iso : parsed.toLocaleString();
 }
 
 /** LiveEvent retains a compact summary for non-investigation events. Parse it
@@ -283,11 +139,22 @@ function eventValue(event: LiveEvent): unknown {
   }
 }
 
+function WarSection({ label, title, children, className }: { label: string; title: string; children: ReactNode; className?: string }): JSX.Element {
+  return (
+    <section aria-label={label} className={cn("min-w-0", className)}>
+      <Card className="h-full min-w-0 gap-2 rounded-md bg-card py-3">
+        <CardHeader className="px-3"><CardTitle className="font-[var(--font-display)] text-xs font-normal uppercase tracking-[0.14em] text-muted-foreground">{title}</CardTitle></CardHeader>
+        <CardContent className="flex min-h-0 flex-col gap-2 px-3">{children}</CardContent>
+      </Card>
+    </section>
+  );
+}
+
 /* ------------------------------- page ------------------------------------ */
 
 export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): JSX.Element {
   const { windowId, title, isFullscreen, isFocused, onFocus, onBack, onMinimize, onToggleFullscreen } = props;
-  const isAdmin = useAuth((s) => s.user?.role === "admin");
+  const isGodTierAdmin = useIsGodTierAdmin();
   return (
     <ConsoleWindow
       id={windowId}
@@ -300,14 +167,10 @@ export default function OpsWarRoom(props: WindowChromeProps & PageOpenerProps): 
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      {isAdmin ? (
+      {isGodTierAdmin ? (
         <WarRoomBody onOpenPage={props.onOpenPage} />
       ) : (
-        <main style={pageBody}>
-          <Panel title="Operations war room">
-            <p style={operationalCss}>The operations war room is available to admins only.</p>
-          </Panel>
-        </main>
+        <div className="p-4 text-sm text-muted-foreground">The ops war room is available to platform admins only.</div>
       )}
     </ConsoleWindow>
   );
@@ -321,15 +184,6 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
     queryFn: async () => parseQueueDepth(await apiFetch<unknown>("/tasks/queue-depth")),
     refetchInterval: POLL_MS,
   });
-  const deadLetter = useQuery({
-    queryKey: ["ops-war-room", "dead-letter-count"],
-    queryFn: async () => {
-      const rows = await apiFetch<unknown>("/admin/tasks/dead-letter");
-      if (!Array.isArray(rows)) throw new Error("Unexpected dead-letter response shape");
-      return rows.length;
-    },
-    refetchInterval: POLL_MS,
-  });
   const tasks = useQuery({
     queryKey: ["ops-war-room", "running-tasks"],
     queryFn: async () => parseRunningTasks(await apiFetch<unknown>("/tasks?status=running&limit=100")),
@@ -339,100 +193,94 @@ function WarRoomBody({ onOpenPage }: { onOpenPage: PageOpenerProps["onOpenPage"]
   const malwareRunning = useRunningInvestigations("malware");
 
   return (
-    <main style={pageBody}>
-      <Panel title="Vitals" status={`Event stream: ${live.state}`}>
-        <div style={vitalsGrid}>
-          <Vital label="Event stream">
-            <span style={{ ...operationalCss, color: STATE_COLOR[live.state] }}>{live.state}</span>
-            {live.reconnects > 0 ? <span style={mutedCss}>{` · ${live.reconnects} reconnects`}</span> : null}
-            {live.error ? <span style={{ ...operationalCss, color: "var(--status-signal)" }}>{` · ${live.error}`}</span> : null}
+    <div className="flex h-full flex-col gap-3 overflow-auto bg-background p-3 text-foreground">
+      <WarSection label="vitals" title="vitals">
+        <div className="flex flex-wrap items-baseline gap-4">
+          <Vital label="event stream">
+            <span className={STATE_TONE[live.state]}>{live.state}</span>
+            {live.reconnects > 0 ? <span className="text-xs text-muted-foreground">{` · ${live.reconnects} reconnects`}</span> : null}
+            {live.error ? <span className="text-sm text-[var(--status-signal-text)]">{` · ${live.error}`}</span> : null}
           </Vital>
-          <Vital label="Dead-letter tasks">
-            <QueryState
-              loading={deadLetter.isPending}
-              error={deadLetter.isError ? deadLetter.error : null}
-              empty={deadLetter.data === undefined}
-              emptyTitle="No dead-letter count"
-              emptyText="The endpoint returned no count."
-              onRetry={() => void deadLetter.refetch()}
-            >
-              <button
-                className="ui-button"
-                type="button"
-                onClick={() => onOpenPage?.("admin", "dead-letter", "Dead letter")}
-                style={{ ...chipCss((deadLetter.data ?? 0) > 0), color: (deadLetter.data ?? 0) > 0 ? "var(--status-signal)" : "var(--text-primary)" }}
-                aria-label={`Open dead-letter tasks (${deadLetter.data ?? 0})`}
-              >
-                {deadLetter.data ?? "\u2014"}
-              </button>
-            </QueryState>
-          </Vital>
-          <Vital label="Queue depth">
-            <QueryState
-              loading={queueDepth.isPending}
-              error={queueDepth.isError ? queueDepth.error : null}
-              empty={!queueDepth.data || queueDepth.data.length === 0}
-              emptyTitle="No queue metrics"
-              emptyText="The queue-depth endpoint returned no statuses."
-              onRetry={() => void queueDepth.refetch()}
-            >
-              <span style={{ display: "inline-flex", gap: "var(--space-3)", flexWrap: "wrap", ...operationalCss }}>
-                {(queueDepth.data ?? []).map(([status, n]) => (
-                  <span key={status}>
-                    <span style={{ ...operationalCss, color: "var(--text-muted)" }}>{status}</span> {n}
+          <Vital label="queue depth">
+            {queueDepth.isPending ? (
+              <span className="inline-flex items-center gap-2"><Spinner /><span>Loading queue depth…</span></span>
+            ) : queueDepth.isError ? (
+              <VitalError label="queue depth" error={queueDepth.error} onRetry={() => void queueDepth.refetch()} />
+            ) : (
+              <span className="inline-flex flex-wrap gap-2.5">
+                {queueDepth.data.map(([status, n]) => (
+                  <span key={status} className="inline-flex items-center gap-1">
+                    <span className="text-xs text-muted-foreground">{status}</span>
+                    {status === "dead_letter" ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={n > 0 ? "default" : "outline"}
+                        onClick={() => onOpenPage?.("admin", "dead-letter", "dead letter")}
+                        title="Open the dead-letter entry table"
+                      >
+                        {n}
+                      </Button>
+                    ) : n}
                   </span>
                 ))}
               </span>
-            </QueryState>
+            )}
           </Vital>
         </div>
-      </Panel>
+      </WarSection>
 
-      <Panel title="Active runs">
-        <div style={runGrid}>
+      <WarSection label="active runs" title="active runs">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3">
           <RunColumn
-            label="Tasks"
+            label="tasks"
             pending={tasks.isPending}
             error={tasks.isError ? errorLine(tasks.error) : null}
-            onRetry={() => void tasks.refetch()}
             rows={(tasks.data ?? []).map((t) => ({
               key: t.taskId,
-              tag: t.track || "Task",
+              tag: t.track,
               label: t.fnPath || t.taskId,
-              meta: `${since(t.startedAt)} · heartbeat ${since(t.heartbeatAt)}`,
-              onOpen: () => onOpenPage?.("admin", "task-queue", "Task queue", t.taskId),
+              meta: `${since(t.startedAt)} · beat ${since(t.heartbeatAt)}`,
+              onOpen: () => onOpenPage?.("admin", "task-queue", "task queue", t.taskId),
             }))}
           />
           <RunColumn
-            label="Investigations"
+            label="investigations"
             pending={vrRunning.isPending || malwareRunning.isPending}
-            error={[vrRunning, malwareRunning].flatMap((query) => (query.isError ? [errorLine(query.error)] : [])).join("; ") || null}
-            onRetry={() => {
-              void vrRunning.refetch();
-              void malwareRunning.refetch();
-            }}
+            error={[vrRunning, malwareRunning].flatMap((q) => (q.isError ? [errorLine(q.error)] : [])).join("; ") || null}
             rows={[...(vrRunning.data ?? []), ...(malwareRunning.data ?? [])].map((inv) => ({
               key: `${inv.module}:${inv.id}`,
-              tag: inv.module === "vr" ? "VR" : "Malware",
+              tag: inv.module,
               label: inv.title,
               meta: since(inv.startedAt),
-              onOpen: () => onOpenPage?.(inv.module, "xray", "X-Ray", inv.id),
+              onOpen: () => onOpenPage?.(inv.module, "xray", "x-ray", inv.id),
             }))}
           />
         </div>
-      </Panel>
+      </WarSection>
 
       <LiveFeed events={live.events} />
-    </main>
+    </div>
   );
 }
 
 function Vital({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)", minWidth: 0, ...operationalCss }}>
-      <span style={{ ...operationalCss, color: "var(--text-muted)", fontWeight: "var(--weight-semibold)" }}>{label}</span>
-      <div style={{ minWidth: 0 }}>{children}</div>
+    <div className="flex flex-col gap-1 text-sm">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <div>{children}</div>
     </div>
+  );
+}
+
+function VitalError({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }): JSX.Element {
+  return (
+    <Alert variant="destructive" className="max-w-xl">
+      <AlertTitle>{errorLine(error)}</AlertTitle>
+      <AlertDescription>
+        <Button type="button" variant="ghost" size="sm" aria-label={`Retry ${label}`} onClick={onRetry}>Retry</Button>
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -444,48 +292,30 @@ interface RunRow {
   onOpen: () => void;
 }
 
-function RunColumn({
-  label,
-  pending,
-  error,
-  rows,
-  onRetry,
-}: {
-  label: string;
-  pending: boolean;
-  error: string | null;
-  rows: RunRow[];
-  onRetry: () => void;
-}): JSX.Element {
+function RunColumn({ label, pending, error, rows }: { label: string; pending: boolean; error: string | null; rows: RunRow[] }): JSX.Element {
   return (
-    <section style={runColumnCss} aria-label={`${label} active runs`}>
-      <h3 style={runHeadingCss}>{`${label} (${rows.length})`}</h3>
-      <QueryState
-        loading={pending}
-        error={error}
-        empty={rows.length === 0}
-        emptyTitle={`No running ${label.toLowerCase()}`}
-        emptyText={`There are no running ${label.toLowerCase()} to display.`}
-        onRetry={onRetry}
-      />
-      {rows.length > 0 ? (
-        <div style={runListCss}>
-          {rows.map((row) => (
-            <button
-              key={row.key}
-              type="button"
-              onClick={row.onOpen}
-              style={rowButtonCss}
-              aria-label={`Open ${label.toLowerCase()}: ${row.label}`}
-            >
-              <span style={mutedCss}>{row.tag}</span>
-              <span style={operationalCss}>{row.label}</span>
-              <span style={mutedCss}>{row.meta}</span>
-            </button>
-          ))}
-        </div>
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-xs text-muted-foreground">{`${label} (${rows.length})`}</span>
+      {error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : null}
+      {pending ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-busy="true"><Spinner /><span>loading…</span></div>
       ) : null}
-    </section>
+      {!pending && !error && rows.length === 0 ? <span className="text-sm text-muted-foreground">{`no running ${label}.`}</span> : null}
+      {rows.map((r) => (
+        <Button
+          key={r.key}
+          type="button"
+          variant="outline"
+          onClick={r.onOpen}
+          title={r.label}
+          className="grid h-auto min-h-8 w-full grid-cols-[70px_minmax(0,1fr)_auto] items-center gap-2 px-2 py-1 text-left text-sm"
+        >
+          <span className="truncate text-xs text-muted-foreground">{r.tag}</span>
+          <span className="truncate">{r.label}</span>
+          <span className="text-xs text-muted-foreground">{r.meta}</span>
+        </Button>
+      ))}
+    </div>
   );
 }
 
@@ -508,54 +338,39 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
   };
 
   return (
-    <Panel title="Live feed" status={`${events.length} received · ${shown.length} shown`}>
-      <fieldset style={filterRowCss}>
-        <legend style={filterLegendCss}>Event types</legend>
-        <button
-          className="ui-button"
-          type="button"
-          style={chipCss(selected === null)}
-          aria-pressed={selected === null}
-          onClick={() => setSelected(null)}
-        >
-          All events
-        </button>
-        {types.map((type) => (
-          <button
-            key={type}
-            className="ui-button"
-            type="button"
-            style={chipCss(selected?.has(type) ?? false)}
-            aria-pressed={selected?.has(type) ?? false}
-            onClick={() => toggle(type)}
-          >
-            {type}
-          </button>
-        ))}
-      </fieldset>
-      <div style={{ marginTop: "var(--space-3)", minWidth: 0 }}>
-        <QueryState
-          empty={shown.length === 0}
-          emptyTitle={events.length === 0 ? "No events received" : "No matching events"}
-          emptyText={events.length === 0
-            ? "Events received during this session will appear here."
-            : "Clear or change the event-type filters to see other events."}
-        >
-          <ol style={eventListCss}>
-            {shown.map((event) => (
-              <li key={event.seq} style={eventItemCss}>
-                <div style={eventHeaderCss}>
-                  <time style={mutedCss} dateTime={event.timestamp}>{eventTime(event.timestamp)}</time>
-                  <span style={eventTypeCss}>{event.type}</span>
-                </div>
-                <div style={{ ...operationalCss, minWidth: 0 }}>
-                  <StructuredValue value={eventValue(event)} />
-                </div>
-              </li>
-            ))}
-          </ol>
-        </QueryState>
+    <WarSection label="live feed" title={`live feed (${events.length})`} className="min-h-[200px] flex-1">
+      <div className="flex flex-wrap gap-1.5">
+        <Button type="button" size="sm" variant={selected === null ? "default" : "outline"} aria-pressed={selected === null} onClick={() => setSelected(null)}>all</Button>
+        {types.map((t) => {
+          const active = selected?.has(t) ?? false;
+          return (
+            <Button key={t} type="button" size="sm" variant={active ? "default" : "outline"} aria-pressed={active} onClick={() => toggle(t)}>{t}</Button>
+          );
+        })}
       </div>
-    </Panel>
+      <div className="min-h-0 overflow-auto rounded-md border border-border">
+        {shown.length === 0 ? (
+          <div className="p-3 text-sm text-muted-foreground">{events.length === 0 ? "No events received during this session yet." : "No events match the selected types. Clear or change the filters."}</div>
+        ) : (
+          <Table>
+            <TableHeader><TableRow><TableHead scope="col">Time</TableHead><TableHead scope="col">Type</TableHead><TableHead scope="col">Details</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {shown.map((event) => {
+                const parsedTime = new Date(event.timestamp);
+                return (
+                  <TableRow key={event.seq}>
+                    <TableCell className="w-40 text-xs text-muted-foreground">
+                      <time dateTime={Number.isNaN(parsedTime.getTime()) ? undefined : parsedTime.toISOString()}>{Number.isNaN(parsedTime.getTime()) ? event.timestamp : parsedTime.toLocaleString()}</time>
+                    </TableCell>
+                    <TableCell className="w-56 text-primary">{event.type}</TableCell>
+                    <TableCell className="min-w-0 align-top"><StructuredData label={`${event.type} details`} value={eventValue(event)} /></TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+    </WarSection>
   );
 }

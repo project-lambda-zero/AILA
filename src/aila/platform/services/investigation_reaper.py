@@ -27,15 +27,16 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.sql.functions import coalesce
 
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
+from aila.platform.services.investigation_caps import (
+    evaluate_investigation_caps,
+)
 from aila.platform.tasks.arq_purge import (
     purge_arq_jobs_for_investigation,
 )
@@ -94,44 +95,6 @@ async def _purge_arq_for_completed(
             )
 
 
-def _breach_reason_for_row(
-    row: Any,
-    now: Any,
-    turn_cap: int,
-    message_cap: int,
-    wallclock_cutoff: Any,
-    wallclock_hours: float,
-    idle_grace_s: float,
-) -> str | None:
-    """Return a breach reason string or ``None`` if the row is healthy.
-
-    Encapsulates the priority order (turn -> message -> wall-clock with
-    idle grace) so per-id helper and the bulk sweep share the same
-    decision tree. `row` is a tuple-ish (inv_id, clock_start,
-    total_turns, total_messages, latest_act).
-    """
-    _, clock_start, total_turns, total_messages, latest_act = row
-    if clock_start and getattr(clock_start, "tzinfo", None) is None:
-        clock_start = clock_start.replace(tzinfo=now.tzinfo)
-    if latest_act and getattr(latest_act, "tzinfo", None) is None:
-        latest_act = latest_act.replace(tzinfo=now.tzinfo)
-    if total_turns and total_turns >= turn_cap:
-        return f"investigation_turn_cap:{total_turns}/{turn_cap}"
-    if total_messages and total_messages >= message_cap:
-        return f"investigation_message_cap:{total_messages}/{message_cap}"
-    if clock_start and clock_start < wallclock_cutoff:
-        if latest_act is not None:
-            idle_s = (now - latest_act).total_seconds()
-            if idle_s < idle_grace_s:
-                return None  # alive -- calendar age doesn't kill
-        age_hours = (now - clock_start).total_seconds() / 3600.0
-        return (
-            f"investigation_wall_clock:{age_hours:.1f}h/"
-            f"{wallclock_hours:.1f}h"
-        )
-    return None
-
-
 async def _flip_branches_and_inv_to_completed(
     uow: UnitOfWork,
     inv_id: str,
@@ -166,7 +129,7 @@ async def _flip_branches_and_inv_to_completed(
         update(BR)
         .where(
             BR.investigation_id == inv_id,
-            BR.status == BranchStatus.ACTIVE.value,
+            BR.status.in_((BranchStatus.ACTIVE.value, BranchStatus.PAUSED.value)),
         )
         .values(
             status=BranchStatus.ABANDONED.value,
@@ -210,52 +173,29 @@ async def evaluate_cap_for_investigation(
     outcomes from one decision tree.
     """
     caps = await cap_resolver()
-    turn_cap = caps.turn_cap
-    message_cap = caps.message_cap
-    wallclock_hours = caps.wallclock_hours
-    wallclock_cutoff = utc_now() - timedelta(hours=wallclock_hours)
-    idle_grace_s = caps.idle_grace_s
-
     INV = investigation_model
-    BR = branch_model
-    MSG = message_model
     now = utc_now()
 
     async with UnitOfWork() as uow:
-        # One row with the same shape the sweep produces.
-        row = (await uow.session.exec(
-            select(
-                INV.id,
-                coalesce(INV.started_at, INV.created_at).label("clock_start"),
-                (
-                    select(coalesce(func.sum(BR.turn_count), 0))
-                    .where(BR.investigation_id == INV.id)
-                    .scalar_subquery()
-                ),
-                (
-                    select(func.count(MSG.id))
-                    .where(MSG.investigation_id == INV.id)
-                    .scalar_subquery()
-                ),
-                (
-                    select(func.max(BR.updated_at))
-                    .where(
-                        BR.investigation_id == INV.id,
-                        BR.status == BranchStatus.ACTIVE.value,
-                    )
-                    .scalar_subquery()
-                ),
-            ).where(
+        inv = (await uow.session.exec(
+            select(INV).where(
                 INV.id == investigation_id,
                 INV.status == InvestigationStatus.RUNNING.value,
             ),
         )).first()
-        if row is None:
+        if inv is None:
             return None
-        reason = _breach_reason_for_row(
-            row, now, turn_cap, message_cap, wallclock_cutoff,
-            wallclock_hours, idle_grace_s,
+        decision = await evaluate_investigation_caps(
+            uow.session,
+            investigation=inv,
+            branch_model=branch_model,
+            message_model=message_model,
+            turn_cap=caps.turn_cap,
+            message_cap=caps.message_cap,
+            wallclock_hours=caps.wallclock_hours,
+            now=now,
         )
+        reason = decision.reason
         if reason is None:
             return None
         await _flip_branches_and_inv_to_completed(

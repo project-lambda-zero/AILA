@@ -22,6 +22,7 @@ Auth:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -174,14 +175,24 @@ async def list_mcp_servers(
     """
     del request, ctx
     wanted = _flatten([module_scope] if module_scope else None)
-    rows: list[dict[str, Any]] = []
-    for decl in default_capability_registry().declarations():
-        if wanted is not None and decl.module_scope not in wanted:
-            continue
+    declarations = [
+        decl
+        for decl in default_capability_registry().declarations()
+        if wanted is None or decl.module_scope in wanted
+    ]
+
+    async def _probe_declaration(
+        decl: ModuleDescriptorDeclaration,
+    ) -> dict[str, Any]:
         spec = _spec_from_descriptor(decl)
-        svc = _svc_for(decl.module_scope, spec)
-        probed = await svc._probe(spec)
-        rows.append(_decorate_row(probed, module_scope=decl.module_scope))
+        probed = await _svc_for(decl.module_scope, spec)._probe(spec)
+        return _decorate_row(probed, module_scope=decl.module_scope)
+
+    # Health checks are independent network/process operations. Gathering them
+    # preserves declaration order while avoiding one probe's latency per row.
+    rows = list(await asyncio.gather(*(
+        _probe_declaration(decl) for decl in declarations
+    )))
     return DataEnvelope(data=rows)
 
 
@@ -234,6 +245,7 @@ async def list_mcp_calls(
     request: Request,
     module_scope: list[str] | None = Query(default=None),
     server_id: str | None = Query(default=None, max_length=64),
+    target_id: str | None = Query(default=None, max_length=64),
     status_filter: list[str] | None = Query(default=None, alias="status"),
     called_at_since: datetime | None = Query(default=None),
     called_at_until: datetime | None = Query(default=None),
@@ -253,6 +265,8 @@ async def list_mcp_calls(
             base = base.where(McpCallLogRecord.module_scope.in_(scopes))  # type: ignore[union-attr]
         if server_id:
             base = base.where(McpCallLogRecord.server_id == server_id)
+        if target_id:
+            base = base.where(McpCallLogRecord.target_id == target_id)
         if statuses is not None:
             base = base.where(McpCallLogRecord.status.in_(statuses))  # type: ignore[union-attr]
         if called_at_since is not None:
@@ -278,6 +292,10 @@ async def list_mcp_calls(
             "http_status": r.http_status,
             "latency_ms": r.latency_ms,
             "error_excerpt": r.error_excerpt,
+            "args": r.args,
+            "result_bytes": r.result_bytes,
+            "error_kind": r.error_kind,
+            "cached": r.cached,
             "target_id": r.target_id,
             "team_id": r.team_id,
             "instance_id": r.instance_id,

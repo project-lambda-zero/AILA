@@ -21,7 +21,7 @@ import json
 import logging
 from collections.abc import AsyncGenerator
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from aila.api.auth import AuthContext, require_user_or_api_key
@@ -52,7 +52,7 @@ MAX_CONNECTION_S: int = 300  # 5 minutes
                         "description": (
                             "Server-Sent Events stream. Each frame has an "
                             "``event:`` line (the event type) and a ``data:`` "
-                            "line (JSON payload with keys: type, data, user_id, "
+                            "line (JSON payload with keys: type, data, user_id, team_id, "
                             "timestamp). Comment lines ``: ping`` are keepalives."
                         ),
                     },
@@ -65,6 +65,11 @@ MAX_CONNECTION_S: int = 300  # 5 minutes
 async def stream_events(
     request: Request,
     auth: AuthContext = Depends(require_user_or_api_key),
+    _team_id: str | None = Query(
+        default=None,
+        alias="team_id",
+        description="Effective resource team; validated by canonical authentication.",
+    ),
 ) -> StreamingResponse:
     """Stream platform events for the authenticated user via SSE.
 
@@ -93,6 +98,9 @@ async def stream_events(
     # grow live connections without bound. Already-open streams keep
     # streaming; the caller receives 503 + Retry-After.
     enforce_sse_cap()
+    stream_user_id = auth.user_id
+    stream_team_id = auth.team_id
+    stream_is_platform_admin = auth.is_platform_admin
 
     async def _generator() -> AsyncGenerator[str, None]:
         # 60-6: ACTIVE_SSE gauge tracks live SSE connections. The outer
@@ -102,7 +110,11 @@ async def stream_events(
         ACTIVE_SSE.inc()
         elapsed = 0.0
         try:
-            queue = await subscribe_user(auth.user_id)
+            queue = await subscribe_user(
+                stream_user_id,
+                team_id=stream_team_id,
+                is_platform_admin=stream_is_platform_admin,
+            )
             next_ping = float(PING_INTERVAL_S)
 
             try:
@@ -137,8 +149,8 @@ async def stream_events(
                 # Client disconnected mid-stream -- clean exit
                 pass
             finally:
-                await unsubscribe_user(auth.user_id, queue)
-                _log.debug("SSE stream closed for user %s (elapsed=%.0fs)", auth.user_id, elapsed)
+                await unsubscribe_user(stream_user_id, queue)
+                _log.debug("SSE stream closed for user %s (elapsed=%.0fs)", stream_user_id, elapsed)
         finally:
             ACTIVE_SSE.dec()
 

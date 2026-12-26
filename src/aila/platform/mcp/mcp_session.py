@@ -50,21 +50,27 @@ import json
 import logging
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeAlias
 
 import httpx
-from sqlalchemy.exc import SQLAlchemyError
+
+from aila.platform.http_body import BodyTooLargeError, read_bounded_body
+from aila.platform.mcp.icuhub_safety import redact_icuhub_sensitive
 
 __all__ = [
     "MCP_PROTOCOL_VERSION",
+    "McpAuthorizationProvider",
     "McpHttpError",
     "McpHttpSession",
+    "McpProtocolError",
     "McpRequestContext",
     "McpSession",
     "McpStdioError",
     "McpStdioSession",
+    "close_shared_session",
     "close_shared_sessions",
     "shared_session",
 ]
@@ -80,7 +86,7 @@ _MCP_ENDPOINT_PATH = "/mcp"
 _SSE_DATA_PREFIX = "data:"
 # One JSON-RPC message per stdout line; MCP results can be megabytes.
 _STDIO_LINE_LIMIT = 16 * 1024 * 1024
-_SESSION_REFUSED_STATUSES = frozenset({400, 404})
+_SESSION_REFUSED_STATUSES = frozenset({400, 401, 403, 404})
 
 
 class McpHttpError(RuntimeError):
@@ -91,23 +97,35 @@ class McpHttpError(RuntimeError):
         self.status_code = status_code
 
 
+class McpProtocolError(RuntimeError):
+    """The MCP peer returned a malformed protocol result."""
+
+
 class McpStdioError(RuntimeError):
     """The stdio MCP child failed to handshake, respond, or stay up."""
 
 
 @dataclass(frozen=True, slots=True)
 class McpRequestContext:
-    """Per-call HTTP authentication, correlation, and MCP ``_meta``.
+    """Nonsecret, per-request MCP authorization and replay metadata.
 
-    The guarded client is borrowed for the duration of a call and is never
-    closed by an ordinary session request. A close-context factory may mark it
-    for closure after session termination.
+    A context is never a credential container. The authorization provider is
+    invoked immediately before every HTTP write and returns the short-lived
+    headers for that write only. ``meta`` is sent as MCP ``tools/call``
+    ``_meta``; mutation idempotency keys therefore never become tool arguments
+    or model-visible schema fields.
     """
 
-    headers: dict[str, str] = field(default_factory=dict)
-    meta: dict[str, Any] = field(default_factory=dict)
-    http_client: httpx.AsyncClient | None = None
-    close_http_client: bool = False
+    method: str
+    scope: str = ""
+    meta: Mapping[str, Any] = field(default_factory=dict)
+    replay_safe: bool = True
+    correlation_id: str | None = None
+
+
+McpAuthorizationProvider: TypeAlias = Callable[
+    [McpRequestContext], Awaitable[Mapping[str, str]]
+]
 
 
 class McpSession(abc.ABC):
@@ -130,7 +148,9 @@ class McpSession(abc.ABC):
         """Return the server's ``tools/list`` entries."""
         result = await self.request("tools/list", {}, timeout=timeout, context=context)
         tools = result.get("tools") if isinstance(result, dict) else None
-        return [t for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+        if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
+            raise McpProtocolError("MCP tools/list returned an invalid tools array")
+        return list(tools)
 
     async def call_tool(
         self,
@@ -141,17 +161,22 @@ class McpSession(abc.ABC):
         context: McpRequestContext | None = None,
     ) -> dict[str, Any]:
         """Invoke ``tools/call`` and return the raw JSON-RPC result."""
+        request_context = context or McpRequestContext(method="tools/call")
         params: dict[str, Any] = {"name": name, "arguments": arguments}
-        if context is not None and context.meta:
-            params["_meta"] = context.meta
+        if request_context.meta:
+            params["_meta"] = dict(request_context.meta)
         result = await self.request(
-            "tools/call", params, timeout=timeout, context=context,
+            "tools/call", params, timeout=timeout, context=request_context,
         )
         return result if isinstance(result, dict) else {"result": result}
 
     @abc.abstractmethod
     async def request(
-        self, method: str, params: dict[str, Any], *, timeout: float,
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float,
         context: McpRequestContext | None = None,
     ) -> Any:
         """Send one JSON-RPC request and return the decoded result."""
@@ -188,24 +213,29 @@ class McpHttpSession(McpSession):
         client_name: str = "aila",
         client_version: str = "1.0",
         headers: dict[str, str] | None = None,
+        authorization_provider: McpAuthorizationProvider | None = None,
+        validate_egress: bool = False,
+        client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         super().__init__()
         self._base = base_url.rstrip("/")
         self._client_name = client_name
         self._client_version = client_version
         self._extra_headers = dict(headers or {})
+        self._authorization_provider = authorization_provider
+        self._validate_egress = validate_egress
+        if validate_egress and client_factory is None:
+            raise ValueError("Secure MCP sessions require an egress-validating client factory")
+        self._client_factory = client_factory
         self._http: httpx.AsyncClient | None = None
         self._session_id: str | None = None
         self._protocol_version = MCP_PROTOCOL_VERSION
         self._initialized = False
         self._lock = asyncio.Lock()
-        self._close_context_factory: Callable[[], Awaitable[McpRequestContext]] | None = None
 
-    async def _client(self, context: McpRequestContext | None = None) -> httpx.AsyncClient:
-        if context is not None and context.http_client is not None:
-            return context.http_client
+    async def _client(self) -> httpx.AsyncClient:
         if self._http is None or self._http.is_closed:
-            self._http = httpx.AsyncClient()
+            self._http = self._client_factory() if self._client_factory is not None else httpx.AsyncClient()
         return self._http
 
     def _reset_session(self) -> None:
@@ -213,14 +243,19 @@ class McpHttpSession(McpSession):
         self._session_id = None
         self.state.clear()
 
-    async def _ensure_initialized(self, context: McpRequestContext | None = None) -> None:
+    async def _ensure_initialized(self, context: McpRequestContext) -> None:
         if self._initialized:
             return
+        initialize_context = McpRequestContext(
+            method="initialize",
+            scope=context.scope,
+            replay_safe=True,
+        )
         result, headers = await self._post_rpc(
             "initialize",
             self._initialize_params(self._client_name, self._client_version),
             timeout=30.0,
-            context=context,
+            context=initialize_context,
         )
         session_id = headers.get("mcp-session-id")
         if session_id:
@@ -229,45 +264,74 @@ class McpHttpSession(McpSession):
             negotiated = result.get("protocolVersion")
             if isinstance(negotiated, str) and negotiated:
                 self._protocol_version = negotiated
-        await self._post_notification("notifications/initialized", {}, context=context)
+        # The streamable-HTTP transport REQUIRES the initialized
+        # notification after a successful handshake; servers acknowledge
+        # it with 202. It carries no JSON-RPC id.
+        await self._post_notification(
+            "notifications/initialized", {},
+            McpRequestContext(
+                method="notifications/initialized",
+                scope=context.scope,
+                replay_safe=True,
+            ),
+        )
         self._initialized = True
 
     async def _post_notification(
-        self, method: str, params: dict[str, Any],
-        *, context: McpRequestContext | None = None,
+        self,
+        method: str,
+        params: dict[str, Any],
+        context: McpRequestContext,
     ) -> None:
         message = {"jsonrpc": "2.0", "method": method, "params": params}
-        client = await self._client(context)
+        client = await self._client()
         try:
             await client.post(
                 self._endpoint(),
                 json=message,
-                headers=self._request_headers(context),
+                headers=await self._request_headers(context),
                 timeout=30.0,
             )
         except httpx.HTTPError as exc:
             _log.debug(
-                "mcp_http: %s notification not acknowledged: %s", method, exc,
+                "mcp_http: %s notification not acknowledged: %s",
+                method,
+                redact_icuhub_sensitive(str(exc)),
             )
 
     def _endpoint(self) -> str:
         return f"{self._base}{_MCP_ENDPOINT_PATH}"
 
-    def _request_headers(self, context: McpRequestContext | None = None) -> dict[str, str]:
+    async def _request_headers(self, context: McpRequestContext) -> dict[str, str]:
+        """Build fresh headers immediately before one network write.
+
+        Dynamic credentials are deliberately local to this call. They are not
+        stored on the session, included in a namespace, or copied into logs.
+        """
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             **self._extra_headers,
-            **(context.headers if context is not None else {}),
         }
+        if self._authorization_provider is not None:
+            dynamic = await self._authorization_provider(context)
+            if not isinstance(dynamic, Mapping):
+                raise McpHttpError("MCP authorization provider returned no headers")
+            headers.update(dynamic)
+        if context.correlation_id:
+            headers["X-Correlation-Id"] = context.correlation_id
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
             headers["MCP-Protocol-Version"] = self._protocol_version
         return headers
 
     async def _post_rpc(
-        self, method: str, params: dict[str, Any], *, timeout: float,
-        context: McpRequestContext | None = None,
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float,
+        context: McpRequestContext,
     ) -> tuple[Any, httpx.Headers]:
         """POST one JSON-RPC request; return (result, response headers).
 
@@ -282,43 +346,65 @@ class McpHttpSession(McpSession):
             "method": method,
             "params": params,
         }
-        client = await self._client(context)
-        resp = await client.post(
-            self._endpoint(),
-            json=message,
-            headers=self._request_headers(context),
-            timeout=timeout,
-        )
-        if resp.status_code >= 400:
-            raise McpHttpError(
-                f"HTTP {resp.status_code} from {self._endpoint()}: "
-                f"{resp.text[:200]}",
-                status_code=resp.status_code,
+        client = await self._client()
+        if self._validate_egress:
+            async with client.stream(
+                "POST", self._endpoint(), json=message, headers=await self._request_headers(context),
+                timeout=timeout, follow_redirects=False,
+            ) as resp:
+                if resp.status_code >= 400:
+                    message = (
+                        f"HTTP {resp.status_code} from secure MCP endpoint" if self._validate_egress
+                        else f"HTTP {resp.status_code} from {self._endpoint()}"
+                    )
+                    raise McpHttpError(message, status_code=resp.status_code)
+                content_length = resp.headers.get("content-length")
+                if content_length and int(content_length) > 2 * 1024 * 1024:
+                    raise McpHttpError("MCP response exceeds 2 MiB", status_code=resp.status_code)
+                try:
+                    content = await read_bounded_body(resp.aiter_bytes(), max_bytes=2 * 1024 * 1024)
+                except BodyTooLargeError as exc:
+                    raise McpHttpError("MCP response exceeds 2 MiB", status_code=resp.status_code) from exc
+                response_text = bytes(content).decode("utf-8", errors="replace")
+                content_type = resp.headers.get("content-type", "")
+                response_headers = resp.headers
+        else:
+            resp = await client.post(
+                self._endpoint(), json=message, headers=await self._request_headers(context), timeout=timeout,
             )
-        content_type = resp.headers.get("content-type", "")
+            if resp.status_code >= 400:
+                raise McpHttpError(
+                    f"HTTP {resp.status_code} from {self._endpoint()}", status_code=resp.status_code,
+                )
+            response_text = resp.text
+            content_type = resp.headers.get("content-type", "")
+            response_headers = resp.headers
         if "text/event-stream" in content_type:
-            payload: Any = self._decode_sse(resp.text, request_id)
+            payload: Any = self._decode_sse(response_text, request_id)
         else:
             try:
-                payload = resp.json()
+                payload = json.loads(response_text)
             except ValueError as exc:
-                raise McpHttpError(
-                    f"non-JSON response from {self._endpoint()}: "
-                    f"{resp.text[:200]}",
-                    status_code=resp.status_code,
-                ) from exc
+                message = (
+                    "non-JSON response from secure MCP endpoint" if self._validate_egress
+                    else f"non-JSON response from {self._endpoint()}"
+                )
+                raise McpHttpError(message, status_code=resp.status_code) from exc
         if not isinstance(payload, dict):
-            raise McpHttpError(
-                f"no JSON-RPC response for {method} from {self._endpoint()}",
-                status_code=resp.status_code,
+            message = (
+                f"no JSON-RPC response for {method} from secure MCP endpoint" if self._validate_egress
+                else f"no JSON-RPC response for {method} from {self._endpoint()}"
             )
+            raise McpHttpError(message, status_code=resp.status_code)
         error = payload.get("error")
         if isinstance(error, dict):
-            raise McpHttpError(
-                f"JSON-RPC {error.get('code')}: {error.get('message')}",
-                status_code=resp.status_code,
+            message = (
+                f"JSON-RPC {error.get('code')}" if self._validate_egress
+                else f"JSON-RPC {error.get('code')}: "
+                f"{redact_icuhub_sensitive(str(error.get('message') or ''))}"
             )
-        return payload.get("result"), resp.headers
+            raise McpHttpError(message, status_code=resp.status_code)
+        return payload.get("result"), response_headers
 
     @staticmethod
     def _decode_sse(text: str, request_id: str) -> dict[str, Any] | None:
@@ -338,80 +424,52 @@ class McpHttpSession(McpSession):
         return None
 
     async def request(
-        self, method: str, params: dict[str, Any], *, timeout: float,
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float,
         context: McpRequestContext | None = None,
     ) -> Any:
+        request_context = context or McpRequestContext(method=method)
         async with self._lock:
-            await self._ensure_initialized(context)
+            await self._ensure_initialized(request_context)
             try:
                 result, headers = await self._post_rpc(
-                    method, params, timeout=timeout, context=context,
+                    method, params, timeout=timeout, context=request_context,
                 )
             except McpHttpError as exc:
-                if exc.status_code not in _SESSION_REFUSED_STATUSES or not self._session_id:
+                if (
+                    exc.status_code not in _SESSION_REFUSED_STATUSES
+                    or not self._session_id
+                ):
                     raise
+                if not request_context.replay_safe:
+                    # The request may have reached and committed on ICUHUB.
+                    # Never issue a non-idempotent tools/call a second time just
+                    # because its session or single-use credential was refused.
+                    raise McpHttpError(
+                        "MCP request outcome is unknown; the non-idempotent "
+                        "operation was not retried",
+                        status_code=exc.status_code,
+                    ) from exc
+                # Safe reads re-handshake with a freshly issued credential. All
+                # authorization headers are rebuilt on every network write.
                 _log.info(
                     "mcp_http %s: session refused (HTTP %s) -- re-initializing",
                     self._base, exc.status_code,
                 )
                 self._reset_session()
-                await self._ensure_initialized(context)
+                await self._ensure_initialized(request_context)
                 result, headers = await self._post_rpc(
-                    method, params, timeout=timeout, context=context,
+                    method, params, timeout=timeout, context=request_context,
                 )
             session_id = headers.get("mcp-session-id")
             if session_id:
                 self._session_id = session_id
             return result
 
-    async def listen(
-        self, *, timeout: float = 30.0, context: McpRequestContext | None = None,
-    ) -> AsyncIterator[dict[str, Any]]:
-        """Yield server-initiated JSON-RPC messages from standalone GET SSE."""
-
-        async with self._lock:
-            await self._ensure_initialized(context)
-        client = await self._client(context)
-        async with client.stream(
-            "GET", self._endpoint(), headers=self._request_headers(context), timeout=timeout,
-        ) as response:
-            if response.status_code >= 400:
-                raise McpHttpError(
-                    f"HTTP {response.status_code} from MCP event stream",
-                    status_code=response.status_code,
-                )
-            async for line in response.aiter_lines():
-                if not line.startswith(_SSE_DATA_PREFIX):
-                    continue
-                data = line[len(_SSE_DATA_PREFIX):].strip()
-                if not data:
-                    continue
-                try:
-                    message = json.loads(data)
-                except ValueError:
-                    continue
-                if isinstance(message, dict):
-                    yield message
-
     async def aclose(self) -> None:
-        context: McpRequestContext | None = None
-        if self._close_context_factory is not None:
-            try:
-                context = await self._close_context_factory()
-            except (OSError, RuntimeError, ValueError, SQLAlchemyError) as exc:
-                _log.debug("mcp_http close context unavailable: %s", type(exc).__name__)
-        if self._session_id:
-            try:
-                client = await self._client(context)
-                response = await client.delete(
-                    self._endpoint(), headers=self._request_headers(context), timeout=10.0,
-                )
-                if response.status_code >= 400 and response.status_code != 405:
-                    _log.debug("mcp_http DELETE returned HTTP %s", response.status_code)
-            except (httpx.HTTPError, OSError, RuntimeError) as exc:
-                _log.debug("mcp_http DELETE failed: %s", type(exc).__name__)
-        if context is not None and context.close_http_client and context.http_client is not None:
-            await context.http_client.aclose()
         if self._http is not None and not self._http.is_closed:
             await self._http.aclose()
         self._http = None
@@ -573,17 +631,20 @@ class McpStdioSession(McpSession):
         error = response.get("error")
         if isinstance(error, dict):
             raise McpStdioError(
-                f"JSON-RPC {error.get('code')}: {error.get('message')}",
+                f"JSON-RPC {error.get('code')}: "
+                f"{redact_icuhub_sensitive(str(error.get('message') or ''))}",
             )
         return response.get("result")
 
     async def request(
-        self, method: str, params: dict[str, Any], *, timeout: float,
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float,
         context: McpRequestContext | None = None,
     ) -> Any:
-        # Stdio authenticates at process launch; HTTP-only per-call context is
-        # intentionally not serialized onto the child's wire protocol.
-        _ = context
+        del context  # stdio has no per-request HTTP authorization surface
         await self._ensure_started()
         return await self._send_request(method, params, timeout=timeout)
 
@@ -607,45 +668,93 @@ class McpStdioSession(McpSession):
         try:
             await asyncio.wait_for(proc.wait(), timeout=10.0)
         except TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                _log.debug("mcp_stdio %s: child already exited before kill", self._command[0])
-            else:
-                await proc.wait()
+            await self._kill_child(proc)
+        except asyncio.CancelledError:
+            # A caller's bound (e.g. the probe reset) cancelled the graceful
+            # wait. Kill and reap before propagating so the child cannot
+            # outlive the cancelled close.
+            await self._kill_child(proc)
+            raise
+
+    async def _kill_child(self, proc: asyncio.subprocess.Process) -> None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            _log.debug("mcp_stdio %s: child already exited before kill", self._command[0])
+        else:
+            await proc.wait()
 
 
-# Process-wide session registry, partitioned per event loop: asyncio
-# primitives (locks, futures, subprocess transports) are loop-bound, so a
-# session created on one loop must never serve another (pytest and the
-# ARQ worker each run their own loops).
+# Process-wide bounded session registries, partitioned per event loop and an
+# explicit caller namespace. The ICUHUB namespace key additionally contains
+# origin/client/user/subject/grant; no credential or token is ever a map key.
 _SHARED: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, dict[tuple[str, ...], McpSession]
+    asyncio.AbstractEventLoop, OrderedDict[tuple[str, ...], McpSession]
 ] = weakref.WeakKeyDictionary()
+_SHARED_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock
+] = weakref.WeakKeyDictionary()
+_SHARED_SESSION_CAPACITY = 64
 
 
-def shared_session(
-    key: tuple[str, ...], factory: Callable[[], McpSession],
+def _session_key(namespace: str, key: tuple[str, ...]) -> tuple[str, ...]:
+    normalized = namespace.strip()
+    if not normalized or any(not isinstance(part, str) or not part for part in key):
+        raise ValueError("shared_session requires an explicit namespace and non-empty key")
+    return (normalized, *key)
+
+
+async def shared_session(
+    *,
+    namespace: str,
+    key: tuple[str, ...],
+    factory: Callable[[], McpSession],
+    capacity: int = _SHARED_SESSION_CAPACITY,
 ) -> McpSession:
-    """Return the loop-local session for ``key``, creating it once.
-
-    ``key`` identifies the endpoint: ``("mcp-http", url)`` or
-    ``("stdio", *command)``. Every bridge in the process that targets
-    the same endpoint shares one session (one stdio child, one HTTP
-    session id).
-    """
+    """Return a loop-local LRU session and really close every eviction."""
+    if capacity < 1:
+        raise ValueError("shared_session capacity must be positive")
     loop = asyncio.get_running_loop()
-    sessions = _SHARED.setdefault(loop, {})
-    session = sessions.get(key)
-    if session is None:
+    full_key = _session_key(namespace, key)
+    lock = _SHARED_LOCKS.setdefault(loop, asyncio.Lock())
+    async with lock:
+        sessions = _SHARED.setdefault(loop, OrderedDict())
+        session = sessions.get(full_key)
+        if session is not None:
+            sessions.move_to_end(full_key)
+            return session
         session = factory()
-        sessions[key] = session
-    return session
+        sessions[full_key] = session
+        sessions.move_to_end(full_key)
+        evicted: McpSession | None = None
+        if len(sessions) > capacity:
+            _, evicted = sessions.popitem(last=False)
+        if evicted is not None:
+            try:
+                await evicted.aclose()
+            except (OSError, RuntimeError) as exc:
+                _log.warning("mcp shared-session eviction close failed: %s", exc)
+        return session
+
+
+async def close_shared_session(*, namespace: str, key: tuple[str, ...]) -> None:
+    """Remove and close one explicitly namespaced session if it exists."""
+    loop = asyncio.get_running_loop()
+    full_key = _session_key(namespace, key)
+    lock = _SHARED_LOCKS.setdefault(loop, asyncio.Lock())
+    async with lock:
+        sessions = _SHARED.get(loop)
+        session = sessions.get(full_key) if sessions is not None else None
+        if session is not None:
+            await session.aclose()
+            sessions.pop(full_key, None)
 
 
 async def close_shared_sessions() -> None:
     """Close every session registered on the running loop (shutdown hook)."""
     loop = asyncio.get_running_loop()
-    sessions = _SHARED.pop(loop, {})
-    for session in sessions.values():
-        await session.aclose()
+    lock = _SHARED_LOCKS.setdefault(loop, asyncio.Lock())
+    async with lock:
+        sessions = _SHARED.pop(loop, OrderedDict())
+        for session in sessions.values():
+            await session.aclose()

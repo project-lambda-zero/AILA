@@ -1,8 +1,8 @@
 """Orphan-branch cleanup on investigation completion.
 
 When an investigation transitions to a terminal status (COMPLETED / FAILED /
-ABANDONED), every branch still in a non-terminal projection status (``active``)
-must be moved to ``abandoned`` with ``closed_reason='investigation_completed'``
+ABANDONED), every branch still in a non-terminal projection status (``active``
+or ``paused``) must be moved to ``abandoned`` with ``closed_reason='investigation_completed'``
 so the operator-facing projection is consistent. Without this, a branch that
 raced the stale-detector could keep advancing turns under a completed
 investigation with no UI signal that it was orphaned.
@@ -14,10 +14,10 @@ Contract:
   - Helper UPDATEs the branch table only -- no commit, no flush; that is the
     caller's responsibility. This lets the caller bundle branch-cleanup
     atomicity with its existing inv.status write.
-  - Helper does NOT close branches in ``completed`` / ``abandoned`` /
-    ``merged`` / ``promoted`` / ``paused`` -- those are correct states the
-    branch reached on its own merit (``paused`` is an operator holding pattern
-    that resume owns).
+  - Helper closes both ``active`` and ``paused`` branches. Pause stops new
+    work; it must not leave a live-looking branch after terminalization.
+    Existing ``completed`` / ``abandoned`` / ``merged`` / ``promoted`` rows
+    retain their own terminal history.
   - Returns the count of branches transitioned for log visibility.
 """
 from __future__ import annotations
@@ -40,16 +40,11 @@ __all__ = [
 
 
 # Branch statuses we forcibly close when their investigation goes terminal.
-# ``completed`` / ``abandoned`` / ``merged`` / ``promoted`` / ``paused`` are
-# intentionally excluded:
-#
-# - ``completed`` / ``abandoned`` / ``merged`` / ``promoted`` -- branch already
-#   reached its own terminal; we don't rewrite history.
-# - ``paused`` -- operator may pause the investigation deliberately as a
-#   holding pattern; closing the branch here would surprise them. pause_resume
-#   owns the paused -> active flip on resume, and a terminal investigation
-#   forbids resume anyway.
-_PROJECTION_LIVE_STATUSES: tuple[str, ...] = ("active",)
+# ``completed`` / ``abandoned`` / ``merged`` / ``promoted`` already carry
+# terminal history. ``paused`` is only a work hold, not an outcome, so it is
+# closed here as well; otherwise terminal investigations retain resumable-
+# looking branches indefinitely.
+_PROJECTION_LIVE_STATUSES: tuple[str, ...] = ("active", "paused")
 
 
 async def close_orphan_branches_on_terminal(

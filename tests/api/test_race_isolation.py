@@ -55,7 +55,7 @@ async def test_race_session_isolation(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200, f"Admin should see own session, got {resp.status_code}: {resp.text}"
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["total"] >= 1
     contents = [item["content"] for item in data["items"]]
     assert "admin secret data" in contents
@@ -74,7 +74,7 @@ async def test_race_session_isolation(
         headers={"Authorization": f"Bearer {reader_token}"},
     )
     assert resp.status_code == 201
-    reader_session_id = resp.json()["session_id"]
+    reader_session_id = resp.json()["data"]["session_id"]
 
     # 5. Admin cannot see reader's session (404)
     resp = await async_client.get(
@@ -131,7 +131,7 @@ async def test_race_task_group_isolation(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200, f"Admin should see all tasks, got {resp.status_code}: {resp.text}"
-    assert resp.json()["task_id"] == task_id
+    assert resp.json()["data"]["task_id"] == task_id
 
 
 # ---------------------------------------------------------------------------

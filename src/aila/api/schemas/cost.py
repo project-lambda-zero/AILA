@@ -40,6 +40,8 @@ class ModelCostEntry(BaseModel):
     completion_tokens: int
     total_tokens: int
     cost_usd: float
+    known_legacy_cost_usd: float
+    known_cost_usd: float
     call_count: int
 
 
@@ -63,8 +65,12 @@ class CostBreakdownResponse(BaseModel):
 
     run_id: str
     total_cost_usd: float
+    known_legacy_cost_usd: float
+    known_cost_usd: float
     total_tokens: int
     models: list[ModelCostEntry]
+    unpriced_count: int
+    unknown_pricing_count: int
     cache_hit_rate: float = 0.0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
@@ -75,6 +81,8 @@ class MonthlyCostEntry(BaseModel):
 
     year_month: str  # "2026-04"
     total_cost_usd: float
+    known_legacy_cost_usd: float
+    known_cost_usd: float
     total_tokens: int
     models: list[ModelCostEntry]
 
@@ -84,6 +92,10 @@ class CostHistoryResponse(BaseModel):
 
     months: list[MonthlyCostEntry]
     grand_total_usd: float
+    known_legacy_cost_usd: float
+    known_cost_usd: float
+    unpriced_count: int
+    unknown_pricing_count: int
 
 
 class CostEstimateRequest(BaseModel):
@@ -149,7 +161,11 @@ class ROIResponse(BaseModel):
     period_start: str  # ISO date
     period_end: str  # ISO date
     llm_cost_usd: float
+    known_legacy_cost_usd: float
+    known_cost_usd: float
     human_equivalent_cost_usd: float
     human_equivalent_hours: float
     roi_percentage: float
     run_count: int
+    unpriced_count: int
+    unknown_pricing_count: int

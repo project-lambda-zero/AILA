@@ -58,15 +58,15 @@ async def _require_admin(
     """#36: dead-letter administration is god-tier only. The dead-letter queue
     holds task-failure metadata across every team, and requeue acts on any
     team's TaskRecord, so a team-scoped admin (team_id set) is refused rather
-    than allowed to read or requeue other teams' failed tasks. God-tier admins
-    carry team_id=None (TEAM-06).
+    allowed to read or requeue other teams' failed tasks. Explicit
+    platform-admin identity survives effective team selection.
     """
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Dead-letter administration is restricted to god-tier administrators.",

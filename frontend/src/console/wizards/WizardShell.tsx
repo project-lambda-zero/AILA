@@ -1,18 +1,33 @@
-/** Shared guided-flow chrome. Consumers own values and validation; the shell
- * owns step semantics, retained-choice summaries, focus movement, and errors. */
+/** WizardShell -- the one guided-flow chrome every chat-reachable wizard
+ * renders inside. It owns:
+ *   - a persistent `step N of M \u00b7 <title>` strip with a one-sentence
+ *     purpose and a stock progress bar for the active step,
+ *   - the Back / Next / Finish controls (Next becomes Finish on the last step;
+ *     Back is disabled on the first),
+ *   - a compact inline summary that lists every invalid field by label +
+ *     reason whenever the primary control is disabled (no silent disables),
+ *   - an inline backend-error row with a Retry control that keeps the operator
+ *     on the current step rather than throwing them back to step one.
+ *
+ * Consumers own the per-step body (`children`), declare `steps`, drive
+ * `current`, and compute the current step's `issues`. Shared chrome uses the
+ * stock card, progress, button, alert, and popover primitives.
+ *
+ * `FieldHelp` is the shared help affordance every field label pairs with to
+ * open a plain-language explanation. */
 
-import { useEffect, useId, useRef, useState } from "react";
 import type { JSX } from "react";
+import { CircleHelp } from "lucide-react";
 
-import type { WizardSummaryItem, WizardShellProps } from "./types";
-import "./wizard.css";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Popover, PopoverContent, PopoverDescription, PopoverTrigger } from "@/components/ui/popover";
+import { Progress } from "@/components/ui/progress";
+import type { WizardShellProps, WizardSummaryItem } from "./types";
 
-export type {
-  WizardFieldIssue,
-  WizardShellProps,
-  WizardStepDef,
-  WizardSummaryItem,
-} from "./types";
+export type { WizardShellProps, WizardStepDef, WizardFieldIssue, WizardSummaryItem } from "./types";
 
 export function WizardSummaryList({
   items,
@@ -22,13 +37,15 @@ export function WizardSummaryList({
   title?: string;
 }): JSX.Element {
   return (
-    <section aria-label={title}>
-      <h3 className="aila-wizard__summary-title">{title}</h3>
-      <dl className="aila-wizard__summary-list">
+    <section aria-label={title} className="min-w-0">
+      <h3 className="m-0 mb-2 font-mono text-xs font-normal uppercase tracking-[0.12em] text-muted-foreground">{title}</h3>
+      <dl className="m-0 flex flex-col gap-2">
         {items.map((item, index) => (
-          <div key={`${item.label}-${index}`}>
-            <dt>{item.label}</dt>
-            <dd>{item.value === "" || item.value === null || item.value === undefined ? "—" : item.value}</dd>
+          <div key={`${item.label}-${index}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3 text-[13px]">
+            <dt className="text-muted-foreground">{item.label}</dt>
+            <dd className="m-0 min-w-0 break-words text-foreground">
+              {item.value === "" || item.value === null || item.value === undefined ? "—" : item.value}
+            </dd>
           </div>
         ))}
       </dl>
@@ -36,180 +53,153 @@ export function WizardSummaryList({
   );
 }
 
-/** The shared field-help affordance. The note is linked to its button and the
- * button keeps a visible, keyboard-operable expanded state. */
-export function FieldHelp({ text, label = "Show field help" }: { text: string; label?: string }): JSX.Element {
-  const [open, setOpen] = useState(false);
-  const noteId = useId();
+/** Shared field help: keyboard-operable popover with Escape, outside-click,
+ * and focus behavior supplied by the stock primitive. */
+export function FieldHelp({ text }: { text: string }): JSX.Element {
   return (
-    <span className="aila-wizard__field-help">
-      <button
-        type="button"
-        className="aila-wizard__field-help-button"
-        aria-label={label}
-        aria-expanded={open}
-        aria-controls={noteId}
-        title={text}
-        onClick={() => setOpen((value) => !value)}
-        onBlur={() => setOpen(false)}
-      >
-        ?
-      </button>
-      {open ? (
-        <span id={noteId} role="note" className="aila-wizard__field-help-note">
-          {text}
-        </span>
-      ) : null}
-    </span>
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className="min-h-8 min-w-8 rounded-full font-mono text-[13px] text-muted-foreground"
+            aria-label="field help"
+            title={text}
+          >
+            <CircleHelp aria-hidden="true" />
+          </Button>
+        }
+      />
+      <PopoverContent align="start" className="w-72 font-mono text-[13px] leading-relaxed" aria-label="field help">
+        <PopoverDescription className="text-popover-foreground">{text}</PopoverDescription>
+      </PopoverContent>
+    </Popover>
   );
 }
 
 export function WizardShell(props: WizardShellProps): JSX.Element {
-  const { steps, current, issues, heading, error, onRetry, summary } = props;
-  const baseId = useId();
+  const { steps, current, issues, heading, error, onRetry } = props;
   const total = Math.max(1, steps.length);
-  const index = Math.max(0, Math.min(current, total - 1));
-  const step = steps[index] ?? { id: "step", title: "", purpose: "" };
-  const isLast = index >= total - 1;
+  const idx = Math.max(0, Math.min(current, total - 1));
+  const step = steps[idx] ?? { id: "step", title: "", purpose: "" };
+  const isLast = idx >= total - 1;
   const showPrimary = props.showPrimary !== false;
   const busy = props.busy === true;
   const canPrimary = issues.length === 0 && !busy;
-  const canBack = index > 0 && !busy;
-  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
-  const errorRef = useRef<HTMLDivElement>(null);
-  const stepHeadingId = `${baseId}-step-heading`;
-  const issuesId = `${baseId}-issues`;
-
-  useEffect(() => {
-    stepHeadingRef.current?.focus({ preventScroll: true });
-    stepHeadingRef.current?.scrollIntoView({ block: "nearest" });
-  }, [step.id]);
-
-  useEffect(() => {
-    if (error) errorRef.current?.focus();
-  }, [error]);
+  const canBack = idx > 0 && !busy;
 
   const primaryLabel = busy
-    ? "Working…"
+    ? "working\u2026"
     : isLast
-      ? props.finishLabel ?? "Finish"
-      : props.nextLabel ?? "Next";
-
-  const focusField = (fieldId: string): void => {
-    const field = document.getElementById(fieldId);
-    if (!(field instanceof HTMLElement)) return;
-    field.scrollIntoView({ block: "center", behavior: "smooth" });
-    field.focus({ preventScroll: true });
-  };
+      ? props.finishLabel ?? "finish"
+      : props.nextLabel ?? "next";
 
   return (
-    <div className="aila-wizard">
-      <header className="aila-wizard__header">
-        {heading ? <h2 className="aila-wizard__heading">{heading}</h2> : null}
-        <div className="aila-wizard__progress-line">
-          <span>{`Step ${index + 1} of ${total}`}</span>
-          <span>{step.title}</span>
-        </div>
-        <progress
-          className="aila-wizard__progress"
-          value={index + 1}
+    <Card className="h-full min-h-0 gap-0 rounded-none border-0 bg-background py-0 font-mono text-foreground ring-0">
+      <CardHeader className="shrink-0 gap-2 border-b px-4 py-3">
+        {heading ? <div className="text-xs uppercase tracking-[0.16em] text-foreground">{heading}</div> : null}
+        <CardTitle className="text-[13px] font-normal uppercase tracking-[0.12em] text-muted-foreground">
+          {`step ${idx + 1} of ${total}`}
+          {step.title ? ` · ${step.title}` : ""}
+        </CardTitle>
+        {step.purpose ? <CardDescription className="text-[13px]">{step.purpose}</CardDescription> : null}
+        <Progress
+          className="w-full gap-0"
+          value={idx + 1}
+          min={1}
           max={total}
-          aria-label="Wizard progress"
-          aria-valuetext={`Step ${index + 1} of ${total}: ${step.title}`}
+          aria-label="wizard progress"
+          aria-valuetext={`Step ${idx + 1} of ${total}${step.title ? `: ${step.title}` : ""}`}
         />
-        <ol className="aila-wizard__steps" aria-label="Wizard steps">
-          {steps.map((item, itemIndex) => {
-            const state = itemIndex < index ? "done" : itemIndex === index ? "active" : "pending";
-            return (
-              <li
-                key={item.id}
-                className="aila-wizard__step"
-                data-state={state}
-                aria-current={itemIndex === index ? "step" : undefined}
-              >
-                <span className="aila-wizard__step-marker" aria-hidden="true">
-                  {state === "done" ? "✓" : itemIndex + 1}
-                </span>
-                <span className="aila-wizard__step-copy">
-                  <span className="aila-wizard__step-title">{item.title}</span>
-                  <span className="aila-wizard__step-state">
-                    {state === "done" ? "Completed" : state === "active" ? "Current step" : `Step ${itemIndex + 1}`}
-                  </span>
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-        {step.purpose ? <p className="aila-wizard__purpose">{step.purpose}</p> : null}
-      </header>
+      </CardHeader>
 
-      <div className="aila-wizard__content">
-        <section className="aila-wizard__main" aria-labelledby={stepHeadingId}>
-          <h3 id={stepHeadingId} ref={stepHeadingRef} tabIndex={-1} className="aila-wizard__step-heading">
-            {step.title}
-          </h3>
-          {issues.length > 0 ? (
-            <section id={issuesId} className="aila-wizard__issues" aria-label="Fields that need attention">
-              <strong>{issues.length === 1 ? "One field needs attention" : `${issues.length} fields need attention`}</strong>
-              <ul>
-                {issues.map((issue, issueIndex) => (
-                  <li key={`${issue.fieldId ?? issue.label}-${issueIndex}`}>
-                    {issue.fieldId ? (
-                      <button
-                        type="button"
-                        className="aila-wizard__issue-link"
-                        onClick={() => focusField(issue.fieldId ?? "")}
-                      >
-                        {`${issue.label}: ${issue.reason}`}
-                      </button>
-                    ) : (
-                      <span>{`${issue.label}: ${issue.reason}`}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-          {props.children}
-        </section>
-        {summary && summary.length > 0 ? (
-          <aside className="aila-wizard__summary">
-            <WizardSummaryList items={summary} title="Earlier choices" />
+      <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 py-4">
+        {props.children}
+        {props.summary && props.summary.length > 0 ? (
+          <aside className="mt-2 border-t border-border pt-3">
+            <WizardSummaryList items={props.summary} title="Earlier choices" />
           </aside>
         ) : null}
-      </div>
+      </CardContent>
 
-      {error ? (
-        <div ref={errorRef} role="alert" tabIndex={-1} className="aila-wizard__error">
-          <span className="aila-wizard__error-text">{error}</span>
-          {onRetry ? (
-            <button type="button" className="aila-wizard__button" disabled={busy} onClick={onRetry}>
-              {props.retryLabel ?? "Retry"}
-            </button>
-          ) : null}
+      {!canPrimary && issues.length > 0 ? (
+        <div className="shrink-0 px-4 pb-2">
+          <Alert>
+            <AlertTitle>{issues.length === 1 ? "1 field needs attention" : `${issues.length} fields need attention`}</AlertTitle>
+            <AlertDescription className="flex flex-col gap-0.5">
+              {issues.map((field, index) => (
+                <span key={`${field.label}-${index}`}>
+                  <span className="font-medium text-foreground">{field.label}</span>
+                  {` — ${field.reason}`}
+                </span>
+              ))}
+            </AlertDescription>
+          </Alert>
         </div>
       ) : null}
 
-      <footer className="aila-wizard__footer">
-        {index > 0 ? (
-          <button type="button" className="aila-wizard__button" disabled={!canBack} onClick={props.onBack}>
-            {props.backLabel ?? "Back"}
-          </button>
-        ) : null}
-        <span className="aila-wizard__footer-spacer" />
-        {showPrimary ? (
-          <button
-            type="button"
-            className="aila-wizard__button aila-wizard__button--primary"
-            disabled={!canPrimary}
-            aria-describedby={issues.length > 0 ? issuesId : undefined}
-            onClick={isLast ? props.onFinish : props.onNext}
-          >
-            {primaryLabel}
-          </button>
-        ) : null}
-      </footer>
-    </div>
+      {error ? (
+        <div className="shrink-0 px-4 pb-2">
+          <Alert variant="destructive">
+            <AlertDescription className="whitespace-pre-wrap break-words">{error}</AlertDescription>
+            {onRetry ? (
+              <AlertAction>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 font-mono text-[13px] uppercase"
+                  disabled={busy}
+                  onClick={onRetry}
+                >
+                  retry
+                </Button>
+              </AlertAction>
+            ) : null}
+          </Alert>
+        </div>
+      ) : null}
+
+      <CardFooter className="shrink-0 justify-end bg-muted/50 p-3">
+        <ButtonGroup aria-label="wizard actions">
+          {props.onCancel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-8 px-3 font-mono text-[13px] uppercase"
+              disabled={busy}
+              onClick={props.onCancel}
+            >
+              {props.cancelLabel ?? "cancel"}
+            </Button>
+          ) : null}
+          {idx > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-8 px-3 font-mono text-[13px] uppercase"
+              disabled={!canBack}
+              onClick={props.onBack}
+            >
+              {props.backLabel ?? "back"}
+            </Button>
+          ) : null}
+          {showPrimary ? (
+            <Button
+              type="button"
+              className="min-h-8 px-4 font-mono text-[13px] uppercase"
+              disabled={!canPrimary}
+              aria-disabled={!canPrimary}
+              onClick={isLast ? props.onFinish : props.onNext}
+            >
+              {primaryLabel}
+            </Button>
+          ) : null}
+        </ButtonGroup>
+      </CardFooter>
+    </Card>
   );
 }
 

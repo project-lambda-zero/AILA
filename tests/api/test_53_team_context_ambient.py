@@ -19,8 +19,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy import desc
 from sqlmodel import select
+from starlette.requests import Request
 
-from aila.api.auth import TeamContext
+from aila.api.auth import AuthContext, TeamContext, issue_user_jwt
+from aila.api.middleware.team_context import TeamContextMiddleware
 from aila.config import get_settings
 from aila.platform.exceptions import ValidationError
 from aila.platform.llm.cost_record import LLMCostRecord
@@ -35,6 +37,43 @@ from aila.platform.tools.reporting import ReportWriteTool
 from aila.platform.uow import UnitOfWork
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import AuditEventRecord
+
+
+@pytest.mark.parametrize("role", ["operator", "reader"])
+async def test_middleware_refuses_teamless_non_admin_before_downstream(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def authenticate(_request, _credentials) -> AuthContext:
+        return AuthContext(
+            user_id="user-id",
+            role=role,
+            auth_type="user",
+            team_id=None,
+            home_team_id=None,
+            is_platform_admin=False,
+        )
+
+    monkeypatch.setattr(
+        "aila.api.middleware.team_context.require_user_or_api_key", authenticate
+    )
+    token, _ = issue_user_jwt("user-id", role, team_id=None)
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/protected",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+        }
+    )
+    middleware = TeamContextMiddleware(app=object())  # type: ignore[arg-type]
+
+    async def call_next(_request: Request) -> None:
+        raise AssertionError("team-less non-admin reached downstream dependencies")
+
+    response = await middleware.dispatch(request, call_next)  # type: ignore[arg-type]
+
+    assert response.status_code == 403
+    assert response.body == b'{"detail":"Team membership required."}'
 
 
 async def _seed_two_teams() -> tuple[str, str]:

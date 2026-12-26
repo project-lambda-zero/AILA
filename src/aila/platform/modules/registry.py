@@ -1,14 +1,29 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
+
+from pydantic import BaseModel
 
 from ..config import ApplicationSettings
 from ..runtime.tools import ToolRegistry
-from .protocol import ModuleCapabilityProfile, ModuleContext, ModuleProtocol, ModuleRuntime
+from .protocol import (
+    ModuleCapabilityDelivery,
+    ModuleCapabilityProfile,
+    ModuleCapabilityRisk,
+    ModuleContext,
+    ModuleProtocol,
+    ModuleRuntime,
+    TaskControlPolicy,
+)
 
 if TYPE_CHECKING:
     from ...storage.registry import ConfigRegistry, SchemaRegistry
+
+
+_ALLOWED_ROLES = frozenset({"reader", "operator", "admin"})
+_ALLOWED_RISKS = frozenset(get_args(ModuleCapabilityRisk))
+_ALLOWED_DELIVERIES = frozenset(get_args(ModuleCapabilityDelivery))
 
 
 class ModuleRegistry:
@@ -94,6 +109,17 @@ class ModuleRegistry:
             available = ", ".join(sorted(self._modules))
             raise KeyError(f"Module {module_id!r} is not registered. Available: {available}.")
         return self._modules[module_id]
+
+    def task_control_policy_for(self, module_id: str) -> TaskControlPolicy | None:
+        """Return the task-control policy for a registered module, or None.
+
+        Unlike ``require``, an unknown module id is not an error: tasks whose
+        track names no registered module keep the platform's default handling.
+        """
+        module = self._modules.get(module_id)
+        if module is None:
+            return None
+        return module.task_control_policy()
 
     def first_with(self, capability: str) -> ModuleProtocol | None:
         """Return the first registered module exposing a callable named ``capability``.
@@ -192,10 +218,7 @@ class ModuleRegistry:
             if profile.action_id in seen_actions:
                 raise ValueError(f"Module '{module_id}' has duplicate action id '{profile.action_id}'.")
             seen_actions.add(profile.action_id)
-            if not profile.description.strip():
-                raise ValueError(
-                    f"Module '{module_id}' capability profile '{profile.action_id}' must include a description."
-                )
+            _validate_capability_metadata(module_id, profile)
 
         required_tool_keys = list(module.required_tools())
         if not required_tool_keys:
@@ -208,6 +231,57 @@ class ModuleRegistry:
             if normalized in seen_tool_keys:
                 raise ValueError(f"Module '{module_id}' repeats required tool key '{normalized}'.")
             seen_tool_keys.add(normalized)
+
+
+def _validate_capability_metadata(
+    module_id: str,
+    profile: ModuleCapabilityProfile,
+) -> None:
+    """Fail registration when generic operation metadata is incomplete."""
+
+    label = f"Module '{module_id}' capability profile '{profile.action_id}'"
+    if not isinstance(profile.description, str) or not profile.description.strip():
+        raise ValueError(f"{label} must include a description.")
+
+    for field_name in ("payload_model", "options_model"):
+        model = getattr(profile, field_name)
+        if model is None:
+            continue
+        if not isinstance(model, type) or not issubclass(model, BaseModel):
+            raise ValueError(
+                f"{label} {field_name} must be a Pydantic BaseModel subclass or None."
+            )
+
+    if not isinstance(profile.risk, str) or profile.risk not in _ALLOWED_RISKS:
+        raise ValueError(
+            f"{label} has invalid risk {profile.risk!r}; expected one of {sorted(_ALLOWED_RISKS)}."
+        )
+    if not isinstance(profile.delivery, str) or profile.delivery not in _ALLOWED_DELIVERIES:
+        raise ValueError(
+            f"{label} has invalid delivery {profile.delivery!r}; "
+            f"expected one of {sorted(_ALLOWED_DELIVERIES)}."
+        )
+    if profile.required_role is not None and (
+        not isinstance(profile.required_role, str)
+        or profile.required_role not in _ALLOWED_ROLES
+    ):
+        raise ValueError(
+            f"{label} has invalid required_role {profile.required_role!r}; "
+            f"expected one of {sorted(_ALLOWED_ROLES)} or None."
+        )
+    if not isinstance(profile.include_in_chat, bool):
+        raise ValueError(f"{label} include_in_chat must be a boolean.")
+
+    reason = profile.chat_exclusion_reason
+    if profile.include_in_chat:
+        if reason is not None:
+            raise ValueError(
+                f"{label} is chat-included and must not declare chat_exclusion_reason."
+            )
+    elif not isinstance(reason, str) or not reason.strip():
+        raise ValueError(
+            f"{label} is chat-excluded and must declare a non-empty chat_exclusion_reason."
+        )
 
 
 def _is_valid_module_id(module_id: str) -> bool:

@@ -2,14 +2,24 @@ packages:
   - frontend
   - packages/*
   - tools/oxlint
+  - tools/promptfoo-runner
 
 # pnpm 10+ reads overrides from this file's top-level `overrides:` key;
 # the equivalent `pnpm.overrides` block in package.json is silently ignored.
 overrides:
   postcss: ">=8.5.23"
   nanoid: ">=3.3.18"
-  dompurify: ">=3.4.17"
+  dompurify: ">=3.5.0"
   source-map-js: ">=1.2.2"
+  "@opentelemetry/api": "1.9.0"
+  chokidar: "4.0.3"
+  basic-ftp: "6.2.4"
+  gcp-metadata: "7.0.1"
+  "@hono/node-server": "2.1.6"
+  glob: "14.0.6"
+  minimatch: "11.0.10"
+  cross-spawn: ">=7.1.1"
+  ws: ">=8.23.0"
 
 catalog:
   typescript: 6.0.2
@@ -29,6 +39,24 @@ catalogs:
     "@tanstack/react-query": 5.101.0
 
   ui:
+    "@assistant-ui/react": 0.15.40
+    "@assistant-ui/react-markdown": 0.14.27
+    "@base-ui/react": 1.9.0
+    class-variance-authority: 0.7.1
+    cmdk: 1.1.1
+    cn: 0.5.2
+    next-themes: 0.4.6
+    sonner: 2.0.8
+    lucide-react: 1.94.0
+    remark-gfm: 4.0.1
+    shadcn: 4.24.1
+    tw-animate-css: 1.5.0
+    tw-shimmer: 0.4.15
+    "@tailwindcss/vite": 4.3.5
+    tailwindcss: 4.3.5
+    ag-grid-community: 36.3.0
+    ag-grid-react: 36.3.0
+    "@xyflow/react": 13.0.2
     "@monaco-editor/react": 4.7.0
     monaco-editor: 0.55.1
     zustand: 5.0.14
@@ -43,8 +71,11 @@ catalogs:
     "@testing-library/react": 16.3.3
     "@testing-library/user-event": 14.6.14
     axe-core: 4.14.1
-    jsdom: 27.0.1
-    vitest: 4.1.12
+    jsdom: 31.0.0
+    vitest: 5.1.0
 
   types:
     "@types/node": 24.7.2
+
+  pentest:
+    promptfoo: 0.125.1

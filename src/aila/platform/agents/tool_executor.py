@@ -36,6 +36,7 @@ from aila.platform.contracts.mcp_payload import PayloadKind
 from aila.platform.llm.correlation import correlation_scope
 from aila.platform.mcp.adapters import (
     AdapterContext,
+    adapt_icuhub,
     get_adapter,
     get_read_tools,
     registered_tools,
@@ -43,6 +44,13 @@ from aila.platform.mcp.adapters import (
 from aila.platform.mcp.capability_registry import default_capability_registry
 from aila.platform.mcp.client import ResolvedInstance
 from aila.platform.mcp.factory import make_bridge, middleware_family
+from aila.platform.mcp.icuhub_gateway import (
+    _INTERNAL_IDEMPOTENCY_NAMESPACE,
+    ICUHUB_NONTERMINAL_STATES,
+    ICUHUB_SERVER_ID,
+    ICUHUB_TERMINAL_SUCCESS_STATES,
+    IcuHubMcpGateway,
+)
 from aila.platform.mcp.instance_catalog import (
     McpInstanceCatalog,
     decode_capability_tags,
@@ -475,9 +483,10 @@ class ToolExecutorHelpersBase:
 
         Returns ``(new_case_state_json, evicted)`` where ``evicted`` maps
         each NON-reserved observable key the cap trim dropped to its value.
-        Reserved keys (``_directive.*``, ``_recall.*``, ``_ledger.*``) are
-        never evicted, so never appear in ``evicted``. The eviction policy
-        is identical to :meth:`_apply_observables_delta`; this method only
+        Reserved keys (``_directive.*``, ``_recall.*``, ``_ledger.*``,
+        ``_gate.*``) are never evicted, so never appear in ``evicted``.
+        The eviction policy is identical to
+        :meth:`_apply_observables_delta`; this method only
         additionally surfaces what fell out so a caller can persist it
         before it leaves the live case state. Pure helper -- does no I/O.
         """
@@ -498,7 +507,8 @@ class ToolExecutorHelpersBase:
         # (``_directive.*`` steering must survive; ``_recall.pinned`` is
         # the engine-written recall pin list and must not be evicted
         # out from under the render layer; ``_ledger.board`` is the shared
-        # ledger digest the render layer expects each turn), drop the
+        # ledger digest the render layer expects each turn; ``_gate.*``
+        # holds submit-gate reject counters that a trim would reset), drop the
         # OLDEST non-reserved keys by dict insertion order (Python 3.7+
         # guarantees insertion order in dicts). A non-positive cap
         # disables the trim entirely (operator opt-out for a debug run).
@@ -508,9 +518,7 @@ class ToolExecutorHelpersBase:
             # across turns.
             reserved_keys = {
                 k for k in observables
-                if str(k).startswith("_directive.")
-                or str(k).startswith("_recall.")
-                or str(k).startswith("_ledger.")
+                if str(k).startswith(("_directive.", "_recall.", "_ledger.", "_gate."))
             }
             non_reserved_keys = [
                 k for k in observables if k not in reserved_keys
@@ -701,6 +709,16 @@ class ToolExecutorHelpersBase:
         """Post-dispatch side effect, e.g. observation recording. Default: no-op."""
         del investigation_id, branch_id, server_id, tool_name, raw
 
+    async def _survey_streak_hint(
+        self,
+        branch_id: str,
+        server_id: str,
+        tool_name: str,
+    ) -> str | None:
+        """Return optional survey guidance; modules without surveys need none."""
+        del branch_id, server_id, tool_name
+        return None
+
     # ---- RFC-07 router wiring (subclass hooks) --------------------------
     # Envelope-error prefixes that indicate INFRA failure (connection
     # refused / timeout / unreachable). The three bridges CATCH httpx
@@ -769,6 +787,12 @@ class ToolExecutorHelpersBase:
         override = overrides.get(server_id)
         if override is not None:
             return override
+        if server_id == ICUHUB_SERVER_ID:
+            # Never cache a principal-bearing personal bridge on the shared
+            # executor. The gateway resolves the principal anew on every call.
+            return IcuHubMcpGateway(
+                recorder=getattr(self, "_bridge_recorder_fn", None),
+            )
         cache = self.__dict__.setdefault("_bridge_cache", {})
         if server_id in cache:
             return cache[server_id]
@@ -923,6 +947,10 @@ class ToolExecutorHelpersBase:
         logs -- the router MUST NEVER break a tool call that would
         otherwise succeed.
         """
+        if server_id == ICUHUB_SERVER_ID:
+            # Personal operations have no instance-pool failover or shared
+            # catalog fallback. The grant's live catalog is the only authority.
+            return await bridge.forward(action=tool_name, **args)
         module_scope = self._router_module_scope()
         if not module_scope:
             return await bridge.forward(action=tool_name, **args)
@@ -1161,7 +1189,11 @@ class ToolExecutorHelpersBase:
                 message_id=msg_id, success=False, error=err,
             )
 
-        adapter = get_adapter(server_id, tool_name)
+        adapter = (
+            adapt_icuhub
+            if server_id == ICUHUB_SERVER_ID
+            else get_adapter(server_id, tool_name)
+        )
         if adapter is None:
             err = (
                 f"No tool '{server_id}.{tool_name}' is available for this "
@@ -1297,13 +1329,12 @@ class ToolExecutorHelpersBase:
                     turn_number=at_turn,
                 ):
                     dispatch_args = args
-                    if server_id == "icuhub":
+                    if server_id == ICUHUB_SERVER_ID:
                         dispatch_args = {
                             **args,
-                            "_aila_call_id": call_id,
-                            "_aila_investigation_id": investigation_id,
-                            "_aila_branch_id": branch_id,
-                            "_aila_turn": at_turn,
+                            _INTERNAL_IDEMPOTENCY_NAMESPACE: (
+                                f"{investigation_id}:{branch_id}:{at_turn}"
+                            ),
                         }
                     raw = await self._dispatch_via_router(
                         bridge, server_id, tool_name, dispatch_args,
@@ -1330,14 +1361,19 @@ class ToolExecutorHelpersBase:
                 message_id=msg_id, success=False, error=err,
             )
 
-        # fix §202 -- positive whitelist (writer contract closure for W1
-        # §214/§215). Treat anything outside _SUCCESS_STATUSES as an
-        # executor-visible error: includes legitimate `error` envelopes,
-        # the async in-progress values (pending/queued/running) that mean
-        # "no payload yet", and any unknown/malformed status string the
-        # bridge let slip through.
+        # Generic bridges retain the positive success whitelist. ICUHUB uses
+        # its canonical boundary: completed/no-op writes succeed; submitted,
+        # accepted-async, and approval-gated writes persist as nonterminal
+        # results instead of being misreported as transport failures.
         _status = raw.get("status")
-        if _status not in _SUCCESS_STATUSES and _status != "pending_approval":
+        _is_icuhub = server_id == ICUHUB_SERVER_ID
+        _success_statuses = ICUHUB_TERMINAL_SUCCESS_STATES if _is_icuhub else _SUCCESS_STATUSES
+        _is_nonterminal = (
+            _status in ICUHUB_NONTERMINAL_STATES
+            if _is_icuhub
+            else _status == "pending_approval"
+        )
+        if _status not in _success_statuses and not _is_nonterminal:
             # Error detail is not carried in a single canonical key across
             # servers: audit_mcp / build_call_tree use ``error``, while
             # reverser tools such as ``call_chain`` put the actionable
@@ -1352,7 +1388,7 @@ class ToolExecutorHelpersBase:
             if not raw_err and _status:
                 raw_err = (
                     f"unexpected status {_status!r} (success requires "
-                    f"one of {sorted(_SUCCESS_STATUSES)})"
+                    f"one of {sorted(_success_statuses)})"
                 )
             err = f"{server_id}.{tool_name} returned error: {raw_err!r}"
             # Module hook: augment the error with a domain-specific
@@ -1585,14 +1621,26 @@ class ToolExecutorHelpersBase:
             observables_delta=sanitized_delta,
             at_turn=at_turn,
         )
-        if _status == "pending_approval":
-            action_id = raw.get("action_id") or (raw.get("_mcp_structured") or {}).get("action_id")
-            correlation_id = raw.get("correlation_id") or (raw.get("_mcp_structured") or {}).get("correlation_id")
-            detail = f"ICUHUB action {action_id or '<unknown>'} is pending approval (correlation_id={correlation_id or '<unknown>'})"
-            _log.info("tool_executor ICUHUB PENDING server=%s tool=%s action_id=%s", server_id, tool_name, action_id)
+        if _is_nonterminal:
+            _log.info(
+                "tool_executor NONTERMINAL server=%s tool=%s status=%s action=%s",
+                server_id,
+                tool_name,
+                _status,
+                raw.get("action_id") or "-",
+            )
+            pending_approval = _status == "pending_approval"
             return ToolExecutionResult(
-                server_id=server_id, tool_name=tool_name,
-                message_id=msg_id, success=False, error=detail,
+                server_id=server_id,
+                tool_name=tool_name,
+                message_id=msg_id,
+                success=False,
+                pending_approval=pending_approval,
+                approval_id=(
+                    raw.get("action_id")
+                    if pending_approval and isinstance(raw.get("action_id"), str)
+                    else None
+                ),
             )
 
         # Module hook: durable cross-investigation observation for
@@ -1757,7 +1805,7 @@ class ToolExecutorHelpersBase:
         ``at_turn`` is None (test / cold call), both fields are safe
         no-op values: ``(None, None)`` short-circuits the enqueue seam.
         """
-        if at_turn is None:
+        if at_turn is None or server_id == ICUHUB_SERVER_ID:
             return None, None
         # Fast off-path: one cached-registry boolean read. When the flag
         # is off we skip the deferred speculator import entirely so the

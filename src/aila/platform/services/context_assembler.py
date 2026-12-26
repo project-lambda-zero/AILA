@@ -78,7 +78,7 @@ keeps it verbatim or drops it wholesale.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Protocol, runtime_checkable
@@ -155,8 +155,14 @@ class PinnedOverflowError(RuntimeError):
     criteria -- the RFC-24 guardrail says we never evict them. If the
     caller's declared pinned content is already over the budget, the
     caller has to shrink the pinned content or grow the budget; the
-    assembler cannot silently truncate.
+    assembler cannot silently truncate. Measurements let a higher-level
+    caller extend a soft budget while this primitive stays fail-closed.
     """
+
+    def __init__(self, message: str, *, pinned_tokens: int, available_tokens: int) -> None:
+        super().__init__(message)
+        self.pinned_tokens = pinned_tokens
+        self.available_tokens = available_tokens
 
 
 @dataclass(slots=True)
@@ -493,6 +499,7 @@ class ContextAssembler:
     summary_producer: SummaryProducer | None = field(
         default_factory=SummaryProducer,
     )
+    token_estimator: Callable[[str], int] = estimate_tokens
 
     def assemble(
         self,
@@ -553,7 +560,7 @@ class ContextAssembler:
             if not pieces:
                 return 0
             joined = self.separator.join(pieces)
-            return estimate_tokens(joined)
+            return self.token_estimator(joined)
 
         # RFC-24 guardrail: PINNED content is inviolable. If the
         # pinned tier alone blows the budget the caller is holding a
@@ -566,14 +573,16 @@ class ContextAssembler:
                 if sec.tier == ContextTier.PINNED and sec.body
             ]
             if pinned_pieces:
-                pinned_tokens = estimate_tokens(
+                pinned_tokens = self.token_estimator(
                     self.separator.join(pinned_pieces)
                 )
                 if pinned_tokens > effective:
                     raise PinnedOverflowError(
                         f"pinned tier requires {pinned_tokens} tokens but "
                         f"only {effective} available "
-                        f"(budget={budget_tokens}, reserved={reserved_tokens})"
+                        f"(budget={budget_tokens}, reserved={reserved_tokens})",
+                        pinned_tokens=pinned_tokens,
+                        available_tokens=effective,
                     )
 
         # Fit lower-priority tiers by walking sections in
@@ -681,7 +690,7 @@ class ContextAssembler:
                 candidate_text = self.separator.join(
                     p for p in candidate_pieces if p
                 )
-                if estimate_tokens(candidate_text) <= effective:
+                if self.token_estimator(candidate_text) <= effective:
                     summary_section = candidate
                     summary_labels = [s.label for s in evicted_foldable]
                     summary_insert_after_ordered_pos = last_recent_pos
@@ -726,7 +735,7 @@ class ContextAssembler:
         text = self.separator.join(rendered)
         return AssembledContext(
             text=text,
-            total_tokens=estimate_tokens(text),
+            total_tokens=self.token_estimator(text),
             budget_tokens=budget_tokens,
             sections_kept=kept,
             sections_summarized=summarized,

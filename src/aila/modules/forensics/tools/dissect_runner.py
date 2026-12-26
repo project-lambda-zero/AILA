@@ -1,6 +1,10 @@
 """Dissect forensic framework runner -- executes dissect commands over SSH."""
 from __future__ import annotations
 
+import base64
+import re
+import shlex
+
 from aila.config import Settings
 from aila.platform.tools import Tool
 
@@ -8,6 +12,15 @@ TOOL_ALIAS = "dissect_runner"
 CAPABILITY = "Run Dissect target-info, target-query, and target-fs commands on evidence via SSH."
 
 __all__ = ["DissectRunnerTool"]
+
+_QUERY_FUNCTION_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
+
+
+def _validate_evidence_path(evidence_path: object) -> str:
+    """Validate the untrusted tool argument before command construction."""
+    if not isinstance(evidence_path, str) or not evidence_path:
+        raise ValueError("evidence_path is required.")
+    return evidence_path
 
 
 class DissectRunnerTool(Tool):
@@ -46,24 +59,44 @@ class DissectRunnerTool(Tool):
         Returns:
             Command stdout as a string.
         """
-        if not evidence_path:
-            raise ValueError("evidence_path is required.")
+        evidence_path = _validate_evidence_path(evidence_path)
         if not integration:
             raise ValueError("integration (SSH fields) is required.")
 
-        from aila.modules.forensics.tools._ssh_helper import get_ssh_service, python_cmd
+        modules = {
+            "target_info": "dissect.target.tools.info",
+            "target_query": "dissect.target.tools.query",
+            "target_fs": "dissect.target.tools.fs",
+        }
+        if action not in modules:
+            raise ValueError(f"Unknown dissect action '{action}'. Supported: {', '.join(modules)}.")
+
+        query = "hostname" if query_function is None else query_function
+        if action == "target_query" and (
+            not isinstance(query, str) or _QUERY_FUNCTION_RE.fullmatch(query) is None
+        ):
+            raise ValueError("query_function must be a valid Dissect function identifier.")
+
+        from aila.modules.forensics.tools._ssh_helper import get_ssh_service, ps_literal, python_cmd
 
         py = python_cmd(analyzer_os)
+        quote = ps_literal if analyzer_os == "windows" else shlex.quote
+        evidence = quote(evidence_path)
         cmd_map = {
-            "target_info": f"{py} -m dissect.target.tools.info {evidence_path}",
-            "target_query": f"{py} -m dissect.target.tools.query -f {query_function or 'hostname'} {evidence_path}",
-            "target_fs": f"{py} -m dissect.target.tools.fs {evidence_path}",
+            "target_info": f"{py} -m {modules['target_info']} {evidence}",
+            "target_query": f"{py} -m {modules['target_query']} -f {quote(query)} {evidence}",
+            "target_fs": f"{py} -m {modules['target_fs']} {evidence}",
         }
-        if action not in cmd_map:
-            raise ValueError(f"Unknown dissect action '{action}'. Supported: {', '.join(cmd_map)}.")
+        command = cmd_map[action]
+        if analyzer_os == "windows":
+            # Keep the PowerShell literals away from cmd.exe's own quote and
+            # percent expansion rules. The payload is a fixed command with
+            # ps_literal-quoted arguments, encoded only for safe transport.
+            encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+            command = f"powershell -NoProfile -EncodedCommand {encoded}"
 
         ssh = await get_ssh_service(self.settings)
-        return await ssh.run_command(integration, cmd_map[action], timeout_seconds=300.0)
+        return await ssh.run_command(integration, command, timeout_seconds=300.0)
 
 
 def create_tool(settings: Settings) -> DissectRunnerTool:

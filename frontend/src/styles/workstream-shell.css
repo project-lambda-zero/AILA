@@ -1,0 +1,472 @@
+/* Full-viewport console shell with a 54px header and responsive navigation. */
+body:has(.shell-root),
+#root:has(.shell-root) {
+  background: var(--muted);
+}
+
+.shell-root {
+  --aila-shell-inset: 0px;
+  --aila-header-height: 54px;
+  --aila-chrome-height: calc(var(--aila-shell-inset) + var(--aila-header-height));
+  --aila-nav-width: calc(var(--aila-shell-inset) + 70px);
+  position: fixed;
+  inset: var(--aila-shell-inset);
+  display: block;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  background: var(--background);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  isolation: isolate;
+}
+
+.shell-root .shell-topbar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  width: auto;
+  height: 54px;
+  min-width: 0;
+  min-height: 54px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  background: var(--background);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.shell-root .shell-menu-button {
+  display: flex;
+  flex: 0 0 70px;
+  align-items: center;
+  justify-content: flex-start;
+  width: 70px;
+  height: 54px;
+  min-width: 70px;
+  min-height: 54px;
+  margin: 0;
+  padding: 0 0 0 22px;
+  color: var(--muted-foreground);
+  background: transparent;
+  border-radius: 0;
+}
+
+.shell-root .shell-brand {
+  display: block;
+  flex: 0 0 134px;
+  align-self: auto;
+  width: 134px;
+  height: 54px;
+  margin: 0;
+  padding: 0 0 0 26px;
+  color: var(--primary);
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 51px;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+}
+
+.shell-root .shell-brand > span {
+  display: inline;
+  color: var(--primary);
+}
+
+.shell-root .shell-topbar .workstream-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  min-width: 0;
+  height: 54px;
+  min-height: 0;
+  margin-right: 108px;
+  padding-top: 12px;
+  overflow: hidden;
+}
+
+.workstream-tabs__list {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 8px;
+  min-width: 0;
+  height: 42px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: transparent;
+  scrollbar-width: none;
+}
+
+.shell-root .shell-topbar .workstream-tabs__list {
+  height: 42px;
+}
+
+.workstream-tabs__list::-webkit-scrollbar {
+  display: none;
+}
+
+.workstream-tab {
+  position: relative;
+  flex: 0 0 auto;
+  width: 238px;
+  height: 42px;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  background: var(--card);
+  border: 0;
+  border-radius: 6px;
+}
+
+.workstream-tab.is-active {
+  width: max-content;
+  min-width: 286px;
+  max-width: 306px;
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border: 1px solid var(--border);
+}
+
+.workstream-tab.is-active:not(.has-activity) {
+  width: 240px;
+  min-width: 240px;
+}
+
+.workstream-tab__select {
+  display: block;
+  width: 100%;
+  height: 42px;
+  margin: 0;
+  padding: 0 44px 0 22px;
+  overflow: hidden;
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 42px;
+  text-align: left;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.workstream-tab.is-active .workstream-tab__select {
+  height: 40px;
+  padding-left: 21px;
+  line-height: 40px;
+}
+
+.shell-root .workstream-tab .workstream-tab__select {
+  background: transparent;
+  border: 0;
+}
+
+.workstream-tab.is-active.has-activity .workstream-tab__select {
+  width: max-content;
+  min-width: 100%;
+  padding-right: 130px;
+}
+
+.workstream-tab__label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workstream-tab__activity {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  width: 8px;
+  height: 8px;
+  background: var(--status-ok);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.workstream-tab.is-active .workstream-tab__activity {
+  top: 15px;
+  right: 21px;
+  background: var(--primary);
+}
+
+.workstream-tab__close {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--foreground);
+  background: var(--card);
+  border-radius: 4px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.workstream-tab.is-active .workstream-tab__close {
+  background: var(--accent);
+}
+
+.workstream-tab:hover .workstream-tab__close,
+.workstream-tab:focus-within .workstream-tab__close,
+.workstream-tab__close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.workstream-tab:hover .workstream-tab__activity,
+.workstream-tab:focus-within .workstream-tab__activity {
+  opacity: 0;
+}
+
+.shell-root .shell-topbar .workstream-tabs__new {
+  display: flex;
+  flex: 0 0 42px;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  min-width: 42px;
+  min-height: 42px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  background: transparent;
+  border-radius: 6px;
+}
+
+.shell-root .shell-search {
+  position: absolute;
+  top: 0;
+  right: 61px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: 54px;
+  margin: 0;
+  padding: 0 8px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0;
+  white-space: nowrap;
+  background: transparent;
+  border-radius: 0;
+}
+
+.shell-root .shell-menu-button:hover,
+.shell-root .shell-search:hover,
+.shell-root .shell-topbar .workstream-tabs__new:hover {
+  color: var(--foreground);
+  background: transparent;
+}
+
+.shell-root .shell-menu-button:focus-visible,
+.shell-root .shell-search:focus-visible,
+.shell-root .shell-topbar .workstream-tabs__new:focus-visible,
+.workstream-tab__select:focus-visible,
+.workstream-tab__close:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.shell-root .shell-main {
+  position: absolute;
+  inset: 53px -1px -1px;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.shell-root .shell-rail.navigation-drawer {
+  z-index: 35;
+}
+
+.shell-rail-minimized {
+  position: relative;
+  display: block;
+  flex: 0 0 70px;
+  width: 70px;
+  min-height: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  background: var(--background);
+  border: 0;
+}
+
+.shell-rail-minimized::after {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 32px;
+  width: 1px;
+  content: "";
+  background: var(--border);
+  pointer-events: none;
+}
+
+.shell-rail-minimized__admin,
+.shell-rail-minimized__user {
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 70px;
+  min-width: 70px;
+  margin: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.shell-rail-minimized__admin {
+  bottom: 64px;
+  height: 40px;
+}
+
+.shell-rail-minimized__user {
+  bottom: 20px;
+  height: 44px;
+}
+
+.shell-rail-minimized__admin svg,
+.shell-rail-minimized__user svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.shell-rail-minimized__admin:hover,
+.shell-rail-minimized__user:hover {
+  color: var(--foreground);
+  background: transparent;
+}
+
+.shell-rail-minimized__admin:focus-visible,
+.shell-rail-minimized__user:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.shell-root .shell-workspace {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  background: var(--background);
+}
+
+.workstream-surface {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  background: var(--background);
+}
+
+.workstream-surface--empty {
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.workstream-surface > .console-window:not(.console-window--fullscreen) > .window-footer {
+  display: none;
+}
+
+.shell-drawer-utilities {
+  display: flex;
+  flex: 0 0 44px;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-2);
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  background: var(--background);
+  border-bottom: 1px solid var(--border);
+}
+
+.workstream-page-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--space-6);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+}
+
+.workstream-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+
+@media (max-width: 900px) {
+  .shell-root .shell-search {
+    right: 16px;
+  }
+
+  .shell-root .shell-topbar .workstream-tabs {
+    margin-right: 64px;
+  }
+}
+
+@media (max-width: 600px) {
+  .shell-root {
+    --aila-shell-inset: 8px;
+    border-radius: 12px;
+  }
+
+  .shell-root .shell-topbar {
+    border-radius: 12px 12px 0 0;
+  }
+
+  .shell-root .shell-brand {
+    display: none;
+  }
+
+  .workstream-surface--empty {
+    padding: var(--space-3);
+  }
+}

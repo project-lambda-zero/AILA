@@ -37,7 +37,7 @@ async def test_cost_record_carries_correlation() -> None:
     with correlation_scope(investigation_id="inv-x", branch_id="br-y", turn_number=4):
         await persist_cost_record(
             run_id=run_id, model_id="m", task_type="t", team_id=None,
-            prompt_tokens=1, completion_tokens=1, cost_usd=0.0,
+            prompt_tokens=1, completion_tokens=1, cost_usd=0.0, pricing_configured=True,
         )
     async with UnitOfWork() as uow:
         rows = (
@@ -59,7 +59,7 @@ async def test_cost_record_none_outside_scope() -> None:
     run_id = "no-corr-cost-run"
     await persist_cost_record(
         run_id=run_id, model_id="m", task_type="t", team_id=None,
-        prompt_tokens=1, completion_tokens=1, cost_usd=0.0,
+        prompt_tokens=1, completion_tokens=1, cost_usd=0.0, pricing_configured=True,
     )
     async with UnitOfWork() as uow:
         rows = (

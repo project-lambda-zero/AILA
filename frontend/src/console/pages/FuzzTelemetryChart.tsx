@@ -7,12 +7,13 @@
  */
 
 import { useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
 import { useFuzzTelemetry, type FuzzTelemetryPoint } from "../../api/fuzz";
-import { css } from "../css";
-import { QueryState } from "../ui";
-import { StatusBadge } from "./badges";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 
 type MetricKey = "execs_per_sec" | "coverage_pct" | "corpus_size" | "crashes_found" | "total_execs";
 
@@ -29,7 +30,7 @@ const METRICS = {
   execs_per_sec: { label: "exec/s", colorVar: "--status-info", format: (v) => compact.format(v) },
   coverage_pct: { label: "coverage %", colorVar: "--status-ok", format: (v) => `${v.toFixed(2)}%` },
   corpus_size: { label: "corpus", colorVar: "--status-signal", format: (v) => compact.format(v) },
-  crashes_found: { label: "crashes", colorVar: "--accent", format: (v) => compact.format(v) },
+  crashes_found: { label: "crashes", colorVar: "--primary", format: (v) => compact.format(v) },
   total_execs: { label: "total execs", colorVar: "--status-warn", format: (v) => compact.format(v) },
 } satisfies Record<MetricKey, MetricSpec>;
 
@@ -37,14 +38,6 @@ const METRIC_KEYS: MetricKey[] = ["execs_per_sec", "coverage_pct", "corpus_size"
 
 const VIEW_W = 600;
 const VIEW_H = 160;
-
-const LABEL_CSS: CSSProperties = css("font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);");
-const LIVE_STATE_CSS: CSSProperties = css("font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);");
-
-const SEG_BTN_CSS = (active: boolean): CSSProperties =>
-  css(
-    `min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};background:${active ? "var(--surface-hover)" : "var(--surface-sunk)"};color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;border-radius:var(--radius-sm);`,
-  );
 
 /** Resolve a theme custom property to a concrete color string for SVG. */
 function themeColor(name: string): string {
@@ -75,17 +68,28 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
   const q = useFuzzTelemetry(campaignId, live);
   const points = q.data ?? [];
 
-  if (q.isLoading && !q.data) return <QueryState loading />;
+  if (q.isLoading && !q.data) {
+    return (
+      <div className="flex items-center gap-2 font-mono text-[13px] text-muted-foreground" role="status">
+        <Spinner aria-label="Loading telemetry" />
+        <span>loading telemetry…</span>
+      </div>
+    );
+  }
   if (q.isError && points.length === 0) {
-    return <QueryState error={q.error} onRetry={() => { void q.refetch(); }} />;
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>could not load telemetry</AlertTitle>
+        <AlertDescription>{q.error.message}</AlertDescription>
+        <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry telemetry</Button></AlertAction>
+      </Alert>
+    );
   }
   if (!q.isError && points.length === 0) {
     return (
-      <QueryState
-        empty
-        emptyTitle="No telemetry yet"
-        emptyText="No telemetry samples have been recorded for this campaign."
-      />
+      <Empty className="gap-0 border-0 p-3">
+        <EmptyDescription>no telemetry samples recorded for this campaign yet.</EmptyDescription>
+      </Empty>
     );
   }
 
@@ -95,13 +99,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
 
   let plot: JSX.Element;
   if (data.length === 0) {
-    plot = (
-      <QueryState
-        empty
-        emptyTitle={`No ${spec.label} values`}
-        emptyText="Choose another metric; the recorded samples do not contain values for this one."
-      />
-    );
+    plot = <div className="font-mono text-[13px] text-muted-foreground">no {spec.label} values in the recorded samples.</div>;
   } else {
     const t0 = data[0].t;
     const t1 = data[data.length - 1].t;
@@ -115,10 +113,10 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
     const y = (v: number): number => VIEW_H - ((v - vMin) / (vMax - vMin)) * VIEW_H;
     const pts = data.map((d) => `${x(d.t).toFixed(1)},${y(d.v).toFixed(1)}`).join(" ");
     const stroke = themeColor(spec.colorVar);
-    const grid = themeColor("--border-faint");
+    const grid = themeColor("--border");
     plot = (
-      <div style={css("display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1) var(--space-2);min-width:0;")}>
-        <div style={{ ...LABEL_CSS, display: "flex", flexDirection: "column", justifyContent: "space-between", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+      <div className="grid min-w-0 grid-cols-[auto_1fr] gap-x-2 gap-y-1">
+        <div className="flex flex-col justify-between text-right font-mono text-xs text-muted-foreground">
           <span>{spec.format(vMax)}</span>
           <span>{spec.format(vMin)}</span>
         </div>
@@ -127,7 +125,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           preserveAspectRatio="none"
           role="img"
           aria-label={`${spec.label} over ${data.length} samples${latest ? `; latest value ${spec.format(latest.v)}` : ""}`}
-          style={{ width: "100%", height: 160, display: "block", minWidth: 0 }}
+          className="block h-40 w-full min-w-0"
         >
           <title>{`${spec.label} from ${TIME_FMT.format(t0)} to ${TIME_FMT.format(t1)}`}</title>
           {[0, 0.5, 1].map((f) => (
@@ -143,7 +141,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
             />
           ))}
           {data.length === 1 ? (
-            <circle cx={x(data[0].t)} cy={y(data[0].v)} r={4} fill={stroke} />
+            <circle cx={x(data[0].t)} cy={y(data[0].v)} r={3} fill={stroke} />
           ) : (
             <polyline
               points={pts}
@@ -156,7 +154,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           )}
         </svg>
         <span />
-        <div style={{ ...LABEL_CSS, display: "flex", flexWrap: "wrap", gap: "var(--space-2)", justifyContent: "space-between" }}>
+        <div className="flex flex-wrap justify-between gap-2 font-mono text-xs text-muted-foreground">
           <time dateTime={new Date(t0).toISOString()}>{TIME_FMT.format(t0)}</time>
           <time dateTime={new Date(t1).toISOString()}>{TIME_FMT.format(t1)}</time>
         </div>
@@ -165,31 +163,34 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
   }
 
   return (
-    <div style={css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-sans);")}>
-      <div role="group" aria-label="Telemetry metric" style={css("display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);")}>
+    <div className="flex min-w-0 flex-col gap-2">
+      <div role="group" aria-label="Telemetry metric" className="flex flex-wrap items-center gap-1.5">
         {METRIC_KEYS.map((k) => (
-          <button
+          <Button
             key={k}
             type="button"
+            size="sm"
+            variant={metric === k ? "default" : "outline"}
             aria-pressed={metric === k}
             onClick={() => setMetric(k)}
-            style={SEG_BTN_CSS(metric === k)}
           >
             {METRICS[k].label}
-          </button>
+          </Button>
         ))}
-      </div>
-      <div style={{ ...LABEL_CSS, display: "flex", flexWrap: "wrap", gap: "var(--space-2)" }}>
-        <span>{points.length} samples</span>
-        {latest ? <span style={css("font-size:var(--text-body);color:var(--text-primary);")}>Latest {spec.label}: {spec.format(latest.v)}</span> : null}
-        {live ? <StatusBadge value="live" tone="live" /> : <StatusBadge value="not live" tone="muted" />}
-        {q.isFetching ? <span style={LIVE_STATE_CSS}>Refreshing…</span> : null}
+        <span className="flex-1" />
+        <span className="font-mono text-[13px] text-muted-foreground">
+          {points.length} samples
+          {latest ? ` · latest ${spec.format(latest.v)}` : ""}
+          {live ? ` · live` : ""}
+          {q.isFetching ? ` · refreshing` : ""}
+        </span>
       </div>
       {q.isError ? (
-        <>
-          <QueryState error={q.error} onRetry={() => { void q.refetch(); }} />
-          <p style={{ ...LIVE_STATE_CSS, margin: 0 }}>Showing the last loaded telemetry.</p>
-        </>
+        <Alert variant="destructive">
+          <AlertTitle>Showing the last loaded telemetry</AlertTitle>
+          <AlertDescription>{q.error.message}</AlertDescription>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry telemetry</Button></AlertAction>
+        </Alert>
       ) : null}
       {plot}
     </div>

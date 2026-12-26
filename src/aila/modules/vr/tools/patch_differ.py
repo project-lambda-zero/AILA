@@ -85,7 +85,7 @@ class PatchDifferTool(Tool):
                 "status": "error",
                 "error": "binary_id_old and binary_id_new are required.",
             }
-        result = await self._ida.forward(
+        result = await self._reverser_belt.forward(
             action="diff_binary",
             binary_id_old=binary_id_old,
             binary_id_new=binary_id_new,

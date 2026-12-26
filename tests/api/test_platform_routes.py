@@ -29,7 +29,7 @@ async def test_audit_events_empty(async_client: AsyncClient, test_db, admin_toke
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 0
     assert data["items"] == []
 
@@ -46,7 +46,7 @@ async def test_audit_events_returns_seeded_rows(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 3
     assert len(data["items"]) == 3
 
@@ -63,7 +63,7 @@ async def test_audit_events_filter_by_stage(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["stage"] == "ssh"
 
@@ -80,7 +80,7 @@ async def test_audit_events_comma_or(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 2
     returned_stages = {item["stage"] for item in data["items"]}
     assert returned_stages == {"ssh", "scan"}
@@ -99,7 +99,7 @@ async def test_audit_run_events(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 3
     for item in data["items"]:
         assert item["run_id"] == seeded_run.id
@@ -184,7 +184,7 @@ async def test_systems_list(
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert response.status_code == 200
-    data = response.json()
+    data = response.json()["data"]
     assert data["total"] == 1
     assert data["items"][0]["name"] == "web01"
 
@@ -300,4 +300,4 @@ async def test_tools_list_with_registries(
         headers={"Authorization": f"Bearer {token}"},
     )
     assert response.status_code == 200
-    assert isinstance(response.json(), list)
+    assert isinstance(response.json()["data"], list)

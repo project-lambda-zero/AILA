@@ -31,6 +31,7 @@ own reason vocabulary) and the already-coerced string is passed in.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -41,31 +42,142 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import select
 
 from aila.platform.contracts import utc_now
-from aila.platform.contracts.enums import InvestigationStatus
+from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
 from aila.platform.llm.cancellation import (
     cancel_for_investigation,
     clear_for_investigation,
 )
+from aila.platform.services.audit import AuditActor, record_audit_event
 from aila.platform.tasks.arq_purge import purge_arq_jobs_for_investigation
-from aila.platform.tasks.models import TaskStatus
+from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.platform.tasks.queue import qualified_task_name
 from aila.platform.uow import UnitOfWork
-from aila.platform.workflows.types import RESERVED_PAUSED
+from aila.platform.workflows.types import (
+    RESERVED_CANCELLED,
+    RESERVED_PAUSED,
+    RESERVED_TERMINAL_STATES,
+)
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "CancelInvestigationError",
     "PauseInvestigationError",
+    "PrepareSubmit",
+    "PreparedSubmit",
     "ReenqueueInvestigationError",
     "ResumeInvestigationError",
+    "branch_recovery_kwargs",
+    "cancel_investigation",
     "cancel_investigation_tasks",
+    "load_branch_recovery_kwargs",
     "mark_investigation_completed",
+    "merge_branch_recovery_state",
     "pause_investigation",
     "purge_investigation_cursors",
     "reenqueue_investigation",
     "resume_investigation",
     "supersede_unratified_replan_requests",
 ]
+
+# A dispatch split into build and send, so a re-enqueue can validate every
+# dispatch before it resets anything. ``PrepareSubmit`` takes
+# ``(investigation_id, branch_id | None)``, performs every lookup and
+# validation for one worker task, and returns a ``PreparedSubmit``: the
+# zero-argument async closure that enqueues that task. It raises
+# :class:`ReenqueueInvestigationError` when the dispatch cannot be built.
+# :func:`reenqueue_investigation` awaits every ``PrepareSubmit`` before its
+# reset transaction and every returned ``PreparedSubmit`` once after that
+# transaction commits.
+PreparedSubmit = Callable[[], Awaitable[None]]
+PrepareSubmit = Callable[[str, str | None], Awaitable[PreparedSubmit]]
+
+
+def branch_recovery_kwargs(branch: Any) -> dict[str, Any]:
+    """Read the durable execution brakes carried by one branch.
+
+    A malformed persisted dispatch list is an error, not an empty recovery
+    state: silently replacing it would reset the very brake this contract
+    exists to preserve.
+    """
+    visited = json.loads(branch.dispatch_visited_json or "[]")
+    if not isinstance(visited, list) or not all(
+        isinstance(item, str) for item in visited
+    ):
+        raise ValueError(
+            f"Branch {branch.id!r} has invalid dispatch_visited_json.",
+        )
+    return {
+        "_auto_continue_count": int(branch.auto_continue_count or 0),
+        "_stagnation_count": int(branch.stagnation_count or 0),
+        "_stagnation_prev_signature": str(
+            branch.stagnation_prev_signature or "",
+        ),
+        "_dispatch_visited": list(visited),
+        "_index_wait_count": int(branch.index_wait_count or 0),
+        "_reserve_verify_attempt": int(branch.reserve_verify_attempt or 0),
+    }
+
+
+def merge_branch_recovery_state(
+    branch: Any, incoming: dict[str, Any],
+) -> dict[str, Any]:
+    """Merge transport kwargs into durable state without moving backwards.
+
+    Recovery submissions often carry only investigation/branch identifiers;
+    normal auto-continuations may carry newer values. Taking maxima and a set
+    union makes both orders converge and prevents a stale task from zeroing a
+    brake. The returned dictionary is also the setup state's downstream
+    output, so the next task boundary starts from the persisted values.
+    """
+    persisted = branch_recovery_kwargs(branch)
+    merged: dict[str, Any] = {}
+    for key in (
+        "_auto_continue_count",
+        "_stagnation_count",
+        "_index_wait_count",
+        "_reserve_verify_attempt",
+    ):
+        merged[key] = max(
+            int(persisted[key]), int(incoming.get(key) or 0),
+        )
+
+    incoming_visited = incoming.get("_dispatch_visited") or []
+    if not isinstance(incoming_visited, (list, tuple)) or not all(
+        isinstance(item, str) for item in incoming_visited
+    ):
+        raise ValueError("_dispatch_visited must be a list of strings.")
+    merged["_dispatch_visited"] = sorted(
+        set(persisted["_dispatch_visited"]) | set(incoming_visited),
+    )
+    merged["_stagnation_prev_signature"] = str(
+        incoming.get("_stagnation_prev_signature")
+        or persisted["_stagnation_prev_signature"]
+        or ""
+    )
+
+    branch.auto_continue_count = merged["_auto_continue_count"]
+    branch.stagnation_count = merged["_stagnation_count"]
+    branch.stagnation_prev_signature = merged["_stagnation_prev_signature"]
+    branch.dispatch_visited_json = json.dumps(
+        merged["_dispatch_visited"], separators=(",", ":"), sort_keys=True,
+    )
+    branch.index_wait_count = merged["_index_wait_count"]
+    branch.reserve_verify_attempt = merged["_reserve_verify_attempt"]
+    return merged
+
+
+async def load_branch_recovery_kwargs(
+    branch_model: type[Any], branch_id: str,
+) -> dict[str, Any]:
+    """Load one branch's durable brakes for a recovery task submission."""
+    async with UnitOfWork() as uow:
+        branch = (await uow.session.exec(
+            select(branch_model).where(branch_model.id == branch_id),
+        )).first()
+        if branch is None:
+            raise ValueError(f"Recovery branch {branch_id!r} not found.")
+        return branch_recovery_kwargs(branch)
 
 
 async def purge_investigation_cursors(
@@ -205,6 +317,10 @@ def mark_investigation_completed(
     inv_row.updated_at = stamp
 
 
+class CancelInvestigationError(RuntimeError):
+    """Cancellation refused because the investigation is absent or terminal."""
+
+
 class PauseInvestigationError(RuntimeError):
     """Pause refused because the investigation isn't in a pausable state."""
 
@@ -217,6 +333,138 @@ class ReenqueueInvestigationError(RuntimeError):
     """Re-enqueue refused because the investigation could not be loaded."""
 
 
+async def cancel_investigation(
+    investigation_id: str,
+    *,
+    inv_model: type[Any],
+    branch_model: type[Any],
+    branch_table: str,
+    track: str,
+    actor: AuditActor,
+) -> dict[str, Any]:
+    """Atomically stop all execution while retaining investigation evidence.
+
+    The investigation row is the serialization point for pause, resume, and
+    cancellation. Tasks, live cursors, and live/paused branches change in the
+    same transaction; outcome, message, ledger, and artifact rows are never
+    deleted or superseded. Redis and in-process LLM cancellation run after
+    commit as best-effort accelerators, not as additional sources of truth.
+    """
+    now = utc_now()
+    summary: dict[str, Any] = {
+        "investigation_id": investigation_id,
+        "action": "cancelled",
+        "inv_status": InvestigationStatus.CANCELLED.value,
+        "cancelled_tasks": 0,
+        "abandoned_branches": 0,
+        "abandoned_cursors": 0,
+    }
+    async with UnitOfWork() as uow:
+        inv = (await uow.session.exec(
+            select(inv_model)
+            .where(inv_model.id == investigation_id)
+            .with_for_update()
+        )).first()
+        if inv is None:
+            raise CancelInvestigationError(
+                f"Investigation {investigation_id!r} not found.",
+            )
+        prior_status = str(inv.status)
+        if prior_status in {
+            InvestigationStatus.COMPLETED.value,
+            InvestigationStatus.FAILED.value,
+            InvestigationStatus.ABANDONED.value,
+        }:
+            raise CancelInvestigationError(
+                f"Cannot cancel investigation in status {prior_status!r}.",
+            )
+        if prior_status == InvestigationStatus.CANCELLED.value:
+            summary["action"] = "already_cancelled"
+        else:
+            inv.status = InvestigationStatus.CANCELLED.value
+            inv.pause_reason = None
+            inv.stopped_at = now
+            inv.updated_at = now
+            uow.session.add(inv)
+
+        branch_ids = [
+            str(value) for value in (await uow.session.exec(
+                select(branch_model.id).where(
+                    branch_model.investigation_id == investigation_id,
+                ),
+            )).all()
+        ]
+        cursor_stmt = _sql_text(
+            "UPDATE workflow_state_cursor "
+            "SET current_state = :cancelled, archived_state = NULL, "
+            "    updated_at = :ts, version = version + 1 "
+            "WHERE (investigation_id = :inv OR run_id = ANY(:ids)) "
+            "  AND current_state <> ALL(:terminal)"
+        ).bindparams(
+            cancelled=RESERVED_CANCELLED,
+            ts=now,
+            inv=investigation_id,
+            ids=[investigation_id, *branch_ids],
+            terminal=sorted(RESERVED_TERMINAL_STATES),
+        )
+        cursor_result = await uow.session.exec(cursor_stmt)
+        summary["abandoned_cursors"] = cursor_result.rowcount or 0
+
+        summary["cancelled_tasks"] = await cancel_investigation_tasks(
+            uow.session, investigation_id,
+            marker="operator_cancel\n", now=now,
+        )
+
+        branch_stmt = _sql_text(
+            f"UPDATE {branch_table} "
+            "SET status = :abandoned, closed_reason = :reason, "
+            "    closed_at = :ts, updated_at = :ts "
+            "WHERE investigation_id = :inv AND status = ANY(:live)"
+        ).bindparams(
+            abandoned=BranchStatus.ABANDONED.value,
+            reason="operator_cancelled",
+            ts=now,
+            inv=investigation_id,
+            live=[BranchStatus.ACTIVE.value, BranchStatus.PAUSED.value],
+        )
+        branch_result = await uow.session.exec(branch_stmt)
+        summary["abandoned_branches"] = branch_result.rowcount or 0
+
+        if summary["action"] == "cancelled":
+            record_audit_event(
+                uow.session,
+                run_id=investigation_id,
+                stage=actor.stage,
+                action="investigation_cancelled",
+                target=f"investigation:{investigation_id}",
+                user_id=actor.user_id,
+                team_id=actor.team_id,
+                details={
+                    "investigation_id": investigation_id,
+                    "prior_status": prior_status,
+                    "new_status": InvestigationStatus.CANCELLED.value,
+                    **summary,
+                },
+            )
+        await uow.session.commit()
+
+    try:
+        await purge_arq_jobs_for_investigation(investigation_id, track=track)
+    except (OSError, RuntimeError, ImportError, ValueError, TypeError) as exc:
+        _log.warning(
+            "cancel_investigation ARQ_PURGE failed inv=%s err=%s",
+            investigation_id, exc, exc_info=True,
+        )
+    try:
+        cancel_for_investigation(investigation_id)
+    except (OSError, RuntimeError, ImportError, ValueError, TypeError) as exc:
+        _log.warning(
+            "cancel_investigation CANCEL_TOKEN failed inv=%s err=%s",
+            investigation_id, exc, exc_info=True,
+        )
+    return summary
+
+
 async def pause_investigation(
     investigation_id: str,
     *,
@@ -225,6 +473,7 @@ async def pause_investigation(
     branch_table: str,
     track: str,
     pause_reason: str,
+    actor: AuditActor | None = None,
     user_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically pause every active task for ``investigation_id``.
@@ -239,6 +488,11 @@ async def pause_investigation(
     flagged by ``noop=True`` in the returned summary. ``pause_reason``
     is the already-coerced enum value; the module wrapper owns the
     coercion so the reason vocabulary stays module-side.
+
+    ``actor`` is passed only by operator-initiated pauses. When given,
+    the ``investigation_paused`` audit row is written in the same
+    transaction as the status flip. System flows (worker auto-pause)
+    pass ``None`` and write no audit row.
     """
     summary: dict[str, Any] = {
         "paused_cursors": 0,
@@ -265,6 +519,7 @@ async def pause_investigation(
             InvestigationStatus.COMPLETED.value,
             InvestigationStatus.FAILED.value,
             InvestigationStatus.ABANDONED.value,
+            InvestigationStatus.CANCELLED.value,
         }
         if inv.status in terminal:
             raise PauseInvestigationError(
@@ -377,10 +632,31 @@ async def pause_investigation(
             summary["paused_branches"] = 0
 
         # 4. Flip the investigation status derived projection.
+        prior_status = inv.status
         inv.status = InvestigationStatus.PAUSED.value
         inv.pause_reason = pause_reason
         inv.updated_at = now
         uow.session.add(inv)
+
+        if actor is not None:
+            record_audit_event(
+                uow.session,
+                run_id=investigation_id,
+                stage=actor.stage,
+                action="investigation_paused",
+                target=f"investigation:{investigation_id}",
+                user_id=actor.user_id,
+                team_id=actor.team_id,
+                details={
+                    "investigation_id": investigation_id,
+                    "prior_status": prior_status,
+                    "new_status": InvestigationStatus.PAUSED.value,
+                    "pause_reason": pause_reason,
+                    "paused_cursors": summary["paused_cursors"],
+                    "cancelled_tasks": summary["cancelled_tasks"],
+                    "paused_branches": summary["paused_branches"],
+                },
+            )
 
         await uow.session.commit()
         await uow.session.refresh(inv)
@@ -423,12 +699,14 @@ async def resume_investigation(
     branch_model: type[Any],
     branch_table: str,
     track: str,
+    actor: AuditActor,
     task_fn: Callable[..., Awaitable[Any]],
     task_queue: Any = None,
     user_id: str | None = None,
     auth_user_id: str | None = None,
     auth_role: str | None = None,
     auth_team_id: str | None = None,
+    icuhub_grant_id: str | None = None,
 ) -> dict[str, Any]:
     """Atomically resume every paused cursor for ``investigation_id``.
 
@@ -450,6 +728,12 @@ async def resume_investigation(
     Raises :class:`ResumeInvestigationError` if the investigation is not
     PAUSED. The fan-out submits one ``task_fn`` task per resumed cursor
     so every branch (not just the primary) ticks again.
+
+    ``actor`` identifies the operator. The ``investigation_resumed`` audit
+    row is added to the transaction that commits the status change: the
+    RUNNING flip (``action="resumed"``) or the fallback reset to CREATED
+    (``action="reenqueued"``). A ``noop_failed`` result writes no row
+    because the investigation status stays PAUSED.
     """
     if task_queue is None:
         raise ResumeInvestigationError(
@@ -469,6 +753,9 @@ async def resume_investigation(
     # (run_id, branch_id) pairs so the fan-out can submit with the
     # correct branch_id even when run_id is the ARQ task uuid.
     resumed_runs: list[tuple[str, str | None]] = []
+    resume_owner_user_id: str | None = None
+    resume_execution_user_id: str | None = None
+    resume_grant_id: str | None = None
 
     async with UnitOfWork() as uow:
         inv_stmt = (
@@ -485,6 +772,34 @@ async def resume_investigation(
             raise ResumeInvestigationError(
                 f"Cannot resume investigation in status {inv.status!r}.",
             )
+
+        original_owner_task = (await uow.session.exec(
+            select(TaskRecord)
+            .where(TaskRecord.kwargs_json.like(f'%"{investigation_id}"%'))
+            .where(TaskRecord.owner_user_id.is_not(None))
+            .order_by(TaskRecord.created_at.asc())
+            .limit(1)
+        )).first()
+        if original_owner_task is not None:
+            from aila.platform.services.icuhub import (
+                IcuHubGrantRequiredError,
+                resolve_icuhub_principal,
+            )
+
+            resumer_id = auth_user_id or user_id
+            if not resumer_id or not icuhub_grant_id:
+                raise IcuHubGrantRequiredError(
+                    "Explicit resume requires the resumer's own ICUHUB grant"
+                )
+            principal = await resolve_icuhub_principal(
+                resumer_id,
+                team_id=auth_team_id,
+                grant_id=icuhub_grant_id,
+                session=uow.session,
+            )
+            resume_owner_user_id = original_owner_task.owner_user_id
+            resume_execution_user_id = principal.user_id
+            resume_grant_id = principal.grant_id
 
         # 1. Lock + restore paused cursors associated with this
         #    investigation. RFC-02 cursor keying: primary match on the
@@ -639,7 +954,10 @@ async def resume_investigation(
                 track=track,
                 fn=task_fn,
                 kwargs=kwargs,
-                user_id=auth_user_id or user_id,
+                user_id=resume_execution_user_id or "system",
+                owner_user_id=resume_owner_user_id,
+                execution_user_id=resume_execution_user_id,
+                icuhub_grant_id=resume_grant_id,
                 group_id=auth_role,
                 team_id=auth_team_id,
                 # dedup via the TaskRecord.input_hash UNIQUE index:
@@ -697,7 +1015,10 @@ async def resume_investigation(
                         "investigation_id": investigation_id,
                         "branch_id": br_id,
                     },
-                    user_id=auth_user_id or user_id,
+                    user_id=resume_execution_user_id or "system",
+                    owner_user_id=resume_owner_user_id,
+                    execution_user_id=resume_execution_user_id,
+                    icuhub_grant_id=resume_grant_id,
                     group_id=auth_role,
                     team_id=auth_team_id,
                 )
@@ -728,15 +1049,66 @@ async def resume_investigation(
                 .where(inv_model.id == investigation_id)
                 .with_for_update()
             )).first()
-            if inv_row is not None:
+            if inv_row is None:
+                summary["action"] = "noop_failed"
+                summary["inv_status"] = None
+            elif inv_row.status != InvestigationStatus.PAUSED.value:
+                # A cancel or another lifecycle owner won while network
+                # submissions were in flight. Never overwrite its state. If
+                # cancellation won, cancel any late TaskRecord here as well;
+                # its own purge may have run before those submissions landed.
+                summary["action"] = "noop_status_changed"
+                summary["inv_status"] = inv_row.status
+                if inv_row.status == InvestigationStatus.CANCELLED.value:
+                    summary["cancelled_after_resume"] = (
+                        await cancel_investigation_tasks(
+                            uow.session, investigation_id,
+                            marker="resume_cancel_race\n",
+                        )
+                    )
+                await uow.session.commit()
+            else:
+                prior_status = inv_row.status
                 inv_row.status = InvestigationStatus.RUNNING.value
                 inv_row.pause_reason = None
                 inv_row.updated_at = utc_now()
                 uow.session.add(inv_row)
+                record_audit_event(
+                    uow.session,
+                    run_id=investigation_id,
+                    stage=actor.stage,
+                    action="investigation_resumed",
+                    target=f"investigation:{investigation_id}",
+                    user_id=actor.user_id,
+                    team_id=actor.team_id,
+                    details={
+                        "investigation_id": investigation_id,
+                        "action": "resumed",
+                        "prior_status": prior_status,
+                        "new_status": InvestigationStatus.RUNNING.value,
+                        "resumed_cursors": summary["resumed_cursors"],
+                        "resumed_branches": summary["resumed_branches"],
+                        "precancelled_tasks": summary["precancelled_tasks"],
+                        "submitted_tasks": summary["submitted_tasks"],
+                    },
+                )
                 await uow.session.commit()
                 await uow.session.refresh(inv_row)
                 summary["inv_status"] = inv_row.status
-        summary["action"] = "resumed"
+                summary["action"] = "resumed"
+
+        if summary["action"] == "noop_status_changed":
+            if summary["inv_status"] == InvestigationStatus.CANCELLED.value:
+                try:
+                    await purge_arq_jobs_for_investigation(
+                        investigation_id, track=track,
+                    )
+                except (OSError, RuntimeError, ImportError, ValueError, TypeError):
+                    _log.warning(
+                        "resume_investigation cancel-race purge failed inv=%s",
+                        investigation_id, exc_info=True,
+                    )
+            return summary
         return summary
 
     # effective == 0: nothing was restored and nothing could be
@@ -745,7 +1117,7 @@ async def resume_investigation(
     # it run again", so fall back to the full reset
     # (:func:`reenqueue_investigation`: reset to CREATED, cancel stale
     # tasks, wipe every prior-run cursor, submit fresh) in the same call
-    # and surface the actual action taken. The fallback's fn_path
+    # and surface the actual action taken.
     # The stale-task cancel pattern derives from ``task_fn`` via the same
     # helper TaskQueue.submit uses, so the LIKE match hits the exact rows
     # the module's own /re-enqueue endpoint would cancel; the branch
@@ -754,17 +1126,48 @@ async def resume_investigation(
     # setup submit, matching VR's submit-once convention).
     fn_path = qualified_task_name(task_fn)
 
-    async def _submit_one(inv_id: str, branch_id: str | None) -> None:
+    async def _prepare_submit(
+        inv_id: str, branch_id: str | None,
+    ) -> PreparedSubmit:
         fb_kwargs: dict[str, Any] = {"investigation_id": inv_id}
         if branch_id:
             fb_kwargs["branch_id"] = branch_id
-        await task_queue.submit(
-            track=track,
-            fn=task_fn,
-            kwargs=fb_kwargs,
-            user_id=auth_user_id or user_id,
-            group_id=auth_role,
-            team_id=auth_team_id,
+
+        async def _send() -> None:
+            await task_queue.submit(
+                track=track,
+                fn=task_fn,
+                kwargs=fb_kwargs,
+                user_id=resume_execution_user_id or "system",
+                owner_user_id=resume_owner_user_id,
+                execution_user_id=resume_execution_user_id,
+                icuhub_grant_id=resume_grant_id,
+                group_id=auth_role,
+                team_id=auth_team_id,
+            )
+
+        return _send
+
+    def _record_fallback_audit(
+        session: Any, prior_status: str, reset: dict[str, Any],
+    ) -> None:
+        record_audit_event(
+            session,
+            run_id=investigation_id,
+            stage=actor.stage,
+            action="investigation_resumed",
+            target=f"investigation:{investigation_id}",
+            user_id=actor.user_id,
+            team_id=actor.team_id,
+            details={
+                "investigation_id": investigation_id,
+                "action": "reenqueued",
+                "prior_status": prior_status,
+                "new_status": InvestigationStatus.CREATED.value,
+                "cancelled_stale_tasks": reset["cancelled_stale_tasks"],
+                "wiped_crashed_cursors": reset["wiped_crashed_cursors"],
+                "superseded_replans": reset["superseded_replans"],
+            },
         )
 
     try:
@@ -772,12 +1175,14 @@ async def resume_investigation(
             investigation_id,
             inv_model=inv_model,
             fn_path_pattern=f"%{fn_path}%",
-            submit_one=_submit_one,
+            prepare_submit=_prepare_submit,
             branch_model=branch_model,
             branch_status_active="active",
+            allowed_prior_statuses=(InvestigationStatus.PAUSED.value,),
+            before_commit=_record_fallback_audit,
         )
     except (ReenqueueInvestigationError, SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:
-        # The reset itself failed (row vanished, transport error) -- the
+        # The dispatch could not be built or the reset itself failed (row vanished, transport error) -- the
         # investigation stays PAUSED with no cursors restored and no
         # tasks enqueued; report the no-op truthfully so the operator
         # knows resume did not silently "succeed".
@@ -786,7 +1191,11 @@ async def resume_investigation(
             investigation_id, exc, exc_info=True,
         )
         summary["action"] = "noop_failed"
-        summary["inv_status"] = InvestigationStatus.PAUSED.value
+        async with UnitOfWork() as uow:
+            current_status = (await uow.session.exec(
+                select(inv_model.status).where(inv_model.id == investigation_id),
+            )).first()
+        summary["inv_status"] = current_status
         return summary
 
     summary["action"] = "reenqueued"
@@ -796,25 +1205,26 @@ async def resume_investigation(
     return summary
 
 
-async def _fan_out_reenqueue_submit(
+async def _prepare_reenqueue_sends(
     investigation_id: str,
     *,
-    submit_one: Callable[[str, str | None], Awaitable[None]],
+    prepare_submit: PrepareSubmit,
     branch_model: type[Any] | None,
     branch_status_active: str | None,
-) -> int:
-    """Fan the fresh submit out across active branches (platform-owned).
+) -> list[PreparedSubmit]:
+    """Prepare the fresh-submit sends across active branches (platform-owned).
 
-    ``branch_model is None`` selects submit-once mode (VR): one task with
+    ``branch_model is None`` selects submit-once mode (VR): one send with
     no branch id, and the setup state respawns/reuses the persona
-    branches on dispatch. Otherwise (malware) one task is submitted per
-    active branch, or one setup task when no branch is active. Returns
-    the number of submit calls made. This orchestration lives in the
-    platform so a module cannot get the branch fan-out wrong.
+    branches on dispatch. Otherwise (malware) one send is prepared per
+    active branch, or one setup send when no branch is active. Every
+    ``prepare_submit`` call happens here, before the caller's reset
+    transaction, so a dispatch that cannot be built refuses the whole
+    re-enqueue while the row is still unchanged. This orchestration lives
+    in the platform so a module cannot get the branch fan-out wrong.
     """
     if branch_model is None:
-        await submit_one(investigation_id, None)
-        return 1
+        return [await prepare_submit(investigation_id, None)]
     async with UnitOfWork() as uow:
         branch_stmt = (
             select(branch_model.id)
@@ -825,11 +1235,11 @@ async def _fan_out_reenqueue_submit(
             str(bid) for bid in (await uow.session.exec(branch_stmt)).all()
         ]
     if branch_ids:
-        for branch_id in branch_ids:
-            await submit_one(investigation_id, branch_id)
-        return len(branch_ids)
-    await submit_one(investigation_id, None)
-    return 1
+        return [
+            await prepare_submit(investigation_id, branch_id)
+            for branch_id in branch_ids
+        ]
+    return [await prepare_submit(investigation_id, None)]
 
 
 async def reenqueue_investigation(
@@ -837,11 +1247,13 @@ async def reenqueue_investigation(
     *,
     inv_model: type[Any],
     fn_path_pattern: str,
-    submit_one: Callable[[str, str | None], Awaitable[None]],
+    prepare_submit: PrepareSubmit,
     branch_model: type[Any] | None = None,
     branch_status_active: str | None = None,
     new_kind: str | None = None,
     new_strategy: str | None = None,
+    allowed_prior_statuses: tuple[str, ...] | None = None,
+    before_commit: Callable[[Any, str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Reset an investigation to CREATED and submit fresh worker tasks.
 
@@ -862,14 +1274,22 @@ async def reenqueue_investigation(
     update ``inv.kind`` / ``inv.strategy_family`` when supplied; the
     caller resolves the module's kind-to-strategy default map.
 
-    The only module-specific input is the atomic submit primitive:
-    ``submit_one(investigation_id, branch_id | None) -> None`` submits
-    exactly one worker task. ``branch_model`` (with ``branch_status_active``)
-    selects the fan-out: ``None`` submits once (VR, setup respawns the
-    branches); a branch model submits one task per active branch, or one
-    setup task when no branch is active (malware). The branch fan-out
-    itself is platform-owned; the module supplies only the one-submit
-    primitive and the branch-query parameters as data.
+    The only module-specific input is the dispatch builder:
+    ``prepare_submit(investigation_id, branch_id | None)`` resolves every
+    lookup and validation for exactly one worker task and returns the
+    zero-argument send closure. ``branch_model`` (with
+    ``branch_status_active``) selects the fan-out: ``None`` sends once (VR,
+    setup respawns the branches); a branch model sends one task per active
+    branch, or one setup task when no branch is active (malware). The
+    branch fan-out itself is platform-owned; the module supplies only the
+    dispatch builder and the branch-query parameters as data. Every builder
+    runs before the reset, so a builder that raises leaves the row
+    unchanged; the sends run after the commit.
+
+    ``before_commit`` (optional) runs inside the reset transaction right
+    before its commit, as ``before_commit(session, prior_status, summary)``
+    where ``prior_status`` is the status the row held before the reset. A
+    caller uses it to add a row that commits atomically with the reset.
     """
     summary: dict[str, Any] = {
         "submitted": 0,
@@ -879,6 +1299,15 @@ async def reenqueue_investigation(
         "investigation_id": investigation_id,
     }
     now = utc_now()
+
+    # Build every dispatch before anything is reset: a dispatch that cannot
+    # be resolved raises here and the row stays exactly as it was.
+    sends = await _prepare_reenqueue_sends(
+        investigation_id,
+        prepare_submit=prepare_submit,
+        branch_model=branch_model,
+        branch_status_active=branch_status_active,
+    )
 
     async with UnitOfWork() as uow:
         inv_stmt = (
@@ -891,6 +1320,22 @@ async def reenqueue_investigation(
             raise ReenqueueInvestigationError(
                 f"Investigation {investigation_id!r} not found.",
             )
+        allowed = (
+            allowed_prior_statuses
+            if allowed_prior_statuses is not None
+            else (
+                InvestigationStatus.CREATED.value,
+                InvestigationStatus.RUNNING.value,
+                InvestigationStatus.PAUSED.value,
+                InvestigationStatus.STALLED.value,
+                InvestigationStatus.FAILED.value,
+            )
+        )
+        if inv.status not in allowed:
+            raise ReenqueueInvestigationError(
+                f"Cannot re-enqueue investigation in status {inv.status!r}; "
+                f"allowed={sorted(allowed)!r}.",
+            )
         # Sync strategy_family to the kind default when the caller passes
         # an explicit kind. This covers both changing the kind and
         # repairing a mismatch left by an earlier create-time default bug.
@@ -898,6 +1343,7 @@ async def reenqueue_investigation(
             inv.kind = new_kind
             if new_strategy is not None:
                 inv.strategy_family = new_strategy
+        prior_status = inv.status
         inv.status = InvestigationStatus.CREATED.value
         inv.pause_reason = None
         # Null the wall-clock origin: a re-enqueued investigation had a
@@ -909,10 +1355,16 @@ async def reenqueue_investigation(
         inv.updated_at = now
         uow.session.add(inv)
 
-        # Cancel any stale task still in queued/running/waiting for this
-        # investigation. Without this, TaskQueue.submit()'s input-hash
-        # dedup returns the pre-existing handle and the re-enqueue
-        # silently no-ops.
+        # Cursor rows are locked/removed before TaskRecords, matching pause,
+        # cancel, and same-job resume. This prevents cross-lifecycle lock
+        # inversion while the investigation row serializes the status reset.
+        summary["wiped_crashed_cursors"] = await purge_investigation_cursors(
+            uow.session, investigation_id, only_crashed=False,
+        )
+
+        # Cancel stale active TaskRecords only after cursor ownership is
+        # secured. A concurrent same-job resume therefore either finishes
+        # before this reset or observes the removed cursor and refuses.
         cancel_stmt = _sql_text(
             "UPDATE taskrecord "
             "SET status = :cancelled "
@@ -932,18 +1384,6 @@ async def reenqueue_investigation(
         cancel_result = await uow.session.exec(cancel_stmt)
         summary["cancelled_stale_tasks"] = cancel_result.rowcount or 0
 
-        # Wipe EVERY cursor for this investigation (not just
-        # ``__crashed__``): a row reset to CREATED must have NO prior-run
-        # cursor left behind, otherwise the fresh dispatch can load a
-        # leftover ``__failed__`` / ``__cancelled__`` / ``__succeeded__`` /
-        # ``__paused__`` cursor and no-op or crash (RFC-07 reconcile wave,
-        # L2.2 / Finding 9, desync #3). The ``only_crashed`` behaviour
-        # stays available on :func:`purge_investigation_cursors` for other
-        # callers that want the narrower wipe.
-        summary["wiped_crashed_cursors"] = await purge_investigation_cursors(
-            uow.session, investigation_id, only_crashed=False,
-        )
-
         # Reset the dispatch-hub replan clock: a stale unratified replan
         # request left in the ledger would trip hub_stalled_timeout on the
         # first hub tick and re-stall the investigation immediately.
@@ -951,16 +1391,15 @@ async def reenqueue_investigation(
             uow.session, investigation_id,
         )
 
+        if before_commit is not None:
+            before_commit(uow.session, prior_status, summary)
         await uow.session.commit()
 
-    # Commit precedes submit: the same UoW would race with the dedup
-    # session opened inside the submit primitive's TaskQueue.submit.
-    summary["submitted"] = await _fan_out_reenqueue_submit(
-        investigation_id,
-        submit_one=submit_one,
-        branch_model=branch_model,
-        branch_status_active=branch_status_active,
-    )
+    # Commit precedes the sends: the same UoW would race with the dedup
+    # session opened inside each send's TaskQueue.submit.
+    for send in sends:
+        await send()
+    summary["submitted"] = len(sends)
 
     # RFC-07 #31 -- the full re-enqueue is a durable, replayable
     # recovery event: an operator (or an automated healer) reset an

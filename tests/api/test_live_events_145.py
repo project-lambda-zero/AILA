@@ -133,7 +133,7 @@ async def forwarder(monkeypatch):
     monkeypatch.setattr(events, "investigation_status_recipients", _recipients)
     monkeypatch.setattr(events, "bus_subscribe", lambda _name, _fn: None)
     monkeypatch.setattr(events, "bus_unsubscribe", lambda _fn: None)
-    queue = await events.subscribe_user(user_id)
+    queue = await events.subscribe_user(user_id, is_platform_admin=True)
     events.install_investigation_status_forwarder()
     yield SimpleNamespace(queue=queue, team_id=team_id, seen_teams=seen_teams)
     events.uninstall_investigation_status_forwarder()

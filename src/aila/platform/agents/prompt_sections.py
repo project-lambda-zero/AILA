@@ -199,10 +199,10 @@ def render_available_tools_section(
             f"rejects unknown kwargs.\n",
         )
     for server in sorted(set(KNOWN_TOOLS) | set(specs_by_server)):
-        live_specs = specs_by_server.get(server) or []
-        if server not in applicable and not live_specs:
+        if server not in applicable and server not in specs_by_server:
             continue
 
+        live_specs = specs_by_server.get(server) or []
         if live_specs:
             parts.append(
                 f"\n## {server} ({len(live_specs)} tools -- live schema)\n\n",
@@ -213,10 +213,22 @@ def render_available_tools_section(
                 marker = " [structured]" if full in specialized else ""
                 annotations = spec.get("annotations") or {}
                 if annotations:
-                    marker += " [read-only]" if annotations.get("readOnlyHint") is True else " [governed-action]"
+                    marker += (
+                        " [read-only]"
+                        if annotations.get("readOnlyHint") is True
+                        else " [governed-action]"
+                    )
                 params = spec.get("params") or []
                 signature = ", ".join(format_param(p) for p in params)
                 parts.append(f"- `{full}({signature})`{marker}\n")
+            if server == "icuhub":
+                parts.append(
+                    "\nThese are the current user's personal ICUHUB operations. "
+                    "A `pending_approval` result is NOT success: report that "
+                    "approval is still required and do not retry the action. "
+                    "Errors are not successful results. Never invent or request "
+                    "an access token; the platform authorizes each call.\n"
+                )
             parts.append("\n")
         else:
             tool_names = sorted(tools_for_language(server, primary_language))

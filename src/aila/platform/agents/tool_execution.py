@@ -38,6 +38,8 @@ class ToolExecutionResult:
     message_id: str | None
     success: bool
     error: str = ""
+    pending_approval: bool = False
+    approval_id: str | None = None
 
 
 def parse_command(raw: str) -> tuple[str, dict[str, Any]] | None:

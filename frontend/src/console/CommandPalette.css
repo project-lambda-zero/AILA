@@ -1,0 +1,21 @@
+@media (pointer: coarse) {
+  .command-palette__dialog [data-slot="command-input"],
+  .command-palette__dialog [data-slot="input-group"],
+  .command-palette__dialog [data-slot="button"],
+  .command-palette__result {
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .command-palette__dialog {
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .command-palette__result[data-selected="true"] {
+    background: Highlight;
+    color: HighlightText;
+  }
+}

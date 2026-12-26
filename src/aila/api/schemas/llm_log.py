@@ -10,6 +10,7 @@ falls back to the preview otherwise.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -29,7 +30,8 @@ class LLMLogEntry(BaseModel):
     task_type: str
     input_tokens: int
     output_tokens: int
-    cost_usd: float
+    cost_usd: float | None
+    pricing_status: Literal["configured", "unpriced", "unknown"]
     duration_ms: int | None
     status: str
     run_id: str
@@ -48,7 +50,26 @@ class LLMLogResponse(BaseModel):
     offset: int
     total_cost_usd: float = Field(
         ...,
-        description="Sum of cost_usd across all matching rows (not just this page)",
+        description=(
+            "Sum of configured cost_usd across all matching rows; "
+            "unpriced and legacy-unknown rows are excluded"
+        ),
+    )
+    known_legacy_cost_usd: float = Field(
+        ...,
+        description="Positive recorded dollars on unpriced or legacy-unknown rows",
+    )
+    known_cost_usd: float = Field(
+        ...,
+        description="Configured spend plus positive recorded legacy spend",
+    )
+    unpriced_count: int = Field(
+        ...,
+        description="Matching calls known to lack configured pricing",
+    )
+    unknown_pricing_count: int = Field(
+        ...,
+        description="Matching legacy or calculation-failed calls whose pricing truth is unknown",
     )
 
 

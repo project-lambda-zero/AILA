@@ -50,6 +50,8 @@ class LLMRouting:
         temperature: Sampling temperature for this task_type.
         max_tool_steps: Maximum tool-calling loop iterations (per D-20).
         tool_timeout_s: Per-tool-call executor timeout in seconds (#44).
+        context_window_tokens: Total model input+output window. Resolved per route,
+            with a conservative 32768-token fallback when the provider supplies no metadata.
     """
 
     model_id: str
@@ -60,6 +62,12 @@ class LLMRouting:
     max_tool_steps: int
     task_type: str = ""
     tool_timeout_s: float = 300.0
+    context_window_tokens: int = 32_768
+
+    @property
+    def max_input_tokens(self) -> int:
+        """Maximum prompt tokens after this route's configured output reservation."""
+        return max(0, self.context_window_tokens - self.max_tokens)
 
 
 class LLMConfigProvider:
@@ -206,6 +214,27 @@ class LLMConfigProvider:
                 pass
         return 4096
 
+    async def resolve_context_window_tokens(self, task_type: str) -> int:
+        """Resolve the total model window for one route.
+
+        ``llm_context_window_tokens_{task_type}`` takes precedence over
+        ``llm_default_context_window_tokens``. Both are ordinary ConfigRegistry
+        reads, so environment and persisted route metadata follow the same
+        resolution rules as model and output settings. Unknown models fail safe
+        to 32768 rather than assuming an unbounded provider window.
+        """
+        for key in (f"llm_context_window_tokens_{task_type}", "llm_default_context_window_tokens"):
+            value = await self._registry.get("platform", key)
+            if value is None:
+                continue
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed >= 4_096:
+                return parsed
+        return 32_768
+
     async def resolve_temperature(self, task_type: str) -> float:
         """Resolve temperature for a task_type.
 
@@ -302,6 +331,7 @@ class LLMConfigProvider:
             max_tool_steps=await self.resolve_max_tool_steps(task_type),
             task_type=task_type,
             tool_timeout_s=await self.resolve_tool_timeout_s(task_type),
+            context_window_tokens=await self.resolve_context_window_tokens(task_type),
         )
 
     async def is_step_enabled(self, step: str, task_type: str) -> bool:

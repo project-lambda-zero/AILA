@@ -1,26 +1,48 @@
-## What this PR does
+# Pull request
 
-One-paragraph summary of the change.
+## Summary
 
-## Why
+Describe the problem and the observable change. Keep the scope focused.
 
-The problem this addresses, or the feature being delivered.
+## Implementation
 
-## How to verify
+Explain the approach, affected components, and important design decisions. Link architecture or module documentation where useful.
 
-Steps a reviewer can take to confirm the change works as described.
+## Verification
 
-## Quality gates
+List the exact checks you ran and their results. Include focused behavioral tests before broader gates.
 
-Per `CONTRIBUTING.md`, every PR must pass these:
+```text
+Commands and results:
+```
 
-- [ ] Unit tests pass: `pytest tests/ --ignore=tests/test_e2e.py --ignore=tests/test_e2e_live.py`
-- [ ] Honesty audit clean: `python -m aila.tools.honesty_audit src/aila --whitelist honesty_whitelist.py`
-- [ ] Liveness audit clean: `python -m aila.tools.liveness_audit src/aila --whitelist liveness_whitelist.py`
-- [ ] Ruff clean: `python -m ruff check src/aila/`
-- [ ] Golden rules respected (`docs/GOLDEN_RULES.md`)
-- [ ] If frontend changed: `pnpm -r run type-check` and `pnpm --filter @aila/shell run build` both pass
+### Quality gates
+
+Run every applicable gate from [CONTRIBUTING.md](../CONTRIBUTING.md):
+
+- [ ] `make check`
+- [ ] `make test`
+- [ ] `make security-scan` when dependencies or security-sensitive code changed
+- [ ] `pnpm --filter @aila/shell run lint` for frontend changes
+- [ ] `pnpm --filter @aila/shell test` for frontend changes
+- [ ] `pnpm --filter @aila/shell run build` for frontend changes
+- [ ] Additional live or integration checks are identified separately from mocked tests
+
+Explain any gate not run. Do not claim live infrastructure, browser, SMTP, IdP, vendor, VM, or MCP coverage unless it was actually exercised.
+
+## Impact
+
+- [ ] Database schema is unchanged, or the Alembic migration and upgrade/fresh-database verification are included
+- [ ] API, task, workflow, and frontend contracts remain synchronized
+- [ ] Worker queue and deployment inventories are updated when execution tracks changed
+- [ ] User or operator documentation and relative links are updated
+- [ ] Security, privacy, authorization, accessibility, and secret-handling impact has been considered
+- [ ] Screenshots or recordings are included for visual changes, with sensitive data removed
 
 ## Related issues
 
 Closes #
+
+## Notes for reviewers
+
+Call out deployment steps, remaining limitations, or areas needing focused review. Do not include secrets or private target data.

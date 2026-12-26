@@ -1,12 +1,14 @@
 """LLMCostRecord -- durable per-call cost persistence (Phase 175 / D-01).
 
 One record is written per LLM call, linking the call to its run, model,
-task_type, and team.  Dollar amounts are derived from operator-configured
-pricing in ConfigRegistry.  When pricing is not configured, cost_usd is
-$0.00 and a one-time warning notification is emitted.
+task_type, and team. Dollar amounts are derived from operator-configured
+pricing in ConfigRegistry. ``pricing_status`` records whether that pricing was
+configured; unpriced calls retain a zero storage value but are projected as
+``cost_usd=null`` by the admin interaction log. Legacy rows have a null status
+and remain explicitly unknown rather than being guessed into free or unpriced work.
 
 human_cost_hours and human_cost_usd are populated by estimate_human_cost() in
-human_cost.py.  Both remain nullable for backward compatibility.
+human_cost.py. Both remain nullable for backward compatibility.
 """
 
 from __future__ import annotations
@@ -15,10 +17,18 @@ from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import DateTime, Index
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, SQLModel, col, select
 
 from ...platform.contracts._common import utc_now
+from ...storage.database import async_session_scope
 from ...storage.mixins import TeamScopedMixin
+
+__all__ = [
+    "LLMCostRecord",
+    "LLMContextCalibrationRecord",
+    "calibrated_chars_per_token",
+    "record_context_calibration",
+]
 
 
 class LLMCostRecord(TeamScopedMixin, SQLModel, table=True):
@@ -83,6 +93,9 @@ class LLMCostRecord(TeamScopedMixin, SQLModel, table=True):
     prompt_tokens: int = Field(default=0)
     completion_tokens: int = Field(default=0)
     cost_usd: float = Field(default=0.0)
+    # "configured" and "unpriced" are written for new calls. NULL is reserved
+    # for legacy rows and calculation failures whose pricing truth is unknown.
+    pricing_status: str | None = Field(default=None)
     # Populated by estimate_human_cost() (human_cost.py)
     human_cost_hours: float | None = Field(default=None)
     human_cost_usd: float | None = Field(default=None)
@@ -97,3 +110,79 @@ class LLMCostRecord(TeamScopedMixin, SQLModel, table=True):
         default_factory=utc_now,
         sa_type=DateTime(timezone=True),
     )
+
+
+class LLMContextCalibrationRecord(SQLModel, table=True):
+    """Non-secret prompt measurement used to calibrate chars-per-token estimates."""
+
+    __tablename__ = "llm_context_calibration_records"
+    __table_args__ = (
+        Index(
+            "ix_llm_context_calibration_lookup",
+            "model_id", "prompt_version", "created_at",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    model_id: str = Field(index=True)
+    task_type: str = Field(default="", index=True)
+    prompt_version: str = Field(index=True)
+    prompt_content_hash: str | None = Field(default=None, index=True)
+    prompt_chars: int = Field(ge=1)
+    estimated_prompt_tokens: int = Field(ge=1)
+    actual_prompt_tokens: int = Field(ge=1)
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+async def record_context_calibration(
+    *,
+    model_id: str,
+    task_type: str,
+    prompt_version: str,
+    prompt_content_hash: str | None,
+    prompt_chars: int,
+    estimated_prompt_tokens: int,
+    actual_prompt_tokens: int,
+) -> None:
+    """Persist sizes and hashes only; prompt contents and credentials are never stored."""
+    if min(prompt_chars, estimated_prompt_tokens, actual_prompt_tokens) <= 0:
+        return
+
+    async with async_session_scope() as session:
+        session.add(LLMContextCalibrationRecord(
+            model_id=model_id,
+            task_type=task_type,
+            prompt_version=prompt_version,
+            prompt_content_hash=prompt_content_hash,
+            prompt_chars=prompt_chars,
+            estimated_prompt_tokens=estimated_prompt_tokens,
+            actual_prompt_tokens=actual_prompt_tokens,
+        ))
+        await session.commit()
+
+
+async def calibrated_chars_per_token(
+    *,
+    model_id: str,
+    prompt_version: str,
+    default: float = 4.0,
+) -> float:
+    """Return an EMA over recent real measurements, seeded with the safe default."""
+    async with async_session_scope() as session:
+        rows = list((await session.exec(
+            select(LLMContextCalibrationRecord)
+            .where(
+                LLMContextCalibrationRecord.model_id == model_id,
+                LLMContextCalibrationRecord.prompt_version == prompt_version,
+                col(LLMContextCalibrationRecord.prompt_chars) > 0,
+                col(LLMContextCalibrationRecord.actual_prompt_tokens) > 0,
+            )
+            .order_by(col(LLMContextCalibrationRecord.created_at).desc())
+            .limit(32)
+        )).all())
+    ratio = default
+    for row in reversed(rows):
+        sample = row.prompt_chars / row.actual_prompt_tokens
+        sample = min(16.0, max(0.5, sample))
+        ratio = 0.75 * ratio + 0.25 * sample
+    return ratio

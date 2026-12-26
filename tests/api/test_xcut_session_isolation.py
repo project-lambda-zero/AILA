@@ -36,7 +36,7 @@ class TestSessionIsolation:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 201
-        session_id = resp.json()["session_id"]
+        session_id = resp.json()["data"]["session_id"]
 
         # Reader tries to read admin's session messages -> 404
         resp = await async_client.get(
@@ -59,7 +59,7 @@ class TestSessionIsolation:
             headers={"Authorization": f"Bearer {reader_token}"},
         )
         assert resp.status_code == 201
-        session_id = resp.json()["session_id"]
+        session_id = resp.json()["data"]["session_id"]
 
         # Admin tries to read reader's session messages -> 404
         # Admin key.id != reader key.id, so session scoping blocks it
@@ -92,7 +92,7 @@ class TestMessageIsolation:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 201
-        admin_session_id = resp.json()["session_id"]
+        admin_session_id = resp.json()["data"]["session_id"]
 
         # Admin posts message (platform is None -> 503, but user msg is persisted
         # before platform check in some code paths). We need to verify the
@@ -120,8 +120,8 @@ class TestMessageIsolation:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 200
-        assert resp.json()["total"] == 1
-        assert resp.json()["items"][0]["content"] == "Secret admin message"
+        assert resp.json()["data"]["total"] == 1
+        assert resp.json()["data"]["items"][0]["content"] == "Secret admin message"
 
         # Reader cannot see admin's session at all
         resp = await async_client.get(
@@ -142,7 +142,7 @@ class TestMessageIsolation:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 201
-        admin_session_id = resp.json()["session_id"]
+        admin_session_id = resp.json()["data"]["session_id"]
 
         # Reader tries to post message to admin's session -> 404
         resp = await async_client.post(
@@ -196,7 +196,7 @@ class TestTaskIsolation:
             headers={"Authorization": f"Bearer {reader_token}"},
         )
         assert resp.status_code == 200
-        task_ids = [t["task_id"] for t in resp.json()["tasks"]]
+        task_ids = [t["task_id"] for t in resp.json()["data"]]
         assert task_id not in task_ids, (
             "Reader should not see operator's task"
         )
@@ -251,7 +251,7 @@ class TestTaskIsolation:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 200
-        task_ids = [t["task_id"] for t in resp.json()["tasks"]]
+        task_ids = [t["task_id"] for t in resp.json()["data"]]
         assert id1 in task_ids, "Admin should see reader's task"
         assert id2 in task_ids, "Admin should see operator's task"
 

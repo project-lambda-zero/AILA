@@ -25,8 +25,9 @@ Contract updates
 """
 from __future__ import annotations
 
+import json
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from typer.testing import CliRunner
 
@@ -230,6 +231,60 @@ class TestCreateApiKeyCommand:
 
 
 # ---------------------------------------------------------------------------
+# cli.py: provider-secret metadata output
+# ---------------------------------------------------------------------------
+
+
+def provider_metadata(secret_key: str, updated_at: str) -> dict[str, object]:
+    return {
+        "id": f"id-{secret_key}",
+        "scope": "provider",
+        "secret_key": secret_key,
+        "backend": "local",
+        "algorithm": "aes-gcm",
+        "key_version": 1,
+        "hint": "abcd",
+        "updated_at": updated_at,
+    }
+
+
+class TestProviderSecretCommands:
+    @patch("aila.cli.SecretStore")
+    def test_set_provider_secret_prints_stored_timestamp(self, mock_store_type, tmp_path):
+        timestamp = "2026-12-15T09:30:00+00:00"
+        store = mock_store_type.return_value
+        store.upsert_provider_secret = AsyncMock(return_value=provider_metadata("openai", timestamp))
+        value_file = tmp_path / "secret.txt"
+        value_file.write_text("plaintext-value\n", encoding="utf-8")
+
+        result = runner.invoke(
+            app,
+            ["set-provider-secret", "openai", "--no-prompt", "--value-file", str(value_file)],
+        )
+
+        assert result.exit_code == 0
+        assert json.loads(result.output)["updated_at"] == timestamp
+        assert "plaintext-value" not in result.output
+        store.upsert_provider_secret.assert_awaited_once_with("openai", "plaintext-value")
+
+    @patch("aila.cli.SecretStore")
+    def test_list_provider_secrets_prints_every_stored_timestamp(self, mock_store_type):
+        timestamps = ["2026-12-15T09:30:00+00:00", "2026-12-15T10:00:00+00:00"]
+        store = mock_store_type.return_value
+        store.list_provider_secrets = AsyncMock(return_value=[
+            provider_metadata("openai", timestamps[0]),
+            provider_metadata("mistral", timestamps[1]),
+        ])
+
+        result = runner.invoke(app, ["list-provider-secrets"])
+
+        assert result.exit_code == 0
+        payload = json.loads(result.output)
+        assert payload["count"] == 2
+        assert [item["updated_at"] for item in payload["secrets"]] == timestamps
+
+
+# ---------------------------------------------------------------------------
 # cli.py: worker command
 # ---------------------------------------------------------------------------
 
@@ -250,6 +305,34 @@ class TestWorkerCommand:
         # The argument should be a class (WorkerSettings subclass)
         settings_cls = mock_run.call_args[0][0]
         assert settings_cls.queue_name == "arq:queue:test_queue"
+
+    @patch("aila.cli.get_settings")
+    def test_worker_propagates_base_lifecycle_settings(self, mock_settings):
+        """ARQ's __dict__-based settings loader receives every base lifecycle field."""
+        from aila.platform.tasks.worker import WorkerSettings
+
+        mock_settings.return_value = MagicMock()
+        with (
+            patch("arq.run_worker") as mock_run,
+            patch("aila.platform.tasks.get_task_tuning", side_effect=lambda k, d: d),
+        ):
+            result = runner.invoke(app, ["worker", "--queue", "test_queue"])
+
+        assert result.exit_code == 0
+        settings_cls = mock_run.call_args[0][0]
+        for field_name in (
+            "functions",
+            "max_jobs",
+            "retry_jobs",
+            "allow_abort_jobs",
+            "health_check_interval",
+            "on_startup",
+            "on_shutdown",
+            "on_job_start",
+            "on_job_end",
+        ):
+            assert field_name in settings_cls.__dict__
+            assert settings_cls.__dict__[field_name] == getattr(WorkerSettings, field_name)
 
     @patch("aila.cli.get_settings")
     def test_worker_default_queue(self, mock_settings):
@@ -276,6 +359,42 @@ class TestWorkerCommand:
 
         assert result.exit_code == 0
         assert "10.0.0.1:6380" in result.output
+
+    @patch("aila.cli.get_settings")
+    def test_worker_redis_settings_keep_full_dsn(self, mock_settings):
+        """Credentials, database, and TLS from --redis-url reach the ARQ worker settings."""
+        from arq.connections import RedisSettings
+
+        mock_settings.return_value = MagicMock()
+        url = "rediss://user:pw@cache.example:6380/3"
+
+        with patch("arq.run_worker") as mock_run:
+            with patch("aila.platform.tasks.get_task_tuning", side_effect=lambda k, d: d):
+                result = runner.invoke(app, ["worker", "--redis-url", url])
+
+        assert result.exit_code == 0
+        redis_settings = mock_run.call_args[0][0].redis_settings
+        expected = RedisSettings.from_dsn(url)
+        assert redis_settings.host == expected.host == "cache.example"
+        assert redis_settings.port == expected.port == 6380
+        assert redis_settings.username == "user"
+        assert redis_settings.password == "pw"
+        assert redis_settings.database == 3
+        assert redis_settings.ssl is True
+
+    @patch("aila.cli.get_settings")
+    def test_worker_health_check_key_is_scoped_to_queue_and_replica(self, mock_settings):
+        """Each worker process heartbeats under its own key within its queue's family."""
+        mock_settings.return_value = MagicMock()
+
+        with patch("arq.run_worker") as mock_run:
+            with patch("aila.platform.tasks.get_task_tuning", side_effect=lambda k, d: d):
+                result = runner.invoke(app, ["worker", "--queue", "vr"])
+
+        assert result.exit_code == 0
+        health_key = mock_run.call_args[0][0].health_check_key
+        assert health_key.startswith("arq:queue:vr:health-check:")
+        assert health_key != "arq:queue:vr:health-check"
 
 
 # ---------------------------------------------------------------------------

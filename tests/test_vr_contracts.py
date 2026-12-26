@@ -37,9 +37,11 @@ class TestEnumCardinality:
     def test_target_format_has_15_members(self) -> None:
         assert len(list(TargetFormat)) == 15
 
-    def test_input_source_has_3_members(self) -> None:
-        assert len(list(InputSource)) == 3
-        assert {m.value for m in InputSource} == {"upload", "git_repo", "http_url"}
+    def test_input_source_has_5_members(self) -> None:
+        assert len(list(InputSource)) == 5
+        assert {m.value for m in InputSource} == {
+            "upload", "git_repo", "icuhub", "source_archive", "http_url",
+        }
 
     def test_crash_type_has_24_members(self) -> None:
         assert len(list(CrashType)) == 24

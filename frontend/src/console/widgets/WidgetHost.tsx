@@ -1,25 +1,22 @@
-/** WidgetHost measures the real center column and chat surface, then docks
- * widgets only where their persisted side has readable room. When docking
- * would clip or cover the chat, the same mounted widgets reflow into a
- * scrollable list. Stable React keys preserve every body across resize and
- * fullscreen transitions. Layout persistence remains owned by the editor. */
+/** WidgetHost -- positions explicitly enabled widgets around the focused
+ * workstream surface. The host owns per-session close/minimize/fullscreen/focus
+ * for each widget window; drag/resize is owned by the ConsoleWindow primitive
+ * (its rect is seeded once from initialRect). Layout is read from
+ * `useWidgetLayout` and NOT mutated here -- the editor page owns persistence.
+ *
+ * Geometry follows the live shell custom properties and the focused surface's
+ * measured bounds. Resize observation updates each widget's React key so its
+ * ConsoleWindow receives a fresh initialRect without preserving stale geometry. */
 
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type CSSProperties,
-  type JSX,
-} from "react";
+import { useEffect, useMemo, useState, type JSX } from "react";
+import { X } from "lucide-react";
 
-import { Panel } from "../ui";
-import type { WindowRect } from "../window";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { ConsoleWindow, type WindowRect } from "../window";
 import { WIDGET_CATALOG } from "./catalog";
 import { DEFAULT_LAYOUT, useWidgetLayout } from "./useWidgetLayout";
-import type { WidgetCatalogEntry, WidgetLayoutEntry, WidgetProps } from "./types";
-import "./widgets.css";
+import type { WidgetLayoutEntry, WidgetSide } from "./types";
 
 interface WidgetHostProps {
   moduleId: string;
@@ -29,423 +26,333 @@ interface WidgetHostProps {
   onUnbind?: () => void;
 }
 
-interface HostMetrics {
-  width: number;
-  height: number;
-  chat: { left: number; right: number } | null;
-}
+const FALLBACK_CHROME_H = 48;
+const GAP_PAD = 12;
+const MIN_WIDGET_W = 160;
+const STACK_GAP = 10;
 
 interface Region {
   x: number;
-  y: number;
   w: number;
-  h: number;
 }
 
-const GAP = 12;
-const MIN_DOCK_W = 240;
-const MIN_DOCK_H = 160;
-const FOCUSABLE = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  "[tabindex]:not([tabindex='-1'])",
-].join(",");
-
-function byOrder(a: WidgetLayoutEntry, b: WidgetLayoutEntry): number {
-  return a.order - b.order;
+interface Bounds {
+  left: number;
+  right: number;
 }
 
-function allocateSizes(desired: number[], available: number, minimum: number): number[] | null {
-  const gaps = GAP * Math.max(0, desired.length - 1);
-  const minimumTotal = minimum * desired.length + gaps;
-  if (available < minimumTotal) return null;
-  const desiredTotal = desired.reduce((sum, size) => sum + size, 0) + gaps;
-  if (desiredTotal <= available) return desired;
-
-  const distributable = available - minimumTotal;
-  const weights = desired.map((size) => Math.max(0, size - minimum));
-  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
-  return desired.map((_, index) =>
-    minimum + (weightTotal > 0 ? (weights[index] / weightTotal) * distributable : distributable / desired.length),
-  );
+export interface WidgetViewport {
+  width: number;
+  height: number;
+  navWidth: number;
+  chromeHeight: number;
+  statusHeight: number;
+  workspaceLeft?: number;
+  workspaceRight?: number;
+  contentLeft?: number;
+  contentRight?: number;
 }
 
-function stackVertical(
-  entries: WidgetLayoutEntry[],
-  region: Region,
-  align: "left" | "right",
-): Record<string, WindowRect> | null {
-  if (entries.length === 0) return {};
-  const availableWidth = region.w - GAP * 2;
-  const availableHeight = region.h - GAP * 2;
-  if (availableWidth < MIN_DOCK_W) return null;
-  const heights = allocateSizes(
-    entries.map((entry) => WIDGET_CATALOG[entry.kind].defaultSize.h),
-    availableHeight,
-    MIN_DOCK_H,
-  );
-  if (!heights) return null;
-
-  const width = Math.min(availableWidth, Math.max(...entries.map((entry) => WIDGET_CATALOG[entry.kind].defaultSize.w)));
-  const x = align === "left" ? region.x + GAP : region.x + region.w - GAP - width;
-  const out: Record<string, WindowRect> = {};
-  let y = region.y + GAP;
-  entries.forEach((entry, index) => {
-    out[entry.id] = { x, y, w: width, h: heights[index] };
-    y += heights[index] + GAP;
-  });
-  return out;
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }
 
-/** The chat fills the shell vertically, so top/bottom layouts use the list
- * presentation rather than treating list-shrunk chat geometry as free dock
- * space. Left/right docking is measured against the full center column. */
-function computeDockedRects(
-  entries: WidgetLayoutEntry[],
-  metrics: HostMetrics,
-): Record<string, WindowRect> | null {
-  const chat = metrics.chat;
-  if (!chat || metrics.width < 640 || metrics.height < 280) return null;
-  if (entries.some((entry) => entry.side === "top" || entry.side === "bottom")) return null;
-  const regions = {
-    left: { x: 0, y: 0, w: chat.left, h: metrics.height },
-    right: { x: chat.right, y: 0, w: metrics.width - chat.right, h: metrics.height },
+function cssLength(styles: CSSStyleDeclaration | null, property: string, fallback: number): number {
+  const value = Number.parseFloat(styles?.getPropertyValue(property) ?? "");
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function horizontalBounds(element: Element | null | undefined): Bounds | null {
+  if (!element) return null;
+  const rect = element.getBoundingClientRect();
+  if (!(rect.width > 0) || !Number.isFinite(rect.left) || !Number.isFinite(rect.right)) return null;
+  return { left: rect.left, right: rect.right };
+}
+
+function readViewport(): WidgetViewport {
+  const width = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const height = typeof window !== "undefined" ? window.innerHeight : 900;
+  if (typeof document === "undefined") {
+    return { width, height, navWidth: 0, chromeHeight: FALLBACK_CHROME_H, statusHeight: 0 };
+  }
+
+  const root = document.querySelector<HTMLElement>(".shell-root");
+  const styles = getComputedStyle(root ?? document.documentElement);
+  const workspace = root?.querySelector<HTMLElement>(".shell-workspace");
+  const surface = workspace?.querySelector<HTMLElement>(".workstream-chat");
+  const status = root?.querySelector<HTMLElement>(".shell-statusbar");
+  const workspaceBounds = horizontalBounds(workspace);
+  const surfaceBounds = horizontalBounds(surface);
+  const navWidth = cssLength(styles, "--aila-nav-width", 0);
+  const workspaceLeft = workspaceBounds?.left ?? navWidth;
+  const workspaceRight = workspaceBounds?.right ?? width;
+  const fallbackWidth = Math.max(0, workspaceRight - workspaceLeft) / 3;
+
+  return {
+    width,
+    height,
+    navWidth,
+    chromeHeight: cssLength(styles, "--aila-chrome-height", FALLBACK_CHROME_H),
+    statusHeight: status ? cssLength(styles, "--statusbar-h", 0) : 0,
+    workspaceLeft,
+    workspaceRight,
+    contentLeft: surfaceBounds?.left ?? workspaceLeft + fallbackWidth,
+    contentRight: surfaceBounds?.right ?? workspaceRight - fallbackWidth,
   };
-  const out: Record<string, WindowRect> = {};
-  for (const side of ["left", "right"] as const) {
-    const sideEntries = entries.filter((entry) => entry.side === side).sort(byOrder);
-    const placed = stackVertical(sideEntries, regions[side], side);
-    if (!placed) return null;
-    Object.assign(out, placed);
-  }
-  return out;
 }
 
-interface WidgetSurfaceProps {
-  entry: WidgetLayoutEntry;
-  catalog: WidgetCatalogEntry;
-  rect: WindowRect | undefined;
-  docked: boolean;
-  focused: boolean;
-  fullscreen: boolean;
-  fullscreenActive: boolean;
-  widgetProps: WidgetProps;
-  onFocus: () => void;
-  onMinimize: () => void;
-  onClose: () => void;
-  onToggleFullscreen: () => void;
-}
-
-function WidgetSurface({
-  entry,
-  catalog,
-  rect,
-  docked,
-  focused,
-  fullscreen,
-  fullscreenActive,
-  widgetProps,
-  onFocus,
-  onMinimize,
-  onClose,
-  onToggleFullscreen,
-}: WidgetSurfaceProps): JSX.Element {
-  const surfaceRef = useRef<HTMLDivElement>(null);
-  const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-  const wasFullscreenRef = useRef(false);
-
-  useEffect(() => {
-    if (fullscreen) {
-      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      fullscreenButtonRef.current?.focus();
-    } else if (wasFullscreenRef.current) {
-      const previous = previousFocusRef.current;
-      if (previous?.isConnected) previous.focus();
-      else fullscreenButtonRef.current?.focus();
-      previousFocusRef.current = null;
-    }
-    wasFullscreenRef.current = fullscreen;
-  }, [fullscreen]);
-
-  const itemStyle: CSSProperties | undefined = docked && !fullscreen && rect
-    ? {
-        left: rect.x,
-        top: rect.y,
-        width: rect.w,
-        height: rect.h,
-        zIndex: focused ? 2 : 1,
-      }
-    : undefined;
-
-  function onSurfaceKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if (!fullscreen) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onToggleFullscreen();
-      return;
-    }
-    if (event.key !== "Tab") return;
-    const surface = surfaceRef.current;
-    if (!surface) return;
-    const controls = Array.from(surface.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
-      (element) => element.getClientRects().length > 0 && element.getAttribute("aria-hidden") !== "true",
-    );
-    if (controls.length === 0) {
-      event.preventDefault();
-      fullscreenButtonRef.current?.focus();
-      return;
-    }
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !surface.contains(active))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (active === last || !surface.contains(active))) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  return (
-    <li
-      className={`widget-host__item${fullscreen ? " widget-host__item--fullscreen" : ""}`}
-      style={itemStyle}
-      onMouseDownCapture={onFocus}
-      onFocusCapture={onFocus}
-    >
-      <div
-        ref={surfaceRef}
-        className="widget-host__surface"
-        role={fullscreen ? "dialog" : "region"}
-        aria-label={`${catalog.title} widget`}
-        aria-modal={fullscreen ? true : undefined}
-        aria-hidden={fullscreenActive && !fullscreen ? true : undefined}
-        onKeyDown={onSurfaceKeyDown}
-      >
-        <Panel
-          title={catalog.title}
-          eyebrow={`${entry.side} dock`}
-          padding="none"
-          className="widget-host__panel"
-          actions={(
-            <div className="widget-host__actions">
-              {catalog.canFullscreen ? (
-                <button
-                  ref={fullscreenButtonRef}
-                  type="button"
-                  className="widget-button"
-                  onClick={onToggleFullscreen}
-                  aria-label={fullscreen ? `Exit fullscreen for ${catalog.title}` : `Open ${catalog.title} fullscreen`}
-                >
-                  {fullscreen ? "Exit fullscreen" : "Fullscreen"}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="widget-button"
-                onClick={onMinimize}
-                aria-label={`Minimize ${catalog.title}`}
-              >
-                Minimize
-              </button>
-              <button
-                type="button"
-                className="widget-button"
-                onClick={onClose}
-                aria-label={`Close ${catalog.title}`}
-              >
-                Close
-              </button>
-            </div>
-          )}
-        >
-          {catalog.render(widgetProps)}
-        </Panel>
-      </div>
-    </li>
+export function computeRects(
+  entries: WidgetLayoutEntry[],
+  viewport: WidgetViewport,
+): Record<string, WindowRect> {
+  const { width: vpW, height: vpH } = viewport;
+  const top = Math.max(0, viewport.chromeHeight) + GAP_PAD;
+  const bottomLimit = Math.max(top, vpH - Math.max(0, viewport.statusHeight) - GAP_PAD);
+  const workspaceLeft = clamp(viewport.workspaceLeft ?? viewport.navWidth, 0, vpW);
+  const workspaceRight = clamp(viewport.workspaceRight ?? vpW, workspaceLeft, vpW);
+  const workspaceWidth = Math.max(0, workspaceRight - workspaceLeft);
+  const contentLeft = clamp(
+    viewport.contentLeft ?? workspaceLeft + workspaceWidth / 3,
+    workspaceLeft,
+    workspaceRight,
   );
+  const contentRight = clamp(
+    viewport.contentRight ?? workspaceLeft + (workspaceWidth * 2) / 3,
+    contentLeft,
+    workspaceRight,
+  );
+
+  const leftRegion: Region = {
+    x: workspaceLeft + GAP_PAD,
+    w: Math.max(0, contentLeft - workspaceLeft - GAP_PAD * 2),
+  };
+  const rightRegion: Region = {
+    x: contentRight + GAP_PAD,
+    w: Math.max(0, workspaceRight - contentRight - GAP_PAD * 2),
+  };
+
+  // Per-side cursors retain the declared stacking order. Candidate rectangles
+  // are also checked against every placement because top/right/bottom share
+  // the right-hand region and can otherwise collide across those side groups.
+  const cursor: Record<WidgetSide, number> = {
+    left: top,
+    right: top,
+    top: top,
+    bottom: bottomLimit,
+  };
+
+  const sorted = [...entries].sort((a, b) => a.order - b.order);
+  const out: Record<string, WindowRect> = {};
+  const placed: WindowRect[] = [];
+
+  for (const entry of sorted) {
+    const cat = WIDGET_CATALOG[entry.kind];
+    if (!cat) continue;
+    const { w: baseW, h } = cat.defaultSize;
+    if (h <= 0 || h > bottomLimit - top) continue;
+
+    const region = entry.side === "left" ? leftRegion : rightRegion;
+    // Top/bottom floaters also dock in the right gap. Using the same horizontal
+    // bounds as right floaters keeps every placement clear of the focused surface.
+    if (region.w < MIN_WIDGET_W) continue;
+    const w = Math.min(baseW, region.w);
+    const x = entry.side === "left" ? region.x : region.x + region.w - w;
+
+    let y = entry.side === "bottom"
+      ? Math.min(cursor.bottom - h, bottomLimit - h)
+      : Math.max(top, cursor[entry.side]);
+
+    // Reflow around occupied rectangles instead of clamping onto them. An
+    // entry that still exceeds the usable vertical band is omitted entirely.
+    while (true) {
+      const collision = placed.find((rect) =>
+        x < rect.x + rect.w && x + w > rect.x && y < rect.y + rect.h && y + h > rect.y
+      );
+      if (!collision) break;
+      y = entry.side === "bottom"
+        ? collision.y - STACK_GAP - h
+        : collision.y + collision.h + STACK_GAP;
+    }
+
+    if (y < top || y + h > bottomLimit) continue;
+    const rect = { x, y, w, h };
+    out[entry.id] = rect;
+    placed.push(rect);
+    if (entry.side === "bottom") {
+      cursor.bottom = y - STACK_GAP;
+    } else {
+      cursor[entry.side] = y + h + STACK_GAP;
+    }
+  }
+
+  return out;
 }
 
 export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
-  const { moduleId, boundId, onOpenPage } = props;
+  const { moduleId, boundId, adv, onOpenPage } = props;
   const { data: layout } = useWidgetLayout();
   const effective = layout ?? DEFAULT_LAYOUT;
-  const hostRef = useRef<HTMLElement>(null);
 
   const [closed, setClosed] = useState<Set<string>>(() => new Set());
   const [minimized, setMinimized] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [fullscreenId, setFullscreenId] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState<HostMetrics>({ width: 0, height: 0, chat: null });
+  const [viewport, setViewport] = useState<WidgetViewport>(() => readViewport());
 
   useEffect(() => {
-    const host = hostRef.current;
-    const center = host?.parentElement;
-    if (!host || !center) return undefined;
-    const chat = center.querySelector<HTMLElement>(".chat-console");
-    const measure = (): void => {
-      const centerRect = center.getBoundingClientRect();
-      const chatRect = chat?.getBoundingClientRect();
-      setMetrics({
-        width: centerRect.width,
-        height: centerRect.height,
-        chat: chatRect
-          ? {
-              left: chatRect.left - centerRect.left,
-              right: chatRect.right - centerRect.left,
-            }
-          : null,
-      });
-    };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(center);
-    if (chat) observer?.observe(chat);
-    window.addEventListener("resize", measure);
+    const update = () => setViewport(readViewport());
+    update();
+    window.addEventListener("resize", update);
+
+    const root = document.querySelector<HTMLElement>(".shell-root");
+    const workspace = root?.querySelector<HTMLElement>(".shell-workspace");
+    const surface = workspace?.querySelector<HTMLElement>(".workstream-chat");
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    for (const element of [root, workspace, surface]) {
+      if (element) observer?.observe(element);
+    }
+
     return () => {
+      window.removeEventListener("resize", update);
       observer?.disconnect();
-      window.removeEventListener("resize", measure);
     };
-  }, []);
+  }, [adv]);
+
+  const geoSig = [
+    viewport.width,
+    viewport.height,
+    viewport.navWidth,
+    viewport.chromeHeight,
+    viewport.statusHeight,
+    viewport.workspaceLeft,
+    viewport.workspaceRight,
+    viewport.contentLeft,
+    viewport.contentRight,
+  ].join(":");
 
   const visible = useMemo(
-    () => effective.widgets
-      .filter((entry) => !entry.hidden && !closed.has(entry.id) && !minimized.has(entry.id))
-      .sort(byOrder),
+    () => effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && !minimized.has(e.id)),
     [effective, closed, minimized],
   );
-  const rects = useMemo(() => computeDockedRects(visible, metrics), [visible, metrics]);
-  const docked = rects !== null;
-  const minimizedEntries = effective.widgets
-    .filter((entry) => !entry.hidden && !closed.has(entry.id) && minimized.has(entry.id))
-    .sort(byOrder);
+  const displayed = useMemo(
+    () => fullscreenId ? visible.filter((entry) => entry.id === fullscreenId) : visible,
+    [visible, fullscreenId],
+  );
+  const rects = useMemo(() => computeRects(displayed, viewport), [displayed, viewport]);
 
-  const restoreHostFocus = (): void => {
-    requestAnimationFrame(() => {
-      if (hostRef.current) {
-        hostRef.current.focus();
-        return;
-      }
-      document.querySelector<HTMLElement>(".chat-console__input")?.focus();
-    });
-  };
+  const minimizedEntries = fullscreenId ? [] : effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && minimized.has(e.id));
 
-  const handleClose = (id: string): void => {
-    const shouldRestoreFocus = hostRef.current?.contains(document.activeElement) ?? false;
-    setClosed((previous) => {
-      const next = new Set(previous);
+  const handleClose = (id: string) => {
+    setClosed((prev) => {
+      const next = new Set(prev);
       next.add(id);
       return next;
     });
-    setMinimized((previous) => {
-      if (!previous.has(id)) return previous;
-      const next = new Set(previous);
+    setMinimized((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
       next.delete(id);
       return next;
     });
     if (focusedId === id) setFocusedId(null);
     if (fullscreenId === id) setFullscreenId(null);
-    if (shouldRestoreFocus) restoreHostFocus();
   };
 
-  const handleMinimize = (id: string): void => {
-    const shouldRestoreFocus = hostRef.current?.contains(document.activeElement) ?? false;
-    setMinimized((previous) => {
-      const next = new Set(previous);
+  const handleMinimize = (id: string) => {
+    setMinimized((prev) => {
+      const next = new Set(prev);
       next.add(id);
       return next;
     });
     if (focusedId === id) setFocusedId(null);
     if (fullscreenId === id) setFullscreenId(null);
-    if (shouldRestoreFocus) restoreHostFocus();
   };
 
-  const restore = (id: string): void => {
-    setMinimized((previous) => {
-      if (!previous.has(id)) return previous;
-      const next = new Set(previous);
+  const restore = (id: string) => {
+    setMinimized((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
       next.delete(id);
       return next;
     });
     setFocusedId(id);
-    restoreHostFocus();
   };
 
-  const widgetProps: WidgetProps = { moduleId, boundId, onOpenPage, onUnbind: props.onUnbind };
-  if (visible.length === 0 && minimizedEntries.length === 0) return null;
-
   return (
-    <section
-      ref={hostRef}
-      className={`widget-host ${docked ? "widget-host--docked" : "widget-host--list"}`}
-      aria-label="Chat widgets"
-      tabIndex={-1}
-    >
-      {!docked ? (
-        <header className="widget-host__header">
-          <h2>Widgets</h2>
-          <p>
-            {visible.length} shown · {minimizedEntries.length} minimized. Scroll for all widget content.
-          </p>
-        </header>
-      ) : null}
-      <ul className="widget-host__list">
-        {visible.map((entry) => {
-          const catalog = WIDGET_CATALOG[entry.kind];
-          return (
-            <WidgetSurface
-              key={entry.id}
-              entry={entry}
-              catalog={catalog}
-              rect={rects?.[entry.id]}
-              docked={docked}
-              focused={focusedId === entry.id}
-              fullscreen={fullscreenId === entry.id}
-              fullscreenActive={fullscreenId !== null}
-              widgetProps={widgetProps}
-              onFocus={() => setFocusedId(entry.id)}
-              onMinimize={() => handleMinimize(entry.id)}
-              onClose={() => handleClose(entry.id)}
-              onToggleFullscreen={() => {
-                if (catalog.canFullscreen) {
-                  setFullscreenId((current) => (current === entry.id ? null : entry.id));
-                }
-              }}
-            />
-          );
-        })}
-      </ul>
+    <>
+      {displayed.map((entry) => {
+        const cat = WIDGET_CATALOG[entry.kind];
+        if (!cat) return null;
+        const rect = rects[entry.id];
+        if (!rect) return null;
+        return (
+          <ConsoleWindow
+            key={`${entry.id}:${geoSig}`}
+            id={entry.id}
+            title={cat.title}
+            kind="floater"
+            initialRect={rect}
+            minSize={{ w: Math.min(160, rect.w), h: Math.min(110, rect.h) }}
+            canFullscreen={cat.canFullscreen}
+            isFocused={focusedId === entry.id}
+            isFullscreen={fullscreenId === entry.id}
+            onFocus={() => setFocusedId(entry.id)}
+            onClose={() => handleClose(entry.id)}
+            onMinimize={() => handleMinimize(entry.id)}
+            onToggleFullscreen={
+              cat.canFullscreen
+                ? () => setFullscreenId((cur) => (cur === entry.id ? null : entry.id))
+                : undefined
+            }
+          >
+            {cat.render({ moduleId, boundId, onOpenPage, onUnbind: props.onUnbind })}
+          </ConsoleWindow>
+        );
+      })}
       {minimizedEntries.length > 0 ? (
-        <div className="widget-host__minimized">
-          <h3 className="widget-host__minimized-title">Minimized widgets</h3>
-          <ul className="widget-host__minimized-list">
-            {minimizedEntries.map((entry) => {
-              const title = WIDGET_CATALOG[entry.kind]?.title ?? entry.kind;
-              return (
-                <li key={entry.id}>
-                  <button type="button" className="widget-host__restore" onClick={() => restore(entry.id)}>
-                    Restore {title}
-                  </button>
-                  <button
-                    type="button"
-                    className="widget-button"
-                    onClick={() => handleClose(entry.id)}
-                    aria-label={`Close ${title}`}
-                  >
-                    Close
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+        <div
+          className="pointer-events-none fixed right-3 z-41 flex flex-col gap-1.5 overflow-auto"
+          style={{
+            top: "calc(var(--aila-chrome-height, 48px) + var(--space-2))",
+            maxHeight: "calc(100dvh - var(--aila-chrome-height, 48px) - var(--statusbar-h, 0px) - var(--space-4))",
+          }}
+        >
+          {minimizedEntries.map((entry) => {
+            const cat = WIDGET_CATALOG[entry.kind];
+            const title = cat?.title ?? entry.kind;
+            return (
+              <Card
+                key={entry.id}
+                size="sm"
+                className="pointer-events-auto flex-row items-center gap-1.5 rounded-lg p-1.5 pl-2 shadow-lg"
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 max-w-[180px] truncate font-mono text-[13px] font-normal uppercase tracking-[0.08em] pointer-coarse:h-11"
+                  onClick={() => restore(entry.id)}
+                  aria-label={`restore ${title}`}
+                  title={`restore ${title}`}
+                >
+                  {title}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="shrink-0 text-muted-foreground pointer-coarse:size-11"
+                  onClick={() => handleClose(entry.id)}
+                  aria-label={`close ${title}`}
+                  title={`close ${title}`}
+                >
+                  <X />
+                </Button>
+              </Card>
+            );
+          })}
         </div>
       ) : null}
-    </section>
+    </>
   );
 }

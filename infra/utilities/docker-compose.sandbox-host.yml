@@ -1,0 +1,39 @@
+# OPTIONAL DISPOSABLE nested-DinD sandbox host. This file is not part of the
+# production full stack and starts nothing unless the explicit profile is used.
+# It never mounts the production host's Docker socket. Use only on an authorized
+# disposable Linux VM: privileged DinD and binfmt registration affect that VM's
+# kernel. Remove the host and all pulled inner images with `down -v`.
+
+name: aila-sandbox-host
+
+services:
+  sandbox-host:
+    profiles: ["sandbox-host-disposable"]
+    build:
+      context: ../..
+      dockerfile: tools/pentest/acceptance/Dockerfile
+    image: aila-sandbox-host:local
+    restart: "no"
+    privileged: true
+    cgroupns: host
+    cgroup_parent: ${AILA_SANDBOX_CGROUP_PARENT:-system.slice}
+    environment:
+      ACCEPT_CGROUP_PARENT: ${AILA_SANDBOX_CGROUP_PARENT:-system.slice}
+      ACCEPT_SSH_PUBKEY: "${AILA_SANDBOX_SSH_PUBLIC_KEY:?set AILA_SANDBOX_SSH_PUBLIC_KEY to the operator public key}"
+      ACCEPT_BINFMT_IMAGE: ${AILA_SANDBOX_BINFMT_IMAGE:-tonistiigi/binfmt:qemu-v7.0.0}
+      ACCEPT_BINFMT_PLATFORMS: ${AILA_SANDBOX_BINFMT_PLATFORMS:-all}
+    ports:
+      - "${AILA_SANDBOX_SSH_BIND:-127.0.0.1}:${AILA_SANDBOX_SSH_PORT:-2222}:22"
+    volumes:
+      - aila_sandbox_disposable_docker:/var/lib/docker
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 22"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 5m
+
+volumes:
+  aila_sandbox_disposable_docker:
+    labels:
+      aila.disposable: "true"

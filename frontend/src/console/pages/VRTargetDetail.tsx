@@ -9,29 +9,55 @@
  * and every action invalidates that copy plus the parent list so the pane
  * reflects a re-enqueue without a manual reselect.
  *
- * Sections are independently collapsible canonical panels: each native
- * disclosure button exposes `aria-expanded` and, while open, `aria-controls`
- * for its named region. Enter and Space use the button's native behavior.
+ * The native overview reproduces the reference composition with ordinary DOM
+ * controls and real target, stage, and investigation data. Operational panels
+ * stay mounted but are disclosed on demand from the target title. Domain
+ * selection reveals the existing target-investigation navigation;
+ * investigation rows launch the corresponding X-Ray section through the same
+ * callback.
+ *
+ * Operational sections are independently collapsible panels: each native
+ * button header carries `aria-expanded` and `aria-controls` pointing at its
+ * region panel id (`aria-labelledby` back), keyboard-operable.
+ *
  * Stage rows are limited to the stages
  * that apply to the target's kind, mirroring the backend
  * `_applicable_stages_for` split so structural no-op stages never render.
  */
-import type { CSSProperties, JSX, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 import { apiFetch } from "../../api/client";
-import { asRecord, readStr } from "../../api/parse";
+import { apiErrDetail, asRecord, readStr } from "../../api/parse";
 import { parseTargetDetail, type StageInfo, type TargetDetail } from "../../api/targetDetail";
 import type { Investigation } from "../../api/types";
-import { css } from "../css";
-import { errorText } from "../toast";
-import { Panel, QueryState } from "../ui";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import CodeBlock from "./CodeBlock";
 import { CopyButton } from "./PromptViewer";
 import StructuredValue from "./StructuredValue";
+import SastAuditResults from "./SastAuditResults";
 import TargetInvestigations from "./TargetInvestigations";
+import "./VRTargetDetail.css";
 
 
 // The stages a target's kind actually runs. Mirrors the backend
@@ -42,36 +68,131 @@ import TargetInvestigations from "./TargetInvestigations";
 const CORE_STAGES = ["ingestion", "capability_profile", "function_ranking"];
 const APK_STAGES = ["apk_decode", "jadx_decompile", "react_native_extract", "index_decompiled", "static_summary"];
 
-const EM_DASH = "\u2014";
+const RESULT_DOMAINS = [
+  { id: "hypotheses", label: "Hypotheses", section: "records" },
+  { id: "evidence", label: "Evidence", section: "records" },
+  { id: "variants", label: "Variants", section: "graphs" },
+  { id: "validation", label: "Validation", section: "finding" },
+  { id: "artifacts", label: "Artifacts", section: "finding" },
+  { id: "conversation", label: "Conversation", section: "overview" },
+] as const;
 
-const rootCss = css("grid-column:1/-1;display:flex;flex-direction:column;gap:var(--space-3);min-width:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);");
-const toolbarCss = css("display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;");
-const kvGrid = css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:var(--space-3);margin:0;align-content:start;min-width:0;");
-const kvItem = css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;");
-const kvLabel = css("color:var(--text-muted);font-size:var(--text-body);font-weight:var(--weight-medium);overflow-wrap:anywhere;");
-const kvVal = css("color:var(--text-primary);font-size:var(--text-body);overflow-wrap:anywhere;min-width:0;display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin:0;");
-const contentStack = css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;");
-const metaCss = css("font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);");
-const stageCardCss = css("border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);padding:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);min-width:0;");
-const stageHeadCss = css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;font-size:var(--text-body);");
-const noticeOkCss = css("margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--status-ok);border-radius:var(--radius-sm);background:color-mix(in srgb,var(--status-ok) 10%,transparent);color:var(--text-primary);font-size:var(--text-body);overflow-wrap:anywhere;");
-const noticeErrCss = css("margin:0;padding:var(--space-2) var(--space-3);border:1px solid var(--status-err,#d64545);border-radius:var(--radius-sm);background:color-mix(in srgb,var(--status-err,#d64545) 10%,transparent);color:var(--text-primary);font-size:var(--text-body);overflow-wrap:anywhere;");
-const editBoxCss = css("border:1px solid var(--accent);border-radius:var(--radius-sm);background:var(--surface-sunk);padding:var(--space-3);display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:var(--space-3);");
-const editLabelCss = css("display:flex;flex-direction:column;gap:var(--space-1);font-size:var(--text-body);color:var(--text-muted);");
-const EDIT_INPUT = "min-height:var(--control-h);width:100%;box-sizing:border-box;background:var(--surface-card);border:1px solid var(--border-soft);border-radius:var(--radius-sm);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);padding:var(--space-2) var(--space-3);";
+type ResultDomainId = (typeof RESULT_DOMAINS)[number]["id"];
+type VRXraySection = "overview" | "records" | "graphs" | "oracle" | "finding";
 
-const BTN_BASE =
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-medium);text-align:center;";
-
-function btnStyle(variant: "primary" | "ghost" | "warn", disabled: boolean): CSSProperties {
-  const cursor = disabled ? "default" : "cursor:pointer;";
-  const dim = disabled ? "opacity:0.45;" : "";
-  if (variant === "primary") {
-    return css(`${BTN_BASE}border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);${cursor}${dim}`);
-  }
-  const color = variant === "warn" ? "var(--status-warn,#e6b84c)" : "var(--accent)";
-  return css(`${BTN_BASE}border:1px solid ${color}66;background:transparent;color:${color};${cursor}${dim}`);
+export interface TargetPhaseStep {
+  name: string;
+  info: StageInfo;
+  label: string;
+  secondaryLabel: string;
+  complete: boolean;
+  invalid: boolean;
 }
+
+export interface TargetPhaseModel {
+  steps: TargetPhaseStep[];
+  currentIndex: number;
+}
+
+/** Build the phase model only from applicable, persisted stage records. The
+ * first unfinished record is current: every preceding step is complete, so
+ * choosing a later running record could otherwise invent completion for an
+ * earlier pending or failed record. */
+export function deriveTargetPhases(
+  stageOrder: readonly string[],
+  analysisStages: Record<string, StageInfo>,
+): TargetPhaseModel {
+  const relevant = stageOrder.flatMap((name) => {
+    const info = analysisStages[name];
+    return info ? [{ name, info }] : [];
+  });
+  const firstUnfinished = relevant.findIndex(({ info }) => (info.state ?? "").toLowerCase() !== "done");
+  const currentIndex = firstUnfinished === -1 ? Math.max(relevant.length - 1, 0) : firstUnfinished;
+
+  return {
+    currentIndex,
+    steps: relevant.map(({ name, info }, index) => {
+      const state = (info.state ?? "").toLowerCase();
+      const complete = state === "done";
+      const current = index === currentIndex && !complete;
+      const label = name.replace(/_/g, " ");
+      const secondaryLabel = complete
+        ? "completed"
+        : state === "failed"
+          ? "failed"
+          : current
+            ? "current"
+            : state === "running"
+              ? "running"
+              : "pending";
+      return { name, info, label, secondaryLabel, complete, invalid: state === "failed" };
+    }),
+  };
+}
+
+type NativePhaseTone = "complete" | "active" | "pending" | "failed";
+interface NativePhaseValue {
+  text: string;
+  tone: NativePhaseTone;
+}
+
+function stagePhaseValue(steps: readonly TargetPhaseStep[]): NativePhaseValue {
+  if (steps.length === 0) return { text: "pending", tone: "pending" };
+  if (steps.every((step) => step.complete)) return { text: "✓", tone: "complete" };
+  const current = steps.find((step) => step.invalid || !step.complete);
+  if (current?.invalid) return { text: "failed", tone: "failed" };
+  if (current) return { text: current.secondaryLabel, tone: "active" };
+  return { text: "pending", tone: "pending" };
+}
+
+function completedInvestigationCount(investigations: readonly Investigation[]): number {
+  return investigations.filter((inv) => {
+    const status = (inv.status ?? "").toLowerCase();
+    return status === "done" || status === "completed" || status === "succeeded";
+  }).length;
+}
+
+function investigationPhaseValue(investigations: readonly Investigation[]): NativePhaseValue {
+  if (investigations.length === 0) return { text: "pending", tone: "pending" };
+  const complete = completedInvestigationCount(investigations);
+  const failed = investigations.some((inv) => (inv.status ?? "").toLowerCase() === "failed");
+  if (complete === investigations.length) return { text: "✓", tone: "complete" };
+  return {
+    text: `${complete} of ${investigations.length} complete`,
+    tone: failed ? "failed" : "active",
+  };
+}
+
+function latestConversationTimestamp(investigations: readonly Investigation[]): string | null {
+  let latest: number | null = null;
+  for (const inv of investigations) {
+    const value = inv.updated_at ?? inv.created_at ?? inv.started_at ?? null;
+    if (!value) continue;
+    const time = Date.parse(value);
+    if (Number.isNaN(time) || (latest !== null && time <= latest)) continue;
+    latest = time;
+  }
+  if (latest === null) return null;
+  const time = new Date(latest).toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `Latest ${time}`;
+}
+
+const NOT_RECORDED = "Not recorded";
+
+const toolbarCss = "flex flex-wrap items-center gap-2";
+const kvGrid = "grid min-w-0 grid-cols-[minmax(120px,160px)_1fr] content-start gap-x-3 gap-y-1 text-[13px]";
+const kvLabel = "break-words text-xs tracking-wide text-muted-foreground";
+const kvVal = "flex min-w-0 flex-wrap items-center gap-2 break-words text-[13px] text-foreground";
+const sectionBox = "overflow-hidden rounded-lg border border-border bg-card text-card-foreground";
+const sectionBody = "flex min-w-0 flex-col gap-3 p-3";
+const sectionTitleCss = "text-xs uppercase tracking-widest text-foreground";
+const metaCss = "text-xs uppercase tracking-wider text-muted-foreground";
+const stageCardCss = "flex min-w-0 flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2";
+const stageHeadCss = "flex flex-wrap items-center gap-2";
 
 /** analysis_state has no entry in the shared status tone map for ready /
  * ingesting; map it here so ready reads success-green and ingesting reads
@@ -107,31 +228,45 @@ function Section({
   children: ReactNode;
 }): JSX.Element {
   const panelId = `vrtd-section-${sectionKey}`;
+  const headerId = `${panelId}-header`;
   return (
-    <Panel
-      title={title}
-      status={right}
-      actions={
-        <button
-          className="ui-button"
-          type="button"
-          aria-expanded={open}
-          aria-controls={open ? panelId : undefined}
-          onClick={onToggle}
-        >
-          {open ? `Hide ${title}` : `Show ${title}`}
-        </button>
-      }
-    >
-      {open ? <div id={panelId} role="region" aria-label={title} style={contentStack}>{children}</div> : null}
-    </Panel>
+    <div className={sectionBox}>
+      <Button
+        type="button"
+        variant="ghost"
+        id={headerId}
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={onToggle}
+        className={`h-auto w-full justify-start rounded-none border-b ${open ? "border-border" : "border-transparent"} bg-muted/40 px-3 py-2 text-left font-mono`}
+      >
+        {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+        <span className={sectionTitleCss}>{title}</span>
+        <span className="flex-1" />
+        {right}
+      </Button>
+      {open ? (
+        <div id={panelId} role="region" aria-labelledby={headerId} className={sectionBody}>
+          {children}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function KV({ label, children }: { label: string; children: ReactNode }): JSX.Element {
+  return (
+    <span className="contents">
+      <span className={kvLabel}>{label}</span>
+      <span className={kvVal}>{children}</span>
+    </span>
   );
 }
 
 function ErrorEvidence({ label, text }: { label: string; text: string }): JSX.Element {
   return (
-    <div style={contentStack}>
-      <div style={css("display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-2);")}>
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>{label}</strong>
         <CopyButton text={text} label={`Copy ${label.toLowerCase()}`} />
       </div>
@@ -140,20 +275,78 @@ function ErrorEvidence({ label, text }: { label: string; text: string }): JSX.El
   );
 }
 
-function KV({ label, children }: { label: string; children: ReactNode }): JSX.Element {
+function DomainInvestigations({
+  investigations,
+  onOpenXray,
+}: {
+  investigations: readonly Investigation[];
+  onOpenXray: (inv: Investigation) => void;
+}): JSX.Element {
+  if (investigations.length === 0) {
+    return <Empty className="target-investigations__state gap-0 border-0 p-3"><EmptyDescription>no investigation is running for this target.</EmptyDescription></Empty>;
+  }
   return (
-    <div style={kvItem}>
-      <dt style={kvLabel}>{label}</dt>
-      <dd style={kvVal}>{children}</dd>
+    <div className="target-investigations">
+      <div className="target-investigations__heading">investigations ({investigations.length})</div>
+      {investigations.map((inv) => (
+        <Button
+          key={inv.id}
+          type="button"
+          variant="ghost"
+          className="target-investigations__row h-auto w-full justify-start rounded-none"
+          title={`open x-ray for ${inv.title}`}
+          aria-label={`Open X-Ray for ${inv.title}`}
+          onClick={() => onOpenXray(inv)}
+        >
+          <StatusBadge value={inv.status} />
+          <span className="target-investigations__title min-w-0 flex-1 truncate">{inv.title}</span>
+          <span className="target-investigations__metadata">{inv.kind ?? "Not recorded"}</span>
+          {typeof inv.branch_count === "number" ? (
+            <span className="target-investigations__branches">{inv.branch_count} br</span>
+          ) : null}
+          <span className="target-investigations__open">Open X-Ray</span>
+          <ChevronRight aria-hidden="true" />
+        </Button>
+      ))}
     </div>
+  );
+}
+
+function ConfirmAction({ label, description, disabled, destructive = false, title, onConfirm }: {
+  label: string;
+  description: string;
+  disabled?: boolean;
+  destructive?: boolean;
+  title?: string;
+  onConfirm: () => void;
+}): JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogTrigger render={<Button type="button" variant={destructive ? "destructive" : "outline"} size="sm" disabled={disabled} title={title} />}>
+        {label}
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{label}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant={destructive ? "destructive" : "default"} onClick={() => { setOpen(false); onConfirm(); }}>
+            Confirm {label}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
 export interface VRTargetDetailProps {
   /** The selected target row (VRTargetSummary shape) from the list query. */
   row: Record<string, unknown>;
-  /** Opens the X-Ray for one investigation (registry wires the module key). */
-  onOpenXray: (inv: Investigation) => void;
+  /** Opens the X-Ray for one investigation, optionally at a focused layout. */
+  onOpenXray: (inv: Investigation, section?: VRXraySection) => void;
 }
 
 export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps): JSX.Element {
@@ -171,6 +364,19 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
     refetchInterval: 15000,
   });
 
+  const liveRecord = asRecord(live.data);
+  const resolvedTargetId = liveRecord ? readStr(liveRecord, "id") : null;
+  const entityLoaded = live.isSuccess && id !== "" && resolvedTargetId === id;
+
+  const investigationsQ = useQuery({
+    queryKey: ["target-investigations", "/vr/investigations", id],
+    queryFn: () => apiFetch<Investigation[]>(`/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`),
+    enabled: entityLoaded,
+    retry: false,
+    refetchInterval: 15000,
+    staleTime: 15000,
+  });
+
   const t = useMemo<TargetDetail>(
     () => parseTargetDetail({ ...row, ...asRecord(live.data) }),
     [row, live.data],
@@ -178,10 +384,15 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   const kind = (t.kind ?? "").toLowerCase();
   const isApk = kind === "android_apk";
+  const isSource = kind === "source_repo";
   const failed = (t.analysis_state ?? "").toLowerCase() === "failed";
+  const targetName = t.display_name || t.uploaded_filename || t.id;
 
   const [open, setOpen] = useState<Record<string, boolean>>({ status: true });
   const toggle = (key: string): void => setOpen((cur) => ({ ...cur, [key]: !cur[key] }));
+  const [operationsOpen, setOperationsOpen] = useState(false);
+  const [selectedDomainId, setSelectedDomainId] = useState<ResultDomainId | null>(null);
+  const selectedDomain = RESULT_DOMAINS.find((domain) => domain.id === selectedDomainId) ?? null;
 
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [deleted, setDeleted] = useState(false);
@@ -191,6 +402,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
     void qc.invalidateQueries({ queryKey: ["vr-target-detail", id] });
     void qc.invalidateQueries({ queryKey: ["datapage"] });
     void qc.invalidateQueries({ queryKey: ["target-investigations"] });
+    void qc.invalidateQueries({ queryKey: ["sast-audit"] });
   };
 
   const act = useMutation({
@@ -199,7 +411,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
       setNotice({ kind: "ok", text: v.okText });
       refresh();
     },
-    onError: (e) => setNotice({ kind: "err", text: errorText(e, "The action failed. Try again.") }),
+    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "request failed" }),
   });
 
   const del = useMutation({
@@ -208,18 +420,18 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
       setDeleted(true);
       void qc.invalidateQueries({ queryKey: ["datapage"] });
     },
-    onError: (e) => setNotice({ kind: "err", text: errorText(e, "Could not delete the target. Try again.") }),
+    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "delete failed" }),
   });
 
   const patch = useMutation({
     mutationFn: (body: Record<string, unknown>) =>
       apiFetch<unknown>(`/vr/targets/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: () => {
-      setNotice({ kind: "ok", text: "Target updated" });
+      setNotice({ kind: "ok", text: "target updated" });
       setEditing(false);
       refresh();
     },
-    onError: (e) => setNotice({ kind: "err", text: errorText(e, "Could not update the target. Your edits are preserved; try again.") }),
+    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "update failed" }),
   });
 
   const busy = act.isPending || del.isPending || patch.isPending;
@@ -227,113 +439,278 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   if (deleted) {
     return (
-      <div style={rootCss}>
-        <p role="status" style={noticeOkCss}>Target deleted. Close this panel with the × control above.</p>
+      <div className="vr-target-detail vr-target-detail--deleted">
+        <Alert><AlertDescription>target deleted — close this panel with the {"✕"} above.</AlertDescription></Alert>
+      </div>
+    );
+  }
+
+  if (!id) {
+    return (
+      <div className="vr-target-detail vr-target-detail--unresolved">
+        <Alert variant="destructive"><AlertTitle>Target not found</AlertTitle><AlertDescription>No target id was supplied.</AlertDescription></Alert>
+      </div>
+    );
+  }
+  if (live.isPending) {
+    return (
+      <div className="vr-target-detail vr-target-detail--loading flex items-center gap-2 p-4" role="status">
+        <Spinner aria-label="Loading target" /><span>Loading target…</span>
+      </div>
+    );
+  }
+  if (live.isError) {
+    return (
+      <div className="vr-target-detail vr-target-detail--error">
+        <Alert variant="destructive">
+          <AlertTitle>Could not load target</AlertTitle>
+          <AlertDescription>{apiErrDetail(live.error)}</AlertDescription>
+          <AlertAction><Button variant="outline" size="sm" disabled={live.isFetching} onClick={() => void live.refetch()}>Retry target query</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  }
+  if (!entityLoaded) {
+    return (
+      <div className="vr-target-detail vr-target-detail--unresolved">
+        <Alert variant="destructive">
+          <AlertTitle>Target not found</AlertTitle>
+          <AlertDescription>{`The requested target "${id}" could not be resolved. No target actions are available.`}</AlertDescription>
+          <AlertAction><Button variant="outline" size="sm" disabled={live.isFetching} onClick={() => void live.refetch()}>Retry target query</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  }
+  if (investigationsQ.isPending) {
+    return (
+      <div className="vr-target-detail vr-target-detail--loading flex items-center gap-2 p-4" role="status">
+        <Spinner aria-label="Loading target investigations" /><span>Loading target investigations…</span>
+      </div>
+    );
+  }
+  if (investigationsQ.isError) {
+    return (
+      <div className="vr-target-detail vr-target-detail--error">
+        <Alert variant="destructive">
+          <AlertTitle>Could not load target investigations</AlertTitle>
+          <AlertDescription>{apiErrDetail(investigationsQ.error)}</AlertDescription>
+          <AlertAction><Button variant="outline" size="sm" disabled={investigationsQ.isFetching} onClick={() => void investigationsQ.refetch()}>Retry investigations query</Button></AlertAction>
+        </Alert>
       </div>
     );
   }
 
   const stageOrder = isApk ? APK_STAGES : CORE_STAGES;
-  const relevantStages = stageOrder
-    .map((name) => ({ name, info: t.analysis_stages[name] ?? null }))
-    .filter((s): s is { name: string; info: StageInfo } => s.info !== null);
+  const phaseModel = deriveTargetPhases(stageOrder, t.analysis_stages);
+  const relevantStages = phaseModel.steps;
 
   const tags = t.tags;
   const secondary = t.secondary_languages;
   const apkOverview = t.apk_overview;
   const descriptor = t.descriptor;
+  const investigations = investigationsQ.data ?? [];
+  const primaryInvestigation = investigations[0] ?? null;
+  const discoveryStageName = isApk ? "apk_decode" : "ingestion";
+  const discoveryPhase = stagePhaseValue(relevantStages.filter((step) => step.name === discoveryStageName));
+  const analysisPhase = stagePhaseValue(relevantStages.filter((step) => step.name !== discoveryStageName));
+  const variantInvestigations = investigations.filter((inv) =>
+    `${inv.kind ?? ""} ${inv.strategy_family ?? ""}`.toLowerCase().includes("variant"),
+  );
+  const validationInvestigations = investigations.filter((inv) =>
+    (inv.kind ?? "").toLowerCase().includes("valid") || inv.verifier_verdict != null,
+  );
+  const variantPhase = investigationPhaseValue(variantInvestigations);
+  const validationPhase = investigationPhaseValue(validationInvestigations);
+  const validationCount = validationInvestigations.length > 0
+    ? `${completedInvestigationCount(validationInvestigations)} of ${validationInvestigations.length} complete`
+    : null;
+  const nativePhases = [
+    { id: "discovery", label: "Discovery", value: discoveryPhase },
+    { id: "analysis", label: "Analysis", value: analysisPhase },
+    { id: "variant-hunt", label: "Variant hunt", value: variantPhase },
+    { id: "validation", label: "Validation", value: validationPhase },
+  ] as const;
+  const latestConversation = latestConversationTimestamp(investigations);
 
   return (
-    <div style={rootCss}>
-      <Panel
-        title={t.display_name || "Target"}
-        eyebrow={
-          <span>
-            {t.kind ?? "Target"} · <code style={css("font-family:var(--font-mono);font-size:var(--text-body);overflow-wrap:anywhere;")}>{id}</code>
-          </span>
-        }
-        status={<StatusBadge value={t.analysis_state ?? "Unknown"} tone={analysisTone(t.analysis_state)} />}
-        actions={<CopyButton text={id} label="Copy target ID" />}
-      />
-      {live.isError ? (
-        <>
-          <QueryState error={live.error} onRetry={() => { void live.refetch(); }} />
-          <p style={{ ...metaCss, margin: 0, fontSize: "var(--text-body)", color: "var(--text-primary)" }}>Showing the last available target data.</p>
-        </>
+    <div className="vr-target-detail">
+      <section className="vr-target-overview" aria-label="Target identity">
+        <Button
+          type="button"
+          variant="ghost"
+          className="vr-target-overview__title"
+          aria-label={targetName}
+          aria-expanded={operationsOpen}
+          aria-controls="vrtd-operations"
+          title="Target operations"
+          onClick={() => setOperationsOpen((value) => !value)}
+        >
+          {targetName}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="vr-target-overview__xray"
+          disabled={!primaryInvestigation}
+          title={primaryInvestigation ? `Open X-Ray for ${primaryInvestigation.title}` : "No investigation is available for this target"}
+          onClick={() => {
+            if (primaryInvestigation) onOpenXray(primaryInvestigation, "overview");
+          }}
+        >
+          Open X-Ray
+        </Button>
+
+        <div className="vr-target-phase-strip" aria-label="Target analysis phases">
+          {nativePhases.map((phase) => (
+            <span
+              key={phase.id}
+              className={`vr-target-phase vr-target-phase--${phase.id} vr-target-phase--${phase.value.tone}`}
+            >
+              {phase.label} {phase.value.text}
+            </span>
+          ))}
+        </div>
+
+        <nav className="vr-target-domains" aria-label="Result domains">
+          {RESULT_DOMAINS.map((domain) => {
+            const selected = selectedDomainId === domain.id;
+            const value = selected
+              ? "Selected"
+              : domain.id === "conversation" && latestConversation
+                ? latestConversation
+                : domain.id === "validation" && validationCount
+                  ? validationCount
+                  : "Open";
+            const valueClass = domain.id === "conversation" && latestConversation && !selected
+              ? "vr-target-domain__count--latest"
+              : domain.id === "validation" && validationCount && !selected
+                ? "vr-target-domain__count--summary"
+                : "";
+            return (
+              <Button
+                key={domain.id}
+                type="button"
+                variant="ghost"
+                className="vr-target-domain"
+                data-domain={domain.id}
+                aria-label={domain.label}
+                aria-pressed={selected}
+                onClick={() => setSelectedDomainId(domain.id)}
+              >
+                <span className="vr-target-domain__label">{domain.label}</span>
+                <span className={`vr-target-domain__count ${valueClass}`}>{value}</span>
+                <span className="vr-target-domain__arrow" aria-hidden="true">→</span>
+              </Button>
+            );
+          })}
+        </nav>
+      </section>
+
+      {selectedDomain ? (
+        <section className="vr-target-domain-focus" aria-labelledby="vrtd-selected-domain">
+          <div className="vr-target-domain-focus__head">
+            <span id="vrtd-selected-domain" className={sectionTitleCss}>{selectedDomain.label}</span>
+            <span className={metaCss}>Investigation X-Ray</span>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedDomainId(null)}>Close</Button>
+          </div>
+          <div className={sectionBody}>
+            <DomainInvestigations
+              investigations={investigations}
+              onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
+            />
+          </div>
+        </section>
       ) : null}
 
+      <section
+        id="vrtd-operations"
+        className="vr-target-operations"
+        aria-label="Target operations"
+        hidden={!operationsOpen}
+      >
+        <div className="vr-target-operations__head">
+          <div className="vr-target-operations__identity">
+            <strong>{targetName}</strong>
+            <span className={metaCss}>
+              {t.kind ?? NOT_RECORDED} {"·"} {t.workspace_name ?? NOT_RECORDED} {"·"} {t.id}
+            </span>
+          </div>
+          <StatusBadge value={t.status ?? NOT_RECORDED} />
+          <StatusBadge value={t.analysis_state ?? NOT_RECORDED} tone={analysisTone(t.analysis_state)} />
+          <Button type="button" variant="ghost" size="sm" onClick={() => setOperationsOpen(false)}>
+            Close target operations
+          </Button>
+        </div>
+
       {/* Action toolbar -- every applicable target operation, gated on kind + state. */}
-      <div role="group" style={toolbarCss} aria-label="Target actions">
-        <button type="button" disabled={busy} onClick={() => setEditing((v) => !v)} style={btnStyle("ghost", busy)}>
-          {editing ? "Cancel editing" : "Edit target"}
-        </button>
-        <button
-          type="button"
+      <div className={toolbarCss}>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setEditing((v) => !v)}>
+          {editing ? "cancel edit" : "edit"}
+        </Button>
+        <ConfirmAction
+          label="retry analysis"
           disabled={busy}
-          title="Retry incomplete stages of the analysis pipeline"
-          onClick={() => act.mutate({ path: `${base}/resume-analysis`, okText: "Analysis re-enqueued" })}
-          style={btnStyle(failed ? "primary" : "ghost", busy)}
-        >
-          Retry analysis
-        </button>
-        <button
-          type="button"
+          title="stage-level retry of the analysis pipeline"
+          description="Retry analysis? This resets failed stages to pending and re-enqueues the pipeline; completed stages are kept."
+          onConfirm={() => act.mutate({ path: `${base}/resume-analysis`, okText: "analysis re-enqueued" })}
+        />
+        <ConfirmAction
+          label="re-analyze"
           disabled={busy}
-          onClick={() => act.mutate({ path: `${base}/analyze`, okText: "Re-analysis enqueued" })}
-          style={btnStyle("ghost", busy)}
-        >
-          Re-analyze
-        </button>
-        <button
-          type="button"
+          description="Re-analyze this target? This re-runs the backend ingestion pipeline."
+          onConfirm={() => act.mutate({ path: `${base}/analyze`, okText: "re-analysis enqueued" })}
+        />
+        <ConfirmAction
+          label="re-rank"
           disabled={busy}
-          onClick={() => act.mutate({ path: `${base}/rank`, okText: "Ranking enqueued" })}
-          style={btnStyle("ghost", busy)}
-        >
-          Re-rank
-        </button>
-        <button
-          type="button"
+          description="Re-rank this target? This enqueues a new function-ranking run."
+          onConfirm={() => act.mutate({ path: `${base}/rank`, okText: "ranking enqueued" })}
+        />
+        <ConfirmAction
+          label="refresh source"
           disabled={busy}
-          onClick={() => act.mutate({ path: `${base}/refresh-source`, okText: "Source refresh requested" })}
-          style={btnStyle("ghost", busy)}
-        >
-          Refresh source
-        </button>
+          description="Refresh the source? This re-runs ingestion for this target; for APK targets it resets the APK analysis stages to pending and rebuilds them."
+          onConfirm={() => act.mutate({ path: `${base}/refresh-source`, okText: "source refresh requested" })}
+        />
+        {isSource ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            title="Run architecture analysis, all 14 vulnerability skills, then the consolidated report"
+            onClick={() => act.mutate({ path: `${base}/sast-audit`, okText: "SAST prepared audit dispatched: 16 skills" })}
+          >
+            SAST prepared audit
+          </Button>
+        ) : null}
         {isApk ? (
           <>
-            <button
-              type="button"
+            <ConfirmAction
+              label="apk static audit"
               disabled={busy}
-              onClick={() => act.mutate({ path: `${base}/apk-static-audit`, okText: "APK static audit dispatched" })}
-              style={btnStyle("ghost", busy)}
-            >
-              Run APK static audit
-            </button>
-            <button
-              type="button"
+              description="Run an APK static audit? This creates an audit investigation with one child investigation per static check and queues them for analysis."
+              onConfirm={() => act.mutate({ path: `${base}/apk-static-audit`, okText: "apk static audit dispatched" })}
+            />
+            <ConfirmAction
+              label="masvs audit"
               disabled={busy}
-              onClick={() => act.mutate({ path: `${base}/masvs-audit`, okText: "MASVS audit dispatched" })}
-              style={btnStyle("ghost", busy)}
-            >
-              Run MASVS audit
-            </button>
+              description="Run a MASVS audit? This creates an audit investigation with one child investigation per MASVS control and queues them for analysis."
+              onConfirm={() => act.mutate({ path: `${base}/masvs-audit`, okText: "masvs audit dispatched" })}
+            />
           </>
         ) : null}
-        <span style={css("flex:1;")} />
-        <button
-          type="button"
+        <span className="flex-1" />
+        <ConfirmAction
+          label="delete"
+          destructive
           disabled={busy}
-          onClick={() => {
-            if (window.confirm(`Delete ${t.display_name || "this target"}? This cannot be undone.`)) del.mutate();
-          }}
-          style={btnStyle("warn", busy)}
-        >
-          Delete target
-        </button>
+          description={`Delete target "${targetName}"? This permanently deletes the target and dependent non-evidence records. The request is refused if investigations or findings still reference it.`}
+          onConfirm={() => del.mutate()}
+        />
       </div>
 
-      {notice ? <p role={notice.kind === "err" ? "alert" : "status"} style={notice.kind === "ok" ? noticeOkCss : noticeErrCss}>{notice.text}</p> : null}
+      {notice ? <Alert variant={notice.kind === "err" ? "destructive" : "default"}><AlertDescription>{notice.text}</AlertDescription></Alert> : null}
 
       {editing ? (
         <EditForm
@@ -347,53 +724,45 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
       {/* Status & analysis (primary, expanded by default). */}
       <Section
         sectionKey="status"
-        title="Status & analysis"
+        title="status & analysis"
         open={open.status ?? true}
         onToggle={() => toggle("status")}
-        right={<StatusBadge value={t.analysis_state ?? "Unknown"} tone={analysisTone(t.analysis_state)} />}
+        right={<StatusBadge value={t.analysis_state ?? NOT_RECORDED} tone={analysisTone(t.analysis_state)} />}
       >
-        <dl style={kvGrid}>
-          <KV label="Target status"><StatusBadge value={t.status ?? "Unknown"} /></KV>
-          <KV label="Analysis state"><StatusBadge value={t.analysis_state ?? "Unknown"} tone={analysisTone(t.analysis_state)} /></KV>
-          <KV label="Analysis started">{t.analysis_started_at ?? EM_DASH}</KV>
-          <KV label="Analysis completed">{t.analysis_completed_at ?? EM_DASH}</KV>
-        </dl>
+        <div className={kvGrid}>
+          <KV label="status">
+            <StatusBadge value={t.status ?? NOT_RECORDED} />
+          </KV>
+          <KV label="analysis state">
+            <StatusBadge value={t.analysis_state ?? NOT_RECORDED} tone={analysisTone(t.analysis_state)} />
+          </KV>
+          <KV label="analysis started">{t.analysis_started_at ?? NOT_RECORDED}</KV>
+          <KV label="analysis completed">{t.analysis_completed_at ?? NOT_RECORDED}</KV>
+        </div>
 
-        {t.analysis_state_message ? (
-          failed ? (
-            <>
-              <p role="alert" style={noticeErrCss}>Analysis failed. Review the diagnostic below, then use Retry analysis.</p>
-              <ErrorEvidence label="Analysis diagnostic" text={t.analysis_state_message} />
-            </>
-          ) : (
-            <p style={css("margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);white-space:pre-wrap;overflow-wrap:anywhere;")}>
-              {t.analysis_state_message}
-            </p>
-          )
-        ) : null}
+        {t.analysis_state_message ? <ErrorEvidence label={failed ? "Analysis failure" : "Analysis state"} text={t.analysis_state_message} /> : null}
 
-        <div style={contentStack}>
-          <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Stages ({relevantStages.length})</h3>
+        <div className="flex flex-col gap-2">
+          <div className={metaCss}>stages ({relevantStages.length})</div>
           {relevantStages.length === 0 ? (
-            <QueryState empty emptyTitle="No stage records" emptyText="No applicable analysis stages have been recorded for this target." />
+            <Empty className="gap-0 border-0 p-3"><EmptyDescription>no stage records for this target.</EmptyDescription></Empty>
           ) : (
             relevantStages.map(({ name, info }) => {
               const stageFailed = (info.state ?? "").toLowerCase() === "failed";
-              const stageName = name.replace(/_/g, " ");
               return (
-                <article key={name} aria-label={stageName} style={stageCardCss}>
-                  <div style={stageHeadCss}>
-                    <strong>{stageName}</strong>
-                    <StatusBadge value={info.state ?? "Unknown"} />
-                    {info.attempts !== null ? <span style={metaCss}>{info.attempts} attempt{info.attempts === 1 ? "" : "s"}</span> : null}
+                <div key={name} className={stageCardCss}>
+                  <div className={stageHeadCss}>
+                    <span className="text-xs tracking-wider text-foreground">{name.replace(/_/g, " ")}</span>
+                    <StatusBadge value={info.state ?? NOT_RECORDED} />
+                    {info.attempts !== null ? <span className={metaCss}>{info.attempts} attempt{info.attempts === 1 ? "" : "s"}</span> : null}
                   </div>
                   {info.started_at || info.completed_at ? (
-                    <div style={metaCss}>
-                      Started {info.started_at ?? EM_DASH} · Completed {info.completed_at ?? EM_DASH}
+                    <div className={metaCss}>
+                      started {info.started_at ?? NOT_RECORDED} {"\u00b7"} completed {info.completed_at ?? NOT_RECORDED}
                     </div>
                   ) : null}
-                  {stageFailed && info.error ? <ErrorEvidence label={`${stageName} error`} text={info.error} /> : null}
-                </article>
+                  {stageFailed && info.error ? <ErrorEvidence label={`${name.replace(/_/g, " ")} failure`} text={info.error} /> : null}
+                </div>
               );
             })
           )}
@@ -401,44 +770,46 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
       </Section>
 
       {/* Details -- kind-specific descriptor + languages + provenance. */}
-      <Section sectionKey="details" title="Details" open={open.details ?? false} onToggle={() => toggle("details")}>
-        <dl style={kvGrid}>
-          <KV label="Kind">{t.kind ?? EM_DASH}</KV>
-          <KV label="Workspace">{t.workspace_name ?? EM_DASH}</KV>
-          <KV label="Primary language">{t.primary_language ?? EM_DASH}</KV>
-          <KV label="Secondary languages">{secondary.length ? secondary.join(", ") : EM_DASH}</KV>
-          {t.uploaded_filename ? (
-            <KV label="Uploaded file">
-              <span style={css("overflow-wrap:anywhere;")}>{t.uploaded_filename}</span>
-              <CopyButton text={t.uploaded_filename} label="Copy filename" />
-            </KV>
-          ) : null}
-          {isApk && t.android_package_name ? <KV label="Package">{t.android_package_name}</KV> : null}
-          <KV label="Tags">{tags.length ? tags.join(", ") : EM_DASH}</KV>
-          <KV label="Created">{t.created_at ?? EM_DASH}</KV>
-          <KV label="Updated">{t.updated_at ?? EM_DASH}</KV>
-        </dl>
-        <div style={contentStack}>
-          <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>Descriptor</h3>
+      <Section sectionKey="details" title="details" open={open.details ?? false} onToggle={() => toggle("details")}>
+        <div className={kvGrid}>
+          <KV label="kind">{t.kind ?? NOT_RECORDED}</KV>
+          <KV label="workspace">{t.workspace_name ?? NOT_RECORDED}</KV>
+          <KV label="primary language">{t.primary_language ?? NOT_RECORDED}</KV>
+          <KV label="secondary languages">{secondary.length ? secondary.join(", ") : NOT_RECORDED}</KV>
+          {t.uploaded_filename ? <KV label="uploaded file">{t.uploaded_filename}</KV> : null}
+          {isApk && t.android_package_name ? <KV label="package">{t.android_package_name}</KV> : null}
+          <KV label="tags">{tags.length ? tags.join(", ") : NOT_RECORDED}</KV>
+          <KV label="created">{t.created_at ?? NOT_RECORDED}</KV>
+          <KV label="updated">{t.updated_at ?? NOT_RECORDED}</KV>
+        </div>
+        <div className="flex flex-col gap-1">
+          <div className={metaCss}>descriptor</div>
           {descriptor && Object.keys(descriptor).length ? (
             <StructuredValue value={descriptor} />
           ) : (
-            <QueryState empty emptyTitle="No descriptor" emptyText="No target descriptor has been recorded." />
+            <span className="text-xs text-muted-foreground">{NOT_RECORDED}</span>
           )}
         </div>
       </Section>
 
       {/* APK overview -- android_apk only, absent (no empty card) otherwise. */}
       {isApk && apkOverview && Object.keys(apkOverview).length ? (
-        <Section sectionKey="apk" title="APK overview" open={open.apk ?? false} onToggle={() => toggle("apk")}>
+        <Section sectionKey="apk" title="apk overview" open={open.apk ?? false} onToggle={() => toggle("apk")}>
           <StructuredValue value={apkOverview} />
         </Section>
       ) : null}
 
+      {isSource ? (
+        <Section sectionKey="sast" title="SAST prepared audit · 16 skills" open={open.sast ?? false} onToggle={() => toggle("sast")}>
+          <SastAuditResults targetId={id} onOpenXray={onOpenXray} />
+        </Section>
+      ) : null}
+
       {/* Investigations scoped to this target. */}
-      <Section sectionKey="investigations" title="Investigations" open={open.investigations ?? false} onToggle={() => toggle("investigations")}>
+      <Section sectionKey="investigations" title="investigations" open={open.investigations ?? false} onToggle={() => toggle("investigations")}>
         <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} />
       </Section>
+      </section>
     </div>
   );
 }
@@ -475,47 +846,43 @@ function EditForm({
   };
 
   return (
-    <form
-      aria-label="Edit target"
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-      style={editBoxCss}
-    >
-      <label style={editLabelCss}>
-        Display name
-        <input value={displayName} onChange={(e) => setDisplayName(e.target.value)} style={css(EDIT_INPUT)} required />
-      </label>
-      <label style={editLabelCss}>
-        Primary language
-        <input value={primary} onChange={(e) => setPrimary(e.target.value)} placeholder="Auto-detected when blank" style={css(EDIT_INPUT)} />
-      </label>
-      <label style={editLabelCss}>
-        Secondary languages (comma-separated)
-        <input value={secondary} onChange={(e) => setSecondary(e.target.value)} style={css(EDIT_INPUT)} />
-      </label>
-      <label style={editLabelCss}>
-        Status
-        <select value={status} onChange={(e) => setStatus(e.target.value)} style={css(EDIT_INPUT)}>
-          <option value="active">Active</option>
-          <option value="archived">Archived</option>
-          <option value="quarantined">Quarantined</option>
-        </select>
-      </label>
-      <label style={editLabelCss}>
-        Tags (comma-separated)
-        <input value={tags} onChange={(e) => setTags(e.target.value)} style={css(EDIT_INPUT)} />
-      </label>
-      <div style={css("grid-column:1/-1;display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;")}>
-        <button type="submit" disabled={!canSubmit} style={btnStyle("primary", !canSubmit)}>
-          {pending ? "Saving…" : "Save changes"}
-        </button>
-        <button type="button" disabled={pending} onClick={onCancel} style={btnStyle("ghost", pending)}>
-          Cancel
-        </button>
-        {trimmedName.length === 0 ? <span role="alert" style={css("font-size:var(--text-body);color:var(--status-warn);")}>Enter a display name before saving.</span> : null}
+    <FieldGroup className="rounded-lg border border-border bg-muted/30 p-3">
+      <Field>
+        <FieldLabel htmlFor={`vr-edit-name-${t.id}`}>display name</FieldLabel>
+        <Input id={`vr-edit-name-${t.id}`} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`vr-edit-primary-${t.id}`}>primary language</FieldLabel>
+        <Input id={`vr-edit-primary-${t.id}`} value={primary} onChange={(event) => setPrimary(event.target.value)} placeholder="auto-detected when blank" />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`vr-edit-secondary-${t.id}`}>secondary languages (comma-separated)</FieldLabel>
+        <Input id={`vr-edit-secondary-${t.id}`} value={secondary} onChange={(event) => setSecondary(event.target.value)} />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`vr-edit-status-${t.id}`}>status</FieldLabel>
+        <Select value={status} onValueChange={(value) => { if (value !== null) setStatus(value); }}>
+          <SelectTrigger id={`vr-edit-status-${t.id}`} className="w-full" aria-label="status"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="active">active</SelectItem>
+            <SelectItem value="archived">archived</SelectItem>
+            <SelectItem value="quarantined">quarantined</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`vr-edit-tags-${t.id}`}>tags (comma-separated)</FieldLabel>
+        <Input id={`vr-edit-tags-${t.id}`} value={tags} onChange={(event) => setTags(event.target.value)} />
+      </Field>
+      <div className="flex items-center gap-2">
+        <Button type="button" disabled={!canSubmit} onClick={submit}>
+          {pending ? "saving…" : "save"}
+        </Button>
+        <Button type="button" variant="outline" disabled={pending} onClick={onCancel}>
+          cancel
+        </Button>
+        {trimmedName.length === 0 ? <FieldError>name is required</FieldError> : null}
       </div>
-    </form>
+    </FieldGroup>
   );
 }

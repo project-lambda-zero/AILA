@@ -7,11 +7,24 @@
  * at the env key that owns the live value.
  */
 import { useMemo, useState } from "react";
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import { useCostConfig, useUpdateCostConfig } from "../../../api/cost";
 import type { CostConfigRow } from "../../../api/cost";
-import { Panel, QueryState } from "../../ui";
 import { apiErrMessage } from "./kit";
 
 /* ------------------------------ family spec ------------------------------ */
@@ -26,14 +39,14 @@ interface FamilySpec {
 const FAMILIES: FamilySpec[] = [
   {
     id: "budget",
-    title: "Budget ceilings",
+    title: "budget ceilings",
     blurb:
       "Per-team monthly LLM spend ceiling (USD). The budget-alert path reads the same value.",
     match: (k) => k.startsWith("llm_monthly_budget_usd_"),
   },
   {
     id: "pricing",
-    title: "Per-model pricing",
+    title: "per-model pricing",
     blurb:
       "Cost per 1K prompt / completion tokens for each model.",
     match: (k) =>
@@ -42,14 +55,14 @@ const FAMILIES: FamilySpec[] = [
   },
   {
     id: "tokencap",
-    title: "Per-task token cap",
+    title: "per-task token cap",
     blurb:
       "Max total tokens allowed per task type; the _default key is the fallback cap.",
     match: (k) => k.startsWith("llm_budget_max_total_tokens_"),
   },
   {
     id: "fallback",
-    title: "Estimate fallback",
+    title: "estimate fallback",
     blurb:
       "Token count + price per 1K used for a pre-scan estimate when a team has no history.",
     match: (k) => k.startsWith("llm_cost_estimate_fallback_"),
@@ -71,71 +84,54 @@ function ConfigRowEditor(props: {
   const overridden = row.overridden_by_env;
   const dirty = draft !== row.effective_value;
   const canSave = dirty && !overridden && !saving;
-  const inputId = `cost-config-${row.key}`;
-  const statusId = `${inputId}-status`;
-  const sourceClass = row.effective_source === "db" ? "cost-chip cost-chip--ok" : "cost-chip";
 
   let control: JSX.Element;
   if (overridden) {
-    control = <input id={inputId} className="cost-input" type="text" value={row.effective_value} readOnly disabled />;
+    control = <Input aria-label={`Value for ${row.key}`} value={row.effective_value} readOnly disabled />;
   } else if (row.value_type === "bool") {
     control = (
-      <select id={inputId} className="cost-select" value={draft} onChange={(event: ChangeEvent<HTMLSelectElement>) => onDraft(event.target.value)}>
-        <option value="true">true</option>
-        <option value="false">false</option>
-      </select>
+      <Select value={draft} onValueChange={(value) => onDraft(value ?? "")}>
+        <SelectTrigger className="w-full" aria-label={`Value for ${row.key}`}><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="true">true</SelectItem>
+          <SelectItem value="false">false</SelectItem>
+        </SelectContent>
+      </Select>
     );
   } else if (row.value_type === "int" || row.value_type === "float") {
     control = (
-      <input
-        id={inputId}
-        className="cost-input"
+      <Input
+        aria-label={`Value for ${row.key}`}
         type="number"
         value={draft}
         step={row.value_type === "float" ? "any" : 1}
-        aria-describedby={errorMsg || saved ? statusId : undefined}
-        onChange={(event: ChangeEvent<HTMLInputElement>) => onDraft(event.target.value)}
+        onChange={(event) => onDraft(event.target.value)}
       />
     );
   } else {
     control = (
-      <input
-        id={inputId}
-        className="cost-input"
-        type="text"
-        value={draft}
-        aria-describedby={errorMsg || saved ? statusId : undefined}
-        onChange={(event: ChangeEvent<HTMLInputElement>) => onDraft(event.target.value)}
-      />
+      <Input aria-label={`Value for ${row.key}`} value={draft} onChange={(event) => onDraft(event.target.value)} />
     );
   }
 
   return (
-    <div className="cost-config-row">
-      <label className="cost-config-key" htmlFor={inputId}>{row.key}</label>
+    <div className="grid grid-cols-[minmax(240px,1.4fr)_minmax(160px,1fr)_auto_auto] items-center gap-3 border-b border-border py-2">
+      <div className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-xs" title={row.key}>{row.key}</div>
       {control}
-      <div className="cost-inline-actions">
-        <span className={sourceClass}>Source: {row.effective_source}</span>
-        {overridden ? <span className="cost-chip cost-chip--warn">Environment override</span> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant={row.effective_source === "db" ? "secondary" : "outline"}>{row.effective_source}</Badge>
+        {overridden ? <Badge variant="destructive">env override</Badge> : null}
       </div>
-      <button
-        type="button"
-        className="cost-button cost-button--primary"
-        onClick={onSave}
-        disabled={!canSave}
-        aria-label={`Save ${row.key}`}
-      >
-        {saving ? "Saving…" : "Save"}
-      </button>
+      <Button size="sm" onClick={onSave} disabled={!canSave}>{saving ? "saving…" : "save"}</Button>
       {overridden ? (
-        <div className="cost-config-meta">
-          Live value comes from environment variable <code>{row.env_key}</code>. Unset it before editing this value here.
-        </div>
+        <p className="col-span-full pt-1 text-[13px] text-muted-foreground">
+          Live value comes from env var <code>{row.env_key}</code>. Edits here will not take effect until it is unset.
+        </p>
       ) : null}
       {errorMsg ? (
-        <div id={statusId} className="cost-config-status cost-error" role="alert">{errorMsg}</div>
+        <Alert variant="destructive" className="col-span-full"><AlertDescription>{errorMsg}</AlertDescription></Alert>
       ) : saved && !dirty ? (
-        <div id={statusId} className="cost-config-status cost-success" role="status">Saved.</div>
+        <p className="col-span-full pt-1 text-[13px] text-primary" role="status">saved</p>
       ) : null}
     </div>
   );
@@ -205,43 +201,58 @@ export default function CostConfigs(): JSX.Element {
     );
   };
 
+  let body: JSX.Element;
+  if (query.isLoading) {
+    body = (
+      <div className="flex items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
+        <Spinner aria-hidden="true" /> <span>loading config…</span>
+      </div>
+    );
+  } else if (query.error) {
+    body = <Alert variant="destructive"><AlertDescription>{apiErrMessage(query.error)}</AlertDescription></Alert>;
+  } else {
+    body = (
+      <div className="flex flex-col gap-6 p-4">
+        {FAMILIES.map((family) => {
+          const items = grouped[family.id];
+          return (
+            <section key={family.id} className="flex flex-col gap-1">
+              <header className="flex flex-col gap-1 border-b border-border pb-2">
+                <h3 className="text-xs uppercase tracking-[0.14em] text-foreground">{family.title}</h3>
+                <p className="text-[13px] leading-normal text-muted-foreground">{family.blurb}</p>
+              </header>
+              {items.length === 0 ? (
+                <Empty>
+                  <EmptyHeader><EmptyTitle>No keys currently configured in this family. {family.blurb}</EmptyTitle></EmptyHeader>
+                </Empty>
+              ) : (
+                items.map((row) => (
+                  <ConfigRowEditor
+                    key={row.key}
+                    row={row}
+                    draft={draftFor(row)}
+                    onDraft={(value) => setDrafts((current) => ({ ...current, [row.key]: value }))}
+                    onSave={() => handleSave(row)}
+                    saving={inFlightKey === row.key}
+                    saved={Boolean(savedKeys[row.key])}
+                    errorMsg={errors[row.key] ?? null}
+                  />
+                ))
+              )}
+            </section>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
-    <Panel className="cost-config-panel" title="Cost configuration">
-      <QueryState
-        loading={query.isLoading}
-        error={query.error}
-        onRetry={() => void query.refetch()}
-      >
-        <div className="cost-config-content">
-          {FAMILIES.map((family) => {
-            const items = grouped[family.id];
-            return (
-              <section key={family.id} className="cost-config-family" aria-labelledby={`cost-family-${family.id}`}>
-                <header>
-                  <h3 id={`cost-family-${family.id}`}>{family.title}</h3>
-                  <p>{family.blurb}</p>
-                </header>
-                {items.length === 0 ? (
-                  <p>No keys are currently configured in this family.</p>
-                ) : (
-                  items.map((row) => (
-                    <ConfigRowEditor
-                      key={row.key}
-                      row={row}
-                      draft={draftFor(row)}
-                      onDraft={(value) => setDrafts((previous) => ({ ...previous, [row.key]: value }))}
-                      onSave={() => handleSave(row)}
-                      saving={inFlightKey === row.key}
-                      saved={Boolean(savedKeys[row.key])}
-                      errorMsg={errors[row.key] ?? null}
-                    />
-                  ))
-                )}
-              </section>
-            );
-          })}
-        </div>
-      </QueryState>
-    </Panel>
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+      <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary" />
+        <span>cost configuration</span>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+    </section>
   );
 }

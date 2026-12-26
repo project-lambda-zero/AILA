@@ -1,72 +1,57 @@
-# AILA Frontend TypeScript Rules
+# AILA frontend TypeScript rules
 
-These extend the global TypeScript rules with AILA-specific guidance.
+These rules apply to `frontend/`, the single `@aila/shell` application, and shared TypeScript workspace packages.
 
-## Type imports
+## Strict TypeScript
 
-Group imports as:
-1. External (npm packages)
-2. Workspace (`@aila/*`)
-3. Path-aliased internal (`@/`, `@app/`, `@platform/`)
-4. Relative (`./`, `../`)
+`@aila/typescript-config/base` enables `strict`, `isolatedModules`, `noEmit`, and consistent filename casing. Do not weaken those settings in a local tsconfig.
 
-Use `import type` for type-only imports -- they're erased at build time and prevent cycles.
+- Do not use `as any`, non-null assertions to silence uncertainty, or chained assertions that discard the actual type.
+- Do not add `@ts-ignore`. Use `@ts-expect-error` only for a deliberate compiler limitation or negative test, with an inline explanation.
+- Prefer `unknown` for untyped input and narrow it before use. Validate API and integration payloads at the boundary.
+- Use `import type` for type-only imports so they are erased and do not introduce runtime cycles.
+- Keep return types and component props explicit where they define a shared contract.
 
-## Strict mode is non-negotiable
+Group imports in this order: external packages, workspace packages, `@/` internal imports, then relative imports. The only shell path alias is `@/*`, resolving to `frontend/src/*`. Do not restore retired `@app/*` or `@platform/*` aliases.
 
-The shared `@aila/typescript-config/base` enables `strict: true`. NEVER:
-- Use `as any`
-- Use `@ts-ignore` or `@ts-expect-error` without an inline justification comment explaining the specific TS limitation
-- Loosen `strict` flags in a module's tsconfig (only the shared base controls them)
+## React and console structure
 
-Prefer `unknown` over `any` for genuinely unknown types and narrow with type guards.
+Use function components and hooks. Keep module pages inside the shell and follow the existing window, navigation, and registry contracts:
 
-## Path aliases
+- Navigation declarations live in `frontend/src/console/nav.ts`.
+- Every `<moduleId>:<pageId>` navigation entry needs a renderer in `frontend/src/console/pages/registry.tsx`.
+- Declarative table pages use `DataPage` and `pages/configs.ts`.
+- Bespoke pages implement `ModulePageProps` from `frontend/src/console/contract.ts`.
+- Wizards use the existing wizard registry and shared props.
+- Typed API transport lives in `frontend/src/api/`.
 
-| Alias        | Resolves to                       | When to use                                    |
-|--------------|-----------------------------------|------------------------------------------------|
-| `@/*`        | `frontend/src/*`                  | Shell-side absolute imports                    |
-| `@app/*`     | `frontend/src/app/*`              | Shell app shell, routing, error boundaries    |
-| `@platform/*`| `frontend/src/platform/*`         | Design system, extension registry, layout      |
+Use TanStack Query for remote data, cache invalidation, cancellation, and request identity. Do not replace it with ad hoc fetch-plus-`useEffect` state without a concrete reason. Use local state or the existing Zustand stores for client state; avoid duplicating server state in both.
 
-Modules use the same aliases -- they resolve into the shell (their consumer) at build time. Module-local imports use relative paths (`./components/Foo`).
+The shell uses Tailwind 4 and shadcn-based components. Reuse existing primitives, responsive layout patterns, and accessible labels. Preserve keyboard operation, focus management, visible status and error feedback, and readable long values. Do not add Storybook or a second component system unless the project adopts them explicitly.
 
-## Module spec exports
+Navigation uses the History API and query-string deep links through the existing console history code. There is no React Router dependency. Do not import `react-router` or `react-router-dom` without an approved architectural change.
 
-Every module's `spec.ts` MUST export a `frontendSpec` const typed as `ModuleFrontendSpec`:
+## Dependencies
 
-```ts
-import type { ModuleFrontendSpec } from "@platform/extension-registry/types";
+Every bare import in `frontend/src` must be declared in `frontend/package.json`. Use `dependencies` for runtime imports and `devDependencies` for build, lint, and test-only imports. Reference shared versions through the catalogs in `pnpm-workspace.yaml` rather than introducing a second literal version.
 
-export const frontendSpec: ModuleFrontendSpec = {
-  // ...
-};
+Run `pnpm install` after dependency changes. Do not use npm or yarn in the workspace and do not hand-edit `pnpm-lock.yaml`. Keep Promptfoo dependencies isolated to `tools/promptfoo-runner` rather than adding them to the shell.
+
+## Testing
+
+Vitest uses jsdom and `frontend/src/testSetup.ts`. Test files match `src/**/*.test.ts`, `src/**/*.test.tsx`, or `scripts/**/*.test.mjs`. Use Testing Library queries and `userEvent` for user behavior. The project does not install `@testing-library/jest-dom`; use the matchers and DOM assertions already available in the test setup.
+
+Tests should exercise observable behavior, validation, failure handling, accessibility, and secret clearing. Do not assert implementation-only wiring, incidental copy, or mock echoes as a substitute for behavior. Keep tests deterministic and isolate browser storage, query caches, timers, and global history between cases.
+
+## Verification
+
+Run focused frontend tests while developing, then:
+
+```bash
+pnpm -r run type-check
+pnpm --filter @aila/shell run lint
+pnpm --filter @aila/shell test
+pnpm --filter @aila/shell run build
 ```
 
-Default exports are forbidden -- the shell's registry imports `{ frontendSpec }` by name.
-
-## React patterns
-
-- Functional components only. No class components.
-- Hooks-based state (`useState`, `useReducer`, `useContext`, or `zustand`). Avoid prop drilling beyond 2 levels.
-- For data: `@tanstack/react-query` is the canonical async-state library. Don't manually wire `useEffect` + `useState` for fetches.
-- For forms: use whatever the shell provides (currently uncontrolled refs / native form). No new form libraries without an ADR.
-
-## Storybook
-
-- Stories live next to components: `Foo.tsx` → `Foo.stories.tsx`.
-- Use `@storybook/react` for `Meta` and `StoryObj` types.
-- For interaction tests, import `expect`, `userEvent`, `within` from `storybook/test`.
-- A module that adds stories must declare `@storybook/react` and `@storybook/react-vite` in its `devDependencies`.
-
-## Vitest
-
-- Test files end in `.test.ts(x)` or `.spec.ts(x)`.
-- For DOM tests: register `@testing-library/jest-dom` matchers in the package's Vitest setup file and add `@testing-library/jest-dom` to that package's tsconfig `types`. The shared `react-module` tsconfig does not include test types.
-- A module that adds tests must declare `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, `@testing-library/user-event` in its `devDependencies`.
-
-## Forbidden imports
-
-- `react-router-dom` -- use `react-router` (v7 unified them)
-- Direct paths into `node_modules/...` -- let the resolver handle it
-- Relative paths that climb out of a module (`../../../../../frontend/src/...`) -- use the `@/` alias instead
+The production build includes TypeScript checking, Vite output, and the entry-bundle check. Fix stale imports and dead code rather than leaving unused compatibility paths.

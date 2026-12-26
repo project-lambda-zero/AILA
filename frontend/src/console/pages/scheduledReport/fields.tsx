@@ -1,25 +1,34 @@
-/** Scheduled-report kind catalog and typed option fields. Key/value fallback
- * editing uses the shared wizard controls directly. */
+/** Step editors for the scheduled-report wizard: the live report-kind
+ * catalog, the typed options form (a kind's declared config_schema), and the
+ * raw key/value fallback editor. */
 
-import type { JSX } from "react";
+import { Plus } from "lucide-react";
+import type { JSX, ReactNode } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import type { ScheduledReportKind, ScheduledReportKindOption } from "../../../api/scheduledReports";
-import { QueryState } from "../../ui";
-import { css } from "../../css";
-import { helpText, WizardFieldControl } from "../../wizards";
-import type { WizardFieldIssue } from "../../wizards";
-import type { FieldSpec } from "../FieldForm";
 
-export function optionInitialValue(option: ScheduledReportKindOption): string | boolean {
-  if (option.type === "boolean") return option.default === true;
-  if (option.type === "select" && Array.isArray(option.options) && option.options.length > 0) {
-    return typeof option.default === "string" ? option.default : option.options[0];
+/** Seed one option's initial value from its declared default. A boolean
+ * defaults to false, a select with no default to its first option, and a
+ * string (or a select with no options) to "". */
+export function optionInitialValue(opt: ScheduledReportKindOption): string | boolean {
+  if (opt.type === "boolean") return opt.default === true;
+  if (opt.type === "select" && Array.isArray(opt.options) && opt.options.length > 0) {
+    return typeof opt.default === "string" ? opt.default : opt.options[0];
   }
-  return typeof option.default === "string" ? option.default : "";
-}
-
-export function scheduledReportOptionId(key: string): string {
-  return `scheduled-report-option-${key.replace(/[^A-Za-z0-9_-]/g, "-")}`;
+  return typeof opt.default === "string" ? opt.default : "";
 }
 
 export function KindCatalog({
@@ -28,50 +37,44 @@ export function KindCatalog({
   error,
   selectedType,
   onPick,
-  onRetry,
 }: {
   kinds: ScheduledReportKind[];
   loading: boolean;
   error: string | null;
   selectedType: string;
   onPick: (reportType: string) => void;
-  onRetry?: () => void;
 }): JSX.Element {
+  if (loading) {
+    return <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-hidden="true" />loading report kinds…</span>;
+  }
+  if (error) {
+    return <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>;
+  }
   return (
-    <div id="scheduled-report-kind-catalog" tabIndex={-1}>
-      <QueryState
-        loading={loading}
-        error={error}
-        empty={!loading && !error && kinds.length === 0}
-        emptyTitle="No report kinds are registered"
-        emptyText="Retry the catalog request or ask an administrator to register a report generator."
-        onRetry={onRetry}
-      >
-      <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-        <p style={helpText}>Choose the server-side generator this schedule will run. You will configure its options on the next step.</p>
-        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;")}>
-          {kinds.map((kind) => {
-            const active = kind.report_type === selectedType;
-            return (
-              <button
-                key={kind.report_type}
-                type="button"
-                aria-pressed={active}
-                onClick={() => onPick(kind.report_type)}
-                style={css(
-                  `text-align:left;padding:12px;border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-sunk)"};border-radius:4px;cursor:pointer;min-height:44px;display:flex;flex-direction:column;gap:8px;font-family:var(--font-sans,system-ui,sans-serif);`,
-                )}
-              >
-                <span style={css("font-size:14px;font-weight:600;color:var(--text-primary);")}>{kind.name}</span>
-                <span style={css("font-size:12px;color:var(--text-muted);font-family:var(--font-mono);overflow-wrap:anywhere;")}>{kind.report_type}</span>
-                <span style={css("font-size:14px;color:var(--text-muted);line-height:1.45;")}>{kind.description}</span>
-              </button>
-            );
-          })}
-        </div>
+    <FieldGroup>
+      <FieldDescription>
+        a report kind is a server-side generator the scheduler can run on a cron. the catalog below reflects the live registry; pick one and configure its options on the next step.
+      </FieldDescription>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2">
+        {kinds.map((kind) => {
+          const active = kind.report_type === selectedType;
+          return (
+            <Button
+              key={kind.report_type}
+              type="button"
+              variant="outline"
+              aria-pressed={active}
+              onClick={() => onPick(kind.report_type)}
+              className={`flex h-auto min-h-20 flex-col items-start gap-1.5 whitespace-normal p-3 text-left font-mono ${active ? "border-primary bg-primary/10" : ""}`}
+            >
+              <span className="text-[13px] tracking-[0.04em] text-foreground">{kind.name}</span>
+              <span className="text-xs tracking-[0.06em] text-muted-foreground">{kind.report_type}</span>
+              <span className="text-[13px] leading-normal text-muted-foreground">{kind.description}</span>
+            </Button>
+          );
+        })}
       </div>
-      </QueryState>
-    </div>
+    </FieldGroup>
   );
 }
 
@@ -79,36 +82,111 @@ export function TypedOptionsForm({
   schema,
   values,
   onChange,
-  issues = [],
 }: {
   schema: ScheduledReportKindOption[];
   values: Record<string, string | boolean>;
   onChange: (key: string, value: string | boolean) => void;
-  issues?: WizardFieldIssue[];
 }): JSX.Element {
   return (
-    <div style={css("display:flex;flex-direction:column;gap:14px;")}>
-      <p style={helpText}>Required options are marked. Values are stored in the report configuration without changing their types.</p>
+    <FieldGroup>
+      <FieldDescription>
+        configure the kind's options; required fields are marked. values are sent verbatim in the report's config_json.
+      </FieldDescription>
       {schema.map((option) => {
-        const id = scheduledReportOptionId(option.key);
-        const field: FieldSpec = {
-          name: option.key,
-          label: option.label,
-          type: option.type === "boolean" ? "checkbox" : option.type === "select" ? "select" : "text",
-          required: option.required,
-          options: option.type === "select" ? (option.options ?? []).map((value) => ({ value, label: value })) : undefined,
-        };
+        const current = values[option.key];
+        const id = `scheduled-report-option-${option.key}`;
+        const label = `${option.label}${option.required ? " (required)" : ""}`;
+        let control: ReactNode;
+        if (option.type === "boolean") {
+          control = (
+            <div className="flex min-h-8 items-center gap-2 text-muted-foreground">
+              <Checkbox id={id} checked={current === true} onCheckedChange={(checked) => onChange(option.key, checked)} />
+              <span>enabled</span>
+            </div>
+          );
+        } else if (option.type === "select" && Array.isArray(option.options) && option.options.length > 0) {
+          control = (
+            <Select value={typeof current === "string" ? current : ""} onValueChange={(value) => onChange(option.key, value ?? "")}>
+              <SelectTrigger id={id} className="w-full" aria-label={option.label}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {option.options.map((value) => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          );
+        } else {
+          control = <Input id={id} value={typeof current === "string" ? current : ""} onChange={(event) => onChange(option.key, event.target.value)} />;
+        }
         return (
-          <WizardFieldControl
-            key={option.key}
-            id={id}
-            field={field}
-            value={values[option.key]}
-            error={issues.find((issue) => issue.fieldId === id)?.reason}
-            onChange={(value) => onChange(option.key, typeof value === "boolean" ? value : String(value ?? ""))}
-          />
+          <Field key={option.key}>
+            <FieldLabel htmlFor={id}>{label}</FieldLabel>
+            {control}
+          </Field>
         );
       })}
-    </div>
+    </FieldGroup>
   );
+}
+
+export interface KVRow {
+  key: string;
+  value: string;
+}
+
+export function KeyvalEditor({
+  rows,
+  onChange,
+}: {
+  rows: KVRow[];
+  onChange: (rows: KVRow[]) => void;
+}): JSX.Element {
+  return (
+    <FieldGroup>
+      <FieldDescription>
+        this kind does not declare typed options. any keys/values entered below are passed verbatim in the report's config_json.
+      </FieldDescription>
+      <div className="flex flex-col gap-1.5">
+        {rows.map((row, index) => (
+          <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
+            <Input
+              aria-label={`Option ${index + 1} key`}
+              placeholder="key"
+              value={row.key}
+              onChange={(event) => {
+                const next = rows.slice();
+                next[index] = { ...next[index], key: event.target.value };
+                onChange(next);
+              }}
+            />
+            <Input
+              aria-label={`Option ${index + 1} value`}
+              placeholder="value"
+              value={row.value}
+              onChange={(event) => {
+                const next = rows.slice();
+                next[index] = { ...next[index], value: event.target.value };
+                onChange(next);
+              }}
+            />
+            <Button type="button" variant="outline" onClick={() => onChange(rows.filter((_, rowIndex) => rowIndex !== index))}>
+              remove
+            </Button>
+          </div>
+        ))}
+      </div>
+      <Button type="button" variant="outline" className="self-start" onClick={() => onChange([...rows, { key: "", value: "" }])}>
+        <Plus aria-hidden="true" /> add pair
+      </Button>
+    </FieldGroup>
+  );
+}
+
+/** Collapse key/value rows into an object, dropping rows with empty keys. */
+export function kvObjectFromRows(rows: KVRow[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const row of rows) {
+    const key = row.key.trim();
+    if (key === "") continue;
+    out[key] = row.value;
+  }
+  return out;
 }

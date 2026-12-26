@@ -8,7 +8,7 @@ second call is idempotent and does not double-append. A row that still
 fails the chain (or a DB integrity error) is left un-replayed with the
 failure class recorded in the response.
 
-All endpoints require god-tier admin (team_id=None): a team-scoped admin
+All endpoints require platform admin (is_platform_admin=True): a team-scoped admin
 could otherwise force a replay of another team's dead-lettered audit
 row into the wrong chain scope.
 
@@ -45,13 +45,13 @@ async def _require_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
     """Replay writes rows into a chain the operator does not necessarily
-    own; god-tier admin (team_id=None) only, matching admin_dead_letter."""
+    own; platform admin (is_platform_admin=True) only, matching admin_dead_letter."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

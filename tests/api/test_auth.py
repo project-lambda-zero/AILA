@@ -10,15 +10,18 @@ import os
 import jwt
 
 
-async def test_openapi_docs_accessible(async_client):
-    """GET /docs returns 200 with OpenAPI UI (API-08, INFRA-01)."""
-    response = await async_client.get("/docs")
-    assert response.status_code == 200
+async def test_openapi_docs_accessible(async_client, admin_token):
+    """Documentation HTML rejects anonymous callers and accepts a Bearer token."""
+    for path in ("/docs", "/redoc", "/docs/oauth2-redirect"):
+        assert (await async_client.get(path)).status_code == 401
+        response = await async_client.get(path, headers={"Authorization": f"Bearer {admin_token}"})
+        assert response.status_code == 200
 
 
-async def test_openapi_json_accessible(async_client):
-    """GET /openapi.json returns a valid OpenAPI schema (API-08)."""
-    response = await async_client.get("/openapi.json")
+async def test_openapi_json_accessible(async_client, admin_token):
+    """The OpenAPI schema requires authentication and retains its contract."""
+    assert (await async_client.get("/openapi.json")).status_code == 401
+    response = await async_client.get("/openapi.json", headers={"Authorization": f"Bearer {admin_token}"})
     assert response.status_code == 200
     schema = response.json()
     assert "paths" in schema
@@ -29,7 +32,6 @@ async def test_protected_routes_return_401_without_token(async_client):
     """Every route except /health and /status returns 401 without Bearer token (AUTH-06)."""
     public_paths = {
         "/health", "/status",
-        "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect",
         "/auth/token", "/auth/refresh",
         # Phase 138-01: new public user auth endpoints (no Bearer required)
         "/auth/login", "/auth/refresh/user", "/auth/logout",

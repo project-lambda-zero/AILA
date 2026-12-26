@@ -79,6 +79,13 @@ _INFRA_DEATH_CLASSIFIER: InfraDeathClassifier = (
 
 _log = logging.getLogger(__name__)
 
+# Pause blocks new agent/LLM work, not deterministic review settlement or
+# terminal cascades based on rows already persisted.
+_FINALIZABLE_INVESTIGATION_STATUSES = (
+    InvestigationStatus.RUNNING.value,
+    InvestigationStatus.PAUSED.value,
+)
+
 __all__ = [
     "abandon_stale_branches",
     "abandon_stale_branches_impl",
@@ -181,7 +188,7 @@ async def synthesize_no_finding_outcomes(
         )
         .select_from(inv)
         .join(branch, branch.investigation_id == inv.id, isouter=True)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .group_by(inv.id)
     )
     if only_id is not None:
@@ -303,7 +310,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             select(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .with_for_update(),
         )
     ).first()
@@ -320,7 +327,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=InvestigationStatus.COMPLETED.value,
                 stopped_at=now,
@@ -364,7 +371,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -408,7 +415,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -441,7 +448,7 @@ async def _synthesize_one_no_finding(
         await uow.session.exec(
             update(inv)
             .where(inv.id == inv_id)
-            .where(inv.status == InvestigationStatus.RUNNING.value)
+            .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
             .values(
                 status=orphan_terminal_status,
                 stopped_at=now,
@@ -530,7 +537,7 @@ async def _synthesize_one_no_finding(
     await uow.session.exec(
         update(inv)
         .where(inv.id == inv_id)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .values(
             primary_outcome_id=outcome_id,
             status=InvestigationStatus.COMPLETED.value,
@@ -586,7 +593,7 @@ async def close_rejected_outcomes(
     candidate_stmt = (
         select(inv.id, inv.primary_outcome_id, out.branch_id)
         .join(out, out.id == inv.primary_outcome_id)
-        .where(inv.status == InvestigationStatus.RUNNING.value)
+        .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
         .where(out.state.in_(("rejected", "refuted")))
     )
     if only_id is not None:
@@ -595,36 +602,38 @@ async def close_rejected_outcomes(
     if not candidates:
         return 0
 
+    outcome_ids = [outcome_id for _, outcome_id, _ in candidates]
+    investigation_ids = [inv_id for inv_id, _, _ in candidates]
+    voter_rows = (await uow.session.exec(
+        select(review.outcome_id, review.reviewer_branch_id)
+        .where(review.outcome_id.in_(outcome_ids)),
+    )).all()
+    voters_by_outcome: dict[str, set[str]] = {}
+    for reviewed_outcome_id, reviewer_branch_id in voter_rows:
+        if reviewer_branch_id:
+            voters_by_outcome.setdefault(str(reviewed_outcome_id), set()).add(
+                str(reviewer_branch_id),
+            )
+
+    active_rows = (await uow.session.exec(
+        select(branch.investigation_id, branch.id)
+        .where(branch.investigation_id.in_(investigation_ids))
+        .where(branch.status == BranchStatus.ACTIVE.value),
+    )).all()
+    active_by_investigation: dict[str, set[str]] = {}
+    for active_inv_id, active_branch_id in active_rows:
+        if active_branch_id:
+            active_by_investigation.setdefault(str(active_inv_id), set()).add(
+                str(active_branch_id),
+            )
+
     closed = 0
     for inv_id, outcome_id, proposer_branch_id in candidates:
-        voter_rows = (
-            await uow.session.exec(
-                select(review.reviewer_branch_id)
-                .where(review.outcome_id == outcome_id),
-            )
-        ).all()
-        voted: set[str] = set()
-        for r in voter_rows:
-            v = r[0] if hasattr(r, "__getitem__") and not isinstance(r, str) else r
-            if v:
-                voted.add(str(v))
+        voted = voters_by_outcome.get(str(outcome_id), set()).copy()
         voted.add(str(proposer_branch_id))
+        active_ids = active_by_investigation.get(str(inv_id), set())
 
-        active_rows = (
-            await uow.session.exec(
-                select(branch.id)
-                .where(branch.investigation_id == inv_id)
-                .where(branch.status == BranchStatus.ACTIVE.value),
-            )
-        ).all()
-        active_ids: list[str] = []
-        for r in active_rows:
-            v = r[0] if hasattr(r, "__getitem__") and not isinstance(r, str) else r
-            if v:
-                active_ids.append(str(v))
-
-        unvoted_active = [bid for bid in active_ids if bid not in voted]
-        if unvoted_active:
+        if active_ids - voted:
             continue
 
         # Issue #202: lock the investigation row BEFORE writing the
@@ -638,7 +647,7 @@ async def close_rejected_outcomes(
             await uow.session.exec(
                 select(inv)
                 .where(inv.id == inv_id)
-                .where(inv.status == InvestigationStatus.RUNNING.value)
+                .where(inv.status.in_(_FINALIZABLE_INVESTIGATION_STATUSES))
                 .with_for_update(),
             )
         ).first()
@@ -650,7 +659,10 @@ async def close_rejected_outcomes(
         await uow.session.exec(
             update(branch)
             .where(branch.investigation_id == inv_id)
-            .where(branch.status == BranchStatus.ACTIVE.value)
+            .where(branch.status.in_((
+                BranchStatus.ACTIVE.value,
+                BranchStatus.PAUSED.value,
+            )))
             .values(
                 status=BranchStatus.ABANDONED.value,
                 closed_reason="outcome_rejected_by_quorum",

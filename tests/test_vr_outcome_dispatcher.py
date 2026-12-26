@@ -159,6 +159,7 @@ class _FakeKnowledge:
 # ────────────────────────────────────────────────────────────────────────────
 
 from dataclasses import dataclass  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
 
 from aila.modules.vr.agents.outcome_dispatcher import (  # noqa: E402
@@ -553,6 +554,45 @@ class TestDispatchPatchAssessmentReport:
 
         assert call["fn"] is run_vr_investigate
         assert call["kwargs"] == {"investigation_id": "nday-inv-1"}
+
+    @pytest.mark.asyncio
+    async def test_dispatch_threads_operator_identity_to_nday_submit(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        fake_queue = _FakeTaskQueue()
+        d = OutcomeDispatcher(
+            knowledge=_FakeKnowledge(),
+            task_queue_factory=lambda: fake_queue,
+        )
+        _patch_load(d, project_id="proj-x")
+        d._load_outcome_row = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        d._persist_dispatch_status = AsyncMock()  # type: ignore[method-assign]
+        claim = SimpleNamespace(
+            found=True,
+            won=True,
+            skip_reason=None,
+            outcome_kind=OutcomeKind.PATCH_ASSESSMENT_REPORT.value,
+            payload_json=json.dumps({"patch_descriptor": {
+                "vulnerable_ref": "abc123",
+                "patched_ref": "def456",
+                "repo_url": "https://github.com/x/y",
+            }}),
+            investigation_id="inv-x",
+        )
+        monkeypatch.setattr(
+            "aila.platform.agents.outcome_dispatcher.claim_outcome_for_dispatch",
+            AsyncMock(return_value=claim),
+        )
+        with _patch_nday_seam(d, project_id="proj-x"):
+            await d.dispatch(
+                "oc-3",
+                user_id="operator-1",
+                icuhub_grant_id="grant-exact",
+            )
+        assert len(fake_queue.calls) == 1
+        assert fake_queue.calls[0]["user_id"] == "operator-1"
+        assert fake_queue.calls[0]["icuhub_grant_id"] == "grant-exact"
 
     @pytest.mark.asyncio
     async def test_nday_without_project_surfaces_in_reason(self) -> None:

@@ -6,19 +6,54 @@
  * the platform /systems router directly.
  *
  * SystemsSection renders standalone: no visible gating (its own page owns
- * layout), no auto-open create plumbing (its own "Register system" button
+ * layout), no auto-open create plumbing (its own "+ register system" button
  * is the sole entry). The wizard registry's tag-vocabulary entry opens the
  * page with section "systems:tags"; SystemsRegistryPage passes that down as
  * initialVocabOpen, so the vocab modal raises on mount (or when the section
  * lands on an already-open window). Adds a free-text role filter, a
  * "refresh connectivity"
  * button that forces a live SSH probe pass (probe=true) over the current
- * page, a role column, and a freshness column with the last scan and
- * connectivity check. Every other affordance (detail, tags, heartbeat,
- * create/edit) is carried over unchanged.
+ * page, and a role column + last-checked_at hint next to the connectivity
+ * chip. Every other affordance (detail, tags, heartbeat, create/edit) is
+ * carried over unchanged.
  */
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
+
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 
 import { useAuth } from "../../../api/auth";
 import { ApiError } from "../../../api/client";
@@ -37,15 +72,13 @@ import {
   useTagVocabulary,
   type SystemEnriched,
 } from "../../../api/systems";
-import { Panel, QueryState } from "../../ui";
-import StructuredValue from "../StructuredValue";
+import { toast } from "../../toast";
 import { SeverityBadge, StatusBadge } from "../badges";
-import { normSev } from "../vulnerability/helpers";
-import "../vulnerability/styles.css";
 
 import SystemForm from "./SystemForm";
 import SystemsImportDialog from "./SystemsImportDialog";
 import TagVocabularyModal from "./TagVocabularyModal";
+import "./Systems.css";
 
 /** Console role ladder for gating tag controls: admins manage the vocabulary
  * and pick keys from a select; operators+ assign (free-text for non-admins)
@@ -53,6 +86,13 @@ import TagVocabularyModal from "./TagVocabularyModal";
 const ROLE_RANK: Record<string, number> = { reader: 0, operator: 1, admin: 2 };
 const roleRank = (role: string | undefined): number =>
   role != null ? ROLE_RANK[role] ?? -1 : -1;
+
+function connectionTone(status: string | null | undefined): "ok" | "err" | "muted" {
+  const normalized = (status ?? "").trim().toLowerCase();
+  if (normalized === "online" || normalized === "reachable") return "ok";
+  if (["offline", "unreachable", "failed", "error"].includes(normalized)) return "err";
+  return "muted";
+}
 
 /* =============================== SYSTEMS ================================= */
 
@@ -90,7 +130,6 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
     return (nameDirection === "ascending" ? byName : -byName) || a.id - b.id;
   });
   const selected = items.find((s) => s.id === selectedId) ?? null;
-  const hasRoleFilter = roleFilter.trim().length > 0;
 
   const closeDetail = (): void => {
     const closingId = selectedId;
@@ -106,205 +145,187 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
     requestAnimationFrame(() => registerRef.current?.focus());
   };
 
-  const actions = (
-    <div className="vuln-actions">
-      <button
+  const rightAction = (
+    <ButtonGroup className="systems-actions">
+      <Button
         type="button"
-        className="vuln-btn"
+        variant="outline"
+        size="sm"
         onClick={() => setProbe(true)}
         disabled={probe || systemsQ.isFetching}
+        aria-busy={probe || systemsQ.isFetching}
       >
-        {probe ? "Probing…" : "Refresh connectivity"}
-      </button>
+        {probe ? <><Spinner /> probing {"\u2026"}</> : "refresh connectivity"}
+      </Button>
       {isAdmin ? (
-        <button type="button" className="vuln-btn" onClick={() => setVocabOpen(true)}>
-          Manage tags
-        </button>
+        <Button type="button" variant="outline" size="sm" onClick={() => setVocabOpen(true)}>
+          manage tags
+        </Button>
       ) : null}
-      <button
-        type="button"
-        className="vuln-btn"
-        onClick={() => setImportOpen(true)}
-      >
-        Import CSV
-      </button>
-      <button
-        ref={registerRef}
-        type="button"
-        className="vuln-btn vuln-btn--primary"
-        onClick={() => setFormMode("create")}
-      >
-        Register system
-      </button>
-    </div>
+      <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+        import CSV
+      </Button>
+      <Button ref={registerRef} type="button" size="sm" onClick={() => setFormMode("create")}>
+        {"+ register system"}
+      </Button>
+    </ButtonGroup>
   );
 
   return (
-    <section className="systems-section" aria-label="Systems">
-      <Panel
-        title="Systems registry"
-        eyebrow="Platform-owned SSH host registry"
-        actions={actions}
-        status={systemsQ.isFetching && !probe ? "Refreshing…" : undefined}
-        padding="none"
-      >
-        <div className="vuln-filter-bar">
-          <div className="vuln-field vuln-field--search">
-            <label className="vuln-field-label" htmlFor="systems-role-filter">Filter by role</label>
-            <input
-              id="systems-role-filter"
-              className="vuln-input"
-              type="text"
-              value={roleFilter}
-              onChange={(event) => setRoleFilter(event.target.value)}
-              placeholder="For example, vuln-scan"
-            />
-          </div>
-          {hasRoleFilter ? (
-            <button type="button" className="vuln-btn vuln-btn--ghost" onClick={() => setRoleFilter("")}>
-              Clear role filter
-            </button>
-          ) : null}
-          <p className="vuln-filter-summary" role="status">
-            {systemsQ.data ? `${systemsQ.data.total} ${systemsQ.data.total === 1 ? "system" : "systems"}` : "Systems"}
-          </p>
-        </div>
+    <section className="systems-panel" aria-label="Systems registry">
+      <div className="systems-title">
+        <span className="systems-title__glyph" aria-hidden="true">{"\u25a4"}</span>
+        <h2 className="systems-title__label">Systems Registry</h2>
+        <div className="systems-title__actions">{rightAction}</div>
+      </div>
 
-        {systemsQ.data && systemsQ.data.total > items.length ? (
-          <p className="vuln-help" role="status">Showing {items.length} of {systemsQ.data.total} systems. Narrow the role filter to find systems outside this page.</p>
+      <div className="systems-filter">
+        <Field className="systems-filter__label">
+          <FieldLabel htmlFor="systems-role-filter">filter by role</FieldLabel>
+          <Input
+            id="systems-role-filter"
+            type="search"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            placeholder="e.g. vuln-scan"
+            className="systems-filter__input"
+          />
+        </Field>
+        {roleFilter.trim() ? (
+          <Button type="button" variant="ghost" size="sm" onClick={() => setRoleFilter("")}>
+            clear
+          </Button>
         ) : null}
+      </div>
 
-        <div className={`vuln-master-detail${selected ? " has-detail" : ""}`}>
-          <div className="vuln-list">
-            {systemsQ.isError && systemsQ.data ? (
-              <QueryState error={systemsQ.error} onRetry={() => void systemsQ.refetch()} />
-            ) : null}
-            <QueryState
-              loading={systemsQ.isLoading}
-              error={systemsQ.isError && !systemsQ.data ? systemsQ.error : null}
-              empty={!systemsQ.isError && items.length === 0}
-              emptyTitle={hasRoleFilter ? "No systems match this role" : "No systems registered"}
-              emptyText={hasRoleFilter
-                ? "Clear or edit the role filter to see other registered systems."
-                : "Register an SSH-reachable system to make it available for scanning and management."}
-              onRetry={() => void systemsQ.refetch()}
-            >
-              <div
-                className="vuln-table-region"
-                role="region"
-                aria-label="Systems registry table"
-                tabIndex={0}
-              >
-                <table className="vuln-table vuln-table--systems">
-                  <caption>
-                    Registered systems with connection freshness, highest finding severity, and latest scan status.
-                  </caption>
-                  <thead>
-                    <tr>
-                      <th scope="col" className="vuln-identity" aria-sort={nameDirection}>
-                        <button type="button" className="vuln-btn vuln-btn--ghost" onClick={() => setNameDirection((direction) => direction === "ascending" ? "descending" : "ascending")} aria-label={`Sort systems by name ${nameDirection === "ascending" ? "descending" : "ascending"}`}>
-                          System {nameDirection === "ascending" ? "↑" : "↓"}
-                        </button>
-                      </th>
-                      <th scope="col">Host</th>
-                      <th scope="col">Role</th>
-                      <th scope="col">Connectivity</th>
-                      <th scope="col">Freshness</th>
-                      <th scope="col">Top severity</th>
-                      <th scope="col">Scan status</th>
-                      <th scope="col">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {items.map((system) => {
-                      const severity = normSev(system.top_severity);
-                      const isSelected = selectedId === system.id;
-                      const connectivity = system.connectivity_status ?? "unknown";
-                      return (
-                        <tr key={system.id} className={isSelected ? "vuln-row-selected" : undefined}>
-                          <th scope="row" className="vuln-identity">{system.name}</th>
-                          <td className="vuln-code">{system.host}</td>
-                          <td>{system.role || "—"}</td>
-                          <td>
-                            <StatusBadge
-                              value={connectivity}
-                              tone={connectivity === "reachable" ? "ok" : connectivity === "unreachable" ? "err" : "muted"}
-                            />
-                          </td>
-                          <td>
-                            <div>
-                              Last scan: {system.last_scan_at ? (
-                                <time dateTime={system.last_scan_at}>{system.last_scan_at.replace("T", " ")}</time>
-                              ) : "—"}
-                            </div>
-                            <div className="vuln-metadata">
-                              Connectivity checked: {system.last_checked_at ? (
-                                <time dateTime={system.last_checked_at}>{system.last_checked_at.replace("T", " ")}</time>
-                              ) : "—"}
-                            </div>
-                          </td>
-                          <td>{severity ? <SeverityBadge value={severity} /> : "—"}</td>
-                          <td>{system.last_scan_status ? <StatusBadge value={system.last_scan_status} /> : "—"}</td>
-                          <td className="vuln-row-action">
-                            <div className="vuln-actions">
-                              <button
-                                ref={(element) => {
-                                  if (element) inspectRefs.current.set(system.id, element);
-                                  else inspectRefs.current.delete(system.id);
-                                }}
-                                type="button"
-                                className="vuln-btn vuln-btn--accent"
-                                aria-label={`Inspect ${system.name}`}
-                                aria-pressed={isSelected}
-                                aria-controls={selected ? "system-detail" : undefined}
-                                onClick={() => setSelectedId(system.id)}
-                              >
-                                Inspect
-                              </button>
-                              <button
-                                type="button"
-                                className="vuln-btn"
-                                aria-label={`Edit ${system.name}`}
-                                onClick={() => setFormMode({ edit: system })}
-                              >
-                                Edit
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </QueryState>
-          </div>
-
-          {selected ? (
-            <div className="vuln-detail">
-              <SystemDetailPanel
-                id={selected.id}
-                row={selected}
-                onClose={closeDetail}
-                onDeleted={afterDelete}
-                onEdit={() => setFormMode({ edit: selected })}
-                onOpenVocabulary={() => setVocabOpen(true)}
-              />
-            </div>
-          ) : null}
+      <div className={`systems-workspace${selected ? " has-detail" : ""}`}>
+        <div className="systems-list">
+            <Table className="systems-table" aria-label="Registered systems">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col" aria-sort={nameDirection}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setNameDirection((direction) => direction === "ascending" ? "descending" : "ascending")}
+                      aria-label={`Sort systems by name ${nameDirection === "ascending" ? "descending" : "ascending"}`}
+                    >
+                      Name
+                    </Button>
+                  </TableHead>
+                  <TableHead scope="col">Host</TableHead>
+                  <TableHead scope="col">Role</TableHead>
+                  <TableHead scope="col">Distro</TableHead>
+                  <TableHead scope="col">Connectivity</TableHead>
+                  <TableHead scope="col">Last scan</TableHead>
+                  <TableHead scope="col">Top severity</TableHead>
+                  <TableHead scope="col">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {systemsQ.isLoading ? (
+                  <TableRow><TableCell colSpan={8}><span role="status" className="inline-flex items-center gap-2"><Spinner /> loading {"\u2026"}</span></TableCell></TableRow>
+                ) : systemsQ.isError ? (
+                  <TableRow><TableCell colSpan={8}>
+                    <Alert variant="destructive">
+                      <AlertTitle>Failed to load systems</AlertTitle>
+                      <AlertDescription>{apiErrDetail(systemsQ.error)}</AlertDescription>
+                      <AlertAction><Button variant="ghost" size="sm" disabled={systemsQ.isFetching} onClick={() => void systemsQ.refetch()}>Retry systems query</Button></AlertAction>
+                    </Alert>
+                  </TableCell></TableRow>
+                ) : items.length === 0 ? (
+                  <TableRow><TableCell colSpan={8}>
+                    <Empty role="status"><EmptyHeader><EmptyDescription>no systems registered {"\u2014"} click "register system" to add one.</EmptyDescription></EmptyHeader></Empty>
+                  </TableCell></TableRow>
+                ) : items.map((s) => {
+                  const isSel = selectedId === s.id;
+                  const lastChecked = s.last_checked_at ? s.last_checked_at.slice(0, 19).replace("T", " ") : null;
+                  return (
+                    <TableRow
+                      key={s.id}
+                      className="systems-record"
+                      data-state={isSel ? "selected" : undefined}
+                      data-system-id={s.id}
+                      aria-selected={isSel}
+                      onClick={() => setSelectedId(s.id)}
+                    >
+                      <TableCell>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          data-system-select
+                          id={`system-record-${s.id}`}
+                          ref={(button) => {
+                            if (button) inspectRefs.current.set(s.id, button);
+                            else inspectRefs.current.delete(s.id);
+                          }}
+                          className="systems-record__select"
+                          aria-label={`select system ${s.name}`}
+                          aria-pressed={isSel}
+                          onClick={() => setSelectedId(s.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              setSelectedId(s.id);
+                              return;
+                            }
+                            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                            event.preventDefault();
+                            const table = event.currentTarget.closest("table");
+                            const rows = table ? Array.from(table.querySelectorAll<HTMLButtonElement>("[data-system-select]")) : [];
+                            const index = rows.indexOf(event.currentTarget);
+                            const adjacent = rows[index + (event.key === "ArrowDown" ? 1 : -1)];
+                            adjacent?.focus();
+                          }}
+                        >
+                          {s.name}
+                        </Button>
+                      </TableCell>
+                      <TableCell className="systems-record__mono">{s.host}</TableCell>
+                      <TableCell className={s.role ? "systems-record__mono" : "systems-record__mono systems-missing"}>{s.role || "Not recorded"}</TableCell>
+                      <TableCell>{s.distro || "Not recorded"}</TableCell>
+                      <TableCell>
+                        <span className="systems-record__connectivity">
+                          <StatusBadge value={s.connectivity_status ?? "unknown"} tone={connectionTone(s.connectivity_status)} />
+                          {lastChecked ? <span className="systems-record__metadata">{lastChecked}</span> : null}
+                        </span>
+                      </TableCell>
+                      <TableCell className={s.last_scan_at ? undefined : "systems-missing"}>{s.last_scan_at?.slice(0, 10) || "Not recorded"}</TableCell>
+                      <TableCell>{s.top_severity ? <SeverityBadge value={s.top_severity} /> : <span className="systems-missing">Not recorded</span>}</TableCell>
+                      <TableCell onClick={(event) => event.stopPropagation()}>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setFormMode({ edit: s })}>edit</Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
         </div>
-      </Panel>
+
+        {selected ? (
+          <aside className="systems-detail" aria-label={`System details ${selected.name}`}>
+            <SystemDetailPanel
+              id={selected.id}
+              row={selected}
+              onClose={closeDetail}
+              onEdit={() => setFormMode({ edit: selected })}
+              onOpenVocabulary={() => setVocabOpen(true)}
+            />
+          </aside>
+        ) : null}
+      </div>
 
       {formMode !== null ? (
         <SystemForm
           mode={formMode}
           onClose={() => setFormMode(null)}
-          onDone={(row) => { if (!row) setSelectedId(null); else setSelectedId(row.id); }}
+          onDone={(row) => { if (!row) afterDelete(); else setSelectedId(row.id); }}
         />
       ) : null}
 
       {importOpen ? <SystemsImportDialog onClose={() => setImportOpen(false)} /> : null}
-
       {vocabOpen ? <TagVocabularyModal onClose={() => setVocabOpen(false)} /> : null}
     </section>
   );
@@ -314,7 +335,6 @@ interface SystemDetailPanelProps {
   id: number;
   row: SystemEnriched;
   onClose: () => void;
-  onDeleted: () => void;
   onEdit: () => void;
   /** Open the admin tag-vocabulary editor -- surfaced from the 422 affordance
    *  when an admin assigns a key that is not yet in the vocabulary. */
@@ -328,9 +348,6 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
   const findingsQ = useSystemFindings(props.id, 1, 10);
   const scansQ = useSystemScans(props.id, 1, 6);
   const del = useDeleteSystem();
-  const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
-  const backRef = useRef<HTMLButtonElement>(null);
-  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
 
   const role = useAuth((s) => s.user?.role);
   const isAdmin = roleRank(role) >= ROLE_RANK.admin;
@@ -348,33 +365,32 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
   const [assign422, setAssign422] = useState<boolean>(false);
 
   const detail = detailQ.data;
-  const severity = normSev(props.row.top_severity);
-  const findings = findingsQ.data?.items ?? [];
-  const scans = scansQ.data?.items ?? [];
-  const tags = tagsQ.data ?? [];
-  const keyId = `system-${props.id}-tag-key`;
-  const valueId = `system-${props.id}-tag-value`;
-  const assignErrorId = `system-${props.id}-tag-error`;
-  const heartbeatError = connQ.isError ? connQ.error : hbQ.isError ? hbQ.error : null;
-  const hasHeartbeatData = connQ.data !== undefined || hbQ.data !== undefined;
-
-  useEffect(() => {
-    backRef.current?.focus();
-  }, [props.id]);
+  const connectivity = connQ.isError
+    ? "probe failed"
+    : connQ.data?.status ?? (connQ.isLoading ? "loading" : "unknown");
+  const live = hbQ.isLoading
+    ? "probing \u2026"
+    : hbQ.isError
+      ? "probe failed"
+      : hbQ.data
+        ? (hbQ.data.reachable ? "reachable" : "unreachable")
+        : "Not recorded";
+  const liveTone: "ok" | "err" | "muted" = hbQ.isLoading
+    ? "muted"
+    : hbQ.isError || hbQ.data?.reachable === false
+      ? "err"
+      : hbQ.data?.reachable
+        ? "ok"
+        : "muted";
 
   const doDelete = (): void => {
-    del.mutate(props.id, { onSuccess: props.onDeleted });
-  };
-
-  const cancelDelete = (): void => {
-    setConfirmDelete(false);
-    requestAnimationFrame(() => deleteTriggerRef.current?.focus());
+    del.mutate(props.id, { onSuccess: () => props.onClose() });
   };
 
   const doAssign = (): void => {
     const key = newKey.trim();
     if (!key) {
-      setAssignError("Tag key is required. Choose or enter a key before assigning the tag.");
+      setAssignError("tag key is required");
       setAssign422(false);
       return;
     }
@@ -383,346 +399,225 @@ function SystemDetailPanel(props: SystemDetailPanelProps): JSX.Element {
     assign.mutate(
       { tag_key: key, tag_value: newValue.trim() },
       {
-        onSuccess: () => { setNewKey(""); setNewValue(""); },
-        onError: (error) => {
-          setAssignError(apiErrDetail(error));
-          setAssign422(error instanceof ApiError && error.status === 422);
+        onSuccess: (_tag, body) => {
+          toast.success(`tag ${body.tag_key} assigned`);
+          setNewKey("");
+          setNewValue("");
+        },
+        onError: (e) => {
+          setAssignError(apiErrDetail(e));
+          setAssign422(e instanceof ApiError && e.status === 422);
         },
       },
     );
   };
 
   return (
-    <div id="system-detail">
-      <Panel
-        title={props.row.name}
-        eyebrow="System inspection"
-        className="vuln-detail-panel"
-        status={severity ? <SeverityBadge value={severity} /> : undefined}
-        actions={(
-          <div className="vuln-actions">
-            <button
-              ref={backRef}
-              type="button"
-              className="vuln-btn vuln-btn--ghost"
-              onClick={props.onClose}
-              aria-label={`Back to systems from ${props.row.name}`}
-            >
-              Back to systems
-            </button>
-            <button type="button" className="vuln-btn vuln-btn--accent" onClick={props.onEdit}>
-              Edit system
-            </button>
-          </div>
-        )}
-        padding="none"
-      >
-        <div className="vuln-detail-body">
-          <section className="vuln-stack" aria-labelledby={`system-${props.id}-details`}>
-            <h3 id={`system-${props.id}-details`} className="vuln-field-label" style={{ margin: 0 }}>System details</h3>
-            {detailQ.isLoading ? <p className="vuln-help" role="status">Loading current system details…</p> : null}
-            {detailQ.isError ? (
-              <QueryState error={detailQ.error} onRetry={() => void detailQ.refetch()} />
-            ) : null}
-            <StructuredValue value={{
-              host: props.row.host,
-              ssh: `${props.row.username}@${props.row.host}:${detail?.port ?? props.row.port}`,
-              distribution: props.row.distro,
-              role: props.row.role || null,
-              notes: props.row.description || null,
-              scan_count: detail?.scan_count ?? null,
-              last_scan: props.row.last_scan_at,
-              connectivity_checked: props.row.last_checked_at,
-            }} />
-          </section>
+    <>
+      <div className="systems-detail__header">
+        <span className="systems-detail__title">{"system \u00b7 " + props.row.name}</span>
+        <Button type="button" variant="ghost" size="icon-sm" onClick={props.onClose} aria-label="close system detail">
+          <span aria-hidden="true">{"\u2715"}</span>
+        </Button>
+      </div>
 
-          <section className="vuln-stack" aria-labelledby={`system-${props.id}-delete`}>
-            <h3 id={`system-${props.id}-delete`} className="vuln-field-label" style={{ margin: 0 }}>Delete system</h3>
-            {confirmDelete ? (
-              <>
-                <p className="vuln-error" role="alert">
-                  Delete {props.row.name}? This permanently removes its registry entry and stored SSH credentials.
-                  You will no longer be able to manage this host through this system registration.
-                </p>
-                <div className="vuln-actions">
-                  <button type="button" className="vuln-btn vuln-btn--danger" onClick={doDelete} disabled={del.isPending}>
-                    {del.isPending ? "Deleting…" : `Delete ${props.row.name}`}
-                  </button>
-                  <button type="button" className="vuln-btn" onClick={cancelDelete} disabled={del.isPending} autoFocus>
-                    Keep system
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="vuln-help">Remove this system and its stored SSH credentials from the registry.</p>
-                <div className="vuln-actions">
-                  <button ref={deleteTriggerRef} type="button" className="vuln-btn vuln-btn--danger" onClick={() => setConfirmDelete(true)}>
-                    Delete system
-                  </button>
-                </div>
-              </>
-            )}
-            {del.isError ? (
-              <p className="vuln-error" role="alert">Delete failed: {apiErrDetail(del.error)} Your system is still registered; retry when ready.</p>
-            ) : null}
-          </section>
+      <div className="systems-detail__grid">
+        <span className="systems-detail__label">host</span>
+        <span className="systems-detail__value systems-detail__value--mono">{props.row.host}</span>
+        <span className="systems-detail__label">ssh</span>
+        <span className="systems-detail__value systems-detail__value--mono">
+          {props.row.username + "@" + props.row.host + ":" + (detail?.port ?? props.row.port)}
+        </span>
+        <span className="systems-detail__label">distro</span>
+        <span className="systems-detail__value">{props.row.distro || "Not recorded"}</span>
+        {props.row.description ? (
+          <>
+            <span className="systems-detail__label">notes</span>
+            <span className="systems-detail__value systems-detail__value--prose">{props.row.description}</span>
+          </>
+        ) : null}
+        <span className="systems-detail__label">scan count</span>
+        <span className="systems-detail__value">{detail?.scan_count ?? "Not recorded"}</span>
+      </div>
+      {detailQ.isError ? (
+        <Alert variant="destructive"><AlertTitle>Could not load system details</AlertTitle><AlertDescription>{apiErrDetail(detailQ.error)}</AlertDescription></Alert>
+      ) : null}
 
-          {canAssign ? (
-            <section className="vuln-stack" aria-labelledby={`system-${props.id}-tags`}>
-              <h3 id={`system-${props.id}-tags`} className="vuln-field-label" style={{ margin: 0 }}>Tags</h3>
-              {tagsQ.isError && tagsQ.data !== undefined ? (
-                <QueryState error={tagsQ.error} onRetry={() => void tagsQ.refetch()} />
-              ) : null}
-              <QueryState
-                loading={tagsQ.isLoading}
-                error={tagsQ.isError && tagsQ.data === undefined ? tagsQ.error : null}
-                empty={!tagsQ.isError && tags.length === 0}
-                emptyTitle="No tags assigned"
-                emptyText="Assign a key and optional value to classify this system."
-                onRetry={() => void tagsQ.refetch()}
-              >
-                <ul className="vuln-chip-list" aria-label={`Tags assigned to ${props.row.name}`}>
-                  {tags.map((tag) => {
-                    const tagName = tag.tag_value ? `${tag.tag_key}=${tag.tag_value}` : tag.tag_key;
-                    return (
-                      <li key={tag.id} className="vuln-chip">
-                        <span className="vuln-code">
-                          <span className="vuln-sr-only">Tag key: </span>{tag.tag_key}
-                        </span>
-                        {tag.tag_value ? (
-                          <span className="vuln-code">
-                            <span aria-hidden="true">=</span><span className="vuln-sr-only">Tag value: </span>{tag.tag_value}
-                          </span>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="vuln-btn vuln-btn--ghost"
-                          aria-label={`Remove tag ${tagName} from ${props.row.name}`}
-                          onClick={() => delTag.mutate(tag.id)}
-                          disabled={delTag.isPending}
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </QueryState>
-              {delTag.isError ? (
-                <p className="vuln-error" role="alert">
-                  Could not remove the tag: {apiErrDetail(delTag.error)} The tag remains assigned; retry when ready.
-                </p>
-              ) : null}
+      <ButtonGroup className="systems-actions">
+        <Button type="button" variant="outline" size="sm" onClick={props.onEdit}>edit</Button>
+        <AlertDialog>
+          <AlertDialogTrigger render={<Button type="button" variant="destructive" size="sm" disabled={del.isPending} />}>
+            delete
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {props.row.name}?</AlertDialogTitle>
+              <AlertDialogDescription>The system will be removed from the registry. Recorded findings remain available.</AlertDialogDescription>
+            </AlertDialogHeader>
+            {del.isError ? <Alert variant="destructive"><AlertDescription>{apiErrDetail(del.error)}</AlertDescription></Alert> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={del.isPending}>cancel</AlertDialogCancel>
+              <AlertDialogAction variant="destructive" disabled={del.isPending} onClick={doDelete}>
+                {del.isPending ? "deleting \u2026" : "confirm"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </ButtonGroup>
+      {del.isError ? <Alert variant="destructive"><AlertTitle>Delete failed</AlertTitle><AlertDescription>{apiErrDetail(del.error)}</AlertDescription></Alert> : null}
 
-              <div className="vuln-form-grid">
-                <div className="vuln-field">
-                  <label className="vuln-field-label" htmlFor={keyId}>Tag key</label>
-                  {isAdmin && vocabQ.isError && vocabQ.data !== undefined ? (
-                    <QueryState error={vocabQ.error} onRetry={() => void vocabQ.refetch()} />
-                  ) : null}
-                  <QueryState
-                    loading={isAdmin && vocabQ.isLoading}
-                    error={isAdmin && vocabQ.isError && vocabQ.data === undefined ? vocabQ.error : null}
-                    onRetry={() => void vocabQ.refetch()}
-                  >
-                    {isAdmin ? (
-                      <select
-                        id={keyId}
-                        className="vuln-select"
-                        value={newKey}
-                        onChange={(event) => { setNewKey(event.target.value); setAssignError(null); }}
-                        aria-invalid={assignError !== null}
-                        aria-describedby={assignError ? assignErrorId : undefined}
-                      >
-                        <option value="">Select a tag key</option>
-                        {(vocabQ.data ?? []).map((entry) => <option key={entry.id} value={entry.tag_key}>{entry.tag_key}</option>)}
-                      </select>
-                    ) : (
-                      <input
-                        id={keyId}
-                        className="vuln-input vuln-input--code"
-                        type="text"
-                        value={newKey}
-                        onChange={(event) => { setNewKey(event.target.value); setAssignError(null); }}
-                        placeholder="Tag key"
-                        aria-invalid={assignError !== null}
-                        aria-describedby={assignError ? assignErrorId : undefined}
-                      />
-                    )}
-                  </QueryState>
-                </div>
-                <div className="vuln-field">
-                  <label className="vuln-field-label" htmlFor={valueId}>Tag value (optional)</label>
-                  <input
-                    id={valueId}
-                    className="vuln-input vuln-input--code"
-                    type="text"
-                    value={newValue}
-                    onChange={(event) => setNewValue(event.target.value)}
-                    aria-describedby={assignError ? assignErrorId : undefined}
-                  />
-                </div>
-              </div>
-              <div className="vuln-actions">
-                <button
+      {canAssign ? (
+        <section className="systems-detail__section" aria-label="System tags">
+          <h3 className="systems-detail__section-title">tags</h3>
+          <div className="systems-tags">
+            {tagsQ.isLoading ? (
+              <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
+            ) : tagsQ.isError ? (
+              <Alert variant="destructive"><AlertDescription>could not load tags {"\u2014"} {apiErrDetail(tagsQ.error)}</AlertDescription></Alert>
+            ) : (tagsQ.data ?? []).length === 0 ? (
+              <span className="systems-muted">no tags assigned.</span>
+            ) : (tagsQ.data ?? []).map((t) => (
+              <Badge key={t.id} variant="secondary" className="systems-tag">
+                <span>{t.tag_key + (t.tag_value ? "=" + t.tag_value : "")}</span>
+                <Button
                   type="button"
-                  className="vuln-btn vuln-btn--accent"
-                  onClick={doAssign}
-                  disabled={assign.isPending || newKey.trim() === ""}
+                  variant="ghost"
+                  size="icon-xs"
+                  title="remove tag"
+                  onClick={() => delTag.mutate(t.id, {
+                    onSuccess: () => toast.success(`tag ${t.tag_key} deleted`),
+                  })}
+                  disabled={delTag.isPending}
+                  className="systems-tag__remove"
+                  aria-label={`remove tag ${t.tag_key}`}
                 >
-                  {assign.isPending ? "Assigning…" : "Assign tag"}
-                </button>
-              </div>
-              {assignError ? (
-                <div id={assignErrorId} className="vuln-error" role="alert">
-                  <p style={{ margin: 0 }}>{assignError}</p>
-                  {isAdmin && assign422 ? (
-                    <button type="button" className="vuln-btn" onClick={props.onOpenVocabulary}>
-                      Manage vocabulary
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="vuln-stack" aria-labelledby={`system-${props.id}-heartbeat`}>
-            <h3 id={`system-${props.id}-heartbeat`} className="vuln-field-label" style={{ margin: 0 }}>SSH heartbeat</h3>
-            {heartbeatError !== null && hasHeartbeatData ? (
-              <QueryState
-                error={heartbeatError}
-                onRetry={() => { void connQ.refetch(); void hbQ.refetch(); }}
+                  <span aria-hidden="true">{"\u2715"}</span>
+                </Button>
+              </Badge>
+            ))}
+          </div>
+          <div className="systems-tag-form">
+            {isAdmin ? (
+              <Select
+                value={newKey || null}
+                onValueChange={(value: string | null) => { setNewKey(value ?? ""); setAssignError(null); }}
+              >
+                <SelectTrigger className="systems-tag-form__key" aria-label="tag key"><SelectValue placeholder="select tag key …" /></SelectTrigger>
+                <SelectContent>
+                  {(vocabQ.data ?? []).map((v) => <SelectItem key={v.id} value={v.tag_key}>{v.tag_key}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            ) : (
+              <Input
+                type="text"
+                value={newKey}
+                onChange={(e) => { setNewKey(e.target.value); setAssignError(null); }}
+                placeholder="tag key"
+                className="systems-tag-form__key"
+                aria-label="tag key"
               />
-            ) : null}
-            <QueryState
-              loading={connQ.isLoading || hbQ.isLoading}
-              error={hasHeartbeatData ? null : heartbeatError}
-              onRetry={() => { void connQ.refetch(); void hbQ.refetch(); }}
+            )}
+            <Input
+              type="text"
+              value={newValue}
+              onChange={(e) => setNewValue(e.target.value)}
+              placeholder="value (optional)"
+              className="systems-tag-form__value"
+              aria-label="tag value"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={doAssign}
+              disabled={assign.isPending || newKey.trim() === ""}
+              aria-busy={assign.isPending}
             >
-              <dl className="vuln-kv">
-                <dt>Connectivity</dt>
-                <dd>
-                  <StatusBadge
-                    value={connQ.data?.status ?? "unknown"}
-                    tone={connQ.data?.status === "reachable" ? "ok" : connQ.data?.status === "unreachable" ? "err" : "muted"}
-                  />
-                </dd>
-                <dt>Last probe</dt>
-                <dd>{connQ.data?.last_checked ? (
-                  <time dateTime={connQ.data.last_checked}>{connQ.data.last_checked.replace("T", " ")}</time>
-                ) : "—"}</dd>
-                <dt>Live probe</dt>
-                <dd>
-                  {hbQ.data ? (
-                    <StatusBadge value={hbQ.data.reachable ? "reachable" : "unreachable"} tone={hbQ.data.reachable ? "ok" : "err"} />
-                  ) : "—"}
-                </dd>
-                {hbQ.data?.latency_ms !== null && hbQ.data?.latency_ms !== undefined ? (
-                  <>
-                    <dt>Latency</dt>
-                    <dd className="vuln-numeric">{hbQ.data.latency_ms.toFixed(0)} ms</dd>
-                  </>
-                ) : null}
-                {hbQ.data?.checked_at ? (
-                  <>
-                    <dt>Checked at</dt>
-                    <dd><time dateTime={hbQ.data.checked_at}>{hbQ.data.checked_at.replace("T", " ")}</time></dd>
-                  </>
-                ) : null}
-                {hbQ.data?.error ? (
-                  <>
-                    <dt>Probe error</dt>
-                    <dd className="vuln-error">{hbQ.data.error}</dd>
-                  </>
-                ) : null}
-              </dl>
-            </QueryState>
-          </section>
+              {assign.isPending ? "assigning \u2026" : "assign"}
+            </Button>
+          </div>
+          {assignError ? (
+            <Alert variant="destructive">
+              <AlertDescription>{assignError}</AlertDescription>
+              {isAdmin && assign422 ? (
+                <AlertAction><Button type="button" variant="ghost" size="sm" onClick={props.onOpenVocabulary}>manage vocabulary</Button></AlertAction>
+              ) : null}
+            </Alert>
+          ) : null}
+          {delTag.isError ? (
+            <Alert variant="destructive"><AlertDescription>remove failed {"\u2014"} {apiErrDetail(delTag.error)}</AlertDescription></Alert>
+          ) : null}
+        </section>
+      ) : null}
 
-          <section className="vuln-stack" aria-labelledby={`system-${props.id}-findings`}>
-            <h3 id={`system-${props.id}-findings`} className="vuln-field-label" style={{ margin: 0 }}>
-              Recent findings{findingsQ.data ? ` (${findingsQ.data.total})` : ""}
-            </h3>
-            {findingsQ.isError && findingsQ.data ? (
-              <QueryState error={findingsQ.error} onRetry={() => void findingsQ.refetch()} />
-            ) : null}
-            <QueryState
-              loading={findingsQ.isLoading}
-              error={findingsQ.isError && !findingsQ.data ? findingsQ.error : null}
-              empty={!findingsQ.isError && findings.length === 0}
-              emptyTitle="No findings on this host"
-              emptyText="Recent vulnerability findings associated with this system will appear here."
-              onRetry={() => void findingsQ.refetch()}
-            >
-              <div className="vuln-table-region" role="region" aria-label={`Recent findings for ${props.row.name}`} tabIndex={0}>
-                <table className="vuln-table">
-                  <caption>Showing {findings.slice(0, 6).length} of {findingsQ.data?.total ?? findings.length} findings.</caption>
-                  <thead>
-                    <tr><th scope="col" className="vuln-identity">CVE</th><th scope="col">Package or asset</th><th scope="col">Severity</th></tr>
-                  </thead>
-                  <tbody>
-                    {findings.slice(0, 6).map((finding) => {
-                      const findingSeverity = normSev(finding.severity);
-                      return (
-                        <tr key={String(finding.id ?? finding.cve_id)}>
-                          <th scope="row" className="vuln-identity vuln-code">{finding.cve_id ?? "—"}</th>
-                          <td>{finding.package ?? "—"}</td>
-                          <td>{findingSeverity ? <SeverityBadge value={findingSeverity} /> : "—"}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </QueryState>
-          </section>
-
-          <section className="vuln-stack" aria-labelledby={`system-${props.id}-scans`}>
-            <h3 id={`system-${props.id}-scans`} className="vuln-field-label" style={{ margin: 0 }}>
-              Recent scans{scansQ.data ? ` (${scansQ.data.total})` : ""}
-            </h3>
-            {scansQ.isError && scansQ.data ? (
-              <QueryState error={scansQ.error} onRetry={() => void scansQ.refetch()} />
-            ) : null}
-            <QueryState
-              loading={scansQ.isLoading}
-              error={scansQ.isError && !scansQ.data ? scansQ.error : null}
-              empty={!scansQ.isError && scans.length === 0}
-              emptyTitle="No scans against this host"
-              emptyText="Recent scan runs associated with this system will appear here."
-              onRetry={() => void scansQ.refetch()}
-            >
-              <div className="vuln-table-region" role="region" aria-label={`Recent scans for ${props.row.name}`} tabIndex={0}>
-                <table className="vuln-table">
-                  <caption>Showing {scans.slice(0, 5).length} of {scansQ.data?.total ?? scans.length} scans.</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col" className="vuln-identity">Run ID</th>
-                      <th scope="col">Started</th>
-                      <th scope="col">Status</th>
-                      <th scope="col" className="vuln-numeric">Findings</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {scans.slice(0, 5).map((scan, index) => (
-                      <tr key={scan.run_id ?? index}>
-                        <th scope="row" className="vuln-identity vuln-code">{scan.run_id ?? "—"}</th>
-                        <td>{scan.created_at ? <time dateTime={scan.created_at}>{scan.created_at.replace("T", " ")}</time> : "—"}</td>
-                        <td>{scan.status ? <StatusBadge value={scan.status} /> : "—"}</td>
-                        <td className="vuln-numeric">{scan.finding_count ?? "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </QueryState>
-          </section>
+      <section className="systems-detail__section" aria-label="SSH heartbeat">
+        <h3 className="systems-detail__section-title">ssh heartbeat</h3>
+        <div className="systems-detail__grid">
+          <span className="systems-detail__label">connectivity</span>
+          <span className="systems-detail__value">
+            <StatusBadge value={connectivity} tone={connQ.isError ? "err" : connectionTone(connectivity)} />
+          </span>
+          <span className="systems-detail__label">last probe</span>
+          <span className="systems-detail__value">{connQ.data?.last_checked ?? "Not recorded"}</span>
+          <span className="systems-detail__label">live</span>
+          <span className="systems-detail__value"><StatusBadge value={live} tone={liveTone} /></span>
+          {hbQ.data?.latency_ms !== null && hbQ.data?.latency_ms !== undefined ? (
+            <>
+              <span className="systems-detail__label">latency</span>
+              <span className="systems-detail__value systems-detail__value--numeric">{hbQ.data.latency_ms.toFixed(0) + " ms"}</span>
+            </>
+          ) : null}
+          {hbQ.data?.error ? (
+            <>
+              <span className="systems-detail__label">error</span>
+              <span className="systems-detail__value systems-detail__value--error">{hbQ.data.error}</span>
+            </>
+          ) : null}
         </div>
-      </Panel>
-    </div>
+      </section>
+
+      <section className="systems-detail__section" aria-label="Recent findings">
+        <h3 className="systems-detail__section-title">
+          recent findings {findingsQ.data ? "(" + findingsQ.data.total + ")" : ""}
+        </h3>
+        <div className="systems-sublist">
+          {findingsQ.isLoading ? (
+            <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
+          ) : findingsQ.isError ? (
+            <Alert variant="destructive"><AlertDescription>could not load findings {"\u2014"} {apiErrDetail(findingsQ.error)}</AlertDescription></Alert>
+          ) : (findingsQ.data?.items ?? []).length === 0 ? (
+            <span className="systems-muted">no findings on this host.</span>
+          ) : (findingsQ.data?.items ?? []).slice(0, 6).map((f) => (
+            <div key={String(f.id ?? f.cve_id)} className="systems-sublist__row systems-sublist__row--findings">
+              <span className="systems-sublist__key">{f.cve_id ?? "Not recorded"}</span>
+              <span className="systems-sublist__value">{f.package ?? "Not recorded"}</span>
+              <span>{f.severity ? <SeverityBadge value={f.severity} /> : <span className="systems-missing">Not recorded</span>}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="systems-detail__section" aria-label="Recent scans">
+        <h3 className="systems-detail__section-title">
+          recent scans {scansQ.data ? "(" + scansQ.data.total + ")" : ""}
+        </h3>
+        <div className="systems-sublist">
+          {scansQ.isLoading ? (
+            <span className="systems-muted inline-flex items-center gap-2" role="status"><Spinner /> loading {"\u2026"}</span>
+          ) : scansQ.isError ? (
+            <Alert variant="destructive"><AlertDescription>could not load scans {"\u2014"} {apiErrDetail(scansQ.error)}</AlertDescription></Alert>
+          ) : (scansQ.data?.items ?? []).length === 0 ? (
+            <span className="systems-muted">no scans against this host.</span>
+          ) : (scansQ.data?.items ?? []).slice(0, 5).map((sc, i) => (
+            <div key={sc.run_id ?? i} className="systems-sublist__row systems-sublist__row--scans">
+              <span className="systems-sublist__value systems-sublist__key">{sc.run_id ?? "Not recorded"}</span>
+              <StatusBadge value={sc.status ?? "Not recorded"} />
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
   );
 }
-
 
 export default SystemsSection;

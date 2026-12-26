@@ -6,10 +6,11 @@ Exposes the task queue lifecycle surface:
 - POST /tasks/{task_id}/cancel   -- cancel a non-terminal task
 - POST /tasks/{task_id}/resume   -- resume a PAUSED task (MOD-09/D-11)
 - GET  /tasks/{task_id}/events   -- SSE stream from Redis Streams (TASK-08/09)
+- GET  /tasks/{task_id}/result   -- durable JSON result of a task (404 until stored)
+- GET  /tasks/{task_id}/artifact -- durable PDF artifact of a task (404 until stored)
 - GET  /tasks/queue-depth        -- admin: task counts by status (OPS-04)
 - POST /tasks/drain              -- admin: pause new submissions (OPS-05)
 - POST /tasks/requeue-failed     -- admin: requeue recent failures (OPS-05)
-- POST /task                     -- submit freeform task (TASK-01, D-09)
 
 All endpoints require authentication (Bearer JWT).
 List/get queries are scoped by group_id unless the caller is admin (D-22/MOD-13).
@@ -20,58 +21,63 @@ SSE endpoint:
    then streams new events via stream_events() (D-17/TASK-09 late-connect)
 3. If Redis is not configured: returns a single informational SSE event and closes
 
-POST /task:
-- Requires operator+ role (D-15)
-- Wraps TaskQueue.submit() in asyncio.to_thread() per HANG-03 (sync call from async def)
-- Returns 503 if platform is not initialized
-
 Ownership: Platform API layer -- not module-specific.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_role, require_user_or_api_key
+from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import (
     AUDIT_ACTION_TASK_CANCEL,
     AUDIT_ACTION_TASK_RESUME,
-    AUDIT_ACTION_TASK_SUBMIT,
     AUDIT_STAGE_TASK,
-    AUDIT_STATUS_COMPLETED,
     MEDIA_TYPE_SSE,
     MODULE_ID_PLATFORM,
     ROLE_ADMIN,
-    ROLE_OPERATOR,
-    TRACK_PLATFORM,
 )
 from aila.api.limiter import limiter
 from aila.api.metrics import ACTIVE_SSE
-from aila.api.schemas.envelope import DataEnvelope
+from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
 from aila.api.schemas.tasks import (
     DrainQueueResponse,
     TaskActionResponse,
-    TaskCreateRequest,
-    TaskListResponse,
     TaskResponse,
-    TaskSubmitResponse,
+    TaskResumeRequest,
 )
 from aila.api.schemas.transitions import TransitionView
+from aila.config import get_settings
+from aila.platform.contracts import JsonObject
+from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
+from aila.platform.modules.protocol import TaskControlContext
 from aila.platform.services.audit import record_audit_event
 from aila.platform.services.redis_pool import pool_available
+from aila.platform.services.runtime import run_blocking_io
+from aila.platform.tasks.artifacts import (
+    TASK_ARTIFACT_SCOPE,
+    TASK_PDF_ARTIFACT_TYPE,
+    TASK_RESULT_ARTIFACT_TYPE,
+)
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.platform.tasks.storage import TaskRepository
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import WorkflowStateTransition
+from aila.storage.db_models import (
+    ArtifactRecord,
+    ReportArtifactRecord,
+    WorkflowStateCursor,
+    WorkflowStateTransition,
+)
 
-__all__ = ["router", "task_submit_router"]
+__all__ = ["router"]
 
 _log = logging.getLogger(__name__)
 _TRANSITIONS_LIMIT = 500  # safety cap -- prevents unbounded reads on high-retry runs
@@ -83,12 +89,83 @@ router = APIRouter(
 )
 
 
-def _record_to_response(record: TaskRecord) -> TaskResponse:
+def _available_pdf_task_ids(rows: list[tuple[str, str]]) -> set[str]:
+    """Return only task ids whose PDF passes the same confinement check as download."""
+    return {
+        task_id
+        for task_id, stored_path in rows
+        if _confined_task_pdf_path(stored_path) is not None
+    }
+
+
+async def _task_output_availability(
+    session: Any,
+    task_ids: list[str],
+) -> dict[str, tuple[bool, bool, bool]]:
+    """Bulk-load checkpoint, durable result, and PDF availability for a task page."""
+    if not task_ids:
+        return {}
+    checkpoint_ids = set(
+        (
+            await session.exec(
+                select(WorkflowStateCursor.run_id).where(
+                    WorkflowStateCursor.run_id.in_(task_ids)  # type: ignore[union-attr]
+                )
+            )
+        ).all()
+    )
+    result_rows = (
+        await session.exec(
+            select(ArtifactRecord.run_id).where(
+                ArtifactRecord.run_id.in_(task_ids),  # type: ignore[union-attr]
+                ArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                ArtifactRecord.artifact_type == TASK_RESULT_ARTIFACT_TYPE,
+            )
+        )
+    ).all()
+    result_ids = {task_id for task_id in result_rows if task_id is not None}
+    pdf_rows = [
+        (task_id, stored_path)
+        for task_id, stored_path in (
+            await session.exec(
+                select(ReportArtifactRecord.run_id, ReportArtifactRecord.path).where(
+                    ReportArtifactRecord.run_id.in_(task_ids),  # type: ignore[union-attr]
+                    ReportArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                    ReportArtifactRecord.artifact_type == TASK_PDF_ARTIFACT_TYPE,
+                )
+            )
+        ).all()
+    ]
+    pdf_ids = (
+        await run_blocking_io(_available_pdf_task_ids, pdf_rows)
+        if pdf_rows
+        else set()
+    )
+    return {
+        task_id: (
+            task_id in checkpoint_ids,
+            task_id in result_ids,
+            task_id in pdf_ids,
+        )
+        for task_id in task_ids
+    }
+
+
+def _record_to_response(
+    record: TaskRecord,
+    *,
+    has_checkpoint: bool,
+    has_result: bool,
+    has_artifact: bool,
+) -> TaskResponse:
     return TaskResponse(
         task_id=record.id,
         track=record.track,
         status=record.status,
         user_id=record.user_id,
+        owner_user_id=record.owner_user_id,
+        execution_user_id=record.execution_user_id,
+        icuhub_grant_id=record.icuhub_grant_id,
         group_id=record.group_id,
         fn_path=record.fn_path,
         fn_module=record.fn_module,
@@ -97,16 +174,15 @@ def _record_to_response(record: TaskRecord) -> TaskResponse:
         completed_at=record.completed_at,
         heartbeat_at=record.heartbeat_at,
         error=record.error,
-        # Phase 179: cursor column dropped; state lives in
-        # workflow_state_cursor. Always False until Phase 180 wires a
-        # workflow-cursor lookup for the schema field.
-        has_checkpoint=False,
+        has_checkpoint=has_checkpoint,
+        has_result=has_result,
+        has_artifact=has_artifact,
     )
 
 
 @router.get(
     "",
-    response_model=TaskListResponse,
+    response_model=DataEnvelope[list[TaskResponse]],
     summary="List tasks visible to the authenticated user",
 )
 async def list_tasks(
@@ -124,18 +200,18 @@ async def list_tasks(
         description="Row offset for pagination",
     ),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskListResponse:
-    """Return all tasks visible to the authenticated user.
+) -> DataEnvelope[list[TaskResponse]]:
+    """Return one bounded page and the unpaginated matching-task total.
 
     Admin role sees all tasks. Other roles see only tasks in their group_id.
-    Optional track and status query parameters narrow the result set.
-    Pagination is bounded by ``TaskRepository.LIST_PAGE_MAX`` (#40-6) so a
-    long-lived deployment cannot force a full-table load through the API.
+    Optional track and status query parameters narrow both queries identically.
     """
 
-    async def _query() -> list[TaskRecord]:
+    async def _query() -> tuple[
+        list[TaskRecord], int, dict[str, tuple[bool, bool, bool]]
+    ]:
         async with async_session_scope() as session:
-            return await TaskRepository.list_for_user(
+            records = await TaskRepository.list_for_user(
                 session,
                 auth,
                 track=track,
@@ -143,15 +219,53 @@ async def list_tasks(
                 limit=limit,
                 offset=offset,
             )
+            total = await TaskRepository.count_for_user(
+                session,
+                auth,
+                track=track,
+                status=task_status,
+            )
+            availability = await _task_output_availability(
+                session, [record.id for record in records]
+            )
+            return records, total, availability
 
-    records = await _query()
-    return TaskListResponse(
-        tasks=[_record_to_response(r) for r in records],
-        total=len(records),
-    )
+    records, total, availability = await _query()
+    page: list[TaskResponse] = []
+    for record in records:
+        has_checkpoint, has_result, has_artifact = availability[record.id]
+        page.append(
+            _record_to_response(
+                record,
+                has_checkpoint=has_checkpoint,
+                has_result=has_result,
+                has_artifact=has_artifact,
+            )
+        )
+    meta = PaginatedMeta(total=total, offset=offset, limit=limit).model_dump()
+    return DataEnvelope(data=page, meta=meta)
 
 
 # ---- Admin queue management helpers (OPS-04/OPS-05) ----
+
+
+async def _require_platform_admin(
+    ctx: AuthContext = Depends(require_user_or_api_key),
+) -> AuthContext:
+    """#433: queue depth, drain, and requeue act on the task queue every team
+    shares, so a permanent team admin is refused; explicit platform-admin
+    identity may run them, matching admin_dead_letter."""
+    if ctx.role != ROLE_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
+        )
+    if not ctx.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Task queue administration is restricted to god-tier administrators.",
+        )
+    return ctx
 
 
 def _get_task_queue(request: Request):  # type: ignore[return]
@@ -176,50 +290,67 @@ def _get_task_queue(request: Request):  # type: ignore[return]
     return TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
 
 
-@limiter.limit("10/minute")
 @router.get(
     "/queue-depth",
     response_model=DataEnvelope[dict[str, int]],
     summary="Get queue depth by status",
 )
+@limiter.limit("10/minute")
 async def get_queue_depth(
     request: Request,
-    auth: AuthContext = Depends(require_role(ROLE_ADMIN)),
+    auth: AuthContext = Depends(_require_platform_admin),
 ) -> DataEnvelope[dict[str, int]]:
-    """Return task counts grouped by status. Admin only."""
+    """Return task counts grouped by status. God-tier admin only."""
     queue = _get_task_queue(request)
     depth = await queue.depth()
     return DataEnvelope(data=depth)
 
 
-@limiter.limit("5/minute")
 @router.post(
     "/drain",
     response_model=DataEnvelope[DrainQueueResponse],
     summary="Drain queue - stop new submissions",
 )
+@limiter.limit("5/minute")
 async def drain_queue(
     request: Request,
-    auth: AuthContext = Depends(require_role(ROLE_ADMIN)),
+    auth: AuthContext = Depends(_require_platform_admin),
 ) -> DataEnvelope[DrainQueueResponse]:
-    """Pause new task submissions and return pending task count. Admin only."""
+    """Reject new task submissions from every caller until undrained; return
+    the queued task count. God-tier admin only."""
     queue = _get_task_queue(request)
     pending = await queue.drain()
     return DataEnvelope(data=DrainQueueResponse(pending=pending, draining=True))
 
 
+@router.post(
+    "/undrain",
+    response_model=DataEnvelope[DrainQueueResponse],
+    summary="Lift a drain - accept new submissions again",
+)
 @limiter.limit("5/minute")
+async def undrain_queue(
+    request: Request,
+    auth: AuthContext = Depends(_require_platform_admin),
+) -> DataEnvelope[DrainQueueResponse]:
+    """Accept new task submissions again and return the queued task count. God-tier admin only."""
+    queue = _get_task_queue(request)
+    pending = await queue.undrain()
+    return DataEnvelope(data=DrainQueueResponse(pending=pending, draining=False))
+
+
 @router.post(
     "/requeue-failed",
     response_model=DataEnvelope[dict[str, int]],
     summary="Requeue recently failed tasks",
 )
+@limiter.limit("5/minute")
 async def requeue_failed_tasks(
     request: Request,
-    auth: AuthContext = Depends(require_role(ROLE_ADMIN)),
+    auth: AuthContext = Depends(_require_platform_admin),
     max_age_hours: int = Query(default=24, ge=1, le=168),
 ) -> DataEnvelope[dict[str, int]]:
-    """Requeue tasks that failed within max_age_hours. Admin only."""
+    """Requeue tasks that failed within max_age_hours. God-tier admin only."""
     queue = _get_task_queue(request)
     count = await queue.requeue_failed(max_age_hours=max_age_hours)
     return DataEnvelope(data={"requeued": count})
@@ -228,49 +359,115 @@ async def requeue_failed_tasks(
 # ---- Per-task endpoints (must be after static paths to avoid route conflicts) ----
 
 
+def _task_kwargs(record: TaskRecord) -> JsonObject:
+    """Decode task kwargs for module policies without exposing payload contents."""
+    try:
+        kwargs = json.loads(record.kwargs_json)
+    except (TypeError, ValueError) as exc:
+        _log.warning(
+            "Ignoring malformed task kwargs during cancellation; task_id=%s error=%s",
+            record.id,
+            type(exc).__name__,
+        )
+        return {}
+    if isinstance(kwargs, dict):
+        return kwargs
+    _log.warning(
+        "Ignoring non-object task kwargs during cancellation; task_id=%s payload_type=%s",
+        record.id,
+        type(kwargs).__name__,
+    )
+    return {}
+
+
+def _external_cancel_detail(request: Request, task_id: str, record: TaskRecord) -> str | None:
+    """Return the operator detail when the task's module handles cancellation outside the generic path."""
+    platform = getattr(request.app.state, "platform", None)
+    if platform is None:
+        return None
+    policy = platform.runtime.module_registry.task_control_policy_for(record.fn_module)
+    if policy is None:
+        return None
+    context = TaskControlContext(
+        task_id=task_id,
+        fn_path=record.fn_path,
+        fn_module=record.fn_module,
+        track=record.track,
+        kwargs=_task_kwargs(record),
+    )
+    result = policy.resolve_cancellation(context)
+    return None if result is None else result.detail
+
+
 @router.get(
     "/{task_id}",
-    response_model=TaskResponse,
+    response_model=DataEnvelope[TaskResponse],
     summary="Get a single task by ID",
 )
 async def get_task(
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskResponse:
+) -> DataEnvelope[TaskResponse]:
     """Return a single task visible to the authenticated user.
 
     Raises 404 if the task does not exist or is not accessible to the caller.
+    """
+
+    async def _fetch() -> tuple[TaskRecord | None, tuple[bool, bool, bool]]:
+        async with async_session_scope() as session:
+            record = await TaskRepository.get_for_user(session, task_id, auth)
+            if record is None:
+                return None, (False, False, False)
+            availability = await _task_output_availability(session, [task_id])
+            return record, availability[task_id]
+
+    record, (has_checkpoint, has_result, has_artifact) = await _fetch()
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
+        )
+    return DataEnvelope(
+        data=_record_to_response(
+            record,
+            has_checkpoint=has_checkpoint,
+            has_result=has_result,
+            has_artifact=has_artifact,
+        )
+    )
+
+
+@router.post(
+    "/{task_id}/cancel",
+    response_model=DataEnvelope[TaskActionResponse],
+    summary="Cancel a non-terminal task",
+)
+@limiter.limit("60/minute")
+async def cancel_task(
+    request: Request,
+    task_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[TaskActionResponse]:
+    """Mark a non-terminal task as CANCELLED.
+
+    Returns 409 Conflict if the task is already in a terminal state
+    (done, failed, cancelled) or 404 if not found / not accessible.
     """
 
     async def _fetch() -> TaskRecord | None:
         async with async_session_scope() as session:
             return await TaskRepository.get_for_user(session, task_id, auth)
 
+    # A module may declare its tasks cancellable only through its own surface; the
+    # registered policy decides. Tasks of unregistered modules keep default cancellation.
     record = await _fetch()
-    if record is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
-        )
-    return _record_to_response(record)
-
-
-@limiter.limit("60/minute")
-@router.post(
-    "/{task_id}/cancel",
-    response_model=TaskActionResponse,
-    summary="Cancel a non-terminal task",
-)
-async def cancel_task(
-    request: Request,
-    task_id: str,
-    auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskActionResponse:
-    """Mark a non-terminal task as CANCELLED.
-
-    Returns 409 Conflict if the task is already in a terminal state
-    (done, failed, cancelled) or 404 if not found / not accessible.
-    """
+    if record is not None:
+        external_detail = _external_cancel_detail(request, task_id, record)
+        if external_detail is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=external_detail,
+            )
 
     async def _cancel() -> bool:
         # #63: set_cancelled no longer commits its own session -- the caller
@@ -321,20 +518,23 @@ async def cancel_task(
 
     await _audit_cancel()
 
-    return TaskActionResponse(task_id=task_id, status=TaskStatus.CANCELLED)
+    return DataEnvelope(
+        data=TaskActionResponse(task_id=task_id, status=TaskStatus.CANCELLED)
+    )
 
 
-@limiter.limit("60/minute")
 @router.post(
     "/{task_id}/resume",
-    response_model=TaskActionResponse,
+    response_model=DataEnvelope[TaskActionResponse],
     summary="Resume a paused task (MOD-09)",
 )
+@limiter.limit("60/minute")
 async def resume_task(
     request: Request,
     task_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> TaskActionResponse:
+    body: TaskResumeRequest | None = None,
+) -> DataEnvelope[TaskActionResponse]:
     """Transition a PAUSED task back to QUEUED (MOD-09/D-11).
 
     Returns 409 Conflict if the task is not in PAUSED state.
@@ -343,9 +543,25 @@ async def resume_task(
 
     async def _resume() -> bool:
         async with async_session_scope() as session:
-            return await TaskRepository.set_queued_from_paused(session, task_id, auth)
+            return await TaskRepository.set_queued_from_paused(
+                session,
+                task_id,
+                auth,
+                icuhub_grant_id=body.icuhub_grant_id if body is not None else None,
+            )
 
-    updated = await _resume()
+    from aila.platform.services.icuhub import IcuHubPrincipalError
+
+    try:
+        updated = await _resume()
+    except IcuHubPrincipalError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"{type(exc).__name__}: personal resume requires the "
+                "resumer's own active ICUHUB grant"
+            ),
+        ) from exc
     if not updated:
         async def _exists() -> bool:
             async with async_session_scope() as session:
@@ -378,15 +594,17 @@ async def resume_task(
 
     await _audit_resume()
 
-    return TaskActionResponse(task_id=task_id, status=TaskStatus.QUEUED)
+    return DataEnvelope(
+        data=TaskActionResponse(task_id=task_id, status=TaskStatus.QUEUED)
+    )
 
 
-@limiter.limit("60/minute")
 @router.get(
     "/{task_id}/transitions",
     response_model=DataEnvelope[list[TransitionView]],
     summary="List workflow state transitions for a task (Phase 181)",
 )
+@limiter.limit("60/minute")
 async def list_task_transitions(
     request: Request,
     task_id: str,
@@ -422,6 +640,116 @@ async def list_task_transitions(
     return DataEnvelope(data=[TransitionView.from_model(r) for r in rows])
 
 
+def _confined_task_pdf_path(stored_path: str) -> Path | None:
+    """Resolve an available task PDF, rejecting paths outside report_dir.
+
+    Symlinks are resolved before the containment check, so a link that points
+    outside the report directory is refused the same way as a traversal path.
+    """
+    try:
+        root = get_settings().report_dir.resolve()
+        candidate = Path(stored_path).resolve()
+        available = candidate.parent == root and candidate.is_file()
+    except (OSError, RuntimeError) as exc:
+        _log.warning(
+            "task PDF path rejected stored_path=%r error=%s: %s",
+            stored_path,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+    return candidate if available else None
+
+
+@router.get(
+    "/{task_id}/result",
+    response_model=DataEnvelope[dict[str, Any]],
+    summary="Return the durable JSON result of a task",
+)
+@limiter.limit("60/minute")
+async def get_task_result(
+    request: Request,
+    task_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[dict[str, Any]]:
+    """Return the JSON result stored for a task.
+
+    Authorization follows GET /tasks/{id}. Returns 404 when the task is not
+    visible to the caller or no result has been stored for it.
+    """
+    del request  # required by rate-limiter signature
+    async with async_session_scope() as session:
+        record = await TaskRepository.get_for_user(session, task_id, auth)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
+            )
+        artifact = (
+            await session.exec(
+                select(ArtifactRecord).where(
+                    ArtifactRecord.run_id == task_id,
+                    ArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                    ArtifactRecord.artifact_type == TASK_RESULT_ARTIFACT_TYPE,
+                )
+            )
+        ).first()
+    if artifact is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No result has been stored for task {task_id!r}.",
+        )
+    return DataEnvelope(data=json.loads(artifact.body))
+
+
+@router.get(
+    "/{task_id}/artifact",
+    response_class=FileResponse,
+    summary="Download the durable PDF artifact of a task",
+)
+@limiter.limit("60/minute")
+async def get_task_artifact(
+    request: Request,
+    task_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> FileResponse:
+    """Stream the PDF stored for a task.
+
+    Authorization follows GET /tasks/{id}. Returns 404 until both the artifact
+    row and its file exist, and whenever the stored path is not confined to
+    the configured report directory.
+    """
+    del request  # required by rate-limiter signature
+    async with async_session_scope() as session:
+        record = await TaskRepository.get_for_user(session, task_id, auth)
+        if record is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
+            )
+        artifact = (
+            await session.exec(
+                select(ReportArtifactRecord).where(
+                    ReportArtifactRecord.run_id == task_id,
+                    ReportArtifactRecord.scope == TASK_ARTIFACT_SCOPE,
+                    ReportArtifactRecord.artifact_type == TASK_PDF_ARTIFACT_TYPE,
+                )
+            )
+        ).first()
+    if artifact is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No PDF artifact has been stored for task {task_id!r}.",
+        )
+    pdf_path = await run_blocking_io(_confined_task_pdf_path, artifact.path)
+    if pdf_path is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task artifact file is not available.",
+        )
+    return FileResponse(pdf_path, media_type="application/pdf")
+
+
 @router.get(
     "/{task_id}/events",
     summary="Stream task progress events via SSE (TASK-08/09)",
@@ -449,25 +777,36 @@ async def list_task_transitions(
 async def stream_task_events(
     task_id: str,
     request: Request,
-    last_id: str = Query(default="0", description="Redis Stream ID to start from (default '0' = all events)"),
+    last_id: str | None = Query(
+        default=None,
+        description=(
+            "Redis Stream ID to resume after. Overrides the Last-Event-ID header when given; "
+            "omit both to replay all events ('0')."
+        ),
+    ),
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> StreamingResponse:
     """Stream task progress events using Server-Sent Events.
 
     Verifies the caller has access to the task, then:
-    1. Replays all events from last_id via catchup() (late-connect replay)
+    1. Replays all events after the resume cursor via catchup() (late-connect replay)
     2. Streams new events via stream_events() (blocking generator, 30s ping keepalive)
+
+    The resume cursor is the ``last_id`` query argument when supplied, else the
+    ``Last-Event-ID`` header, else ``'0'`` (see ``resolve_stream_cursor``).
 
     If Redis is not configured, returns a single informational SSE message.
 
     Returns text/event-stream response for use with EventSource API.
     """
+    from aila.api.sse_cursor import resolve_stream_cursor
     from aila.api.sse_gate import enforce_sse_cap
 
     # #60 global SSE ceiling: refuse new streams when ACTIVE_SSE is at
     # or above the configured cap. Runs before the DB fetch so a runaway
     # reconnect burst does not pay any DB cost either.
     enforce_sse_cap()
+    cursor = resolve_stream_cursor(last_id, request.headers.get("last-event-id"))
 
     # Verify task exists and is accessible before opening the stream
     async def _fetch_task() -> TaskRecord | None:
@@ -520,9 +859,9 @@ async def stream_task_events(
             # Each progress frame carries its Redis stream id on an ``id:``
             # line so a reconnecting client resumes with ``last_id`` and the
             # live read starts after the newest replayed id (no duplicates).
-            resume_from = last_id
+            resume_from = cursor
             try:
-                catchup_events = await stream.catchup(task_id, last_id)
+                catchup_events = await stream.catchup(task_id, cursor)
                 for event_id, event in catchup_events:
                     yield f"id: {event_id}\ndata: {json.dumps(event)}\n\n"
                     resume_from = event_id
@@ -562,67 +901,3 @@ async def stream_task_events(
         },
     )
 
-
-task_submit_router = APIRouter(
-    prefix="",
-    tags=["tasks"],
-    dependencies=[Depends(require_user_or_api_key)],
-)
-
-
-@limiter.limit("10/hour")
-@task_submit_router.post(
-    "/task",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=TaskSubmitResponse,
-    summary="Submit freeform task",
-    description=(
-        "Submit a freeform query to AILAPlatform.handle() via task queue (TASK-01, D-09). "
-        "Returns 202 Accepted with run_id. Client polls GET /tasks/{run_id} for status. "
-        "Per HANG-03: TaskQueue.submit() is sync; wrapped in asyncio.to_thread(). "
-        "Returns 503 if platform is not initialized. Requires operator+ role."
-    ),
-)
-async def submit_task(
-    req: TaskCreateRequest,
-    request: Request,
-    auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
-) -> TaskSubmitResponse:
-    platform = getattr(request.app.state, "platform", None)
-    if platform is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Platform not initialized -- check server logs for startup errors and restart the API server",
-        )
-
-    def _submit() -> str:
-        handle = platform.task_queue.submit(
-            track=TRACK_PLATFORM,
-            fn=platform.handle,
-            kwargs={"query": req.query_text},
-            user_id=auth.user_id,
-            group_id=auth.role,
-            team_id=auth.team_id,
-        )
-        return str(handle.task_id)
-
-    task_id = await asyncio.to_thread(_submit)
-
-    async def _audit_submit() -> None:
-        async with async_session_scope() as session:
-            record_audit_event(
-                session,
-                run_id=task_id,
-                stage=AUDIT_STAGE_TASK,
-                action=AUDIT_ACTION_TASK_SUBMIT,
-                status=AUDIT_STATUS_COMPLETED,
-                target=task_id,
-                user_id=auth.user_id,
-                team_id=auth.team_id,
-                details={"query": req.query_text[:200]},
-            )
-            await session.commit()
-
-    await _audit_submit()
-
-    return TaskSubmitResponse(run_id=task_id, status="submitted")

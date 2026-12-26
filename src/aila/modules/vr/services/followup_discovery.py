@@ -87,7 +87,6 @@ async def _enqueue_vr_investigate(
         track="vr",
         fn=run_vr_investigate,
         kwargs={"investigation_id": child_investigation_id},
-        user_id="system",
         group_id=_VR_ENQUEUE_GROUP,
         team_id=team_id,
     )

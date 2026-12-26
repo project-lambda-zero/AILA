@@ -64,8 +64,9 @@ def test_zip_with_several_top_level_entries_uses_extraction_root(tmp_path: Path)
     assert (root / "b" / "y.c").is_file()
 
 
-def test_tar_gz_extracts(tmp_path: Path) -> None:
-    archive = _write_tar_gz(tmp_path / "p.tar.gz", {"p/lib.c": b"lib"})
+@pytest.mark.parametrize("suffix", [".tar.gz", ".tgz"])
+def test_tar_gz_extracts(tmp_path: Path, suffix: str) -> None:
+    archive = _write_tar_gz(tmp_path / f"p{suffix}", {"p/lib.c": b"lib"})
     root = extract_source_archive(archive, tmp_path / "out", **_LIMITS)
     assert (root / "lib.c").read_bytes() == b"lib"
 

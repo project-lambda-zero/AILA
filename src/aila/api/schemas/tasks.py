@@ -1,8 +1,7 @@
 """Task API response schemas.
 
 Pydantic models for the task queue REST API surface:
-- TaskResponse: Single task status with all lifecycle fields
-- TaskListResponse: Scoped list of tasks with total count
+- TaskResponse: Single task status with lifecycle and durable-output fields
 - TaskEventData: SSE event payload for progress streaming (TASK-08/09)
 
 Ownership: Platform API layer -- not module-specific.
@@ -22,9 +21,8 @@ __all__ = [
     "ScanSubmissionRequest",
     "ScanStatusResponse",
     "TaskActionResponse",
-    "TaskCreateRequest",
-    "TaskListResponse",
     "TaskResponse",
+    "TaskResumeRequest",
     "TaskSubmitResponse",
 ]
 
@@ -36,9 +34,8 @@ class TaskResponse(APIModel):
     (started_at, completed_at, heartbeat_at, error) are None until the
     relevant lifecycle transition occurs.
 
-    has_checkpoint indicates whether a workflow cursor snapshot exists
-    for this run (Phase 179: sourced from ``workflow_state_cursor``;
-    Phase 180 wires the lookup).
+    has_checkpoint indicates whether a workflow_state_cursor row exists
+    for this run.
     """
 
     task_id: str = Field(description="TaskRecord UUID")
@@ -46,7 +43,10 @@ class TaskResponse(APIModel):
     status: Literal[
         "queued", "waiting", "running", "paused", "done", "failed", "cancelled", "dead_letter"
     ] = Field(description="Task lifecycle status")
-    user_id: str = Field(description="User ID from ApiKeyRecord.id (D-21)")
+    user_id: str = Field(description="Legacy attribution; the execution user for new personal tasks")
+    owner_user_id: str | None = Field(default=None, description="Immutable human task owner")
+    execution_user_id: str | None = Field(default=None, description="Human principal executing this task")
+    icuhub_grant_id: str | None = Field(default=None, description="Opaque ICUHUB grant selected for execution")
     group_id: str | None = Field(
         default=None,
         description="Group ID from ApiKeyRecord.role (D-21). Tolerant of NULL for legacy rows and system-submitted tasks.",
@@ -61,30 +61,31 @@ class TaskResponse(APIModel):
     has_checkpoint: bool = Field(
         description="True if a checkpoint snapshot is stored (MOD-12: resume from checkpoint)"
     )
-
-
-class TaskListResponse(APIModel):
-    """Scoped list of tasks for the authenticated user.
-
-    tasks contains all records visible to the requesting user's group_id
-    (D-22/MOD-13: admin sees all, others see their group only).
-    """
-
-    tasks: list[TaskResponse]
-    total: int = Field(description="Total number of matching tasks")
-
-
-class TaskCreateRequest(APIModel):
-    """Request body for POST /task freeform query (D-09, TASK-01)."""
-
-    query_text: str = Field(..., min_length=1, description="Freeform query text for AILAPlatform.handle()")
+    has_result: bool = Field(
+        default=False,
+        description="True only when the task's durable JSON result row is available",
+    )
+    has_artifact: bool = Field(
+        default=False,
+        description="True only when the task's confined durable PDF artifact file is available",
+    )
 
 
 class TaskSubmitResponse(APIModel):
-    """Response for POST /task and POST /analyze (ASYNC-01, TASK-01)."""
+    """Response for POST /analyze (ASYNC-01, TASK-01)."""
 
     run_id: str
     status: Literal["submitted"] = "submitted"
+
+
+class TaskResumeRequest(APIModel):
+    """Explicit grant selection for resuming a personal task.
+
+    System and historical tasks may omit the body. Personal tasks require the
+    resumer's own active grant; the task's previous grant is never reused.
+    """
+
+    icuhub_grant_id: str = Field(min_length=1)
 
 
 class TaskActionResponse(APIModel):
@@ -98,13 +99,14 @@ class TaskActionResponse(APIModel):
 
 
 class DrainQueueResponse(APIModel):
-    """Response for POST /tasks/drain (OPS-05).
+    """Response for POST /tasks/drain and POST /tasks/undrain (OPS-05, #434).
 
-    Returns the number of pending tasks and whether draining is active.
+    Returns the number of queued tasks and whether the deployment-wide drain is
+    in effect after the call.
     """
 
     pending: int = Field(description="Number of tasks still pending in the queue")
-    draining: bool = Field(description="Whether the queue is now in draining mode")
+    draining: bool = Field(description="Whether new submissions are now rejected for every caller")
 
 
 class ScanStatusResponse(APIModel):

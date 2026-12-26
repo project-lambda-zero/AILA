@@ -1,7 +1,7 @@
 """Health and status endpoints for the AILA REST API.
 
-GET /health  -- DB + module checks, no auth required (D-15: never 503)
-GET /status  -- version + uptime, no auth required
+GET /health  -- enveloped DB + module checks, no auth required (D-15: never 503)
+GET /status  -- enveloped version + uptime, no auth required
 
 These endpoints are intentionally on an unprotected router. Load balancers
 and monitoring tools must be able to check health without an API key.
@@ -53,6 +53,13 @@ def _module_registry_from(request: Request) -> Any | None:
     if runtime is None:
         return None
     return getattr(runtime, "module_registry", None)
+
+
+def _config_registry_from(request: Request) -> Any | None:
+    """Pull the platform's config registry off the FastAPI app state (see above)."""
+    platform = getattr(request.app.state, "platform", None)
+    runtime = getattr(platform, "runtime", None)
+    return getattr(runtime, "config_registry", None)
 
 _AILA_VERSION: str = _importlib_metadata.version("aila")
 
@@ -108,34 +115,36 @@ async def _check_redis() -> HealthCheckResult:
     return HealthCheckResult(status="down", message=result.message)
 
 
-async def _check_workers() -> HealthCheckResult:
+async def _check_workers(platform: AILAPlatform) -> HealthCheckResult:
     """Probe ARQ worker liveness and map result to HealthCheckResult.
 
     Maps SubsystemHealth status to HealthCheckResult:
       - running            -> up
       - offline/unreachable -> down (zero workers = no scan capacity)
+      - error              -> down (worker health config could not be read)
       - all others         -> degraded
     """
     import redis.exceptions
 
     from aila.platform.services.health_probes import probe_arq_worker
 
+    config_registry = getattr(getattr(platform, "runtime", None), "config_registry", None)
     try:
-        result = await probe_arq_worker()
+        result = await probe_arq_worker(config_registry=config_registry)
     except redis.exceptions.RedisError as exc:
         _log.warning("ARQ worker health probe raised RedisError: %s", exc)
         return HealthCheckResult(status="down", message="redis error")
     if result.status == "running":
         return HealthCheckResult(status="up")
-    if result.status in {"offline", "unreachable", "unknown"}:
+    if result.status in {"offline", "unreachable", "unknown", "error"}:
         return HealthCheckResult(status="down", message=result.message)
     return HealthCheckResult(status="degraded", message=result.message)
 
 
-@router.get("/health", response_model=HealthCheckResponse)
+@router.get("/health", response_model=DataEnvelope[HealthCheckResponse])
 async def get_health(
     platform: AILAPlatform = Depends(get_platform),
-) -> HealthCheckResponse:
+) -> DataEnvelope[HealthCheckResponse]:
     """Return platform health status including DB, Redis, worker, and module checks.
 
     D-14: Checks database, Redis, and ARQ worker count as critical dependencies.
@@ -163,7 +172,7 @@ async def get_health(
     redis_result = await _check_redis()
     checks["redis"] = redis_result
 
-    workers_result = await _check_workers()
+    workers_result = await _check_workers(platform)
     checks["workers"] = workers_result
 
     # D-13: Module health checks -- optional, no error if module lacks the method
@@ -183,7 +192,7 @@ async def get_health(
         else:
             top_status = "degraded"
 
-    return HealthCheckResponse(status=top_status, checks=checks)
+    return DataEnvelope(data=HealthCheckResponse(status=top_status, checks=checks))
 
 
 async def _collect_module_health_checks(platform: AILAPlatform) -> dict[str, HealthCheckResult]:
@@ -327,7 +336,7 @@ async def get_comprehensive_health(
         probe_arch_security(),
         probe_nvd(),
         probe_ssh_reachability(systems),
-        probe_arq_worker(),
+        probe_arq_worker(config_registry=_config_registry_from(request)),
         probe_modules(team_id=auth_ctx.team_id, module_registry=_module_registry_from(request)),
     ]
 
@@ -416,8 +425,8 @@ def _aggregate_overall_status(
     return "healthy"
 
 
-@router.get("/status", response_model=StatusResponse)
-async def get_status(request: Request) -> StatusResponse:
+@router.get("/status", response_model=DataEnvelope[StatusResponse])
+async def get_status(request: Request) -> DataEnvelope[StatusResponse]:
     """Return API version and uptime.
 
     No authentication required. Used for ops monitoring and deployment checks.
@@ -432,7 +441,9 @@ async def get_status(request: Request) -> StatusResponse:
         StatusResponse with version string and uptime_seconds integer.
     """
     start_time: float = getattr(request.app.state, "start_time", time.monotonic())
-    return StatusResponse(
-        version=_AILA_VERSION,
-        uptime_seconds=int(time.monotonic() - start_time),
+    return DataEnvelope(
+        data=StatusResponse(
+            version=_AILA_VERSION,
+            uptime_seconds=int(time.monotonic() - start_time),
+        )
     )

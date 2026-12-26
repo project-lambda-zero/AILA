@@ -1,62 +1,32 @@
-import type { JSX } from "react";
+import type { ReactNode } from "react";
 
-import { asRecord } from "../../api/parse";
-import { StructuredValue } from "./StructuredValue";
+import { StructuredData } from "../StructuredData";
+import { displayAuditActor, formatTimestamp, humanizeAction, StatusBadge } from "./badges";
 
-function detailValue(value: unknown): unknown {
-  if (typeof value !== "string" || !/^[\s]*[[{]/.test(value)) return value;
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    return value;
-  }
-}
+/** Audit action summary followed by structured detail fields. */
 
-function isEmptyDetail(value: unknown): boolean {
-  if (value === null || value === undefined || value === "") return true;
-  if (Array.isArray(value)) return value.length === 0;
-  const record = asRecord(value);
-  return record !== null && Object.keys(record).length === 0;
-}
-
-/** Human summary first, structured evidence second, raw JSON only through the
- * StructuredValue disclosure. */
 export function AuditEventDetail({
   value,
   row,
 }: {
   value: unknown;
   row: Record<string, unknown>;
-}): JSX.Element {
-  const actor = String(row["user_id"] ?? "").trim() || "System";
-  const action = String(row["action"] ?? "").trim() || "acted";
-  const target = String(row["target"] ?? "").trim() || "no target";
+}): ReactNode {
+  const actor = displayAuditActor(row);
+  const action = humanizeAction(row["action"]) || "acted";
+  const target = String(row["target"] ?? "").trim() || "(no target)";
   const status = String(row["status"] ?? "").trim() || "unknown";
-  const rawWhen = String(row["created_at"] ?? "");
-  const timestamp = rawWhen ? Date.parse(rawWhen) : Number.NaN;
-  const when = Number.isNaN(timestamp) ? rawWhen : new Date(timestamp).toLocaleString();
-  const details = detailValue(value);
-
+  const rawWhen = row["created_at"];
+  const when = typeof rawWhen === "string" || typeof rawWhen === "number" ? formatTimestamp(rawWhen) : "";
   return (
-    <section className="ui-audit-event" aria-label="Audit event">
-      <p className="ui-audit-event__summary">
+    <div className="flex min-w-0 flex-col gap-2">
+      <p className="m-0 break-words leading-relaxed text-foreground">
         <strong>{actor}</strong> {action} <strong>{target}</strong>
-        {when ? (
-          <>
-            {" at "}
-            <time dateTime={Number.isNaN(timestamp) ? undefined : new Date(timestamp).toISOString()}>{when}</time>
-          </>
-        ) : null}
-        . <span>Status: <strong>{status}</strong></span>
+        {when ? ` at ${when}` : ""}
+        {" → "}
+        <StatusBadge value={status} />
       </p>
-      {isEmptyDetail(details) ? (
-        <p className="ui-audit-event__empty">No detail payload.</p>
-      ) : (
-        <div className="ui-audit-event__details">
-          <h3>Event details</h3>
-          <StructuredValue value={details} />
-        </div>
-      )}
-    </section>
+      <StructuredData label="Audit detail" value={value} />
+    </div>
   );
 }

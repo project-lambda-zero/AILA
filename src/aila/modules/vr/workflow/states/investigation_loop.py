@@ -22,6 +22,7 @@ from aila.modules.vr.agents import (
 from aila.modules.vr.agents.tool_executor import ToolExecutor
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
+    VRInvestigationMessageRecord,
     VRInvestigationRecord,
 )
 from aila.modules.vr.services.index_readiness import vr_index_readiness
@@ -94,8 +95,15 @@ _LOOP_BINDINGS = InvestigationStateBindings(
     ),
     executor_factory=_get_executor,
     max_turns_reader=lambda: _cfg.get_int("max_turns_per_task"),
+    message_model=VRInvestigationMessageRecord,
+    get_int=_cfg.get_int,
+    get_float=_cfg.get_float,
     researcher_error=VulnResearcherError,
     specialist_spawn_fn=_spawn_ratified_specialists,
+    # The unknown-confidence pause gate calls the platform lifecycle
+    # service, which needs the queue track and the branch table name.
+    track="vr",
+    branch_table="vr_investigation_branches",
     # Operator-requested index-readiness gate: the loop fires ZERO turns
     # and defers (re-enqueue) until the bound audit-mcp index has BOTH the
     # graph (trailmark) and semantic (semble) indexes ready. Gated by

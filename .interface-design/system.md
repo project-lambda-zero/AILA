@@ -1,135 +1,212 @@
-# AILA Design System
+# AILA Interface Design System
 
-Adapted from Dammyjay93/interface-design `system-precision.md` (Precision &
-Density direction), reconciled with AILA's existing midnight-cloud-8 theme +
-cyber-tech accent treatment.
+## Purpose and source of truth
 
-## Direction
+AILA uses one Tailwind 4 and shadcn component system inside the `@aila/shell` SPA. The design goal is a dense, keyboard-operable security workbench with explicit evidence and state, not a marketing surface or a separate theme per module.
 
-**Personality:** Precision & Density (developer tool, high-information research surface)
-**Foundation:** Warm charcoal (midnight-cloud-8 default), theme-switchable
-**Depth:** Borders-only -- flat, no dramatic shadows, no card lift
+The authoritative implementation is:
 
-## Tokens
+- `frontend/src/styles/globals.css`: palettes, semantic tokens, local fonts, global behavior, and Tailwind `@theme inline` mappings.
+- `frontend/src/components/ui/`: shadcn wrappers and their actual sizes, radii, variants, and focus behavior.
+- `frontend/src/theme.ts`: theme catalog, `data-theme`, `data-mode`, `dark` class, and persistence.
+- `frontend/src/styles/workstream-shell.css`: focused shell geometry and responsive behavior.
+- `frontend/src/console/pages/badges.tsx`: shared status and severity semantics.
 
-All resolved at runtime via CSS custom properties on `[data-theme]`. Never hardcode hex except for severity-specific channels (#97dbbe ok, #f0a8c7 warn, etc.).
+Use this document with [../docs/FRONTEND_MODULE_STANDARD.md](../docs/FRONTEND_MODULE_STANDARD.md) and [../docs/AI_FIRST_FRONTEND_DESIGN.md](../docs/AI_FIRST_FRONTEND_DESIGN.md). Component source wins if this summary drifts.
 
-### Spacing -- 4px base, multiplicative
-- micro:  4, 8         (icon gaps, badge padding, control padding-y)
-- comp:   12, 16       (within cards, between paired controls)
-- sect:   24, 32       (between sections of a page)
-- major:  48           (rare, page-hero only)
+## Token architecture
 
-### Typography -- three-axis hierarchy
-- Display: `var(--font-display)` -- page titles + section headers ONLY
-- Sans:    `var(--font-sans)`    -- body, controls, labels
-- Mono:    `var(--font-mono)`    -- data, IDs, code, metrics with `tabular-nums`
+Tokens have three layers:
 
-Sizes: 10, 11, 12, 13 (base), 14, 16, 18, 20, 24, 30, 36
-Weights: 400 regular, 500 medium, 600 semibold (no 700+ in normal flow)
+1. `--aila-*` values hold each named palette's base colors.
+2. Product tokens such as `--surface-card`, `--text-primary`, `--accent`, and `--status-warn` give those values semantic roles.
+3. shadcn tokens such as `--card`, `--foreground`, and `--primary` reference the product tokens. Tailwind's `@theme inline` exposes the shadcn set as utilities.
 
-### Text hierarchy -- four levels, USE ALL FOUR
-- `text-foreground`       -- primary text (page titles, row titles, KPI numbers)
-- `text-text`             -- body (paragraphs, descriptions)
-- `text-text-muted`       -- labels, metadata, units
-- `text-text-muted/60`    -- placeholder, dividers, very low signal
+Do not hardcode a page palette or create a second mapping in a module. Use semantic utilities first. Use product-only variables in CSS or arbitrary values when no registered Tailwind utility exists.
 
-### Borders -- never demand attention
-- Default:  `border-border` (= rgba ~0.08 alpha)
-- Subtle:   `border-border-subtle` (= rgba ~0.05 alpha)
-- Strong:   on hover: `border-accent/40` (= 40% accent)
-- 0.5px or 1px max; never thicker except for severity edge
+### shadcn and Tailwind color mapping
 
-### Radius -- sharp/technical
-- 4px:  controls, badges, chips, metric tiles
-- 6px:  cards, rows, primary surfaces
-- 8px:  modals, drawers (sparingly)
-- Never round (rounded-full) except for status pulses
+| Semantic role | CSS variable | Tailwind examples |
+| --- | --- | --- |
+| Page | `--background`, `--foreground` | `bg-background text-foreground` |
+| Card | `--card`, `--card-foreground` | `bg-card text-card-foreground` |
+| Popover, dialog, sheet | `--popover`, `--popover-foreground` | `bg-popover text-popover-foreground` |
+| Primary action and accent | `--primary`, `--primary-foreground` | `bg-primary text-primary-foreground` |
+| Secondary chrome | `--secondary`, `--secondary-foreground` | `bg-secondary text-secondary-foreground` |
+| Hover and subdued surfaces | `--muted`, `--muted-foreground` | `bg-muted text-muted-foreground` |
+| Destructive state | `--destructive` | `bg-destructive text-destructive` |
+| Inputs and borders | `--input`, `--border` | `border-input`, `border-border` |
+| Focus ring | `--ring` | `ring-ring`, `focus-visible:ring-ring/50` |
+| Charts | `--chart-1` through `--chart-5` | `bg-chart-1`, `text-chart-2` |
+| Sidebar | `--sidebar*` | `bg-sidebar`, `text-sidebar-foreground`, `border-sidebar-border` |
 
-### Severity channel -- accent-orthogonal
-The accent is theme-tinted (hot pink in midnight-cloud-8, teal in vaporwave,
-etc.) and carries identity + critical-status meaning. Severity stays mapped
-to a fixed semantic palette so "high" always reads as escalated regardless
-of theme:
-- crit:    var(--color-accent)  (theme-tinted hot signal)
-- high:    #f0a8c7              (soft pink)
-- medium:  #f0a8c7              (peach/pink)
-- ok/low:  #97dbbe              (mint)
-- info:    var(--color-text-muted) (neutral)
+The active mappings are direct references:
 
-## Patterns
+- background = `--surface-page`; foreground = `--text-primary`.
+- card and popover = `--surface-card`; their foreground = `--text-primary`.
+- primary = `--accent`; primary foreground = `--text-on-accent`.
+- secondary = `--surface-chrome`; muted = `--surface-hover`; muted foreground = `--text-muted`.
+- destructive = `--status-err`; input and border = `--border`; ring = `--accent-hover`.
+- chart colors are accent, info, ok, warn, and signal in that order.
 
-### Button -- primary
-- Height: 36 (compact), padding 8x16, radius 6
-- Background: `var(--color-accent)`, color `var(--color-base)`
-- Box-shadow: `0 0 16px color-mix(in srgb, var(--color-accent) 28%, transparent)` (subtle halo, accent-only)
-- Hover: `translate-y-[-1px]`, transition 150ms
+`--accent-foreground` is also mapped for shadcn utilities and resolves to `--text-on-accent`. There is no separate `--accent` shadcn surface variable: `--accent` itself is the AILA brand/action color.
 
-### Button -- secondary
-- Height: 32-36, padding 8x12, radius 4
-- Background: `var(--color-surface)`, border 1px subtle, color foreground
-- Hover: border-accent/40, no fill change
+### Product-only tokens
 
-### Card
-- Border: 1px solid border (NOT 0.5px -- looks wrong on most monitors)
-- Padding: 16 (compact) / 24 (spacious)
-- Radius: 6
-- Background: `var(--color-surface)`
-- NO shadow. NO accent glow by default. The `techBorder` + `glow` opt-ins
-  (added in commit f96c950) layer a hairline + hover glow when needed.
+These variables do not have automatic Tailwind color registrations. Use them in component CSS or arbitrary values, for example `text-[var(--status-warn)]` or `bg-[var(--surface-sunk)]`.
 
-### Table -- Precision pattern
-The high-density default for any list >= ~10 rows where each row carries 4+ scannable fields.
+| Group | Variables |
+| --- | --- |
+| Surfaces | `--surface-page`, `--surface-sunk`, `--surface-card`, `--surface-chrome`, `--surface-hover`, `--surface-accent` |
+| Text | `--text-primary`, `--text-muted`, `--text-faint`, `--text-on-accent` |
+| Accent | `--accent`, `--accent-hover`, `--accent-active`, `--accent-interactive`, `--accent-identity` |
+| Status colors | `--status-ok`, `--status-info`, `--status-warn`, `--status-err`, `--status-signal`, `--status-muted` |
+| Contrast-adjusted status text | `--status-ok-text`, `--status-info-text`, `--status-warn-text`, `--status-err-text`, `--status-signal-text` |
+| Additional borders | `--border-soft`, `--border-faint` |
+| Overlay | `--scrim` |
 
-```
-- Wrap:           <table class="w-full border-collapse text-[13px]">
-- Header row:     bg-base, sticky top-0, border-b border-border
-- Header cell:    px-3 py-2, font-mono text-[11px] uppercase tracking-[0.08em] text-text-muted text-left
-- Body row:       border-b border-border-subtle, hover:bg-surface/60, cursor-pointer
-- Body cell:      px-3 py-2, align-top, tabular-nums for numeric columns
-- Severity edge:  3px left edge per row (bg color from severity channel)
-- Sort affordance: caret next to header label, color shift on active sort
-- Selected row:   bg-surface/80 + border-l-accent (3px from default 0)
-```
+Do not use obsolete utility names such as `text-text`, `text-text-muted`, `border-border-subtle`, or `bg-surface`. They are not the current `@theme inline` contract.
 
-### KpiTile (already shipped -- `components/aila/KpiTile.tsx`)
-- 4-up grid at top of list pages
-- Per-tile: severity-tinted left stripe + 40x40 icon square + label + value + hint
-- Value uses display font; hint uses mono
+## Themes and fonts
 
-### Badge -- chip
-Three sizes via `<AilaBadge size="sm|md|lg">`. Semantic severity drives color.
+`theme.ts` defines Midnight Cloud 8, Frutiger Aero, Synthwave, Vaporwave, PlayStation 1, PlayStation 2, Cyberpunk 2077, The Matrix, Truman Show, Half-Life 1, Y2K Fever, and Vendetta. Midnight Cloud 8 is the fallback.
 
-### Status pulse
-`<SeverityPulse active={...}>` wraps a badge with a soft accent halo + pulse animation. Use for live/failing items only -- never on neutral/completed rows.
+`applyTheme()` sets:
 
-### Row card -- alternative to table
-For pages with <10 rows OR when each row needs >1 logical line, use single-row cards: severity edge + favorite star + chip strip + title + meta + action group.
+- `data-theme` to the slug used by the palette blocks;
+- `data-mode` to `light` or `dark`;
+- the `dark` class for shadcn dark variants;
+- local-storage display name and mode when storage is available.
 
-## Decisions
+Fonts are self-hosted and loaded by `globals.css`:
 
-| Decision | Rationale | Date |
-|---|---|---|
-| Tables over card grids for list pages with 10+ rows | Operator scans columns; cards force eye to jump between tiles | 2026-05-22 |
-| Severity stays orthogonal to accent | Themes change accent; severity must stay readable as "escalated" | 2026-05-22 |
-| Borders 1px, not 0.5px | Half-pixel borders look broken on most monitors | 2026-05-22 |
-| Sharp radius (4-6px) | Reinforces precision/research-tool feel | 2026-05-22 |
-| Display font for page titles only | Sans for everything else keeps display font feeling deliberate | 2026-05-22 |
-| `tabular-nums` mandatory on all numeric columns | Operator scans columns of numbers; non-tabular drifts | 2026-05-22 |
-| No bounce / spring in transitions | Professional research surface; ease-out 150-200ms only | 2026-05-22 |
-| KPI hero strip on every list page | Answers "is anything on fire" before operator scans rows | 2026-05-22 |
+| Role | Variable | Family |
+| --- | --- | --- |
+| Body and controls | `--font-sans` | Familjen Grotesk with system sans fallbacks |
+| Data, identifiers, code | `--font-mono` | Monaspace Xenon with monospace fallbacks |
+| Brand and selected display treatments | `--font-display` | Apoc Revelations with serif fallbacks |
 
-## Anti-patterns observed in this codebase
+Body text is 14px with 1.5 line height. `code`, `pre`, `kbd`, `samp`, and `.technical-value` use mono. shadcn's `font-heading` maps to `--font-sans`, not the display face. Use `font-mono` and `tabular-nums` for compared numeric values where alignment matters.
 
-- `<AilaCard ...><h2>...` markup soup -- fix when touching (move the h2 onto its own line)
-- `text-sm` for row titles in dense tables (too big -- use `text-[13px]` base)
-- `font-display` on body text (looks chunky/marketing) -- reserve for page H1 + section H2
-- Inline `<h1>Title</h1>` on every page (handled -- PageShell renders it now)
-- Card grids for 30+ item list pages (cards force operator to skim across columns of tiles when they want to compare rows of values)
+The `.micro-label` contract is 12px, 1.4 line height, 0.08em tracking, and uppercase. Weight variables cover 400, 500, 600, and 700; most shadcn controls use medium weight.
 
-## File layout
+## Spacing, geometry, and radii
 
-- Shared primitives:    `frontend/src/components/aila/`
-- Module-local components: `src/aila/modules/<m>/frontend/components/`
-- Tokens (CSS):         `frontend/src/styles/globals.css`
-- Theme provider:       `frontend/src/providers/ThemeProvider.tsx`
+The base spacing sequence is 4px: `--space-1` through `--space-16` represent 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, and 64px. Tailwind spacing utilities remain available; use the variables in product CSS when matching existing shell geometry.
+
+| Token | Value | Typical use |
+| --- | --- | --- |
+| `--control-h` | 32px | Default controls |
+| `--control-h-lg` | 36px | Large controls |
+| `--row-h` | 42px | Dense rows |
+| `--header-h`, `--panel-title-h` | 40px | Headers |
+| `--topbar-h`, `--menubar-h` | 48px | Legacy/shared panel geometry |
+| `--statusbar-h`, `--panel-status-h` | 24px | Panel status geometry |
+
+The focused workstream header is 54px and the minimized rail is 70px. Desktop navigation opens from 240 to 480px, defaulting to 320px. The focused shell has no desktop outer inset; compact layouts use 8px.
+
+AILA radius variables are 2, 3, 4, 6, and 999px. shadcn's base `--radius` is 0.375rem, and its Tailwind scale derives `--radius-sm` through `--radius-4xl`. This produces the actual component styles:
+
+- Button, input, alert, and default tabs use `rounded-lg`.
+- Cards and dialog content use `rounded-xl`.
+- Badges use `rounded-4xl`; progress tracks use `rounded-full`.
+- Workstream tabs use focused 4 to 6px radii from their own CSS.
+
+Do not replace component variants merely to enforce an older sharp-corner specification. Extend a wrapper with `className` only for a real layout need.
+
+## Component contracts
+
+### Buttons
+
+`Button` supports `default`, `outline`, `secondary`, `ghost`, `destructive`, and `link` variants. Sizes are `default`, `xs`, `sm`, `lg`, `icon`, `icon-xs`, `icon-sm`, and `icon-lg`.
+
+- Default height is 32px; large is 36px; small is 28px; extra small is 24px.
+- Primary uses `bg-primary text-primary-foreground`.
+- Destructive uses a translucent destructive background and destructive text.
+- Focus uses border ring and a three-pixel ring at 50 percent ring color.
+- Disabled controls are non-interactive and visually reduced; icon-only controls still require accessible names.
+
+Use one visually primary action for a local task. Routine navigation and secondary operations use outline or ghost. Keep destructive actions isolated and confirm consequential operations through the existing backend flow.
+
+### Cards, alerts, and empty states
+
+`Card` uses `bg-card`, `text-card-foreground`, `rounded-xl`, and a foreground ring rather than a decorative drop shadow. Its default spacing is 16px and `size="sm"` uses 12px. Compose `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, and `CardFooter` instead of recreating card anatomy.
+
+`Alert` has default and destructive variants. Use `AlertTitle` and `AlertDescription`; destructive descriptions remain destructive-toned. An error is not an empty state.
+
+`Empty` and its header, media, title, description, and content parts represent confirmed absence. `Spinner` and pending status text represent unresolved loading. `Skeleton` is for layout-preserving loading only, not fabricated rows or counts.
+
+### Forms
+
+Use `FieldSet`, `FieldLegend`, `FieldGroup`, `Field`, `FieldLabel`, `FieldDescription`, and `FieldError` with shadcn inputs, selects, checkboxes, radio groups, switches, and textareas.
+
+- Vertical fields are the default; horizontal and responsive orientations are explicit.
+- Associate every control with a label.
+- Connect validation text using `aria-describedby` and set `aria-invalid` on the responsible control.
+- `FieldError` uses `role="alert"` and destructive text.
+- Preserve write-only credential behavior. Never repopulate a secret from a query cache or route.
+
+### Tables and lists
+
+The shadcn `Table` wrapper supplies horizontal overflow, 14px cells, 40px headers, borders, and muted hover/selected states. Use it for straightforward semantic rows. Use stacked lists for narrative evidence and workflows whose current contract excludes tables.
+
+AG Grid is reserved for dense grid interactions. `CampaignDataGrid` registers Community modules, uses Quartz with AILA variables, 40px headers, 42px standard rows, a 420px maximum height, stable row ids, deterministic sorting, selectable text, and Enter or Space row activation outside nested interactive controls.
+
+Do not build a custom grid when this existing wrapper satisfies the domain. Do not use AG Grid solely to style a small static list.
+
+### Status and severity
+
+`StatusBadge` and `SeverityBadge` combine an outline badge, icon, and text. Their tone mapping is:
+
+| Tone | Color |
+| --- | --- |
+| `ok` | `--status-ok` |
+| `live`, `info` | `--status-info` |
+| `warn` | `--status-warn` |
+| `err` | `--status-err` or Tailwind `destructive` |
+| `muted` | `--text-faint` and muted border/text |
+
+Critical and high severity use `err`; medium and moderate use `warn`; low uses `info`; none and unknown use `muted`. Running uses `live`, completed/succeeded use `ok`, failed/error/crashed use `err`, queued/created/waiting use `info`, and paused/stalled/pending use `warn`. Cancelled, archived, disabled, abandoned, and similar inactive states are muted.
+
+Unknown states remain visible with muted treatment. Never derive severity from unrelated fields, and never use accent alone to imply criticality. Status text and icons remain present alongside color.
+
+### Chat
+
+assistant-ui elements in `components/assistant-ui/` use the same shadcn and token system. Markdown, reasoning, attachments, tool calls, follow-up suggestions, and thread lists are shared elements. `WorkstreamChat` supplies actual runtime state and supported actions.
+
+Do not create a module-specific chat skin, add unsupported composer buttons, or substitute placeholder tool output. Chat progress and operation state come from AILA sessions, turns, events, and branch transcripts.
+
+### Graphs and code
+
+XYFlow campaign visuals import the library CSS and use product variables for nodes and edges. Preserve labelled node details, controls, and a non-graph way to inspect the same evidence.
+
+Monaco is self-hosted and lazy. `CodeBlock` uses read-only display, a 13px mono font, bounded height, line numbers, no minimap, and a readable plain-pre fallback. Do not configure Monaco to load from a CDN or import it into the eager shell.
+
+## Motion, focus, and responsive behavior
+
+Global focus is a 2px `--accent-hover` outline with 2px offset; shadcn wrappers may use their more specific ring treatment. Do not remove either without an equivalent visible focus indicator.
+
+Timing tokens are 100ms, 150ms, and 200ms with `--ease-out`. Reduced-motion CSS collapses animation and transition durations and disables smooth scrolling. Forced-colors mode adjusts focus and component boundaries. Avoid bounce, spring, or motion that communicates unverified progress.
+
+Scrollbars are 8px with surface and border tokens. Long identifiers and evidence must wrap or scroll intentionally. Narrow layouts stack controls rather than clipping them. Existing coarse-pointer rules enlarge selected controls to 44px; preserve these hit areas when changing workflows.
+
+## Adding or changing UI
+
+1. Reuse the nearest shadcn wrapper and existing console pattern.
+2. Compose semantic Tailwind classes; use `cn` for conditional classes.
+3. Add a product token only when existing roles cannot express the need, and map it through every theme rather than hardcoding one palette.
+4. Update `globals.css` and `theme.ts` together for a theme addition or rename.
+5. Keep module-specific layout in the lazy module page, not in global shell CSS.
+6. Verify keyboard use, accessible names, focus restoration, loading/error/empty states, reduced motion, forced colors, narrow layout, and coarse pointers as applicable.
+7. Add focused Vitest and Testing Library coverage for changed behavior, then run the frontend gates listed in [../docs/FRONTEND_MODULE_STANDARD.md](../docs/FRONTEND_MODULE_STANDARD.md).
+
+## Anti-patterns
+
+- Carbon classes, Carbon compatibility CSS, or a second component library.
+- Literal hex colors in ordinary page components instead of semantic tokens.
+- Invented utilities that are absent from `@theme inline`.
+- Remote font or Monaco runtime dependencies.
+- Fake KPI strips, default widgets, decorative notifications, or invented progress.
+- Raw JSON used as a general domain-value renderer.
+- Color-only status, unlabelled icon buttons, click-only rows, or dialogs without focus restoration.
+- Eager imports of Monaco, bespoke pages, or other heavy viewers into the shell entry point.

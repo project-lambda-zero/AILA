@@ -14,12 +14,17 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, JSX } from "react";
+import type { JSX, ReactNode } from "react";
 
-import { apiFetchEnvelope } from "../../api/client";
+import { ApiError, apiFetchEnvelope } from "../../api/client";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "cn";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
+import { moduleLabel } from "../nav";
 import { ConsoleWindow } from "../window";
 import StructuredValue from "./StructuredValue";
 
@@ -49,75 +54,50 @@ interface DashboardEnvelope {
 
 /* ------------------------- severity color language ----------------------- */
 
-// The bar segments and legend swatches share this one semantic-token map.
+// A four-hue ramp drawn from the existing globals.css semantic tokens (the
+// same palette badges.tsx `severity` reads: status-err / status-warn /
+// status-signal / status-info). The bar segments and the legend swatches both
+// read this one map, so they agree by construction.
 const SEV: { key: keyof FleetStats; label: string; color: string }[] = [
-  { key: "critical_findings", label: "Critical", color: "var(--status-signal)" },
-  { key: "high_findings", label: "High", color: "var(--status-warn)" },
-  { key: "medium_findings", label: "Medium", color: "var(--status-info)" },
-  { key: "low_findings", label: "Low", color: "var(--text-muted)" },
+  { key: "critical_findings", label: "critical", color: "var(--status-err)" },
+  { key: "high_findings", label: "high", color: "var(--status-warn)" },
+  { key: "medium_findings", label: "medium", color: "var(--status-signal)" },
+  { key: "low_findings", label: "low", color: "var(--status-info)" },
 ];
 
 /* ------------------------------- styles ---------------------------------- */
 
-const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-4);min-width:0;",
-);
-const prose: CSSProperties = css(
-  "margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);",
-);
-const cardGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
-  gap: "var(--space-3)",
-  minWidth: 0,
-};
-const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-card);min-width:0;",
-);
-const cardLabel: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);",
-);
-const bigNumber: CSSProperties = css(
-  "font-family:var(--font-display);font-size:30px;line-height:1.1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
-);
-const caption: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);",
-);
-const chartStack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;");
-const barTrack: CSSProperties = css(
-  "display:flex;width:100%;height:20px;border:1px solid var(--border-soft);border-radius:var(--radius-xs);overflow:hidden;background:var(--surface-sunk);",
-);
-const legendRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-3);");
-const legendItem: CSSProperties = css(
-  "display:inline-flex;align-items:center;gap:var(--space-2);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-muted);",
-);
-const swatch: CSSProperties = css("width:12px;height:12px;border-radius:var(--radius-xs);flex:0 0 auto;");
-const legendCount: CSSProperties = css("color:var(--text-primary);font-variant-numeric:tabular-nums;");
-const moduleStack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-4);min-width:0;");
-const moduleGroupTitle: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-section);font-weight:var(--weight-semibold);color:var(--text-primary);overflow-wrap:anywhere;",
-);
-const moduleGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 18rem), 1fr))",
-  gap: "var(--space-3)",
-  minWidth: 0,
-};
-const providerCardTitle: CSSProperties = css(
-  "margin:0 0 var(--space-2);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);overflow-wrap:anywhere;",
-);
-const riskFormula: CSSProperties = css(
-  "font-family:var(--font-mono);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
-);
-const footerLine: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-3);overflow-wrap:anywhere;",
-);
-const statusMeta: CSSProperties = css(
-  "display:inline-flex;align-items:center;padding:0 var(--space-3);font-size:var(--text-meta);color:var(--text-muted);",
-);
+const sectionTitle = "font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground";
+const cardGrid = "grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3";
+const card = "min-w-0 gap-1 rounded-md bg-card/85 py-3";
+const cardLabel = "font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
+const bigNumber = "font-[var(--font-display)] text-3xl leading-none tabular-nums text-foreground";
+const caption = "font-mono text-sm leading-relaxed text-muted-foreground";
+const panel = "gap-3 rounded-md bg-card/85 py-3";
+const moduleGrid = "grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3";
+const emptyNote = "font-mono text-sm tracking-[0.03em] text-muted-foreground";
+const footerLine = "border-t border-border pt-3 font-mono text-sm leading-relaxed tracking-[0.03em] text-muted-foreground";
 
 /* ------------------------------ helpers ---------------------------------- */
+
+function apiErrMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    // The backend HTTPException detail arrives as a `{"detail": "..."}` body;
+    // surface the detail verbatim (spec: 403 shows the backend detail).
+    try {
+      const parsed: unknown = JSON.parse(err.message);
+      if (parsed && typeof parsed === "object" && "detail" in parsed) {
+        const detail = parsed.detail;
+        if (typeof detail === "string" && detail.trim() !== "") return detail;
+      }
+    } catch {
+      /* body was not JSON -- fall through to the raw message */
+    }
+    return err.message || `HTTP ${err.status}`;
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
 
 function fmtInt(n: number): string {
   return Number.isFinite(n) ? Math.trunc(n).toLocaleString() : "\u2014";
@@ -126,28 +106,49 @@ function fmtInt(n: number): string {
 // Band the 0-10 risk score into the same semantic hues the severity ramp uses.
 // This colors the computed score; it does not alter or invent it.
 function riskColor(score: number): string {
-  if (score >= 7) return "var(--status-signal)";
-  if (score >= 4) return "var(--status-warn)";
-  return "var(--status-ok)";
+  if (score >= 7) return "text-[var(--status-err-text)]";
+  if (score >= 4) return "text-[var(--status-warn-text)]";
+  return "text-[var(--status-ok-text)]";
 }
 
 /* ---------------------------- sub-renderers ------------------------------ */
 
+function Panel({ title, children }: { title: string; children: ReactNode }): JSX.Element {
+  return (
+    <Card className={panel}>
+      <CardHeader className="px-4"><CardTitle className={sectionTitle}>{title}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-3 px-4">{children}</CardContent>
+    </Card>
+  );
+}
+
+function MetricCard({ label, value, children, className, title }: {
+  label: string;
+  value: ReactNode;
+  children: ReactNode;
+  className?: string;
+  title?: string;
+}): JSX.Element {
+  return (
+    <Card className={card} title={title}>
+      <CardHeader className="px-4"><CardTitle className={cardLabel}>{label}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-1 px-4">
+        <span className={cn(bigNumber, className)}>{value}</span>
+        <span className={cn(caption, "flex flex-col gap-1")}>{children}</span>
+      </CardContent>
+    </Card>
+  );
+}
+
 function SeverityDistribution({ stats }: { stats: FleetStats }): JSX.Element {
   const segTotal = SEV.reduce((sum, s) => sum + Math.max(0, Number(stats[s.key]) || 0), 0);
   return (
-    <Panel title="Severity distribution">
-      <QueryState
-        empty={segTotal === 0}
-        emptyTitle="No findings recorded"
-        emptyText="Registered modules have not reported any findings."
-      >
-        <div style={chartStack}>
-          <div
-            style={barTrack}
-            role="img"
-            aria-label={`Findings by severity: ${SEV.map((s) => `${s.label} ${Number(stats[s.key]) || 0}`).join(", ")}`}
-          >
+    <Panel title="severity distribution">
+      {segTotal === 0 ? (
+        <div className={emptyNote}>no findings recorded across registered modules.</div>
+      ) : (
+        <>
+          <div className="flex h-[18px] w-full overflow-hidden rounded-sm border border-border bg-muted/30" role="img" aria-label={`Findings by severity: ${SEV.map((s) => `${s.label} ${Number(stats[s.key]) || 0}`).join(", ")}`}>
             {SEV.map((s) => {
               const count = Math.max(0, Number(stats[s.key]) || 0);
               if (count === 0) return null;
@@ -155,27 +156,35 @@ function SeverityDistribution({ stats }: { stats: FleetStats }): JSX.Element {
                 <div
                   key={s.key}
                   title={`${s.label}: ${count}`}
-                  style={{ width: `${(count / segTotal) * 100}%`, background: s.color, height: "100%" }}
+                  className="h-full"
+                  style={{ width: `${(count / segTotal) * 100}%`, background: s.color }}
                 />
               );
             })}
           </div>
-          <div style={legendRow}>
+          <div className="flex flex-wrap gap-4">
             {SEV.map((s) => (
-              <span key={s.key} style={legendItem}>
-                <span style={{ ...swatch, background: s.color }} aria-hidden="true" />
-                {s.label} <span style={legendCount}>{fmtInt(Number(stats[s.key]) || 0)}</span>
+              <span key={s.key} className="inline-flex items-center gap-2 font-mono text-sm text-muted-foreground">
+                <span className="size-2.5 shrink-0 rounded-sm" style={{ background: s.color }} />
+                {s.label} <span className="tabular-nums text-foreground">{fmtInt(Number(stats[s.key]) || 0)}</span>
               </span>
             ))}
           </div>
-        </div>
-      </QueryState>
+        </>
+      )}
     </Panel>
   );
 }
 
 function ModuleContributions({ moduleData }: { moduleData: Record<string, unknown> }): JSX.Element {
   const entries = Object.entries(moduleData);
+  if (entries.length === 0) {
+    return (
+      <Panel title="module contributions">
+        <div className={emptyNote}>no module dashboard providers reported this run.</div>
+      </Panel>
+    );
+  }
   // Group `{module_id}.{provider}` keys under their module_id.
   const groups = new Map<string, { provider: string; value: unknown }[]>();
   for (const [key, value] of entries) {
@@ -187,29 +196,22 @@ function ModuleContributions({ moduleData }: { moduleData: Record<string, unknow
     groups.set(moduleId, list);
   }
   return (
-    <Panel title="Module contributions">
-      <QueryState
-        empty={entries.length === 0}
-        emptyTitle="No module contributions"
-        emptyText="No module dashboard providers reported this run."
-      >
-        <div style={moduleStack}>
-          {[...groups.entries()].map(([moduleId, providers]) => (
-            <section key={moduleId} aria-label={`${moduleId} dashboard providers`} style={css("min-width:0;")}>
-              <h3 style={moduleGroupTitle}>{moduleId}</h3>
-              <div style={moduleGrid}>
-                {providers.map(({ provider, value }) => (
-                  <article key={provider} style={card}>
-                    <h4 style={providerCardTitle}>{provider}</h4>
-                    <StructuredValue value={value} />
-                  </article>
-                ))}
-              </div>
-            </section>
-          ))}
+    <div className="flex flex-col gap-4">
+      <span className={sectionTitle}>module contributions</span>
+      {[...groups.entries()].map(([moduleId, providers]) => (
+        <div key={moduleId} className="flex flex-col gap-2">
+          <span className="font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">{moduleLabel(moduleId)}</span>
+          <div className={moduleGrid}>
+            {providers.map(({ provider, value }) => (
+              <Card key={provider} className={card}>
+                <CardHeader className="px-4"><CardTitle className="break-words font-mono text-sm font-normal tracking-[0.06em] text-muted-foreground">{provider}</CardTitle></CardHeader>
+                <CardContent className="px-4"><StructuredValue value={value} /></CardContent>
+              </Card>
+            ))}
+          </div>
         </div>
-      </QueryState>
-    </Panel>
+      ))}
+    </div>
   );
 }
 
@@ -223,18 +225,70 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
     retry: false,
   });
 
-  const data = q.data?.data;
-  const stats = data?.fleet_stats;
-  const closed = q.data?.meta?.closed_last_30d ?? 0;
-  const riskArith = stats
-    ? stats.total_findings > 0
-      ? `(${stats.critical_findings}\u00d710 + ${stats.high_findings}\u00d77 + ${stats.medium_findings}\u00d74 + ${stats.low_findings}\u00d71) / ${stats.total_findings}`
-      : "No findings \u2014 score is 0"
-    : "";
-  const gen = data ? new Date(data.generated_at) : null;
-  const generatedLabel = data && gen
-    ? Number.isNaN(gen.getTime()) ? data.generated_at : gen.toLocaleString()
-    : "";
+  const statusStrip = (
+    <>
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">admin &middot; platform</span>
+      <span className="flex items-center px-3 tracking-[0.03em] text-muted-foreground normal-case">GET /dashboard</span>
+      <span className="flex-1" />
+    </>
+  );
+
+  let content: JSX.Element;
+  if (q.isLoading && q.data === undefined) {
+    content = (
+      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground" aria-busy="true">
+        <Spinner /><span>Loading dashboard…</span>
+      </div>
+    );
+  } else if (q.isError) {
+    content = (
+      <Alert variant="destructive" className="m-4">
+        <AlertTitle>Could not load the dashboard</AlertTitle>
+        <AlertDescription>{apiErrMessage(q.error)}</AlertDescription>
+        <Button className="mt-2 w-fit" type="button" variant="ghost" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>
+          Retry dashboard query
+        </Button>
+      </Alert>
+    );
+  } else if (!q.data) {
+    content = <Empty className="m-4"><EmptyHeader><EmptyTitle>No dashboard data returned.</EmptyTitle></EmptyHeader></Empty>;
+  } else {
+    const data = q.data.data;
+    const stats = data.fleet_stats;
+    const closed = q.data.meta?.closed_last_30d ?? 0;
+    const c = stats.critical_findings;
+    const h = stats.high_findings;
+    const m = stats.medium_findings;
+    const l = stats.low_findings;
+    const riskArith =
+      stats.total_findings > 0
+        ? `(${c}\u00d710 + ${h}\u00d77 + ${m}\u00d74 + ${l}\u00d71) / ${stats.total_findings}`
+        : "no findings \u2014 score is 0";
+    const gen = new Date(data.generated_at);
+    const generatedLabel = Number.isNaN(gen.getTime()) ? data.generated_at : gen.toLocaleString();
+    content = (
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="flex flex-col gap-4 p-4">
+          <div className={cardGrid}>
+            <MetricCard label="systems" value={fmtInt(stats.total_systems)}>registered managed systems</MetricCard>
+            <MetricCard label="findings" value={fmtInt(stats.total_findings)}>across registered modules</MetricCard>
+            <MetricCard label="risk score" value={data.risk_score} className={riskColor(data.risk_score)} title={riskArith}>
+              weighted from severity distribution
+              <span className="break-words text-muted-foreground">{riskArith}</span>
+            </MetricCard>
+            <MetricCard label="closed (30d)" value={fmtInt(closed)}>closed via workflow (last 30 days)</MetricCard>
+          </div>
+
+          <SeverityDistribution stats={stats} />
+          <ModuleContributions moduleData={data.module_data} />
+
+          <div className={footerLine}>
+            generated {generatedLabel} &middot; closed_last_30d: {fmtInt(closed)} (closed via workflow, last 30 days)
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ConsoleWindow
@@ -247,76 +301,20 @@ export default function AdminDashboardPage(props: WindowChromeProps): JSX.Elemen
       onClose={onBack}
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
-      footerExtras={(
-        <>
-          <span style={{ ...statusMeta, background: "var(--status-ok)", color: "var(--text-on-accent)" }}>
-            Admin · platform
-          </span>
-          <span style={statusMeta}>GET /dashboard</span>
-          <span style={{ flex: 1 }} />
-        </>
-      )}
+      footerExtras={statusStrip}
     >
-      <main style={scroll}>
-        <div style={body}>
-          <Panel
-            title="Fleet posture"
-            eyebrow="Admin dashboard"
-            actions={(
-              <button className="ui-button" type="button" onClick={() => void q.refetch()} disabled={q.isFetching} style={{ fontSize: "var(--text-body)" }}>
-                {q.isFetching ? "Refreshing\u2026" : "Refresh"}
-              </button>
-            )}
-          >
-            <p style={prose}>Systems, findings, weighted risk, and module contributions across the platform.</p>
-            <QueryState
-              loading={q.isLoading && q.data === undefined}
-              error={q.isError ? q.error : null}
-              empty={!q.data}
-              emptyTitle="No dashboard data"
-              emptyText="The dashboard endpoint returned no data. Retry the request."
-              onRetry={() => void q.refetch()}
-            >
-              {data && stats ? (
-                <div style={{ ...cardGrid, marginTop: "var(--space-4)" }}>
-                  <article style={card}>
-                    <span style={cardLabel}>Systems</span>
-                    <span style={bigNumber}>{fmtInt(stats.total_systems)}</span>
-                    <span style={caption}>Registered managed systems</span>
-                  </article>
-                  <article style={card}>
-                    <span style={cardLabel}>Findings</span>
-                    <span style={bigNumber}>{fmtInt(stats.total_findings)}</span>
-                    <span style={caption}>Across registered modules</span>
-                  </article>
-                  <article style={card}>
-                    <span style={cardLabel}>Risk score</span>
-                    <span style={{ ...bigNumber, color: riskColor(data.risk_score) }}>{data.risk_score}</span>
-                    <span style={caption}>Weighted from the severity distribution</span>
-                    <span style={riskFormula}>{riskArith}</span>
-                  </article>
-                  <article style={card}>
-                    <span style={cardLabel}>Closed in 30 days</span>
-                    <span style={bigNumber}>{fmtInt(closed)}</span>
-                    <span style={caption}>Findings closed through the workflow</span>
-                  </article>
-                </div>
-              ) : null}
-            </QueryState>
-          </Panel>
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
+        <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">admin &middot; dashboard</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">fleet posture &mdash; systems, findings, risk, module contributions</span>
+        <span className="flex-1" />
+        <Button type="button" variant="outline" size="sm" onClick={() => void q.refetch()} disabled={q.isFetching}>
+          {q.isFetching ? <Spinner aria-hidden="true" /> : null}
+          {q.isFetching ? "refreshing…" : "refresh"}
+        </Button>
+      </header>
 
-          {data && stats ? (
-            <>
-              <SeverityDistribution stats={stats} />
-              <ModuleContributions moduleData={data.module_data} />
-              <footer style={footerLine}>
-                Generated {generatedLabel} · closed_last_30d: {fmtInt(closed)} (closed through the workflow in the
-                last 30 days)
-              </footer>
-            </>
-          ) : null}
-        </div>
-      </main>
+      <main className="flex min-h-0 flex-1 flex-col">{content}</main>
     </ConsoleWindow>
   );
 }

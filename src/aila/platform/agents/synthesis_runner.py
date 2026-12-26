@@ -64,7 +64,13 @@ from aila.platform.services.factory import ServiceFactory
 from aila.platform.services.investigation_lifecycle import mark_investigation_completed
 from aila.platform.uow import UnitOfWork
 
-__all__ = ["SynthesisRunnerBase", "synthesis_confidence"]
+__all__ = [
+    "MAX_SYNTHESIS_ATTEMPTS",
+    "SynthesisRunnerBase",
+    "reserve_synthesis_attempt",
+    "synthesis_attempt_count",
+    "synthesis_confidence",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -169,6 +175,111 @@ _SYNTHESIZABLE_STATUSES: frozenset[str] = frozenset({
     InvestigationStatus.RUNNING.value,
     InvestigationStatus.COMPLETED.value,
 })
+
+MAX_SYNTHESIS_ATTEMPTS = 3
+_SYNTHESIS_ATTEMPTS_KEY = "synthesis_attempts"
+
+
+def synthesis_attempt_count(canonical_payload: dict[str, Any]) -> int:
+    """Read the durable number of synthesis tasks reserved for a statement."""
+    raw = canonical_payload.get(_SYNTHESIS_ATTEMPTS_KEY)
+    if not isinstance(raw, dict):
+        return 0
+    count = raw.get("count")
+    return count if isinstance(count, int) and count >= 0 else 0
+
+
+async def reserve_synthesis_attempt(
+    investigation_id: str,
+    *,
+    investigation_model: type[Any],
+    outcome_model: type[Any],
+) -> dict[str, Any]:
+    """Atomically persist and reserve one bounded synthesis attempt.
+
+    The canonical payload is the existing durable statement store, so this
+    needs no parallel marker table. The investigation row lock serializes
+    emit/cron re-entry. Paused investigations never reserve LLM work. Every
+    other payload key, including repeated-negative settlement, is preserved.
+    """
+    async with UnitOfWork() as uow:
+        inv = (await uow.session.exec(
+            _select(investigation_model)
+            .where(investigation_model.id == investigation_id)
+            .with_for_update()
+        )).first()
+        if inv is None:
+            return {"allowed": False, "reason": "investigation_not_found"}
+        if inv.status == InvestigationStatus.PAUSED.value:
+            return {"allowed": False, "reason": "investigation_paused", "count": 0}
+
+        query = _select(outcome_model).where(
+            outcome_model.investigation_id == investigation_id,
+            outcome_model.superseded_at.is_(None),
+            outcome_model.id.not_like("ledger-discovery-%"),
+        )
+        if inv.primary_outcome_id:
+            query = query.where(outcome_model.id == inv.primary_outcome_id)
+        else:
+            query = query.order_by(outcome_model.created_at.desc()).limit(1)
+        canonical = (await uow.session.exec(query.with_for_update())).first()
+        if canonical is None:
+            return {"allowed": False, "reason": "no_canonical_outcome", "count": 0}
+        try:
+            payload = json.loads(canonical.payload_json or "{}")
+        except (ValueError, TypeError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if "panel_summary" in payload:
+            return {
+                "allowed": False,
+                "reason": "already_synthesized",
+                "count": synthesis_attempt_count(payload),
+                "canonical_outcome_id": canonical.id,
+            }
+        count = synthesis_attempt_count(payload)
+        if count >= MAX_SYNTHESIS_ATTEMPTS:
+            return {
+                "allowed": False,
+                "reason": "synthesis_attempts_exhausted",
+                "exhausted": True,
+                "count": count,
+                "canonical_outcome_id": canonical.id,
+            }
+        count += 1
+        payload[_SYNTHESIS_ATTEMPTS_KEY] = {
+            "count": count,
+            "max_attempts": MAX_SYNTHESIS_ATTEMPTS,
+            "last_attempted_at": utc_now().isoformat(),
+        }
+        canonical.payload_json = json.dumps(payload)
+        canonical_id = str(canonical.id)
+        uow.session.add(canonical)
+        await uow.commit()
+    return {
+        "allowed": True,
+        "count": count,
+        "canonical_outcome_id": canonical_id,
+    }
+
+
+async def _load_primary_canonical(
+    session: Any,
+    investigation: Any,
+    outcome_model: type[Any],
+) -> Any:
+    """Load the pointer-selected statement, never an older projection."""
+    query = _select(outcome_model).where(
+        outcome_model.investigation_id == investigation.id,
+        outcome_model.superseded_at.is_(None),
+        outcome_model.id.not_like("ledger-discovery-%"),
+    )
+    if investigation.primary_outcome_id:
+        query = query.where(outcome_model.id == investigation.primary_outcome_id)
+    else:
+        query = query.order_by(outcome_model.created_at.desc()).limit(1)
+    return (await session.exec(query)).first()
 
 
 class SynthesisRunnerBase(ABC):
@@ -343,14 +454,9 @@ class SynthesisRunnerBase(ABC):
             if inv is None:
                 return {"status": "skipped", "reason": "investigation_not_found"}
 
-            canonical = (await uow.session.exec(
-                _select(self._outcome_model)
-                .where(
-                    self._outcome_model.investigation_id == self.investigation_id,
-                )
-                .order_by(self._outcome_model.created_at.asc())
-                .limit(1),
-            )).first()
+            canonical = await _load_primary_canonical(
+                uow.session, inv, self._outcome_model,
+            )
             if canonical is None:
                 return {"status": "skipped", "reason": "no_canonical_outcome"}
 

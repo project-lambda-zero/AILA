@@ -19,9 +19,8 @@ __pycache__/
 venv/
 env/
 
-# Tests + planning + docs (image doesn't need them)
+# Tests and local planning (operator docs are shipped for /docs/topics)
 tests/
-docs/
 .planning/
 
 # Local-only files

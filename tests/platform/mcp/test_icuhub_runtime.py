@@ -1,76 +1,98 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from aila.platform.agents.prompt_sections import render_available_tools_section
-from aila.platform.mcp import icuhub_tools
-from aila.platform.mcp.tool_authority import authorized_tools_snapshot, is_tool_authorized
+from aila.platform.mcp import icuhub_gateway as gateway_module
+from aila.platform.mcp.client import compact_tool_spec
+from aila.platform.mcp.icuhub_gateway import IcuHubMcpGateway
 from aila.platform.mcp.tool_hash import compute_tool_specs_hash
-
-
-class Bridge:
-    def __init__(self, specs: list[dict[str, Any]]) -> None:
-        self.specs = specs
-
-    async def list_tool_specs(self) -> list[dict[str, Any]]:
-        return self.specs
-
-
-class Registry:
-    allow_writes = False
-
-    async def get(self, namespace: str, key: str) -> bool:
-        assert (namespace, key) == ("platform", "icuhub_mcp_allow_writes")
-        return self.allow_writes
-
-
-def specs() -> list[dict[str, Any]]:
-    return [
-        {"name": "jira.list_issues", "description": "List", "annotations": {"readOnlyHint": True}},
-        {"name": "jira.create_issue", "description": "Create", "annotations": {"readOnlyHint": False}},
-        {"name": "unknown.operation", "description": "Unknown", "annotations": {}},
-    ]
+from aila.platform.services.icuhub import IcuHubExecutionPrincipal
 
 
 @pytest.mark.asyncio
-async def test_dynamic_authority_defaults_to_reads_then_replaces_on_write_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(icuhub_tools, "make_bridge", lambda *args, **kwargs: Bridge(specs()))
-    monkeypatch.setattr(icuhub_tools, "ConfigRegistry", Registry)
-    Registry.allow_writes = False
-    visible = await icuhub_tools.fetch_icuhub_agent_tools("vr")
-    assert [spec["name"] for spec in visible] == ["jira.list_issues"]
-    assert authorized_tools_snapshot("vr", "icuhub") == frozenset({"jira.list_issues"})
-    assert is_tool_authorized("vr", "icuhub", "jira.create_issue") is False
+async def test_request_scoped_icuhub_catalog_renders_schema_and_annotations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    specs = [
+        compact_tool_spec({
+            "name": "generic_git.read_branch",
+            "description": "Read one branch",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "repository": {"type": "string", "description": "Repository"},
+                },
+                "required": ["repository"],
+            },
+            "annotations": {"readOnlyHint": True, "destructiveHint": False},
+            "_meta": {"correlation": "urn:icuhub:test"},
+        }),
+        compact_tool_spec({
+            "name": "generic_git.create_branch",
+            "description": "Create one branch",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": False, "destructiveHint": False},
+        }),
+    ]
+    principal = IcuHubExecutionPrincipal(
+        user_id="user-1",
+        team_id="team-1",
+        grant_id="grant-1",
+        icuhub_subject="subject-1",
+    )
 
-    Registry.allow_writes = True
-    visible = await icuhub_tools.fetch_icuhub_agent_tools("vr")
-    assert len(visible) == 3
-    assert is_tool_authorized("vr", "icuhub", "jira.create_issue") is True
+    async def catalog_for(
+        _principal: IcuHubExecutionPrincipal, **_kwargs: Any,
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        assert _principal == principal
+        return specs, ("request-scoped",)
 
-    Registry.allow_writes = False
-    await icuhub_tools.fetch_icuhub_agent_tools("vr")
-    assert is_tool_authorized("vr", "icuhub", "jira.create_issue") is False
+    monkeypatch.setattr(
+        gateway_module,
+        "current_icuhub_call_principal",
+        AsyncMock(return_value=principal),
+    )
+    monkeypatch.setattr(
+        IcuHubMcpGateway,
+        "_catalog_for",
+        staticmethod(catalog_for),
+    )
 
-
-def test_live_only_dotted_icuhub_tools_render_with_annotations() -> None:
+    visible = await IcuHubMcpGateway().list_tool_specs()
+    assert visible[0]["_meta"] == {"correlation": "urn:icuhub:test"}
     rendered = render_available_tools_section(
         "source_repo",
-        {"icuhub": [
-            {"name": "jira.list_issues", "params": [{"name": "project", "type": "string", "required": True}], "annotations": {"readOnlyHint": True}},
-            {"name": "jira.create_issue", "params": [], "annotations": {"readOnlyHint": False}},
-        ]},
-        applicable_servers=set(),
-        applicable_servers_for_kind=lambda _: set(),
+        {"icuhub": visible},
+        applicable_servers={"icuhub"},
+        applicable_servers_for_kind=lambda _: {"icuhub"},
     )
-    assert "`icuhub.jira.list_issues(project: string [required])` [read-only]" in rendered
-    assert "`icuhub.jira.create_issue()` [governed-action]" in rendered
+    assert (
+        "`icuhub.generic_git.read_branch(repository: string [required])` [read-only]"
+        in rendered
+    )
+    assert "`icuhub.generic_git.create_branch()` [governed-action]" in rendered
 
 
 def test_annotation_and_schema_drift_change_tool_hash() -> None:
-    base = {"name": "jira.list_issues", "description": "List", "params": [], "required": [], "input_schema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+    base = {
+        "name": "generic_git.read_branch",
+        "description": "Read one branch",
+        "params": [],
+        "required": [],
+        "inputSchema": {"type": "object"},
+        "annotations": {"readOnlyHint": True},
+    }
     write = {**base, "annotations": {"readOnlyHint": False}}
-    schema = {**base, "input_schema": {"type": "object", "properties": {"limit": {"type": "integer"}}}}
+    schema = {
+        **base,
+        "inputSchema": {
+            "type": "object",
+            "properties": {"repository": {"type": "string"}},
+        },
+    }
     assert compute_tool_specs_hash([base]) != compute_tool_specs_hash([write])
     assert compute_tool_specs_hash([base]) != compute_tool_specs_hash([schema])

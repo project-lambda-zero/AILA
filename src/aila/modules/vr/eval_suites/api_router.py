@@ -42,7 +42,7 @@ class SuiteRunAccepted(BaseModel):
 
 
 def _require_admin(auth: AuthContext) -> None:
-    if auth.team_id is not None:
+    if not auth.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Benchmark measurement is restricted to platform admins.",

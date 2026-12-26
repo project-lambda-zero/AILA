@@ -29,6 +29,7 @@ from aila.platform.runtime import ToolRegistry
 
 from .capabilities import MODULE_DESCRIPTION, MODULE_EXAMPLES, MODULE_TOOLS
 from .config_schema import TemplateConfigSchema
+from .contracts import TemplateOptions, TemplatePayload
 from .runtime import TemplateRuntime
 from .tool_keys import TEMPLATE_SAMPLE_TOOL
 from .tools import TemplateSampleTool
@@ -53,8 +54,10 @@ class TemplateModule(ModuleProtocol):
         """Return capability profiles advertising this module to the routing agent.
 
         Returns:
-            A list of ModuleCapabilityProfile with description and examples for
-            LLM routing decisions.
+            A list containing the action's routing examples plus the exact
+            payload/options schemas and risk, delivery, role, and chat policy
+            consumed by generic operation discovery. No Dante or frontend
+            registration is needed when this profile is complete.
 
         Raises:
             ValueError: If MODULE_DESCRIPTION or MODULE_TOOLS are still placeholders.
@@ -72,6 +75,12 @@ class TemplateModule(ModuleProtocol):
                 description=MODULE_DESCRIPTION,
                 tools=list(MODULE_TOOLS),
                 examples=list(MODULE_EXAMPLES),
+                payload_model=TemplatePayload,
+                options_model=TemplateOptions,
+                risk="read",
+                delivery="json",
+                required_role="reader",
+                include_in_chat=True,
             )
         ]
 

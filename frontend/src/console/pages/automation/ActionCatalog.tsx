@@ -1,76 +1,69 @@
-/** Live action registry catalog for the automation wizard. */
+/** Step 1 for the automation wizard: the live action registry catalog,
+ * grouped by owning module. */
 
 import { useMemo } from "react";
 import type { JSX } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import type { AutomationActionInfo } from "../../../api/automation";
-import { QueryState } from "../../ui";
-import { css } from "../../css";
-import { helpText } from "../../wizards";
 
 export function ActionCatalog({
   actions,
   loading,
-  error,
   selectedId,
   onPick,
-  onRetry,
 }: {
   actions: AutomationActionInfo[];
   loading: boolean;
-  error: string | null;
   selectedId: string;
   onPick: (id: string) => void;
-  onRetry?: () => void;
 }): JSX.Element {
   const grouped = useMemo(() => {
     const buckets: Record<string, AutomationActionInfo[]> = {};
-    for (const action of actions) {
-      const key = action.module_id || "platform";
+    for (const a of actions) {
+      const key = a.module_id || "platform";
       if (!buckets[key]) buckets[key] = [];
-      buckets[key].push(action);
+      buckets[key].push(a);
     }
-    return Object.entries(buckets).sort(([left], [right]) => left.localeCompare(right));
+    return Object.entries(buckets).sort(([a], [b]) => a.localeCompare(b));
   }, [actions]);
 
+  if (loading) {
+    return <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-hidden="true" />loading action catalog…</span>;
+  }
+  if (actions.length === 0) {
+    return <Empty><EmptyHeader><EmptyTitle>no actions registered -- nothing to schedule</EmptyTitle></EmptyHeader></Empty>;
+  }
   return (
-    <div id="automation-action-catalog" tabIndex={-1}>
-      <QueryState
-        loading={loading}
-        error={error}
-        empty={!loading && !error && actions.length === 0}
-        emptyTitle="No actions are registered"
-        emptyText="There is nothing to schedule yet. Retry the catalog request or ask an administrator to register an action."
-        onRetry={onRetry}
-      >
-        <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-          <p style={helpText}>Choose a live platform operation. Its description and argument schema come from the AutomationRegistry.</p>
-          {grouped.map(([module, rows]) => (
-            <section key={module} aria-label={`${module} actions`} style={css("display:flex;flex-direction:column;gap:8px;")}>
-              <h4 style={css("margin:0;font-size:14px;color:var(--text-primary);")}>{module}</h4>
-              <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:12px;")}>
-                {rows.map((action) => {
-                  const active = action.action_id === selectedId;
-                  return (
-                    <button
-                      key={action.action_id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onPick(action.action_id)}
-                      style={css(
-                        `text-align:left;padding:12px;border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-sunk)"};border-radius:4px;cursor:pointer;display:flex;flex-direction:column;gap:8px;min-height:44px;font-family:var(--font-sans,system-ui,sans-serif);`,
-                      )}
-                    >
-                      <span style={css("font-size:14px;font-weight:600;color:var(--text-primary);overflow-wrap:anywhere;")}>{action.action_id}</span>
-                      <span style={css("font-size:14px;color:var(--text-muted);line-height:1.45;")}>{action.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </div>
-      </QueryState>
+    <div className="flex flex-col gap-4">
+      <p className="text-[13px] text-muted-foreground">
+        an action is a platform-registered operation a module exposes for scheduling. the catalog below reflects the live AutomationRegistry; pick one to bind it to a target and a cron.
+      </p>
+      {grouped.map(([module, rows]) => (
+        <section key={module} className="flex flex-col gap-2">
+          <h3 className="text-xs uppercase tracking-[0.16em] text-muted-foreground">module · {module}</h3>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2">
+            {rows.map((action) => {
+              const active = action.action_id === selectedId;
+              return (
+                <Button
+                  key={action.action_id}
+                  type="button"
+                  variant="outline"
+                  aria-pressed={active}
+                  onClick={() => onPick(action.action_id)}
+                  className={`flex h-auto flex-col items-start gap-2 whitespace-normal p-3 text-left font-mono ${active ? "border-primary bg-primary/10" : ""}`}
+                >
+                  <span className="text-[13px] tracking-[0.04em] text-foreground">{action.action_id}</span>
+                  <span className="text-[13px] leading-normal text-muted-foreground">{action.description}</span>
+                </Button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

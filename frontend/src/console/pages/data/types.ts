@@ -28,9 +28,13 @@ export interface PageColumn {
   label: string;
   kind?: ColumnKind;
   numeric?: boolean;
-  render?: (value: unknown, row: DataRow) => ReactNode;
-  /** Optional value used for sorting computed or otherwise transformed cells. */
+  /** Hide this secondary column at 1280px and below. Omitted columns never
+   * disappear; keep identity, status, and primary values at default priority. */
+  priority?: "low";
+  /** Derive the sort key from the loaded row when the displayed cell is
+   * computed. Returning null/undefined keeps the row in the missing-last set. */
   sortValue?: (row: DataRow) => unknown;
+  render?: (value: unknown, row: DataRow) => ReactNode;
   /** Identifying columns stay visible and the first one is the row header. */
   essential?: boolean;
   /** Optional content-sizing hints. Cells wrap by default instead of clipping. */
@@ -41,20 +45,23 @@ export interface PageColumn {
 
 /** A filter control rendered under the page title. Filters apply to the
  * fetched rows before render; when the page also sets `fetchAllPages` the
- * filter sees the full dataset and pagination slices the filtered set. For
- * server-paginated pages without fetchAllPages, a client-side filter narrows
- * the current page only (documented limitation -- prefer fetchAllPages, or
- * `server: true` where the backend supports the param). */
+ * filter sees the full dataset and pagination slices the filtered set. On a
+ * server-paginated page, activating any filter without `server: true` also
+ * fetches every page of the current server-filtered result before applying
+ * that local predicate, so it never masquerades as collection-wide filtering
+ * while examining only one 50-row slice. */
 export interface PageFilter {
   /** Row field the filter narrows; MUST be a rendered column so the control
    * always acts on visible data. For date/numeric ranges this is the field
    * compared; for server filters it is also the query-param base name. */
   name: string;
   label: string;
-  /** text = case-insensitive substring; select = exact match (single);
-   * multi-select = row value in the chosen set; segmented = exact match via a
-   * button group; date-range = two ISO date inputs (inclusive of the end
-   * day); numeric-range = two numeric bounds (inclusive). */
+  /** text = case-insensitive substring for client filtering; select = exact
+   * match (single); multi-select = row value in the chosen set; segmented =
+   * exact match via a button group; date-range = two ISO date inputs
+   * (inclusive of the end day); numeric-range = two numeric bounds
+   * (inclusive). Server text filters send the entered string verbatim and use
+   * the endpoint's declared comparison semantics. */
   type: "text" | "select" | "multi-select" | "segmented" | "date-range" | "numeric-range";
   /** Static options for select / multi-select / segmented. When omitted AND
    * `optionsFrom` is unset, the option list is derived from the distinct row
@@ -151,6 +158,9 @@ export interface PageAction {
   /** Optional JSON body template; `{id}`/`{scope}` substitute like the path.
    * Values collected via `fields` merge OVER this template. */
   body?: ActionBody;
+  /** Attach the caller's current active ICUHUB grant to the JSON body when
+   * one exists. Empty bodies stay bodiless for system/legacy work. */
+  includeIcuHubGrant?: boolean;
   /** Only show/enable when the gate field matches one of these (lowercased
    * compare). Empty means always available. The gate field is `whenField`
    * when set, else the row's `status` (with `is_active` fallback). */
@@ -204,12 +214,18 @@ export interface PageListConfig {
   idField?: string;
   /** Empty-state copy. */
   empty?: string;
+  /** Render the aggregate record count. Defaults to true. Set false only for
+   * capped, unpaginated responses that do not report a real total; the table
+   * still renders every returned row without claiming it is the whole set. */
+  showRecordCount?: boolean;
   /** One-line description shown under the title. */
   blurb?: string;
   scopeFrom?: PageScope;
-  /** When set, the query pages through every page (backend max 250/page)
-   * and concatenates `items`, so client-side filters + pagination see the
-   * full dataset (e.g. the 273-row config registry). */
+  /** When set, the query pages through every page (200 rows/page, respecting
+   * the malware target and disclosure routers' cap) and concatenates the row
+   * arrays, so client-side filters + pagination see the full dataset (e.g. the
+   * config registry). Server-paged configs also do this on demand while a
+   * filter without backend query support is active. */
   fetchAllPages?: boolean;
   /** Filters rendered under the title. Each filter narrows the fetched rows
    * client-side, or is sent to the endpoint when `server` is set. */
@@ -260,6 +276,11 @@ export interface PageRowViewer {
 
 /** How the selected row's detail panel renders. */
 export interface PageDetailConfig {
+  /** GET endpoint template with `{id}` returning one row. When a window is
+   * opened with an entity id (a deep link such as a global search hit), the
+   * page fetches that row from here and selects it, so the detail panel opens
+   * for records outside the loaded list page. Unset -> the entity id is ignored. */
+  rowEndpoint?: string;
   /** Per-field custom detail renderers (keyed by row field). When present for a
    * field, the detail panel uses it instead of the generic <StructuredValue>
    * (e.g. the LLM-log prompt/response rendered as a chat transcript). */

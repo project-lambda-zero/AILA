@@ -1,70 +1,79 @@
-/**
- * AutomationWizard -- the bespoke create surface for admin automation
- * schedules (the action-catalog detail body lives in
- * ./automation/AutomationActionDetail). Opens as a registry window
- * (`admin:new-automation`) from the "+" button on the `admin:automation` list
- * and from the "schedule this action" button on the `admin:automation-actions`
- * catalog detail. Drives `POST /automation/schedules` (routers/automation.py)
- * over five steps:
- *
- *   1. pick an action from the live registry, grouped by module
- *   2. pick a target from the caller's own systems (/systems)
- *   3. schedule (shared preset picker + custom-cron + "next 3 runs" preview)
- *   4. arguments (typed form when the action's `param_schema` declares
- *      `properties`; keyval fallback otherwise -- today every action
- *      returns null and the fallback is what the operator sees)
- *   5. review + submit, then show the created schedule
- *
- * `investigationId` (the shell's generic prefill slot) carries an optional
- * pre-selected `action_id`: when set, step 1 is pre-filled and the wizard
- * opens on step 2. Every field maps 1:1 to the AutomationScheduleCreate
- * contract; there is no fabricated payload.
- */
+/** Generic create surface for platform automation schedules. Security actions
+ * retain their reviewed domain flow: inventory refresh is prefilled here;
+ * assessment recurrence is configured from Pentest > Checks. */
 
-import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { JSX } from "react";
+import { useQuery } from "@tanstack/react-query";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 
 import type {
   AutomationSchedule,
   AutomationScheduleCreate,
+  AutomationTargetKind,
 } from "../../api/automation";
 import { useAutomationActions, useCreateAutomationSchedule } from "../../api/automation";
+import { requireCurrentIcuHubGrantId } from "../../api/icuhubGrant";
+import { listPentestTargets, pentestKeys } from "../../api/pentest";
+import { getPentestLiteLLMStatus, pentestLiteLLMKeys } from "../../api/pentestLiteLLM";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
+import { StructuredData } from "../StructuredData";
 import {
   apiErrMessage,
-  fieldCol,
-  helpText,
-  labelStyle,
   SchedulePicker,
-  selectStyle,
   WizardShell,
-  KeyValueEditor,
-  FieldError,
-  kvRowsToObject,
   cronFromSchedule,
   initialSchedule,
 } from "../wizards";
-import type { KVRow, ScheduleState, WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
+import type { ScheduleState, WizardFieldIssue, WizardStepDef } from "../wizards";
 import { ActionCatalog } from "./automation/ActionCatalog";
-import { TypedArgsForm, automationArgumentId, parseParamSchema } from "./automation/args";
+import { KeyvalEditor, TypedArgsForm, kvRowsToKwargs, parseParamSchema } from "./automation/args";
+import type { KVRow } from "./automation/args";
 import { CreatedSchedulePanel, ScheduleReview } from "./automation/review";
 import { nextRuns } from "./cronPreview";
-
-/* -------------------------------------------------------------------------- *
- * step chrome -- the five steps as WizardStepDefs the shared WizardShell reads
- * for its `step N of M` strip, purpose line, and progress segments.
- * -------------------------------------------------------------------------- */
+import "./automation/automation.css";
 
 const WIZARD_STEPS: WizardStepDef[] = [
-  { id: "action", title: "Choose an action", purpose: "Choose a platform-registered operation to schedule." },
-  { id: "target", title: "Choose a target", purpose: "Bind the action to one of your registered systems." },
-  { id: "schedule", title: "Set the schedule", purpose: "Choose when the action runs, using a preset or a custom cron in UTC." },
-  { id: "arguments", title: "Configure arguments", purpose: "Supply the action parameters using its declared schema when available." },
-  { id: "review", title: "Review and create", purpose: "Check every value before creating the automation schedule." },
+  { id: "action", title: "pick action", purpose: "choose a platform-registered operation to schedule." },
+  { id: "target", title: "pick target", purpose: "bind the action to the exact resource kind it accepts." },
+  { id: "schedule", title: "set schedule", purpose: "choose when it fires -- a preset or custom cron, in UTC." },
+  { id: "arguments", title: "arguments", purpose: "review the action's typed parameters." },
+  { id: "review", title: "review", purpose: "confirm the immutable schedule configuration, then create it." },
 ];
+
+const TARGET_KINDS: readonly AutomationTargetKind[] = ["managed_system", "litellm_integration", "pentest_target"];
+const OCCURRENCE_POLICY = "Missed occurrences coalesce to the latest occurrence only; no catch-up storm. Next occurrences are absolute UTC times.";
+
+export interface AutomationPrefill {
+  actionId: string;
+  targetKind: AutomationTargetKind | null;
+  targetId: string;
+  error: string | null;
+}
+
+/** Only the two documented context parameters are consumed; credentials and
+ * arbitrary action kwargs are never accepted through the window route. */
+export function parseAutomationPrefill(value: string | null | undefined): AutomationPrefill {
+  const raw = (value ?? "").trim();
+  const [actionId = "", query = ""] = raw.split("?", 2);
+  const params = new URLSearchParams(query);
+  const rawKind = params.get("target_kind");
+  const targetKind = TARGET_KINDS.find((kind) => kind === rawKind) ?? null;
+  const targetId = (params.get("target_id") ?? "").trim();
+  const error = rawKind && !targetKind
+    ? "The automation prefill has an unsupported target kind."
+    : targetId && !targetKind
+      ? "The automation prefill target requires an explicit target kind."
+      : null;
+  return { actionId: actionId.trim(), targetKind, targetId, error };
+}
 
 export default function AutomationWizard(props: WindowChromeProps & EntityBindingProps): JSX.Element {
   const {
@@ -78,124 +87,150 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
     isFocused,
     onFocus,
   } = props;
-
-  const prefillActionId = (investigationId ?? "").trim();
-
+  const prefill = useMemo(() => parseAutomationPrefill(investigationId), [investigationId]);
   const actionsQ = useAutomationActions();
   const systemsQ = useSystems(1, 200);
   const createSchedule = useCreateAutomationSchedule();
-
-  const actionRows = actionsQ.data ?? [];
-  const systemRows = systemsQ.data?.items ?? [];
-
-  const [step, setStep] = useState<number>(prefillActionId ? 2 : 1);
-  const [actionId, setActionId] = useState<string>(prefillActionId);
+  const [step, setStep] = useState<number>(prefill.actionId ? 2 : 1);
+  const [actionId, setActionId] = useState<string>(prefill.actionId);
   const [targetName, setTargetName] = useState<string>("");
   const [enabled, setEnabled] = useState<boolean>(true);
   const [schedule, setSchedule] = useState<ScheduleState>(initialSchedule);
   const [typedArgs, setTypedArgs] = useState<Record<string, unknown>>({});
   const [kvRows, setKvRows] = useState<KVRow[]>([]);
   const [created, setCreated] = useState<AutomationSchedule | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [resolvingGrant, setResolvingGrant] = useState(false);
+  const [error, setError] = useState<string | null>(prefill.error);
+  const createdRef = useRef<HTMLElement>(null);
 
+  const actionRows = actionsQ.data ?? [];
+  const systemRows = systemsQ.data?.items ?? [];
   const selectedAction = useMemo(
-    () => actionRows.find((a) => a.action_id === actionId) ?? null,
+    () => actionRows.find((action) => action.action_id === actionId) ?? null,
     [actionRows, actionId],
   );
+  const targetKind = selectedAction?.target_kind ?? prefill.targetKind ?? "managed_system";
+  const securityAction = targetKind !== "managed_system";
+  const targetsQ = useQuery({
+    queryKey: pentestKeys.targets,
+    queryFn: listPentestTargets,
+    enabled: targetKind === "pentest_target",
+  });
+  const liteLLMQ = useQuery({
+    queryKey: pentestLiteLLMKeys.status,
+    queryFn: getPentestLiteLLMStatus,
+    enabled: targetKind === "litellm_integration",
+  });
+  const targetRows = (targetsQ.data ?? []).filter((target) => target.protocol === "a2a" && target.active !== false);
   const parsedSchema = useMemo(
     () => parseParamSchema(selectedAction?.param_schema ?? null),
     [selectedAction],
   );
 
-  // Reset typed-args + kv rows when the operator switches action, so a schema
-  // shape from action A never leaks into a POST for action B.
   useEffect(() => {
     setTypedArgs({});
     setKvRows([]);
-  }, [actionId]);
+    setTargetName("");
+    if (selectedAction) setEnabled((selectedAction.target_kind ?? "managed_system") === "managed_system");
+  }, [actionId, selectedAction]);
 
-  // The system picker defaults to the first row once the fetch lands, so
-  // step 2 has a sensible pre-filled value the operator can override.
   useEffect(() => {
-    if (targetName === "" && systemRows.length > 0) {
-      setTargetName(systemRows[0].name);
+    if (actionsQ.isLoading || !actionId) return;
+    if (!selectedAction) {
+      setStep(1);
+      setError(`Unknown automation action: ${actionId}`);
+      return;
     }
-  }, [systemRows, targetName]);
+    if (prefill.targetKind && selectedAction.target_kind !== prefill.targetKind) {
+      setStep(1);
+      setError("The prefilled target kind does not match the selected action.");
+    }
+  }, [actionsQ.isLoading, actionId, selectedAction, prefill.targetKind]);
+
+  useEffect(() => {
+    if (created) createdRef.current?.focus();
+  }, [created]);
+
+  useEffect(() => {
+    if (targetName || !selectedAction || (prefill.targetKind && prefill.targetKind !== selectedAction.target_kind)) return;
+    if (targetKind === "managed_system" && systemRows.length > 0) {
+      const requested = prefill.targetId
+        ? systemRows.find((system) => system.name === prefill.targetId || String(system.id) === prefill.targetId)
+        : systemRows[0];
+      if (requested) setTargetName(requested.name);
+      else if (prefill.targetId) setError("The prefilled managed system is not registered to this team.");
+    } else if (targetKind === "litellm_integration" && liteLLMQ.data?.integration_id) {
+      const integrationId = liteLLMQ.data.integration_id;
+      if (!prefill.targetId || prefill.targetId === integrationId) setTargetName(integrationId);
+      else setError("The prefilled LiteLLM integration does not match the saved integration.");
+    } else if (targetKind === "pentest_target" && targetRows.length > 0) {
+      const requested = prefill.targetId
+        ? targetRows.find((target) => target.id === prefill.targetId)
+        : targetRows[0];
+      if (requested) setTargetName(requested.id);
+      else if (prefill.targetId) setError("The prefilled assessment target is not an active native A2A target.");
+    }
+  }, [targetName, selectedAction, prefill, targetKind, systemRows, liteLLMQ.data, targetRows]);
 
   const cronExpr = cronFromSchedule(schedule);
   const cronRuns = nextRuns(cronExpr, 3);
-
-  // Per-step validation as the WizardShell contract wants it: an empty list
-  // enables the shell's primary control; a non-empty list disables it AND the
-  // shell renders each issue by label + reason (no silent disables).
   const stepIssues = (n: number): WizardFieldIssue[] => {
     if (n === 1) {
-      if (actionsQ.isError) return [{ label: "Action catalog", reason: "could not load; retry the catalog request", fieldId: "automation-action-catalog" }];
-      return actionId.trim() === ""
-        ? [{ label: "Action", reason: "choose one from the catalog", fieldId: "automation-action-catalog" }]
-        : [];
+      if (!actionId.trim()) return [{ label: "action", reason: "pick one from the catalog" }];
+      if (!actionsQ.isLoading && !selectedAction) return [{ label: "action", reason: "the prefilled action is not registered" }];
+      return [];
     }
     if (n === 2) {
-      return targetName.trim() === ""
-        ? [{ label: "Target system", reason: "choose a registered system", fieldId: "automation-target-system" }]
-        : [];
-    }
-    if (n === 3) {
-      const fieldId = schedule.presetId === "custom" ? "automation-schedule-expression" : "automation-schedule-preset";
-      if (cronExpr.trim() === "") return [{ label: "Schedule", reason: "choose a preset or enter a custom cron", fieldId }];
-      if (cronRuns.length === 0) {
-        return [{ label: "Schedule", reason: "no fire time in the next 370 days; adjust the expression", fieldId }];
+      if (!targetName.trim()) return [{ label: "target", reason: `pick one ${targetKind.replaceAll("_", " ")}` }];
+      if (targetKind === "litellm_integration" && liteLLMQ.data && !liteLLMQ.data.enabled) {
+        return [{ label: "LiteLLM integration", reason: "enable the saved source before creating its refresh schedule" }];
       }
       return [];
     }
+    if (n === 3) {
+      if (cronExpr.trim() === "") return [{ label: "schedule", reason: "choose a preset or type a custom cron" }];
+      if (cronRuns.length === 0) return [{ label: "schedule", reason: "no fire time in the next 370 days; adjust the expression" }];
+      return [];
+    }
+    if (n === 4 && actionId === "pentest.assess_target") {
+      return [{ label: "assessment campaign", reason: "create this schedule from Pentest > Checks after exact campaign authorization" }];
+    }
     if (n === 4 && parsedSchema) {
-      const out: WizardFieldIssue[] = [];
-      for (const requiredName of parsedSchema.required) {
-        const schemaDefault = parsedSchema.props.find(([name]) => name === requiredName)?.[1].default;
-        const currentValue = typedArgs[requiredName] === undefined ? schemaDefault : typedArgs[requiredName];
-        if (currentValue === undefined || currentValue === null || String(currentValue).trim() === "") {
-          out.push({ label: `Argument ${requiredName}`, reason: "enter a value", fieldId: automationArgumentId(requiredName) });
+      const issues: WizardFieldIssue[] = [];
+      for (const required of parsedSchema.required) {
+        const current = typedArgs[required];
+        if (current === undefined || current === null || String(current).trim() === "") {
+          issues.push({ label: `argument \`${required}\``, reason: "required" });
         }
       }
-      return out;
+      return issues;
     }
     return [];
   };
 
   const issues = stepIssues(step);
   const canAdvance = issues.length === 0;
-
   const goNext = (): void => {
-    if (!canAdvance) return;
-    setError(null);
-    setStep(Math.min(step + 1, 5));
+    if (canAdvance) setStep(Math.min(step + 1, 5));
   };
-  const goBack = (): void => {
-    setError(null);
-    setStep(Math.max(step - 1, 1));
-  };
-
+  const goBack = (): void => setStep(Math.max(step - 1, 1));
   const kwargsForSubmit = useMemo<Record<string, unknown>>(() => {
+    if (securityAction) return {};
     if (parsedSchema) {
-      const out: Record<string, unknown> = {};
+      const output: Record<string, unknown> = {};
       for (const [name, spec] of parsedSchema.props) {
-        const cur = typedArgs[name];
-        const val = cur === undefined ? spec.default : cur;
-        if (val === undefined) continue;
-        out[name] = val;
+        const value = typedArgs[name] === undefined ? spec.default : typedArgs[name];
+        if (value !== undefined) output[name] = value;
       }
-      return out;
+      return output;
     }
-    return kvRowsToObject(kvRows);
-  }, [parsedSchema, typedArgs, kvRows]);
+    return kvRowsToKwargs(kvRows);
+  }, [securityAction, parsedSchema, typedArgs, kvRows]);
 
-  const canSubmit =
-    step === 5 &&
-    !created &&
-    !createSchedule.isPending &&
-    actionId.trim() !== "" &&
-    targetName.trim() !== "" &&
-    cronExpr.trim() !== "";
+  const grantRequired = selectedAction?.requires_icuhub_grant === true && (enabled || securityAction);
+  const canSubmit = step === 5 && !created && !createSchedule.isPending && !resolvingGrant
+    && actionId.trim() !== "" && targetName.trim() !== "" && cronExpr.trim() !== ""
+    && actionId !== "pentest.assess_target";
 
   async function onSubmit(): Promise<void> {
     if (!canSubmit) return;
@@ -204,98 +239,105 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       action_id: actionId.trim(),
       target_name: targetName.trim(),
       cron_expression: cronExpr.trim(),
-      enabled,
+      cron_timezone: "UTC",
+      enabled: securityAction ? false : enabled,
     };
-    if (Object.keys(kwargsForSubmit).length > 0) {
-      body.action_kwargs = kwargsForSubmit;
-    }
+    if (Object.keys(kwargsForSubmit).length > 0) body.action_kwargs = kwargsForSubmit;
     try {
-      const result = await createSchedule.mutateAsync(body);
-      setCreated(result);
-    } catch (err) {
-      setError(`Could not create the schedule: ${apiErrMessage(err)}`);
+      if (grantRequired) {
+        setResolvingGrant(true);
+        try {
+          body.icuhub_grant_id = await requireCurrentIcuHubGrantId();
+        } finally {
+          setResolvingGrant(false);
+        }
+      }
+      setCreated(await createSchedule.mutateAsync(body));
+    } catch (submitError) {
+      setError(apiErrMessage(submitError));
     }
   }
-
-  /* ---- per-step body ---------------------------------------------------- */
 
   const step1 = (
     <ActionCatalog
       actions={actionRows}
       loading={actionsQ.isLoading}
-      error={actionsQ.error ? apiErrMessage(actionsQ.error) : null}
       selectedId={actionId}
-      onPick={(id) => setActionId(id)}
-      onRetry={(): void => void actionsQ.refetch()}
+      onPick={(id) => {
+        setActionId(id);
+        setError(null);
+      }}
     />
   );
 
   const step2 = (() => {
-    if (systemsQ.isLoading) {
-      return <span role="status" style={helpText}>Loading systems…</span>;
-    }
-    if (systemsQ.isError) {
+    if (targetKind === "managed_system") {
+      if (systemsQ.isLoading) return <div className="flex items-center gap-2 text-[13px] text-muted-foreground"><Spinner aria-label="loading systems" /><span>loading systems…</span></div>;
+      if (systemsQ.isError) return <Alert variant="destructive"><AlertTitle>Unable to load systems</AlertTitle><AlertDescription>{apiErrMessage(systemsQ.error)}</AlertDescription></Alert>;
+      if (systemRows.length === 0) return <Alert><AlertDescription>no systems registered -- add one from admin · systems first, then return here.</AlertDescription></Alert>;
       return (
-        <div role="alert" style={fieldCol}>
-          <span style={css("font-size:14px;color:var(--status-warn);")}>{`Could not load systems: ${apiErrMessage(systemsQ.error)}`}</span>
-          <button type="button" onClick={(): void => void systemsQ.refetch()} style={css("min-height:40px;padding:8px 12px;align-self:flex-start;border:1px solid var(--accent);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Retry loading systems</button>
-        </div>
+        <FieldGroup>
+          <FieldDescription>The target is the registered system name validated against team ownership on create.</FieldDescription>
+          <Field>
+            <FieldLabel htmlFor="automation-target-system">target system</FieldLabel>
+            <Select value={targetName} onValueChange={(value) => setTargetName(value ?? "")}>
+              <SelectTrigger id="automation-target-system" aria-label="target system" className="w-full font-mono text-[13px]"><SelectValue /></SelectTrigger>
+              <SelectContent>{systemRows.map((system) => <SelectItem key={system.id} value={system.name}>{`${system.name} — ${system.host}${system.distro ? ` (${system.distro})` : ""}`}</SelectItem>)}</SelectContent>
+            </Select>
+          </Field>
+        </FieldGroup>
       );
     }
-    if (systemRows.length === 0) {
-      return <span style={css("font-size:14px;color:var(--status-warn);")}>No systems are registered. Add one from Admin → Systems, then return here.</span>;
+    if (targetKind === "litellm_integration") {
+      if (liteLLMQ.isPending) return <div className="flex items-center gap-2"><Spinner aria-label="loading LiteLLM integration" /><span>Loading saved LiteLLM integration…</span></div>;
+      if (liteLLMQ.isError) return <Alert variant="destructive"><AlertTitle>Unable to load LiteLLM integration</AlertTitle><AlertDescription>{apiErrMessage(liteLLMQ.error)}</AlertDescription></Alert>;
+      if (!liteLLMQ.data?.configured || !liteLLMQ.data.integration_id) return <Alert><AlertTitle>Save a LiteLLM integration in Pentest Live settings before scheduling inventory refresh.</AlertTitle></Alert>;
+      return (
+        <FieldGroup>
+          <FieldDescription>Refreshes discovery data only. Never imports agents or starts assessments.</FieldDescription>
+          {!liteLLMQ.data.enabled ? <Alert><AlertTitle>The saved integration is disabled.</AlertTitle></Alert> : null}
+          <Field>
+            <FieldLabel htmlFor="automation-target-litellm">LiteLLM integration</FieldLabel>
+            <Select value={targetName} onValueChange={(value) => setTargetName(value ?? "")}>
+              <SelectTrigger id="automation-target-litellm" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value={liteLLMQ.data.integration_id}>{liteLLMQ.data.gateway_url ?? "Saved LiteLLM gateway"} · {liteLLMQ.data.integration_id}</SelectItem></SelectContent>
+            </Select>
+          </Field>
+        </FieldGroup>
+      );
     }
-    const targetIssue = issues.find((issue) => issue.fieldId === "automation-target-system")?.reason;
+    if (targetsQ.isPending) return <div className="flex items-center gap-2"><Spinner aria-label="loading assessment targets" /><span>Loading assessment targets…</span></div>;
+    if (targetsQ.isError) return <Alert variant="destructive"><AlertTitle>Unable to load assessment targets</AlertTitle><AlertDescription>{apiErrMessage(targetsQ.error)}</AlertDescription></Alert>;
+    if (targetRows.length === 0) return <Alert><AlertTitle>No active native A2A targets are available.</AlertTitle></Alert>;
     return (
-      <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-        <p style={helpText}>The action runs against this registered system. The server verifies ownership before creating the schedule.</p>
-        <div style={fieldCol}>
-          <label htmlFor="automation-target-system" style={labelStyle}>Target system</label>
-          <select
-            id="automation-target-system"
-            value={targetName}
-            aria-invalid={Boolean(targetIssue)}
-            aria-describedby={targetIssue ? "automation-target-system-error" : undefined}
-            onChange={(event: ChangeEvent<HTMLSelectElement>): void => setTargetName(event.target.value)}
-            style={selectStyle}
-          >
-            {systemRows.map((system) => (
-              <option key={system.id} value={system.name}>{`${system.name} — ${system.host}${system.distro ? ` (${system.distro})` : ""}`}</option>
-            ))}
-          </select>
-          <FieldError fieldId="automation-target-system" message={targetIssue} />
-        </div>
-      </div>
+      <Field>
+        <FieldLabel htmlFor="automation-target-pentest">Assessment target</FieldLabel>
+        <Select value={targetName} onValueChange={(value) => setTargetName(value ?? "")}>
+          <SelectTrigger id="automation-target-pentest" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>{targetRows.map((target) => <SelectItem key={target.id} value={target.id}>{target.name} · {target.source_key ?? target.id}</SelectItem>)}</SelectContent>
+        </Select>
+      </Field>
     );
   })();
 
   const step3 = (
     <SchedulePicker
-      idPrefix="automation-schedule"
       st={schedule}
-      error={issues.find((issue) => issue.label === "Schedule")?.reason}
-      onChange={(patch) => setSchedule((currentSchedule) => ({ ...currentSchedule, ...patch }))}
+      onChange={(patch) => setSchedule((current) => ({ ...current, ...patch }))}
+      occurrencePolicy={securityAction ? OCCURRENCE_POLICY : undefined}
     />
   );
+  const step4 = securityAction ? (
+    actionId === "pentest.litellm_inventory_sync" ? (
+      <Alert><AlertTitle>No arguments</AlertTitle><AlertDescription>Refreshes discovery data only. Never imports agents or starts assessments.</AlertDescription></Alert>
+    ) : (
+      <Alert><AlertTitle>Reviewed campaign required</AlertTitle><AlertDescription>Create assessment recurrence from Pentest &gt; Checks so the exact campaign, active profile, source fingerprint, and assessment authorization stay immutable. This wizard never accepts raw campaign JSON.</AlertDescription></Alert>
+    )
+  ) : parsedSchema ? (
+    <TypedArgsForm schema={parsedSchema} values={typedArgs} onChange={(name, value) => setTypedArgs((current) => ({ ...current, [name]: value }))} />
+  ) : <KeyvalEditor rows={kvRows} onChange={setKvRows} />;
 
-  const step4 = (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      {parsedSchema ? (
-        <TypedArgsForm
-          schema={parsedSchema}
-          values={typedArgs}
-          issues={issues}
-          onChange={(name, value) => setTypedArgs((currentValues) => ({ ...currentValues, [name]: value }))}
-        />
-      ) : (
-        <>
-          <p style={helpText}>This action has no typed schema. Add only the key/value arguments its implementation accepts.</p>
-          <KeyValueEditor idPrefix="automation-kwargs" rows={kvRows} onChange={setKvRows} />
-        </>
-      )}
-    </div>
-  );
-
+  const kwargsPreview = securityAction ? <span>No arguments</span> : <StructuredData label="Scheduled arguments" value={kwargsForSubmit} />;
   const step5 = (
     <ScheduleReview
       actionId={actionId}
@@ -303,52 +345,19 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       targetName={targetName}
       cronExpr={cronExpr}
       cronRuns={cronRuns}
-      kwargs={kwargsForSubmit}
-      enabled={enabled}
+      kwargsPreview={kwargsPreview}
+      enabled={securityAction ? false : enabled}
+      securityAction={securityAction}
+      grantRequired={grantRequired}
       onToggleEnabled={setEnabled}
     />
   );
-
   const stepBodies = [step1, step2, step3, step4, step5];
-  const summary: WizardSummaryItem[] = [];
-  if (step >= 2) summary.push({ label: "Action", value: selectedAction?.action_id ?? actionId });
-  if (step >= 3) summary.push({ label: "Target system", value: targetName });
-  if (step >= 4) summary.push({ label: "Schedule", value: cronExpr });
-  if (step >= 5) {
-    const argumentCount = Object.keys(kwargsForSubmit).length;
-    summary.push({ label: "Arguments", value: argumentCount === 0 ? "None" : `${argumentCount} configured` });
-  }
-
-  /* ---- render ----------------------------------------------------------- */
-
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"admin \u00b7 new automation"}
-      </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
-        POST /automation/schedules
-      </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">admin · new automation</span>
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">POST /automation/schedules</span>
+      <span className="flex-1" />
     </>
   );
 
@@ -366,47 +375,25 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       footerExtras={statusStrip}
     >
       {created ? (
-        <main
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: 14,
-            overflow: "auto",
-            padding: 18,
-          }}
-        >
+        <main ref={createdRef} tabIndex={-1} className="automation-wizard flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
           <CreatedSchedulePanel created={created} />
-          <div>
-            <button
-              type="button"
-              onClick={onBack}
-              style={css(
-                "padding:8px 14px;min-height:44px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:transparent;border:1px solid var(--border-soft);border-radius:4px;cursor:pointer;",
-              )}
-            >
-              Close
-            </button>
-          </div>
+          <div><Button type="button" variant="outline" className="min-h-8 px-4 font-mono text-[13px] uppercase" onClick={onBack}>close</Button></div>
         </main>
       ) : (
-        <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <div style={{ flex: 1, minHeight: 0 }}>
+        <main className="automation-wizard flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
             <WizardShell
-              heading="New automation"
+              heading="new automation"
               steps={WIZARD_STEPS}
               current={step - 1}
               issues={issues}
-              summary={summary}
               onBack={goBack}
               onNext={goNext}
               onFinish={(): void => void onSubmit()}
               finishLabel="create schedule"
-              busy={createSchedule.isPending}
+              busy={createSchedule.isPending || resolvingGrant}
               error={error}
               onRetry={(): void => void onSubmit()}
-              retryLabel="Retry create schedule"
             >
               {stepBodies[step - 1]}
             </WizardShell>

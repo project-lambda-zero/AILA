@@ -258,6 +258,41 @@ class TestCloseRejectedOutcomes:
             "target inv select must guard on status (RUNNING)"
         )
 
+    @pytest.mark.asyncio
+    async def test_voter_and_active_reads_are_prefetched_for_all_candidates(self) -> None:
+        candidates = [
+            ("inv-A", "out-A", "br-proposer-A"),
+            ("inv-B", "out-B", "br-proposer-B"),
+        ]
+        session = _RecordingSession()
+        call_seq = iter([
+            _RecordingResult(all_=candidates),
+            _RecordingResult(all_=[]),
+            _RecordingResult(all_=[]),
+            _RecordingResult(first=None),
+            _RecordingResult(first=None),
+        ])
+
+        async def _exec(stmt: Any, **_kw: Any) -> Any:
+            session.executed.append(stmt)
+            return next(call_seq, _RecordingResult())
+
+        session.exec = _exec  # type: ignore[assignment]
+        result = await close_rejected_outcomes(
+            _FakeUoW(session),  # type: ignore[arg-type]
+            investigation_model=VRInvestigationRecord,
+            branch_model=VRInvestigationBranchRecord,
+            outcome_model=VRInvestigationOutcomeRecord,
+            outcome_review_model=VRInvestigationOutcomeReviewRecord,
+        )
+
+        assert result == 0
+        # Candidate scan + one voter prefetch + one active-branch prefetch +
+        # one concurrency lock per candidate. No per-candidate read pair.
+        assert len(session.executed) == 5
+        for lock in session.executed[3:]:
+            assert "FOR UPDATE" in _compile(lock).upper()
+
 
 # ─────────────────────────────────────────────────────────────────
 # Issue #202: synthesize_no_finding -- per-inv savepoint + inv lock

@@ -30,10 +30,10 @@ from aila.api.constants import (
     AUDIT_ACTION_SYSTEM_DELETE,
     AUDIT_ACTION_SYSTEM_UPDATE,
     AUDIT_STAGE_SYSTEM,
-    AUDIT_STATUS_COMPLETED,
     ROLE_OPERATOR,
 )
 from aila.api.limiter import limiter
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.findings import FindingResponse, FindingsListResponse
 from aila.api.schemas.systems import (
     ConnectivityStatusResponse,
@@ -48,6 +48,7 @@ from aila.api.schemas.systems import (
     SystemUpdateRequest,
 )
 from aila.platform.contracts import utc_now
+from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ManagedSystemRecord, SystemPortRecord, WorkflowRunRecord
@@ -238,7 +239,7 @@ async def _build_fleet_severity_map(platform: object, system_ids: list[int], ses
     return merged
 
 
-@router.get("", response_model=SystemListResponse, summary="List registered systems")
+@router.get("", response_model=DataEnvelope[SystemListResponse], summary="List registered systems")
 @limiter.limit("120/minute")
 async def list_systems(
     request: Request,
@@ -247,7 +248,7 @@ async def list_systems(
     role: str | None = Query(default=None, description="Exact-match filter on the role/kind column"),
     probe: bool = Query(default=False, description="When true, run bounded concurrent live SSH heartbeats for the returned page (reuses the 30 s cache)"),
     auth: AuthContext = Depends(require_user_or_api_key),
-) -> SystemListResponse:
+) -> DataEnvelope[SystemListResponse]:
     """Return a paginated list of all registered SSH systems with enrichment data.
 
     Each item includes connectivity_status, tags, last_scan_at, last_scan_status,
@@ -376,13 +377,14 @@ async def list_systems(
             )
         )
 
-    return SystemListResponse(
+    response = SystemListResponse(
         total=total,
         page=page,
         page_size=page_size,
         pages=math.ceil(total / page_size) if total > 0 else 0,
         items=items,
     )
+    return DataEnvelope(data=response)
 
 
 async def _collect_module_summaries(platform: object, system_id: int, session: object) -> dict[str, dict[str, object]]:
@@ -819,7 +821,7 @@ async def import_systems_csv(
 
                 private_key_secret_id: str | None = None
                 if item.private_key:
-                    secret_rec = await secret_store.upsert_secret(
+                    secret_rec = await secret_store.stage_secret(
                         session, scope="ssh",
                         secret_key=f"system.{item.name}.private_key",
                         plaintext=item.private_key,
@@ -834,7 +836,7 @@ async def import_systems_csv(
                 # single-system POST/PUT paths below.
                 private_key_passphrase_secret_id: str | None = None
                 if item.private_key_passphrase:
-                    secret_rec = await secret_store.upsert_secret(
+                    secret_rec = await secret_store.stage_secret(
                         session, scope="ssh",
                         secret_key=f"system.{item.name}.private_key_passphrase",
                         plaintext=item.private_key_passphrase,
@@ -843,7 +845,7 @@ async def import_systems_csv(
 
                 password_secret_id: str | None = None
                 if item.password:
-                    secret_rec = await secret_store.upsert_secret(
+                    secret_rec = await secret_store.stage_secret(
                         session, scope="ssh",
                         secret_key=f"system.{item.name}.password",
                         plaintext=item.password,
@@ -913,8 +915,8 @@ async def import_systems_csv(
     return SystemCSVImportResponse(created=created, errors=errors)
 
 
-@limiter.limit("60/minute")
 @router.post("", response_model=SystemResponse, status_code=status.HTTP_201_CREATED, summary="Register a system")
+@limiter.limit("60/minute")
 async def create_system(
     request: Request,
     req: SystemCreateRequest,
@@ -933,7 +935,7 @@ async def create_system(
             # Encrypt private key content if provided
             private_key_secret_id: str | None = None
             if req.private_key:
-                secret_rec = await secret_store.upsert_secret(
+                secret_rec = await secret_store.stage_secret(
                     session,
                     scope="ssh",
                     secret_key=f"system.{req.name}.private_key",
@@ -948,7 +950,7 @@ async def create_system(
             # against such a system failed at auth time.
             private_key_passphrase_secret_id: str | None = None
             if req.private_key_passphrase:
-                secret_rec = await secret_store.upsert_secret(
+                secret_rec = await secret_store.stage_secret(
                     session,
                     scope="ssh",
                     secret_key=f"system.{req.name}.private_key_passphrase",
@@ -959,7 +961,7 @@ async def create_system(
             # Encrypt password if provided
             password_secret_id: str | None = None
             if req.password:
-                secret_rec = await secret_store.upsert_secret(
+                secret_rec = await secret_store.stage_secret(
                     session,
                     scope="ssh",
                     secret_key=f"system.{req.name}.password",
@@ -1026,8 +1028,8 @@ async def create_system(
     return _system_to_response(record)
 
 
-@limiter.limit("60/minute")
 @router.put("/{system_id}", response_model=SystemResponse, summary="Update a system")
+@limiter.limit("60/minute")
 async def update_system(
     request: Request,
     system_id: int,
@@ -1082,9 +1084,9 @@ async def update_system(
                 update_data.pop(field_name, None)
                 if value is None or value == "":
                     if current_id:
-                        await secret_store.delete_secret(session, secret_id=current_id)
+                        await secret_store.stage_delete_secret(session, secret_id=current_id)
                     return True, None
-                secret_rec = await secret_store.upsert_secret(
+                secret_rec = await secret_store.stage_secret(
                     session,
                     scope="ssh",
                     secret_key=f"system.{record.name}.{secret_key_suffix}",
@@ -1155,8 +1157,8 @@ async def update_system(
     return _system_to_response(record)
 
 
-@limiter.limit("60/minute")
 @router.delete("/{system_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Delete a system")
+@limiter.limit("60/minute")
 async def delete_system(
     request: Request,
     system_id: int,

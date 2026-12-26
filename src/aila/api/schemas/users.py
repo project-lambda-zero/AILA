@@ -16,6 +16,7 @@ __all__ = [
     "LogoutRequest",
     "LogoutResponse",
     "RefreshTokenRequest",
+    "RevokeAllSessionsResponse",
     "RevokeSessionResponse",
     "TokenResponse",
     "UserCreateRequest",
@@ -119,6 +120,7 @@ class UserResponse(BaseModel):
     role: str
     group_id: str | None
     team_id: str | None = None  # TEAM-02: data isolation boundary
+    team_name: str | None = None
     is_active: bool
     created_at: datetime
     last_login_at: datetime | None
@@ -137,10 +139,18 @@ class UserSessionResponse(BaseModel):
     """
 
     id: str
+    user_id: str
+    username: str | None = None
     ip_address: str | None = None
     user_agent: str | None = None
     created_at: str | None = None
     expires_at: str | None = None
+
+
+class RevokeAllSessionsResponse(BaseModel):
+    """Number of active refresh-token sessions revoked for the current user."""
+
+    revoked_count: int
 
 
 class RevokeSessionResponse(BaseModel):

@@ -39,27 +39,29 @@ Two entry points expose the same primitive:
   a structured :class:`FinalizeResult`. Used by ``investigation_emit``
   at cap-boundary and by the cron sweep below.
 * :func:`sweep_finalizable_investigations` -- cron entry point. Walks
-  RUNNING investigations and calls :func:`finalize_investigation` on
-  each. Registered via the generic
+  RUNNING and PAUSED investigations and calls :func:`finalize_investigation`
+  on each. Paused rows permit deterministic review/terminal settlement but
+  never reserve synthesis LLM work. Registered via the generic
   :mod:`aila.platform.tasks.sweeps` registry.
 """
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.sql.functions import coalesce
 from sqlmodel import select
 
 from aila.modules.vr._task_queue import default_task_queue
 from aila.modules.vr.contracts import BranchStatus, InvestigationStatus
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
+    VRInvestigationMessageRecord,
     VRInvestigationOutcomeRecord,
+    VRInvestigationOutcomeReviewRecord,
     VRInvestigationRecord,
 )
 from aila.modules.vr.services.investigation_finalizers import (
@@ -69,8 +71,24 @@ from aila.modules.vr.services.investigation_finalizers import (
 from aila.modules.vr.services.investigation_reaper import (
     evaluate_cap_for_investigation,
 )
+from aila.platform.agents.synthesis_runner import (
+    MAX_SYNTHESIS_ATTEMPTS,
+    reserve_synthesis_attempt,
+    synthesis_attempt_count,
+)
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
+from aila.platform.services.branch_cleanup import close_orphan_branches_on_terminal
+from aila.platform.services.factory import ServiceFactory
+from aila.platform.services.investigation_caps import evaluate_investigation_caps
+from aila.platform.services.outcome_review import (
+    OUTCOME_STATE_APPROVED,
+    OUTCOME_STATE_DISPATCHED,
+    OUTCOME_STATE_REJECTED,
+    VOTE_REJECT,
+    compute_quorum,
+    reconcile_outcome_review_worklist,
+)
 from aila.platform.uow import UnitOfWork
 
 _log = logging.getLogger(__name__)
@@ -134,6 +152,70 @@ class FinalizeResult:
 # ----------------------------------------------------------------------
 
 
+def _outcome_payload(row: Any) -> dict[str, Any]:
+    outcome_id = str(getattr(row, "id", "") or "<unknown>")
+    try:
+        payload = json.loads(getattr(row, "payload_json", None) or "{}")
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Outcome {outcome_id} has malformed payload_json.",
+        ) from exc
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Outcome {outcome_id} payload_json must contain a JSON object.",
+        )
+    return payload
+
+
+def _eligible_terminal_statement(row: Any) -> bool:
+    """Return whether a row is a real settled statement, not a projection.
+
+    Approved/dispatched rows are eligible directly. Rejected rows remain
+    eligible only when they carry a canonical contribution, explicit repeated
+    negative settlement, or cited evidence; this preserves D295's negative
+    contribution semantics without allowing empty rejected/projection rows to
+    satisfy finalization.
+    """
+    if str(getattr(row, "id", "") or "").startswith("ledger-discovery-"):
+        return False
+    if getattr(row, "superseded_at", None) is not None:
+        return False
+    state = getattr(row, "state", None)
+    if state in (OUTCOME_STATE_APPROVED, OUTCOME_STATE_DISPATCHED):
+        return True
+    if state != OUTCOME_STATE_REJECTED:
+        return False
+    payload = _outcome_payload(row)
+    try:
+        evidence = json.loads(getattr(row, "evidence_refs_json", None) or "[]")
+    except (ValueError, TypeError):
+        evidence = []
+    return bool(
+        payload.get("panel_contributions")
+        or payload.get("negative_settlement")
+        or evidence
+    )
+
+
+async def _reconcile_statement_reviews(investigation_id: str) -> dict[str, int]:
+    """Consume canonical and projected draft/held statements without LLM work."""
+    async def _dispatch(outcome_id: str) -> None:
+        from aila.modules.vr.agents.outcome_dispatcher import OutcomeDispatcher
+
+        dispatcher = OutcomeDispatcher(knowledge=ServiceFactory().knowledge)
+        await dispatcher.dispatch(outcome_id)
+
+    return await reconcile_outcome_review_worklist(
+        investigation_id,
+        outcome_model=VRInvestigationOutcomeRecord,
+        branch_model=VRInvestigationBranchRecord,
+        outcome_review_model=VRInvestigationOutcomeReviewRecord,
+        message_model=VRInvestigationMessageRecord,
+        veto_k=1,
+        audit_stage="vr.outcome",
+        dispatch_outcome=_dispatch,
+    )
+
 async def _detect_trigger(investigation_id: str) -> tuple[str, dict[str, Any]]:
     """Return ``(trigger_name, context)`` for an investigation.
 
@@ -149,7 +231,6 @@ async def _detect_trigger(investigation_id: str) -> tuple[str, dict[str, Any]]:
     wallclock_hours = await _cfg.get_float("investigation_wall_clock_hours")
     turn_cap = await _cfg.get_int("investigation_turn_cap")
     message_cap = await _cfg.get_int("investigation_message_cap")
-    idle_grace_s = await _cfg.get_float("wall_clock_idle_grace_s")
     now = utc_now()
 
     async with UnitOfWork() as uow:
@@ -162,7 +243,10 @@ async def _detect_trigger(investigation_id: str) -> tuple[str, dict[str, Any]]:
                 FinalizeTrigger.NOT_RUNNING,
                 {"reason": "inv_not_found"},
             )
-        if inv.status != InvestigationStatus.RUNNING.value:
+        if inv.status not in (
+            InvestigationStatus.RUNNING.value,
+            InvestigationStatus.PAUSED.value,
+        ):
             return (
                 FinalizeTrigger.NOT_RUNNING,
                 {"reason": f"inv_status={inv.status}"},
@@ -181,122 +265,143 @@ async def _detect_trigger(investigation_id: str) -> tuple[str, dict[str, Any]]:
             )
         )).all()
         active = [b for b in branch_rows if b.status == BranchStatus.ACTIVE.value]
-        terminal = [b for b in branch_rows if b.status != BranchStatus.ACTIVE.value]
+        live = [
+            b for b in branch_rows
+            if b.status in (BranchStatus.ACTIVE.value, BranchStatus.PAUSED.value)
+        ]
+        terminal = [b for b in branch_rows if b not in live]
 
         # Outcomes per active branch -- needed to detect 'all_outcomes'
         # and 'rejected_quorum'.
         outcome_rows = (await uow.session.exec(
             select(
+                VRInvestigationOutcomeRecord.id,
                 VRInvestigationOutcomeRecord.branch_id,
                 VRInvestigationOutcomeRecord.state,
                 VRInvestigationOutcomeRecord.outcome_kind,
+                VRInvestigationOutcomeRecord.payload_json,
+                VRInvestigationOutcomeRecord.evidence_refs_json,
+                VRInvestigationOutcomeRecord.superseded_at,
             )
             .where(
                 VRInvestigationOutcomeRecord.investigation_id == investigation_id,
+                VRInvestigationOutcomeRecord.superseded_at.is_(None),
             )
         )).all()
+        eligible_rows = [row for row in outcome_rows if _eligible_terminal_statement(row)]
         outcomes_by_branch: dict[str, list[Any]] = {}
-        for o in outcome_rows:
-            outcomes_by_branch.setdefault(str(o.branch_id), []).append(o)
+        for outcome in eligible_rows:
+            outcomes_by_branch.setdefault(str(outcome.branch_id), []).append(outcome)
 
-        # Trigger 1: all_outcomes -- every active branch has at least one
-        # terminal outcome AND inv has no primary_outcome_id yet (synthesis
-        # hasn't already run).
-        if (
-            inv.primary_outcome_id is None
-            and active
-            and all(
-                str(b.id) in outcomes_by_branch for b in active
+        primary = next(
+            (row for row in outcome_rows if str(row.id) == str(inv.primary_outcome_id)),
+            None,
+        ) if inv.primary_outcome_id else None
+        canonical = primary or (eligible_rows[0] if eligible_rows else None)
+        canonical_payload = _outcome_payload(canonical) if canonical is not None else {}
+
+        # Repeated-negative intake has already settled the primary statement.
+        # Reuse the no-outcome closer only to flip status/cascade; its existing
+        # primary guard preserves this payload and marker verbatim.
+        if canonical_payload.get("negative_settlement"):
+            return (
+                FinalizeTrigger.ALL_TERMINAL_NO_OUTCOME,
+                {"negative_settlement": True, "terminal_branches": len(terminal)},
             )
+
+        # A bounded panel that exhausted its attempts must not be re-enqueued
+        # by either emit or the cron sweep. Deterministic no-outcome settlement
+        # is the explicit terminal state for this branch of the state machine.
+        if (
+            "panel_summary" not in canonical_payload
+            and synthesis_attempt_count(canonical_payload) >= MAX_SYNTHESIS_ATTEMPTS
         ):
             return (
+                FinalizeTrigger.ALL_TERMINAL_NO_OUTCOME,
+                {
+                    "synthesis_attempts_exhausted": True,
+                    "attempts": synthesis_attempt_count(canonical_payload),
+                    "terminal_branches": len(terminal),
+                },
+            )
+
+        # Trigger 1: every active branch has an eligible non-projection
+        # terminal statement. Paused investigations reconcile reviews and run
+        # deterministic closers, but never reserve a fresh synthesis LLM call.
+        coverage_branches = active or terminal
+        all_outcomes_ready = bool(
+            inv.primary_outcome_id is None
+            and coverage_branches
+            and all(
+                str(branch.id) in outcomes_by_branch
+                for branch in coverage_branches
+            )
+        )
+        if all_outcomes_ready:
+            if inv.status == InvestigationStatus.PAUSED.value:
+                return (
+                    FinalizeTrigger.NO_TRIGGER,
+                    {"reason": "paused_synthesis_deferred"},
+                )
+            return (
                 FinalizeTrigger.ALL_OUTCOMES,
-                {"active_branches": len(active), "outcomes": len(outcome_rows)},
+                {"active_branches": len(coverage_branches), "outcomes": len(eligible_rows)},
             )
 
-        # Trigger 2: rejected_quorum -- primary outcome is REJECTED and
-        # the majority of sibling votes also REJECTED.
-        primary_id = inv.primary_outcome_id
-        if primary_id:
-            primary = next(
-                (o for o in outcome_rows if str(o.branch_id) == str(primary_id)),
-                None,
-            )
-            if primary and getattr(primary, "state", None) == "rejected":
-                # Count rejection votes among siblings (any outcome whose
-                # state == 'rejected' belongs to a sibling that explicitly
-                # voted against the primary).
-                rejected_count = sum(
-                    1 for o in outcome_rows
-                    if getattr(o, "state", None) == "rejected"
+        # Trigger 2: resolve the primary by OUTCOME ID and count its actual
+        # sibling rejection votes. The old branch_id comparison made this
+        # trigger unreachable for ordinary outcome UUIDs.
+        if primary is not None and primary.state == OUTCOME_STATE_REJECTED:
+            rejected_votes = (await uow.session.exec(
+                select(VRInvestigationOutcomeReviewRecord.id).where(
+                    VRInvestigationOutcomeReviewRecord.outcome_id == primary.id,
+                    VRInvestigationOutcomeReviewRecord.vote == VOTE_REJECT,
                 )
-                quorum_threshold = max(2, (len(active) + 1) // 2)
-                if rejected_count >= quorum_threshold:
-                    return (
-                        FinalizeTrigger.REJECTED_QUORUM,
-                        {
-                            "rejected_votes": rejected_count,
-                            "quorum": quorum_threshold,
-                        },
-                    )
-
-        # Trigger 3: wall_clock_idle_grace -- wall clock exceeded AND no
-        # branch activity inside the idle grace window. Uses inv.started_at
-        # as the anchor (matches Phase B cap-check convention).
-        anchor = inv.started_at or inv.created_at
-        if anchor is not None:
-            elapsed_hours = (now - anchor).total_seconds() / 3600.0
-            if elapsed_hours >= wallclock_hours:
-                # Find the most recent branch updated_at across all
-                # branches (active and terminal -- paused branches still
-                # count as 'recent activity').
-                latest_act = max(
-                    (b.updated_at for b in branch_rows if b.updated_at is not None),
-                    default=None,
+            )).all()
+            rejected_count = len(rejected_votes)
+            quorum_threshold = compute_quorum(max(0, len(branch_rows) - 1))
+            if rejected_count >= max(1, quorum_threshold):
+                return (
+                    FinalizeTrigger.REJECTED_QUORUM,
+                    {
+                        "primary_outcome_id": str(primary.id),
+                        "rejected_votes": rejected_count,
+                        "quorum": quorum_threshold,
+                    },
                 )
-                idle_seconds: float | None = None
-                if latest_act is not None:
-                    idle_seconds = (now - latest_act).total_seconds()
-                if idle_seconds is None or idle_seconds >= idle_grace_s:
-                    return (
-                        FinalizeTrigger.WALL_CLOCK_IDLE_GRACE,
-                        {
-                            "elapsed_hours": elapsed_hours,
-                            "cap_hours": wallclock_hours,
-                            "idle_seconds": idle_seconds,
-                            "idle_grace_s": idle_grace_s,
-                        },
-                    )
 
-        # Trigger 3b: turn/message cap exceeded (still grouped under
-        # wall_clock_idle_grace trigger so callers / dashboards see
-        # a single 'cap_exceeded' bucket; the context carries detail).
-        total_turns = (await uow.session.exec(
-            select(
-                coalesce(func.sum(VRInvestigationBranchRecord.turn_count), 0)
-            ).where(
-                VRInvestigationBranchRecord.investigation_id == investigation_id,
-            )
-        )).first()
-        if isinstance(total_turns, int) and total_turns >= turn_cap:
+        # Trigger 3: one shared cap predicate for turns, messages, absolute
+        # lifetime wall clock, and investigation dollar budget.
+        decision = await evaluate_investigation_caps(
+            uow.session,
+            investigation=inv,
+            branch_model=VRInvestigationBranchRecord,
+            message_model=VRInvestigationMessageRecord,
+            turn_cap=turn_cap,
+            message_cap=message_cap,
+            wallclock_hours=wallclock_hours,
+            now=now,
+        )
+        if decision.breached:
             return (
                 FinalizeTrigger.WALL_CLOCK_IDLE_GRACE,
                 {
-                    "trigger_subkind": "turn_cap",
-                    "total_turns": total_turns,
-                    "cap": turn_cap,
+                    "trigger_subkind": decision.reason,
+                    "total_turns": decision.total_turns,
+                    "total_messages": decision.total_messages,
+                    "elapsed_hours": decision.age_hours,
+                    "cap_hours": wallclock_hours,
                 },
             )
-        # message_cap currently a no-op (the deferred-to-Phase-E cleanup);
-        # the cap value is still respected here so the trigger fires.
-        del message_cap  # acknowledged unused for the moment
 
-        # Trigger 4: all_terminal_no_outcome -- every branch is terminal
-        # AND inv has no primary_outcome_id. This is the orphan close.
+        # Trigger 4: all branches terminal and no real settled statement.
+        # Projection-only, draft-only, and held-only investigations must never
+        # be converted into a clean no-finding merely because they have rows.
         if (
             inv.primary_outcome_id is None
-            and not active
+            and not live
             and terminal
+            and not eligible_rows
         ):
             return (
                 FinalizeTrigger.ALL_TERMINAL_NO_OUTCOME,
@@ -324,16 +429,32 @@ async def _handle_all_outcomes(
     """
     from .task import run_vr_synthesis
 
+    reservation = await reserve_synthesis_attempt(
+        investigation_id,
+        investigation_model=VRInvestigationRecord,
+        outcome_model=VRInvestigationOutcomeRecord,
+    )
+    if not reservation.get("allowed"):
+        if reservation.get("exhausted"):
+            exhausted_context = dict(context)
+            exhausted_context["synthesis_attempts_exhausted"] = True
+            return await _handle_all_terminal_no_outcome(
+                investigation_id, exhausted_context,
+            )
+        return f"synthesis_disarmed:{reservation.get('reason')}"
+
     task_queue = default_task_queue()
     await task_queue.submit(
         track="vr",
         fn=run_vr_synthesis,
         kwargs={"investigation_id": investigation_id},
-        user_id="system",
         group_id="vr_finalize",
         team_id=None,
     )
-    return f"synthesis_enqueued:branches={context.get('active_branches')}"
+    return (
+        f"synthesis_enqueued:branches={context.get('active_branches')}:"
+        f"attempt={reservation.get('count')}/{MAX_SYNTHESIS_ATTEMPTS}"
+    )
 
 
 async def _handle_rejected_quorum(
@@ -388,7 +509,21 @@ async def _handle_all_terminal_no_outcome(
     ``parent_reconciler._synthesize_no_finding_outcomes`` until the next
     refactor moves it physically.
     """
-    del context  # dispatch contract: all _HANDLERS share (inv_id, context) signature
+    if context.get("synthesis_attempts_exhausted") or context.get("negative_settlement"):
+        reason = (
+            "synthesis_attempts_exhausted"
+            if context.get("synthesis_attempts_exhausted")
+            else "repeated_negative_settlement"
+        )
+        async with UnitOfWork() as uow:
+            await close_orphan_branches_on_terminal(
+                uow,
+                investigation_id,
+                branch_table=VRInvestigationBranchRecord.__tablename__,
+                reason=reason,
+                now=utc_now(),
+            )
+            await uow.commit()
     wrote = await synthesize_no_finding_for_investigation(investigation_id)
     return f"audit_memo_synthesized:wrote={wrote}"
 
@@ -418,9 +553,17 @@ async def finalize_investigation(investigation_id: str) -> FinalizeResult:
     cron sweep wrapper logs and continues, but per-investigation
     callers (``investigation_emit``) may want to react.
     """
+    review_summary = await _reconcile_statement_reviews(investigation_id)
     trigger, context = await _detect_trigger(investigation_id)
     if trigger in (FinalizeTrigger.NO_TRIGGER, FinalizeTrigger.NOT_RUNNING):
-        return FinalizeResult(inv_id=investigation_id, trigger=trigger)
+        action = ""
+        if any(review_summary.get(key, 0) for key in ("approved", "rejected", "held")):
+            action = f"review_reconciled:{review_summary}"
+        return FinalizeResult(
+            inv_id=investigation_id,
+            trigger=trigger,
+            action_taken=action,
+        )
 
     handler = _HANDLERS[trigger]
     try:
@@ -445,7 +588,7 @@ async def finalize_investigation(investigation_id: str) -> FinalizeResult:
 
 
 async def sweep_finalizable_investigations() -> dict[str, int]:
-    """Walk RUNNING investigations + apply finalize_investigation per row.
+    """Walk RUNNING/PAUSED investigations and apply finalization per row.
 
     Registered as the ``vr.finalize`` sweep via the generic platform
     sweep registry. Replaces the prior 3-sweep pattern
@@ -462,7 +605,10 @@ async def sweep_finalizable_investigations() -> dict[str, int]:
         running_rows = (await uow.session.exec(
             select(VRInvestigationRecord.id)
             .where(
-                VRInvestigationRecord.status == InvestigationStatus.RUNNING.value,
+                VRInvestigationRecord.status.in_((
+                    InvestigationStatus.RUNNING.value,
+                    InvestigationStatus.PAUSED.value,
+                )),
             )
         )).all()
         running_ids = [str(r) for r in running_rows]

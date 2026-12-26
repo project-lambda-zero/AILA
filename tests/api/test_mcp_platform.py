@@ -14,10 +14,14 @@ the bugs actually live.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from aila.api.routers import platform_mcp
 from aila.api.routers.platform_mcp import _flatten, _split_composite
 from aila.platform.mcp import instance_catalog as ic
 
@@ -223,5 +227,46 @@ async def test_ensure_instance_idempotent_when_transport_unchanged(
     assert row is existing
     assert session.added == [], "no-op update must not add"
     assert session.commits == 0, "no-op update must not commit"
+
+
+@pytest.mark.asyncio
+async def test_server_list_probes_rows_concurrently_and_preserves_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    declarations = [
+        SimpleNamespace(
+            module_scope="malware",
+            descriptor=SimpleNamespace(
+                name=name,
+                description=name,
+                env_var=f"{name.upper()}_URL",
+                config_key=f"{name}_url",
+                default_url=f"http://{name}.test",
+            ),
+        )
+        for name in ("rea", "reverser_belt")
+    ]
+    registry = SimpleNamespace(declarations=lambda: declarations)
+    monkeypatch.setattr(platform_mcp, "default_capability_registry", lambda: registry)
+    active = 0
+    max_active = 0
+
+    class _Service:
+        async def _probe(self, spec: dict[str, str]) -> dict[str, Any]:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+            return {"id": spec["id"]}
+
+    monkeypatch.setattr(platform_mcp, "_svc_for", lambda _scope, _spec: _Service())
+    endpoint = inspect.unwrap(platform_mcp.list_mcp_servers)
+    envelope = await endpoint(request=None, module_scope=None, ctx=None)
+
+    assert max_active == 2
+    assert [row["id"] for row in envelope.data] == [
+        "malware:rea", "malware:reverser_belt",
+    ]
 
 

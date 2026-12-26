@@ -58,7 +58,7 @@ export function envelopeTotal(data: unknown, pageSize: number, offsetParams: boo
 
 /** Table-cell text: scalars verbatim, arrays and objects as a short count. */
 export function cellText(v: unknown): string {
-  if (v === null || v === undefined) return "\u2014";
+  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return "\u2014";
   if (isScalar(v)) return String(v);
   if (Array.isArray(v)) return v.length ? `[${v.length}]` : "\u2014";
   const obj = asRecord(v);
@@ -95,15 +95,12 @@ export function recordName(row: DataRow, columns: { field: string; essential?: b
 /** Turn a reveal action's response payload into ordered [label, value] pairs
  * for the one-shot reveal modal. Named `reveal.fields` win; otherwise every
  * top-level key of the payload object is shown. */
-export function revealEntries(action: PageAction, payload: unknown): [string, string][] {
+export function revealEntries(action: PageAction, payload: unknown): [string, unknown][] {
   const obj = asRecord(payload);
-  if (!obj) return [["result", isScalar(payload) ? String(payload) : JSON.stringify(payload, null, 2)]];
+  if (!obj) return [["result", payload]];
   const want = action.reveal?.fields;
   const keys = want && want.length > 0 ? want : Object.keys(obj);
-  return keys.map((k): [string, string] => {
-    const v = obj[k];
-    return [k, v == null ? "\u2014" : isScalar(v) ? String(v) : JSON.stringify(v)];
-  });
+  return keys.map((k): [string, unknown] => [k, obj[k]]);
 }
 
 /** True when the filter currently holds a narrowing value. */

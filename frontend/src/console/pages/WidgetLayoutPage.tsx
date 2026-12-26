@@ -7,14 +7,31 @@
  * the change immediately. Loading, saving, and error states are all live. */
 
 import { useEffect, useMemo, useState, type JSX } from "react";
+import { ArrowDown, ArrowUp, LayoutGrid } from "lucide-react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { WindowChromeProps } from "../contract";
-import { Dialog, Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 import { WIDGET_CATALOG } from "../widgets/catalog";
 import { DEFAULT_LAYOUT, useSaveWidgetLayout, useWidgetLayout } from "../widgets/useWidgetLayout";
 import type { WidgetLayout, WidgetLayoutEntry } from "../widgets/types";
-import "../widgets/widgets.css";
 
 function cloneDefault(): WidgetLayout {
   return { version: 1, widgets: DEFAULT_LAYOUT.widgets.map((w) => ({ ...w })) };
@@ -36,22 +53,21 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
 
   useEffect(() => {
     if (seeded || !query.data) return;
-    setDraft({ version: 1, widgets: query.data.widgets.map((widget) => ({ ...widget })) });
+    setDraft({ version: 1, widgets: query.data.widgets.map((w) => ({ ...w })) });
     setSeeded(true);
   }, [query.data, seeded]);
 
   const rows = useMemo(() => draft?.widgets ?? [], [draft]);
 
-  const toggleHidden = (id: string): void => {
+  const toggleHidden = (id: string) => {
     if (!draft) return;
     setDraft({
       version: 1,
-      widgets: draft.widgets.map((widget) => (widget.id === id ? { ...widget, hidden: !widget.hidden } : widget)),
+      widgets: draft.widgets.map((w) => (w.id === id ? { ...w, hidden: !w.hidden } : w)),
     });
-    setSavedAt(null);
   };
 
-  const move = (index: number, delta: number): void => {
+  const move = (index: number, delta: number) => {
     if (!draft) return;
     const next = draft.widgets.slice();
     const target = index + delta;
@@ -59,16 +75,14 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
     const [row] = next.splice(index, 1);
     next.splice(target, 0, row);
     setDraft({ version: 1, widgets: reindex(next) });
-    setSavedAt(null);
   };
 
-  const confirmReset = (): void => {
+  const onReset = () => {
     setDraft(cloneDefault());
     setSavedAt(null);
-    setResetOpen(false);
   };
 
-  const onSave = (): void => {
+  const onSave = () => {
     if (!draft) return;
     save.mutate(reindexLayout(draft), {
       onSuccess: () => setSavedAt(Date.now()),
@@ -80,11 +94,129 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
     return JSON.stringify(draft) !== JSON.stringify(query.data);
   }, [draft, query.data]);
 
-  let status = "Layout matches the saved configuration.";
-  if (dirty) status = "Unsaved changes. Select Save layout to apply this draft.";
-  if (save.isPending) status = "Saving widget layout…";
-  if (savedAt && !dirty && !save.isPending) status = `Saved at ${new Date(savedAt).toLocaleTimeString()}.`;
-  if (save.isError) status = "The layout was not saved. Your draft is unchanged; select Retry save to try again.";
+  const body = (() => {
+    if (query.isLoading && !draft) {
+      return (
+        <div className="flex flex-1 flex-col gap-3 p-4" role="status">
+          <span className="sr-only">loading layout…</span>
+          {Array.from({ length: 7 }, (_, index) => (
+            <Skeleton key={index} className="h-12 max-w-[720px] w-full" />
+          ))}
+        </div>
+      );
+    }
+    if (query.isError && !draft) {
+      return (
+        <div className="flex flex-1 items-center justify-center p-4">
+          <Alert variant="destructive" className="max-w-sm">
+            <AlertTitle>failed to load widget layout</AlertTitle>
+            <AlertDescription>The saved widget visibility and order could not be read.</AlertDescription>
+          </Alert>
+        </div>
+      );
+    }
+    if (!draft) return <div className="flex-1" aria-hidden="true" />;
+    return (
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        <Card className="max-w-[720px] gap-0 rounded-md py-0">
+          {rows.map((entry, i) => {
+            const cat = WIDGET_CATALOG[entry.kind];
+            const upDisabled = i === 0;
+            const downDisabled = i === rows.length - 1;
+            return (
+              <div
+                key={entry.id}
+                className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-border px-3 py-2 font-mono text-[13px] last:border-b-0"
+              >
+                <Checkbox
+                  checked={!entry.hidden}
+                  onCheckedChange={() => toggleHidden(entry.id)}
+                  aria-label={`show ${cat?.title ?? entry.kind}`}
+                />
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="text-[13px] text-foreground">{cat?.title ?? entry.kind}</span>
+                  <span className="text-xs uppercase tracking-[0.1em] text-muted-foreground">
+                    {entry.kind} · {entry.side}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => move(i, -1)}
+                  disabled={upDisabled}
+                  title="move up"
+                  aria-label="move up"
+                >
+                  <ArrowUp />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  onClick={() => move(i, 1)}
+                  disabled={downDisabled}
+                  title="move down"
+                  aria-label="move down"
+                >
+                  <ArrowDown />
+                </Button>
+              </div>
+            );
+          })}
+        </Card>
+        <div className="mt-4 flex max-w-[720px] flex-wrap items-center gap-3">
+          <ButtonGroup aria-label="Widget layout actions">
+            <Button
+              type="button"
+              className="font-mono uppercase"
+              onClick={onSave}
+              disabled={save.isPending || !dirty}
+            >
+              {save.isPending ? "saving…" : "save"}
+            </Button>
+            <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
+              <AlertDialogTrigger
+                render={<Button type="button" variant="outline" className="font-mono uppercase">reset to default</Button>}
+              />
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Reset widget layout?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This replaces the current draft with the default widget layout. Save to apply it to your widgets.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>keep current layout</AlertDialogCancel>
+                  <AlertDialogAction
+                    variant="destructive"
+                    onClick={() => {
+                      onReset();
+                      setResetOpen(false);
+                    }}
+                  >
+                    reset to default
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </ButtonGroup>
+          {savedAt && !save.isPending && !save.isError ? (
+            <Badge variant="secondary" className="font-mono font-normal uppercase text-chart-3">saved</Badge>
+          ) : null}
+          {dirty && !save.isPending && !save.isError && !savedAt ? (
+            <Badge variant="outline" className="font-mono font-normal uppercase">unsaved changes</Badge>
+          ) : null}
+        </div>
+        {save.isError ? (
+          <Alert variant="destructive" className="mt-3 max-w-[720px]">
+            <AlertTitle>save failed</AlertTitle>
+            <AlertDescription>The widget layout was not persisted.</AlertDescription>
+          </Alert>
+        ) : null}
+      </div>
+    );
+  })();
 
   return (
     <ConsoleWindow
@@ -98,129 +230,13 @@ export default function WidgetLayoutPage(p: WindowChromeProps): JSX.Element {
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <div className="widget-layout">
-        <header className="widget-layout__header">
-          <div>
-            <p className="widget-layout__eyebrow">Admin</p>
-            <h1 data-page-heading>Widget layout</h1>
-          </div>
-          <p className="widget-layout__meta">Chat widget visibility and order</p>
+      <div className="absolute inset-0 flex flex-col overflow-hidden bg-background font-mono text-foreground">
+        <header className="flex shrink-0 items-center gap-3 border-b border-border bg-card px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
+          <LayoutGrid className="size-4 text-primary" aria-hidden="true" />
+          <span className="font-bold tracking-[0.16em] text-foreground">admin · widget layout</span>
+          <span className="normal-case tracking-[0.04em]">chat-panel floaters — visibility and order</span>
         </header>
-        <div className="widget-layout__scroll">
-          <p className="widget-layout__intro">
-            Choose which widgets are visible and change their order with the Move up and Move down buttons.
-            Narrow console widths show the same widgets in a scrollable list instead of removing side widgets.
-            Changes remain a draft until you save them.
-          </p>
-          <QueryState
-            loading={query.isLoading && !draft}
-            error={query.isError && !draft ? "Could not load the saved widget layout. Retry to fetch it again." : null}
-            empty={!!draft && rows.length === 0}
-            emptyTitle="No widgets in this layout"
-            emptyText="Reset the draft to restore the seven catalogued widgets."
-            onRetry={() => void query.refetch()}
-          >
-            {draft && rows.length > 0 ? (
-              <Panel title="Widget order" status={`${rows.length} widgets`} className="widget-layout__panel">
-                <ol className="widget-layout__list">
-                  {rows.map((entry, index) => {
-                    const catalog = WIDGET_CATALOG[entry.kind];
-                    const widgetTitle = catalog?.title ?? entry.kind;
-                    const upDisabled = index === 0 || save.isPending;
-                    const downDisabled = index === rows.length - 1 || save.isPending;
-                    return (
-                      <li key={entry.id} className="widget-layout__row">
-                        <div className="widget-layout__identity">
-                          <p className="widget-layout__name">{widgetTitle}</p>
-                          <p className="widget-layout__meta">
-                            {entry.kind} · {entry.side} dock · Position {index + 1} of {rows.length}
-                          </p>
-                        </div>
-                        <label className="widget-layout__visibility">
-                          <input
-                            type="checkbox"
-                            checked={!entry.hidden}
-                            disabled={save.isPending}
-                            onChange={() => toggleHidden(entry.id)}
-                            aria-label={`Show ${widgetTitle}`}
-                          />
-                          <span>Visible</span>
-                        </label>
-                        <div className="widget-layout__reorder" role="group" aria-label={`Reorder ${widgetTitle}`}>
-                          <button
-                            type="button"
-                            className="widget-button"
-                            onClick={() => move(index, -1)}
-                            disabled={upDisabled}
-                            aria-label={`Move ${widgetTitle} up`}
-                          >
-                            Move up
-                          </button>
-                          <button
-                            type="button"
-                            className="widget-button"
-                            onClick={() => move(index, 1)}
-                            disabled={downDisabled}
-                            aria-label={`Move ${widgetTitle} down`}
-                          >
-                            Move down
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </Panel>
-            ) : null}
-          </QueryState>
-          {draft ? (
-            <div className="widget-layout__actions">
-              <button
-                type="button"
-                className="widget-button widget-layout__save"
-                onClick={onSave}
-                disabled={save.isPending || !dirty}
-              >
-                {save.isPending ? "Saving…" : save.isError ? "Retry save" : "Save layout"}
-              </button>
-              <button
-                type="button"
-                className="widget-button"
-                onClick={() => setResetOpen(true)}
-                disabled={save.isPending}
-              >
-                Reset to defaults
-              </button>
-              <p
-                className={`widget-layout__status${save.isError ? " widget-layout__status--error" : ""}`}
-                role={save.isError ? "alert" : "status"}
-              >
-                {status}
-              </p>
-            </div>
-          ) : null}
-        </div>
-        {resetOpen ? (
-          <Dialog
-            title="Reset widget layout draft?"
-            onClose={() => setResetOpen(false)}
-            footer={(
-              <>
-                <button type="button" className="widget-button" data-dialog-initial-focus onClick={() => setResetOpen(false)}>
-                  Keep current draft
-                </button>
-                <button type="button" className="widget-button" onClick={confirmReset}>
-                  Reset draft to defaults
-                </button>
-              </>
-            )}
-          >
-            <p className="widget-layout__confirmation">
-              This replaces the current draft with the default visibility and order for all seven widgets.
-              It does not change the console until you select Save layout.
-            </p>
-          </Dialog>
-        ) : null}
+        {body}
       </div>
     </ConsoleWindow>
   );

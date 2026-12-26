@@ -32,10 +32,12 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 
 from sqlmodel import select as _select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from aila.modules.vr._task_queue import default_task_queue
 from aila.modules.vr.agents.claim_verifier import is_negative_finding_claim
@@ -56,6 +58,7 @@ from aila.modules.vr.db_models import (
     VRInvestigationRecord,
     VRTargetRecord,
 )
+from aila.modules.vr.services.discovery_outcomes import project_discovery_outcomes
 from aila.modules.vr.services.distinctness import (
     compute_distinctness_score,
     extract_candidate_text,
@@ -94,16 +97,22 @@ from aila.platform.agents.prompt_sections import (
 from aila.platform.agents.turn_helpers import (
     decode_case_state,
 )
-from aila.platform.agents.turn_runner import AgentTurnRunnerBase, UnresolvedHypGateProse
+from aila.platform.agents.turn_runner import (
+    AgentTurnRunnerBase,
+    UnresolvedHypGateProse,
+    guard_personal_tool_decision,
+)
 from aila.platform.config_base import ModuleConfigReader
 from aila.platform.contracts import utc_now
-from aila.platform.contracts.enums import PersonaVoice
+from aila.platform.contracts.enums import InvestigationStatus, PersonaVoice
+from aila.platform.contracts.outcome_base import outcome_content_signature
 from aila.platform.contracts.reasoning import (
     Hypothesis,
     ReasoningCaseState,
     ReasoningContract,
     ReasoningPromptContext,
     ReasoningTurnDecision,
+    RejectedHypothesis,
 )
 from aila.platform.llm.prompt_layout import (
     is_prompt_layout_enabled as _is_prompt_layout_enabled,
@@ -113,7 +122,6 @@ from aila.platform.mcp.adapters.registry import register_bridge_tools
 from aila.platform.mcp.bridges.knowledge import KnowledgeBridgeTool
 from aila.platform.mcp.call_log_record import McpCallLogRecord
 from aila.platform.mcp.factory import make_bridge
-from aila.platform.mcp.icuhub_tools import fetch_icuhub_agent_tools
 from aila.platform.prompts import LoadedPrompt, PromptNotFoundError, PromptRegistry
 from aila.platform.prompts.pinning import (
     resolve_canary_key_for_investigation,
@@ -130,6 +138,7 @@ from aila.platform.services.context_assembler import (
     ContextSection,
     ContextTier,
 )
+from aila.platform.services.git_source import redact_git_source_text
 from aila.platform.services.ledger import LedgerService
 from aila.platform.services.reasoning import CyberReasoningEngine
 from aila.platform.uow import UnitOfWork
@@ -211,6 +220,53 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         # _consume_pending_operator_messages, merged into case_state by
         # _inject_promotion_directives before the kill-criteria scan.
         self._pending_fuzz_observables: dict[str, str] = {}
+        # Wave-2 submit decisions already settled by each gate, keyed by
+        # turn. In-memory only: the researcher lives for one branch run.
+        self._settled_wave2_gates: dict[str, int] = {}
+        # Rejection each gate returned on the turn it settled (turn, decision).
+        # Same-turn re-entry replays it instead of re-deciding.
+        self._wave2_rejections: dict[str, tuple[int, ReasoningTurnDecision]] = {}
+
+    async def _post_ledger_writes(
+        self,
+        decision: ReasoningTurnDecision,
+        turn_number: int,
+        session: AsyncSession,
+        case_state: ReasoningCaseState,
+    ) -> None:
+        await super()._post_ledger_writes(
+            decision, turn_number, session, case_state,
+        )
+        await project_discovery_outcomes(self.investigation_id, session=session)
+
+    def _resolve_live_hypotheses_on_terminal(
+        self,
+        *,
+        case_state: ReasoningCaseState,
+        turn_number: int,
+        outcome_kind: str,
+    ) -> None:
+        if outcome_polarity(outcome_kind) != "negative":
+            super()._resolve_live_hypotheses_on_terminal(
+                case_state=case_state,
+                turn_number=turn_number,
+                outcome_kind=outcome_kind,
+            )
+            return
+        seen = {hypothesis.id for hypothesis in case_state.rejected}
+        for hypothesis in case_state.hypotheses:
+            if hypothesis.id in seen:
+                continue
+            case_state.rejected.append(RejectedHypothesis(
+                id=hypothesis.id,
+                claim=hypothesis.claim,
+                reason=(
+                    f"disproven at turn {turn_number} by terminal "
+                    f"{outcome_kind} negative settlement"
+                ),
+            ))
+            seen.add(hypothesis.id)
+        case_state.hypotheses = []
 
     # ---- AgentTurnRunnerBase config + hooks (RFC-03 Phase 7) -----------
     _LOG_LABEL = "vuln_researcher"
@@ -284,6 +340,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
     async def _load_turn_config(self) -> None:
         self._unresolved_hyp_reject_cap = await _cfg.get_int("unresolved_hyp_reject_cap")
         self._draft_pending_reject_cap = await _cfg.get_int("draft_pending_reject_cap")
+        self._already_voted_reject_cap = self._draft_pending_reject_cap
         self._sibling_open_hyp_reject_cap = await _cfg.get_int(
             "sibling_open_hyp_reject_cap",
         )
@@ -386,6 +443,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         inv: Any,
         target_snapshot: dict[str, Any] | None,
         case_state: Any,
+        turn_number: int,
     ) -> None:
         """RFC-12 Phase 1: re-retrieve prior knowledge on the branch's live focus.
 
@@ -406,12 +464,15 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         method's behaviour is byte-identical to today. When the flag
         is ON, the helper injects a ``_directive.explorer_top_lead``
         observable that the prompt's active-directives section
-        surfaces on the next turn.
+        surfaces on the next turn, except on a submit-locked branch
+        (any submit-gate reject counter positive), where it makes no
+        explorer call and clears the stale lead.
         """
         await maybe_run_explorer_planner(
             investigation_id=self.investigation_id,
             branch_id=self.branch_id,
             case_state=case_state,
+            turn_number=turn_number,
         )
 
         claims = [
@@ -468,7 +529,6 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             track="vr",
             fn=run_vr_outcome_dispatch,
             kwargs={"outcome_id": outcome_id},
-            user_id="system",
             group_id="vr_dispatcher",
         )
 
@@ -550,8 +610,16 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 payload = {}
             out.append({
                 "outcome_id": row.id,
+                "branch_id": row.branch_id,
                 "outcome_kind": row.outcome_kind,
                 "confidence": row.confidence,
+                "state": row.state,
+                "dispatch_status": row.dispatch_status,
+                "content_signature": row.content_signature,
+                "is_projection": row.id.startswith("ledger-discovery-"),
+                "ledger_discovery_id": payload.get("ledger_discovery_id"),
+                "ledger_discovery_ids": payload.get("ledger_discovery_ids") or [],
+                "review_state": payload.get("review_state") or "canonical",
                 "created_at": row.created_at.isoformat() if row.created_at else None,
                 "answer": payload.get("answer") or "",
                 "variant_hunt_orders": payload.get("variant_hunt_orders") or [],
@@ -645,8 +713,16 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                     except (ValueError, TypeError):
                         tp = {}
                     t_payload = {
+                        "outcome_id": terminal.id,
+                        "branch_id": terminal.branch_id,
                         "outcome_kind": terminal.outcome_kind,
                         "confidence": terminal.confidence,
+                        "state": terminal.state,
+                        "dispatch_status": terminal.dispatch_status,
+                        "content_signature": terminal.content_signature,
+                        "is_projection": terminal.id.startswith("ledger-discovery-"),
+                        "ledger_discovery_id": tp.get("ledger_discovery_id"),
+                        "review_state": tp.get("review_state") or "canonical",
                         "answer": (tp.get("answer") or "")[:1500],
                         "variant_hunt_orders_count": len(tp.get("variant_hunt_orders") or []),
                     }
@@ -699,6 +775,10 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             descriptor = json.loads(target.descriptor_json or "{}")
         except (ValueError, TypeError):
             descriptor = {}
+        for url_key in ("repo_url", "download_url"):
+            value = descriptor.get(url_key)
+            if isinstance(value, str) and value:
+                descriptor[url_key] = redact_git_source_text(value)
         try:
             capability = json.loads(target.capability_profile_json or "{}")
         except (ValueError, TypeError):
@@ -1226,16 +1306,42 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         the decision rejects this turn. ``decision`` is None on the
         proactive-injection path (no decision yet), where only the
         accumulated state is scanned.
+
+        Submit gates run before ``absorb`` (turn_runner), so this view
+        must refuse exactly what absorb refuses (#301): a previously
+        rejected or resolved id re-enters only through its single
+        evidence-backed revival. An id already revived once, or re-emitted
+        without ``confirmed_by``, never counts as confirmed here. Live seeds
+        whose id also sits in ``rejected``/``resolved`` are dropped too:
+        absorb gives terminal membership precedence over stale merged rows,
+        so only an admissible current-decision first revival may re-add them.
         """
+        terminal_ids = (
+            {r.id for r in case_state.rejected if r.id}
+            | {r.id for r in case_state.resolved if r.id}
+        )
+        revived_done = set(case_state.revived_hypothesis_ids)
         confirmed: dict[str, Hypothesis] = {}
         for h in case_state.hypotheses:
-            if h.id and getattr(h, "confirmed_by", ""):
+            if not h.id or h.id in terminal_ids:
+                # A merged case_state can carry the same id live and
+                # terminal; absorb drops the live entry, so it cannot
+                # seed a confirmation here either (#301).
+                continue
+            if getattr(h, "confirmed_by", ""):
                 confirmed[h.id] = h
         if decision is not None:
             for h in decision.hypotheses:
                 if not h.id:
                     continue
-                if getattr(h, "confirmed_by", ""):
+                supported = bool(h.confirmed_by.strip())
+                if h.id in terminal_ids:
+                    # Revival candidate: absorb admits only the first
+                    # supported re-emit of a terminal id, and only once.
+                    if h.id in revived_done or not supported:
+                        continue
+                    confirmed[h.id] = h
+                elif supported:
                     confirmed[h.id] = h
                 else:
                     # Current view no longer confirms this id -- retract.
@@ -1973,18 +2079,44 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             )).first()
 
         if existing is None:
-            # First vote -- let it through.
+            # First vote -- let it through and reset any prior gate budget.
+            self._clear_already_voted_gate_state(case_state)
             return decision
 
+        prior_rejects = int(
+            case_state.observables.get("_already_voted_reject_count", 0) or 0,
+        )
+        new_reject_count = prior_rejects + 1
+        cap = int(getattr(
+            self,
+            "_already_voted_reject_cap",
+            getattr(self, "_draft_pending_reject_cap", 3),
+        ))
+        if new_reject_count > cap:
+            # A duplicate vote is database-idempotent. Let it through after
+            # the bounded rejection budget so quorum can be re-evaluated and
+            # this gate cannot become a permanent terminal sink.
+            self._clear_already_voted_gate_state(case_state)
+            _log.warning(
+                "draft_revote FORCED THROUGH after %d rejections "
+                "inv=%s branch=%s turn=%d outcome=%s",
+                prior_rejects, self.investigation_id, self.branch_id,
+                turn_number, outcome_id,
+            )
+            return decision
+
+        case_state.observables["_already_voted_reject_count"] = new_reject_count
+        case_state.observables["_already_voted_outcome_id"] = outcome_id
         _log.info(
             "draft_revote REJECTED inv=%s branch=%s turn=%d outcome=%s "
-            "(prior vote=%s)",
+            "rejects=%d/%d (prior vote=%s)",
             self.investigation_id, self.branch_id, turn_number,
-            outcome_id, existing.vote,
+            outcome_id, new_reject_count, cap, existing.vote,
         )
 
         directive = (
             "*** ALREADY VOTED -- STOP RE-EMITTING THE SAME REVIEW ***\n\n"
+            f"Rejection {new_reject_count}/{cap} on this branch.\n"
             f"You already voted '{existing.vote}' on outcome {outcome_id} "
             "on a prior turn. Re-emitting submit_outcome_review is a no-op "
             "(unique constraint on outcome_id, branch_id -- your vote is "
@@ -1997,7 +2129,9 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             "your own outcome.\n\n"
             "Do NOT re-emit submit_outcome_review for outcomes you have "
             "already voted on. The quorum waits on UNVOTED siblings, "
-            "not on louder voices."
+            "not on louder voices.\n\n"
+            f"After {cap} rejections the review is forced through once so "
+            "quorum is re-evaluated instead of this gate looping forever."
         )
         case_state.observables["_directive.already_voted_stop_reviewing"] = (
             directive
@@ -2015,9 +2149,19 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             "payload": {
                 **(decision.payload or {}),
                 "_already_voted_gate_rejected": True,
+                "_already_voted_gate_reject_count": new_reject_count,
                 "_already_voted_outcome_id": outcome_id,
             },
         })
+
+    @staticmethod
+    def _clear_already_voted_gate_state(case_state: Any) -> None:
+        for key in (
+            "_already_voted_reject_count",
+            "_already_voted_outcome_id",
+            "_directive.already_voted_stop_reviewing",
+        ):
+            case_state.observables.pop(key, None)
 
     # ------------------------------------------------------------------
     # Wave-2 deferred / partial VR-truth gates (issues #247, #249,
@@ -2025,11 +2169,13 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
     #
     # Each gate mirrors the reject-under-cap / force-through-over-cap
     # shape of the existing hypothesis gates (see
-    # ``_maybe_reject_submit_with_unresolved_hypotheses``). New
-    # counters and directives use the reserved ``_gate.`` observable
-    # prefix (issue #248 L2) so they never collide with the agent
-    # scratchpad namespace and are exempt from the observable-cap
-    # eviction the runner applies to plain agent keys.
+    # ``_maybe_reject_submit_with_unresolved_hypotheses``). Each gate's
+    # reject counter lives at ``_gate.<gate>.reject_count``. ``_gate.`` is
+    # a reserved observable prefix: agent observable writes to it are
+    # dropped, and neither the agent-key cap nor the observable storage
+    # cap evicts it. The mandatory directive lives under the reserved ``_directive.``
+    # prefix (``_directive.gate.<gate>.rejected``), so it renders through
+    # the active directives section and agent writes cannot overwrite it.
     #
     # Orchestration: they run as a single override of
     # ``_maybe_reject_fanout_submit`` (the last-in-chain gate the
@@ -2057,24 +2203,33 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         Gate shape: reject under cap with a directive that names the
         missing side (refs / confirmation); force-through over cap
         stamps a ``positive_submit_evidence_advisory`` on the payload.
+        Empty ``evidence_refs`` first hydrate from explicit file:line
+        citations that match same-branch tool observations (issue #303);
+        hydration alone never satisfies the confirmed-hypothesis side.
         """
         if not getattr(
             self,
             "_require_confirmed_evidence_on_positive_submit",
             False,
         ):
+            self._reset_gate("positive_submit_refs", case_state)
             return decision
+        settled = self._settled_gate_result(
+            "positive_submit_refs", decision, turn_number,
+        )
+        if settled is not None:
+            return settled
         kind = self._terminal_outcome_kind(decision)
         if outcome_polarity(kind) != "positive":
-            self._clear_gate("positive_submit_refs", case_state)
+            self._clear_gate("positive_submit_refs", case_state, turn_number)
             return decision
         payload = decision.payload or {}
-        refs = payload.get("evidence_refs") or []
-        has_refs = isinstance(refs, list) and any(
-            (isinstance(r, str) and r.strip())
-            or (isinstance(r, dict) and r)
-            for r in refs
-        )
+        if not _has_checkable_refs(payload.get("evidence_refs")):
+            decision = _hydrate_positive_submit_evidence_refs(
+                decision=decision, case_state=case_state,
+            )
+            payload = decision.payload or {}
+        has_refs = _has_checkable_refs(payload.get("evidence_refs"))
         confirmed = self._confirmed_open_hypotheses(
             case_state=case_state, decision=decision,
         )
@@ -2083,7 +2238,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             for h in confirmed
         )
         if has_refs and has_confirmed_cite:
-            self._clear_gate("positive_submit_refs", case_state)
+            self._clear_gate("positive_submit_refs", case_state, turn_number)
             return decision
         missing_bits: list[str] = []
         if not has_refs:
@@ -2101,7 +2256,9 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             "  (a) add each supporting source citation to "
             "``payload.evidence_refs`` (message id, outcome id, or "
             "source_citation ref). Do not restate reasoning; cite the "
-            "artifact.\n"
+            "artifact. Explicit file:line citations in answer/source_ref/"
+            "sink_ref that match a branch tool observation are attached "
+            "automatically; cite any others here.\n"
             "  (b) re-emit the hypothesis in ``decision.hypotheses[]`` "
             "with a non-empty ``confirmed_by`` string that names the "
             "concrete file:line, tool observation id, or probe id that "
@@ -2141,11 +2298,17 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         F1 does not cover.
         """
         if not getattr(self, "_contradiction_gate_enabled", False):
+            self._reset_gate("contradiction_observable", case_state)
             return decision
+        settled = self._settled_gate_result(
+            "contradiction_observable", decision, turn_number,
+        )
+        if settled is not None:
+            return settled
         kind = self._terminal_outcome_kind(decision)
         pol = outcome_polarity(kind)
         if pol == "positive":
-            self._clear_gate("contradiction_observable", case_state)
+            self._clear_gate("contradiction_observable", case_state, turn_number)
             return decision
         payload = decision.payload or {}
         raw_refs = payload.get("evidence_refs") or []
@@ -2166,7 +2329,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 if isinstance(corr, str) and corr:
                     cited_keys.append(corr)
         if not cited_keys:
-            self._clear_gate("contradiction_observable", case_state)
+            self._clear_gate("contradiction_observable", case_state, turn_number)
             return decision
         contradicting: list[tuple[str, str]] = []
         for key in cited_keys:
@@ -2179,7 +2342,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                     contradicting.append((key, marker))
                     break
         if not contradicting:
-            self._clear_gate("contradiction_observable", case_state)
+            self._clear_gate("contradiction_observable", case_state, turn_number)
             return decision
         listing = "\n".join(
             f"  - {key} -> observable body contains '{marker}'"
@@ -2238,11 +2401,15 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         under cap when a cited pair is absent from the ran set.
         """
         if not getattr(self, "_tool_telemetry_crosscheck_enabled", False):
+            self._reset_gate("tool_telemetry", case_state)
             return decision
+        settled = self._settled_gate_result("tool_telemetry", decision, turn_number)
+        if settled is not None:
+            return settled
         payload = decision.payload or {}
         cited_pairs = _extract_cited_tool_pairs(payload)
         if not cited_pairs:
-            self._clear_gate("tool_telemetry", case_state)
+            self._clear_gate("tool_telemetry", case_state, turn_number)
             return decision
         ran_pairs: set[tuple[str, str]] = set()
         async with UnitOfWork() as uow:
@@ -2260,7 +2427,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             {pair for pair in cited_pairs if pair not in ran_pairs},
         )
         if not missing:
-            self._clear_gate("tool_telemetry", case_state)
+            self._clear_gate("tool_telemetry", case_state, turn_number)
             return decision
         listing = "\n".join(
             f"  - {server}:{action}" for server, action in missing[:20]
@@ -2316,10 +2483,14 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         """
         floor = int(getattr(self, "_tool_work_floor_probes", 0) or 0)
         if floor <= 0:
+            self._reset_gate("tool_work_floor", case_state)
             return decision
+        settled = self._settled_gate_result("tool_work_floor", decision, turn_number)
+        if settled is not None:
+            return settled
         kind = self._terminal_outcome_kind(decision)
         if outcome_polarity(kind) != "positive":
-            self._clear_gate("tool_work_floor", case_state)
+            self._clear_gate("tool_work_floor", case_state, turn_number)
             return decision
         async with UnitOfWork() as uow:
             rows = (await uow.session.exec(
@@ -2334,7 +2505,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             if action in _REACHABILITY_PROBE_ACTIONS:
                 probe_count += 1
         if probe_count >= floor:
-            self._clear_gate("tool_work_floor", case_state)
+            self._clear_gate("tool_work_floor", case_state, turn_number)
             return decision
         directive_body = (
             "*** TOOL-WORK FLOOR -- POSITIVE SUBMIT UNDER-EVIDENCED ***\n"
@@ -2452,6 +2623,31 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             decision=decision, prior_outcomes=prior_outcomes,
         )
 
+    def _maybe_reject_unsupported_action(
+        self,
+        *,
+        decision: Any,
+        case_state: Any,
+        turn_number: int,
+    ) -> Any:
+        """Flag ``artifact_query`` (forensics-only) as unsupported for VR.
+
+        The shared ``ReasoningAction`` schema accepts it, so VR must reject
+        it explicitly rather than let it fall through to a plain TEXT turn.
+        """
+        del turn_number
+        if decision.action != "artifact_query":
+            return decision
+        case_state.observables["_directive.unsupported_action_rejected"] = (
+            "[UNSUPPORTED ACTION: artifact_query]\n"
+            "artifact_query is not supported for the vr module. Nothing was "
+            "queried or recorded as a success.\n\n"
+            "Valid vr actions: tool_run / reasoning / submit / "
+            "submit_outcome_review / edit_outcome. Pick one of these for "
+            "your next turn."
+        )
+        return decision
+
     def _maybe_reject_fanout_submit(
         self,
         *,
@@ -2507,18 +2703,55 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             decision=decision, case_state=case_state, turn_number=turn_number,
         )
 
-    def _clear_gate(
-        self, gate: str, case_state: ReasoningCaseState,
-    ) -> None:
-        """Drop this gate's ``_gate.<name>.*`` observables (issue #248 L2).
+    def _settled_gate_result(
+        self, gate: str, decision: ReasoningTurnDecision, turn_number: int,
+    ) -> ReasoningTurnDecision | None:
+        """Return what a wave-2 gate already decided this turn, or ``None``
+        when the gate must evaluate.
 
-        Called on the pass branch of every wave-2 gate so a later
-        regression on the same branch starts fresh. Keys live under
-        the reserved ``_gate.`` prefix so the observable-cap eviction
-        never touches them.
+        A gate that passed or force-through settled with ``decision``
+        unchanged. A gate that rejected replays the exact rejection it
+        issued this turn, so a same-turn re-entry neither re-derives the
+        terminal kind nor bumps the reject counter again (issue #298).
+        Settlement is keyed by turn, so the next turn evaluates normally.
+        """
+        if self._settled_wave2_gates.get(gate) != turn_number:
+            return None
+        rejected = self._wave2_rejections.get(gate)
+        if rejected is not None and rejected[0] == turn_number:
+            return rejected[1]
+        return decision
+
+    def _reset_gate(self, gate: str, case_state: ReasoningCaseState) -> None:
+        """Drop this gate's rejection state without settling the gate.
+
+        Removes the ``_gate.<gate>.reject_count`` counter, the mandatory
+        ``_directive.gate.<gate>.rejected`` directive, the rejection
+        stored for same-turn replay, and the gate's settled-turn entry.
+        A disabled gate calls this before returning (gate config reloads
+        every turn), so a rejection issued while the gate was enabled
+        stops rendering as a mandatory directive, and a re-enable on the
+        same turn or a later one evaluates normally.
         """
         case_state.observables.pop(f"_gate.{gate}.reject_count", None)
-        case_state.observables.pop(f"_gate.{gate}.directive", None)
+        case_state.observables.pop(f"_directive.gate.{gate}.rejected", None)
+        self._wave2_rejections.pop(gate, None)
+        self._settled_wave2_gates.pop(gate, None)
+
+    def _clear_gate(
+        self, gate: str, case_state: ReasoningCaseState, turn_number: int,
+    ) -> None:
+        """Reset this gate via :meth:`_reset_gate`, then record that it
+        settled this turn.
+
+        Called on the pass branch of every wave-2 gate and on a
+        force-through, so a later regression on the same branch starts
+        fresh. The settled record lets the same-turn fanout re-entry
+        skip a gate that already decided (issues #298 / #299); it is
+        keyed by turn, so the next turn evaluates normally.
+        """
+        self._reset_gate(gate, case_state)
+        self._settled_wave2_gates[gate] = turn_number
 
     def _reject_or_force(
         self,
@@ -2535,13 +2768,26 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
         """Shared reject-under-cap / force-through-over-cap machinery.
 
         Uses ``self._unresolved_hyp_reject_cap`` as the shared ceiling
-        (matches every hypothesis gate's mental model). Counter +
-        directive live under ``_gate.<name>.*`` so agent scratchpad
-        eviction never touches them (issue #248 L2).
+        (matches every hypothesis gate's mental model). The counter lives
+        at the reserved ``_gate.<name>.reject_count`` key, which the agent
+        cannot write and no observable cap evicts. The rejection
+        directive lives under the reserved
+        ``_directive.gate.<name>.rejected`` key so
+        ``render_active_directives_section`` surfaces it as a mandatory
+        directive on the next turn.
+
+        The rejected submit is emitted as a ``reasoning`` decision whose
+        ``reasoning`` field carries the rejection text, so the agent reads
+        the rejection back as its own turn message rather than as a
+        synthesized empty ``tool_run``.
+
+        An under-cap reject settles the gate for this turn and stores the
+        rejection it returns, so same-turn re-entry replays it (issue
+        #298). A force-through clears the gate via :meth:`_clear_gate`.
         """
         cap = int(getattr(self, "_unresolved_hyp_reject_cap", 3) or 3)
         counter_key = f"_gate.{gate}.reject_count"
-        directive_key = f"_gate.{gate}.directive"
+        directive_key = f"_directive.gate.{gate}.rejected"
         prior = int(case_state.observables.get(counter_key, 0) or 0)
         new_count = prior + 1
         if new_count > cap:
@@ -2556,7 +2802,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 **advisory_payload,
                 "forced_through_after_rejects": prior,
             }
-            self._clear_gate(gate, case_state)
+            self._clear_gate(gate, case_state, turn_number)
             return decision.model_copy(update={"payload": new_payload})
         _log.info(
             "%s submit REJECTED inv=%s branch=%s turn=%d rejects=%d/%d",
@@ -2576,16 +2822,18 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
             f"[{log_label.upper()} GATE: submit rejected -- see "
             f"{directive_key}]\nOriginal submit attempt:\n{original_answer}"
         )
-        return decision.model_copy(update={
-            "action": "tool_run",
-            "command": "",
-            "answer": rejected_text,
+        rejection = decision.model_copy(update={
+            "action": "reasoning",
+            "reasoning": rejected_text,
             "payload": {
                 **payload,
                 f"_gate.{gate}.rejected": True,
                 f"_gate.{gate}.reject_count": new_count,
             },
         })
+        self._wave2_rejections[gate] = (turn_number, rejection)
+        self._settled_wave2_gates[gate] = turn_number
+        return rejection
 
     async def _evaluate_kill_criteria_this_turn(
         self,
@@ -2890,6 +3138,169 @@ _TOOL_CITE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Issue #303: a positive submit whose ``payload.evidence_refs`` is empty
+# has its explicit ``path:line`` citations (answer, source_ref,
+# sink_ref) normalized into refs when a same-branch tool observation
+# carries a matching coordinate header. This is normalization of
+# model-provided citations only: it is not ambiguity detection, not
+# routing, and it never satisfies the live ``confirmed_by`` requirement.
+_HYDRATION_MAX_TEXT_CHARS = 4000
+_HYDRATION_MAX_CITATIONS = 16
+_HYDRATION_OBSERVABLE_PREFIXES: tuple[str, ...] = (
+    "audit_mcp.", "audit_mcp:",
+    "rea.", "rea:",
+    "reverser_belt.", "reverser_belt:",
+    "android_mcp.", "android_mcp:",
+)
+_HYDRATION_FILE_LINE_RE = re.compile(
+    r"(?<![\w./\\-])([\w.\-/\\]*\w\.\w+):([1-9]\d*)(?:-([1-9]\d*))?(?!\w)",
+)
+# Coordinate headers the tool adapters write at the top of an
+# observation body: ``=== <path>:<start>-<end> ...===``.
+_HYDRATION_COORD_HEADER_RE = re.compile(
+    r"^=== (?P<path>\S.*?):(?P<start>\d+)-(?P<end>\d+)(?=[ \]])",
+    re.MULTILINE,
+)
+_HYDRATION_NO_BODY_MARKER = "!! NO BODY AVAILABLE !!"
+
+
+class _FileLineCitation(NamedTuple):
+    text: str
+    path: str
+    start: int
+    end: int
+
+
+class _BranchCoordinate(NamedTuple):
+    observation_id: str
+    path: str
+    start: int
+    end: int
+
+
+def _has_checkable_refs(refs: Any) -> bool:
+    return isinstance(refs, list) and any(
+        (isinstance(r, str) and r.strip()) or (isinstance(r, dict) and r)
+        for r in refs
+    )
+
+
+def _extract_file_line_citations(texts: list[str]) -> list[_FileLineCitation]:
+    """Explicit ``path:line`` / ``path:start-end`` citations in first-
+    occurrence order, deduped by normalized text, capped at
+    ``_HYDRATION_MAX_CITATIONS``. Each text is read only up to
+    ``_HYDRATION_MAX_TEXT_CHARS``. Reversed ranges are skipped."""
+    seen: set[str] = set()
+    found: list[_FileLineCitation] = []
+    for text in texts:
+        for match in _HYDRATION_FILE_LINE_RE.finditer(
+            text[:_HYDRATION_MAX_TEXT_CHARS],
+        ):
+            path = match.group(1)
+            start = int(match.group(2))
+            end = int(match.group(3)) if match.group(3) else start
+            if end < start:
+                continue
+            label = f"{path}:{start}" if end == start else f"{path}:{start}-{end}"
+            if label in seen:
+                continue
+            seen.add(label)
+            found.append(_FileLineCitation(label, path, start, end))
+            if len(found) >= _HYDRATION_MAX_CITATIONS:
+                return found
+    return found
+
+
+def _branch_tool_coordinates(
+    case_state: ReasoningCaseState,
+) -> list[_BranchCoordinate]:
+    """Coordinate headers carried by this branch's tool observations.
+
+    Only keys under a recognized tool-server prefix count. Reserved
+    ``_directive.`` / ``_gate.`` / ``_recall.`` / ``_ledger.`` keys and
+    agent scratchpad keys are never match sources. Observations whose
+    body reports ``NO BODY AVAILABLE`` are excluded: their header names
+    a coordinate the tool did not return.
+    """
+    coords: list[_BranchCoordinate] = []
+    for key, value in case_state.observables.items():
+        if not key.startswith(_HYDRATION_OBSERVABLE_PREFIXES):
+            continue
+        if not isinstance(value, str) or _HYDRATION_NO_BODY_MARKER in value:
+            continue
+        for header in _HYDRATION_COORD_HEADER_RE.finditer(value):
+            coords.append(_BranchCoordinate(
+                observation_id=key,
+                path=header.group("path").replace("\\", "/"),
+                start=int(header.group("start")),
+                end=int(header.group("end")),
+            ))
+    return coords
+
+
+def _coordinate_covers(citation: _FileLineCitation, coord: _BranchCoordinate) -> bool:
+    """Exact path (or a whole trailing path when the citation carries
+    directories) AND the cited line range inside the header range."""
+    cited = citation.path.replace("\\", "/")
+    path_ok = coord.path == cited or (
+        "/" in cited and coord.path.endswith("/" + cited)
+    )
+    return path_ok and coord.start <= citation.start and citation.end <= coord.end
+
+
+def _hydrate_positive_submit_evidence_refs(
+    *,
+    decision: ReasoningTurnDecision,
+    case_state: ReasoningCaseState,
+) -> ReasoningTurnDecision:
+    """Issue #303: attach matching explicit citations as evidence refs.
+
+    Each citation that matches a same-branch observation becomes
+    ``{"kind": "source_citation", "ref": "<path>:<line> [<observation_id>]"}``
+    and is recorded under ``positive_submit_evidence_hydration_advisory``.
+    With no match the decision is returned unchanged.
+    """
+    payload = decision.payload or {}
+    texts = [
+        value for value in (
+            payload.get("answer") or decision.answer or "",
+            payload.get("source_ref") or "",
+            payload.get("sink_ref") or "",
+        )
+        if isinstance(value, str)
+    ]
+    coords = _branch_tool_coordinates(case_state)
+    hydrated_refs: list[dict[str, str]] = []
+    hydrated: list[dict[str, str]] = []
+    for citation in _extract_file_line_citations(texts):
+        coord = next(
+            (c for c in coords if _coordinate_covers(citation, c)), None,
+        )
+        if coord is None:
+            continue
+        hydrated_refs.append({
+            "kind": "source_citation",
+            "ref": f"{citation.text} [{coord.observation_id}]",
+        })
+        hydrated.append({
+            "citation": citation.text,
+            "observation_id": coord.observation_id,
+        })
+    if not hydrated_refs:
+        return decision
+    new_payload = dict(payload)
+    new_payload["evidence_refs"] = hydrated_refs
+    new_payload["positive_submit_evidence_hydration_advisory"] = {
+        "hydrated": hydrated,
+        "message": (
+            f"Hydrated {len(hydrated)} explicit file:line citation(s) from "
+            "answer/source_ref/sink_ref into payload.evidence_refs; each "
+            "matches a same-branch tool observation's coordinate header. "
+            "Hydration does not satisfy the live `confirmed_by` requirement."
+        ),
+    }
+    return decision.model_copy(update={"payload": new_payload})
+
 
 def _render_target_snapshot_section(snapshot: dict[str, Any]) -> str:
     """Render the primary-target snapshot so the agent grounds on
@@ -2940,10 +3351,13 @@ def _render_target_snapshot_section(snapshot: dict[str, Any]) -> str:
 
     descriptor_keys = ("repo_url", "vulnerable_ref", "patched_ref",
                        "upload_filename", "binary_id", "download_url")
-    descriptor_pairs = [
-        f"{k}={descriptor[k]}" for k in descriptor_keys
-        if descriptor.get(k)
-    ]
+    descriptor_pairs: list[str] = []
+    for key in descriptor_keys:
+        value = descriptor.get(key)
+        if value:
+            descriptor_pairs.append(
+                f"{key}={redact_git_source_text(str(value))}",
+            )
     if descriptor_pairs:
         lines.append("descriptor: " + " · ".join(descriptor_pairs))
 
@@ -3003,7 +3417,7 @@ def _render_target_snapshot_section(snapshot: dict[str, Any]) -> str:
             )
 
     lines.append("")
-    return "\n".join(lines) + "\n"
+    return redact_git_source_text("\n".join(lines) + "\n")
 
 
 def _mcp_family_rule_for_kind(
@@ -3134,6 +3548,28 @@ def _render_prior_submissions_section(
         orders = o.get("variant_hunt_orders") or []
         comp = o.get("affected_components") or []
         lines.append(f"## Prior submission {i}/{len(outcomes)} - {ts} ({kind}, conf={conf})")
+        lines.append(
+            f"outcome_id={o.get('outcome_id') or '?'} "
+            f"branch_id={o.get('branch_id') or '?'} "
+            f"state={o.get('state') or '?'} "
+            f"dispatch_status={o.get('dispatch_status') or '?'}"
+        )
+        if o.get("content_signature"):
+            lines.append(f"content_signature={o['content_signature']}")
+        if o.get("is_projection"):
+            discovery_ids = o.get("ledger_discovery_ids") or [
+                o.get("ledger_discovery_id"),
+            ]
+            lines.append(
+                "ledger projection: "
+                f"discovery_ids={discovery_ids} "
+                f"review_state={o.get('review_state') or 'unverified'}"
+            )
+            if o.get("state") == "draft":
+                lines.append(
+                    "Review this statement with action=submit_outcome_review "
+                    f"and review_outcome_id={o.get('outcome_id')}."
+                )
         lines.append(f"variant_hunt_orders emitted: {len(orders)}")
         lines.append(f"affected_components emitted: {len(comp)}")
         lines.append("")
@@ -3281,6 +3717,23 @@ def _render_sibling_context_section(
                 f"(confidence {term.get('confidence','?')}, "
                 f"variant_hunt_orders={term.get('variant_hunt_orders_count',0)})",
             )
+            lines.append(
+                f"outcome_id={term.get('outcome_id') or '?'} "
+                f"branch_id={term.get('branch_id') or '?'} "
+                f"state={term.get('state') or '?'} "
+                f"dispatch_status={term.get('dispatch_status') or '?'}"
+            )
+            if term.get("is_projection"):
+                lines.append(
+                    "Ledger projection "
+                    f"discovery_id={term.get('ledger_discovery_id')} "
+                    f"review_state={term.get('review_state') or 'unverified'}"
+                )
+            if term.get("state") == "draft":
+                lines.append(
+                    "To review it, emit submit_outcome_review with "
+                    f"review_outcome_id={term.get('outcome_id')}."
+                )
             ans = term.get("answer") or ""
             if ans:
                 lines.append(f"Their answer (excerpt): {ans[:600]}")
@@ -3599,7 +4052,6 @@ async def _fetch_tool_specs(
     # the agent can pull prior workspace knowledge on demand regardless of
     # the code-analysis backend chosen above.
     applicable.add("knowledge")
-    applicable.add("icuhub")
     # Issue #148: the in-process dynamic-analysis drivers are available on
     # every kind so the agent can trigger a concolic walk / sandboxed run
     # against any target. They short-circuit to a disabled/unavailable
@@ -3671,10 +4123,6 @@ async def _fetch_tool_specs(
         )
         allowed = tools_for_language("android_mcp", primary_language)
         out["android_mcp"] = [s for s in specs if s.get("name", "") in allowed]
-    if "icuhub" in applicable:
-        specs = await fetch_icuhub_agent_tools("vr", recorder=record_call)
-        register_bridge_tools("icuhub", [s.get("name") for s in specs if s.get("name")])
-        out["icuhub"] = specs
     return out
 
 
@@ -3716,6 +4164,7 @@ def _decision_to_message_payload(
     Richer payload kinds (graph_view, taint_flow, etc.) land in M3.R-3
     when MCP adapters produce them.
     """
+    decision = guard_personal_tool_decision(decision)
     if decision.action == "tool_run":
         return PayloadKind.TOOL_CALL, {
             "command": decision.command or "",
@@ -3743,6 +4192,13 @@ def _decision_to_message_payload(
             ),
             "suggested_edits": decision.payload or {},
             "reasoning": decision.reasoning,
+        }
+    if decision.action == "artifact_query":
+        return PayloadKind.TEXT, {
+            "text": "Unsupported action 'artifact_query' for the vr module. The query was not executed.",
+            "expected_observation": decision.expected_observation,
+            "error": "unsupported_action",
+            "action": "artifact_query",
         }
     return PayloadKind.TEXT, {
         "text": decision.reasoning,
@@ -3789,6 +4245,9 @@ def _terminal_outcome_kind(decision: ReasoningTurnDecision) -> OutcomeKind:
 
 
 
+
+
+_REPEATED_NEGATIVE_SETTLEMENT_THRESHOLD = 3
 
 
 _OUTCOME_KIND_RANK = {
@@ -3843,6 +4302,67 @@ def _canonical_evidence_refs_json(payload: dict[str, Any]) -> str:
             _add(ref)
 
     return EvidenceRefList.model_validate(refs).model_dump_json()
+
+
+async def _settle_repeated_negative(
+    *,
+    uow: Any,
+    investigation: VRInvestigationRecord,
+    row: VRInvestigationOutcomeRecord,
+    payload: dict[str, Any],
+    content_signature: str,
+    now: datetime,
+) -> None:
+    """Close an investigation after three identical negative contributions."""
+    await uow.session.flush()
+    rows = (await uow.session.exec(
+        _select(VRInvestigationOutcomeRecord)
+        .where(VRInvestigationOutcomeRecord.investigation_id == investigation.id)
+        .where(VRInvestigationOutcomeRecord.id.not_like("ledger-discovery-%"))
+        .where(VRInvestigationOutcomeRecord.superseded_at.is_(None))
+    )).all()
+    seen_contributions: set[tuple[str, int]] = set()
+    for candidate in rows:
+        try:
+            candidate_payload = json.loads(candidate.payload_json or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(candidate_payload, dict):
+            continue
+        contributions = candidate_payload.get("panel_contributions") or []
+        if not isinstance(contributions, list):
+            continue
+        for contribution in contributions:
+            if not isinstance(contribution, dict):
+                continue
+            if contribution.get("content_signature") != content_signature:
+                continue
+            contribution_kind = str(contribution.get("outcome_kind") or "")
+            if outcome_polarity(contribution_kind) != "negative":
+                continue
+            branch_id = str(contribution.get("branch_id") or "")
+            at_turn = int(contribution.get("at_turn") or 0)
+            if not branch_id or at_turn <= 0:
+                continue
+            seen_contributions.add((branch_id, at_turn))
+    repeat_count = len(seen_contributions)
+    if repeat_count < _REPEATED_NEGATIVE_SETTLEMENT_THRESHOLD:
+        return
+
+    payload["verdict"] = "no_finding"
+    payload["negative_settlement"] = {
+        "state": "disproven",
+        "reason": "repeated_negative_signature",
+        "content_signature": content_signature,
+        "repeat_count": repeat_count,
+    }
+    row.payload_json = json.dumps(payload)
+    investigation.primary_outcome_id = row.id
+    investigation.status = InvestigationStatus.COMPLETED.value
+    investigation.stopped_at = now
+    investigation.updated_at = now
+    uow.session.add(row)
+    uow.session.add(investigation)
 
 
 async def _upsert_canonical_outcome(
@@ -3916,6 +4436,7 @@ async def _upsert_canonical_outcome(
             f"path (decision.action == 'submit') -- see fix §173 in "
             f"agents/vuln_researcher._upsert_canonical_outcome docstring.",
         )
+    content_signature = outcome_content_signature(new_payload)
     # fix §168 -- race-fix: serialize canonical-outcome writes per
     # investigation by taking a row lock on the parent investigation
     # row BEFORE the existence check. Concurrent terminal_submits
@@ -3931,17 +4452,24 @@ async def _upsert_canonical_outcome(
         .where(VRInvestigationRecord.id == investigation_id)
         .with_for_update(),
     )
-    existing = (await uow.session.exec(
+    canonical_rows = list((await uow.session.exec(
         _select(VRInvestigationOutcomeRecord)
         .where(VRInvestigationOutcomeRecord.investigation_id == investigation_id)
-        # fix §169 -- read NEWEST canonical (was OLDEST). After §168 the
-        # race that could create two canonicals is gone, but if any
-        # legacy duplicate pair exists in older data, merging into the
-        # newer row keeps fresh contributions visible to downstream
-        # readers instead of stranding them on a row nothing else reads.
+        .where(VRInvestigationOutcomeRecord.id.not_like("ledger-discovery-%"))
+        .where(VRInvestigationOutcomeRecord.superseded_at.is_(None))
         .order_by(VRInvestigationOutcomeRecord.created_at.desc())
-        .limit(1),
-    )).first()
+    )).all())
+    # Exact semantic matches merge into their scoped row. Otherwise retain
+    # the established newest-canonical merge behavior for panel additions.
+    existing = next(
+        (
+            row for row in canonical_rows
+            if row.branch_id == branch_id
+            and row.outcome_kind == new_outcome_kind
+            and row.content_signature == content_signature
+        ),
+        canonical_rows[0] if canonical_rows else None,
+    )
 
     persona = (persona_voice or "primary").lower()
     now = utc_now()
@@ -3952,6 +4480,7 @@ async def _upsert_canonical_outcome(
         "submitted_at": now.isoformat(),
         "outcome_kind": new_outcome_kind,
         "confidence": new_confidence,
+        "content_signature": content_signature,
         # fix §171 -- keep the full answer text (was [:4000]). The
         # per-contribution snapshot is the load-bearing audit record
         # covering per-persona analyses; truncating dropped the tail of
@@ -3983,6 +4512,7 @@ async def _upsert_canonical_outcome(
             branch_id=branch_id,
             outcome_kind=new_outcome_kind,
             confidence=new_confidence,
+            content_signature=content_signature,
             payload_json=json.dumps(seed_payload),
             evidence_refs_json=_canonical_evidence_refs_json(seed_payload),
         )
@@ -3995,6 +4525,15 @@ async def _upsert_canonical_outcome(
         )).first()
         if inv is not None:
             inv.primary_outcome_id = row.id
+            if outcome_polarity(new_outcome_kind) == "negative":
+                await _settle_repeated_negative(
+                    uow=uow,
+                    investigation=inv,
+                    row=row,
+                    payload=seed_payload,
+                    content_signature=content_signature,
+                    now=now,
+                )
             inv.primary_outcome_polarity = derive_outcome_polarity(
                 new_outcome_kind, seed_payload,
             )
@@ -4009,6 +4548,8 @@ async def _upsert_canonical_outcome(
         old_payload = {}
 
     changed = False
+    if existing.content_signature is None:
+        existing.content_signature = content_signature
 
     old_components = old_payload.get("affected_components") or []
     seen_components: set[tuple[str, str]] = {
@@ -4140,6 +4681,15 @@ async def _upsert_canonical_outcome(
         if inv.primary_outcome_id != existing.id:
             inv.primary_outcome_id = existing.id
             inv.updated_at = now
+        if outcome_polarity(new_outcome_kind) == "negative":
+            await _settle_repeated_negative(
+                uow=uow,
+                investigation=inv,
+                row=existing,
+                payload=old_payload,
+                content_signature=content_signature,
+                now=now,
+            )
         # Re-derive both axes unconditionally: the canonical outcome
         # payload may have changed (verifier verdict landing, kind
         # rank promoted, no-finding marker added) without the

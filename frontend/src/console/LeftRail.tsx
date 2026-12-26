@@ -1,6 +1,16 @@
-import { Fragment, useId, useMemo, useState } from "react";
-import type { CSSProperties, ReactElement } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { Pin, Plus, Settings } from "lucide-react";
 
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAuth } from "../api/auth";
 import { useForensicsProjects } from "../api/forensicsRail";
 import type { RailRow } from "../api/forensicsRail";
@@ -8,27 +18,49 @@ import { useInvestigations } from "../api/hooks";
 import { useMalwareInvestigations } from "../api/malwareHooks";
 import type { LeftRailProps } from "./contract";
 import { shortCaseId } from "./ids";
-import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
+import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES, moduleLabel } from "./nav";
+import { selectRailRows } from "./railRows";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
+const PIN_STORAGE_PREFIX = "aila.navigation.pins.v1";
+
+function pinStorageKey(userId: string | null | undefined): string | null {
+  return userId ? `${PIN_STORAGE_PREFIX}.${encodeURIComponent(userId)}` : null;
+}
+
+function readPinned(key: string | null): string[] {
+  if (!key || typeof window === "undefined") return [];
+  try {
+    const serialized = window.localStorage.getItem(key);
+    if (!serialized) return [];
+    const value: unknown = JSON.parse(serialized);
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.filter((id): id is string => typeof id === "string"))];
+  } catch {
+    return [];
+  }
+}
 
 function toneForStatus(status: string | undefined | null): string {
   const s = (status ?? "").toLowerCase();
-  if (s === "running" || s === "active") return "var(--status-ok)";
-  if (s === "review" || s === "triage") return "var(--status-info)";
+  if (s === "running" || s === "active") return "tone-live";
+  if (s === "review" || s === "triage") return "tone-info";
   if (s === "completed" || s === "shipped" || s === "resolved" || s === "done") {
-    return "var(--text-faint)";
+    return "tone-ok";
   }
-  if (s === "failed" || s === "paused") return "var(--status-warn)";
-  return "var(--text-faint)";
+  if (s === "failed") return "tone-err";
+  if (s === "paused") return "tone-warn";
+  return "tone-muted";
 }
 
 export default function LeftRail(props: LeftRailProps): ReactElement {
   // God-tier entries (reconcile, cross-team heatmap) are hidden from
   // team-scoped admins; the backend refuses them anyway (TEAM-06).
   const godTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
+  const userId = useAuth((s) => s.user?.id);
   const {
     moduleId,
+    activeRegistryKey,
     onSelectModule,
     bound,
     onBind,
@@ -42,10 +74,9 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   } = props;
 
   const activeModule = MODULES.find((m) => m.id === moduleId) ?? MODULES[0];
-  const railId = useId();
   // Every hook runs unconditionally so hook order is stable across module
   // switches; a per-module `source` selection below picks which one drives
-  // the rail. The vulnerability module has no per-case list endpoint --
+  // the rail. The vulnerability and pentest modules have no per-case list endpoint --
   // it renders an honest empty state instead of borrowing VR data.
   const vrInvestigations = useInvestigations();
   const malwareInvestigations = useMalwareInvestigations();
@@ -56,263 +87,327 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
       ? malwareInvestigations
       : moduleId === "forensics"
         ? forensicsProjects
-        : moduleId === "vulnerability"
+        : moduleId === "vulnerability" || moduleId === "pentest"
           ? { data: [], isLoading: false, isError: false }
           : vrInvestigations;
 
-  const [pinned, setPinned] = useState<string[]>([]);
+  const storageKey = pinStorageKey(userId);
+  const [pinState, setPinState] = useState(() => ({ key: storageKey, value: readPinned(storageKey) }));
+  if (pinState.key !== storageKey) {
+    setPinState({ key: storageKey, value: readPinned(storageKey) });
+  }
+  const pinned = pinState.key === storageKey ? pinState.value : readPinned(storageKey);
+
+  useEffect(() => {
+    if (!storageKey || pinState.key !== storageKey || typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(pinState.value));
+    } catch {
+      // Pins remain usable for this mount when storage is unavailable.
+    }
+  }, [pinState, storageKey]);
+
+  const setPinned = (update: (previous: string[]) => string[]): void => {
+    setPinState((current) => {
+      const previous = current.key === storageKey ? current.value : readPinned(storageKey);
+      return { key: storageKey, value: update(previous) };
+    });
+  };
   // Per-category collapse state for the admin block. Empty on mount so every
   // category renders header-only on first open (a compact map of what exists);
   // reset whenever the whole admin block is toggled so reopening returns to the
   // all-collapsed default.
   const [adminCatOpen, setAdminCatOpen] = useState<Record<string, boolean>>({});
+  const adminScrollRef = useRef<HTMLDivElement>(null);
+  const [adminOverflow, setAdminOverflow] = useState(false);
 
   const rows: RailRow[] = useMemo(() => {
-    const raw = source.data ?? [];
-    // The rail is a live worklist, not a full catalogue: show only what needs
-    // eyes on it -- currently-running investigations plus anything explicitly
-    // pinned/favorited. Completed/paused/failed rows are reachable from the
-    // investigations page, so they stay out of the rail. Pinned first, then by
-    // activity (branches weigh heavily, then messages) so the data-rich cases
-    // sit at the top. For forensics the hook synthesises branch/message counts
-    // from evidence + investigation + lead counts.
-    const score = (v: RailRow): number =>
-      (v.branch_count ?? 0) * 1000 + (v.message_count ?? 0);
-    const isPinned = (v: RailRow): boolean => pinned.includes(v.id) || Boolean(v.is_favorite);
-    const isRunning = (v: RailRow): boolean => {
-      const s = (v.status ?? "").toLowerCase();
-      return s === "running" || s === "active";
-    };
-    return raw
-      .filter((v) => isRunning(v) || isPinned(v))
-      .sort((a, b) => {
-        const ap = isPinned(a) ? 1 : 0;
-        const bp = isPinned(b) ? 1 : 0;
-        if (ap !== bp) return bp - ap;
-        return score(b) - score(a);
-      })
-      .slice(0, 40);
-  }, [source.data, pinned]);
+    // The rail is a live worklist, not a full catalogue: live work plus
+    // anything pinned/favorited (see selectRailRows). Forensics `analyzing`
+    // projects count as live; `ready` stays hidden unless pinned.
+    return selectRailRows(source.data ?? [], pinned, moduleId);
+  }, [source.data, pinned, moduleId]);
 
-  // Per-module honest empty-state copy. Vulnerability has no case list; the
-  // scan/findings/systems windows opened from the PAGES section above are the
+  // Per-module honest empty-state copy. Vulnerability and pentest have no case
+  // list; the windows opened from the PAGES section above are the
   // real workflow.
   const emptyLabel =
     moduleId === "vulnerability"
-      ? "No advisories. Use the module pages above."
-      : moduleId === "forensics"
-        ? "No cases yet."
-        : "No active or pinned investigations yet.";
+      ? "no advisories -- use the pages above"
+      : moduleId === "pentest"
+        ? "no entries -- use the pages above"
+        : moduleId === "forensics"
+          ? "no cases yet"
+          : "no investigations yet";
+
+  const toggleAdmin = (): void => {
+    setAdminCatOpen({});
+    onToggleAdmin();
+  };
+
+  useEffect(() => {
+    if (!adminOpen) {
+      setAdminOverflow(false);
+      return;
+    }
+    const element = adminScrollRef.current;
+    if (!element) return;
+    const update = () => setAdminOverflow(
+      element.scrollHeight > element.clientHeight + 1
+      && element.scrollTop + element.clientHeight < element.scrollHeight - 1,
+    );
+    update();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(element);
+    window.addEventListener("resize", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [adminOpen, adminCatOpen, godTier]);
 
   return (
-    <aside className="left-rail" aria-label={`${activeModule.label} workspace navigation`}>
-      <section aria-labelledby={`${railId}-modules`}>
-        <div className="rail-module-header">
-          <h2 className="rail-heading" id={`${railId}-modules`}>Module</h2>
-        </div>
-        <nav className="rail-modules" aria-label="Modules">
-          {MODULES.map((module) => {
-            const active = module.id === moduleId;
-            return (
-              <button
-                key={module.id}
-                className="rail-module-button"
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectModule(module.id)}
-              >
-                <span className="rail-dot" aria-hidden="true" />
-                {module.label}
-              </button>
-            );
-          })}
-        </nav>
-      </section>
+    <nav
+      className="flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-background text-foreground"
+      aria-label="Workspace navigation"
+    >
+      <div className="flex min-h-12 items-center gap-2 border-b border-border px-3 py-2">
+        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">module</span>
+      </div>
+
+      <div className="flex flex-col py-1">
+        {MODULES.map((module) => {
+          const active = module.id === moduleId;
+          return (
+            <Button
+              key={module.id}
+              type="button"
+              variant="ghost"
+              className={`h-9 w-full justify-start rounded-none border-l-[3px] px-3 font-mono text-[13px] font-normal ${active ? "border-l-primary bg-accent text-accent-foreground" : "border-l-transparent text-muted-foreground"}`}
+              aria-current={active ? "page" : undefined}
+              title={module.label}
+              onClick={() => onSelectModule(module.id)}
+            >
+              {moduleLabel(module.id)}
+            </Button>
+          );
+        })}
+      </div>
 
       {activeModule.pages.length > 0 ? (
-        <section className="rail-pages" aria-label="Module pages">
-          <button
-            className="rail-disclosure"
-            type="button"
-            aria-expanded={pagesOpen}
-            aria-controls={`${railId}-pages`}
-            onClick={onTogglePages}
+        <section className="max-h-[230px] border-t border-border" aria-label="Module pages">
+          <Accordion
+            value={pagesOpen ? ["pages"] : []}
+            onValueChange={(value) => {
+              if (value.includes("pages") !== pagesOpen) onTogglePages();
+            }}
           >
-            <span aria-hidden="true">{pagesOpen ? "▾" : "▸"}</span>
-            Pages
-          </button>
-          {pagesOpen ? (
-            <div className="rail-page-list" id={`${railId}-pages`} role="region" aria-label={`${activeModule.label} pages`} tabIndex={0}>
-              {activeModule.pages.map((page, index) => {
-                const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
-                const showGroup = page.group != null && page.group !== previousGroup;
-                return (
-                  <Fragment key={page.id}>
-                    {showGroup ? <h3 className="rail-group-label">{page.group}</h3> : null}
-                    <button
-                      className="rail-page-button"
-                      type="button"
-                      onClick={() => {
-                        const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
-                        onOpenPage(activeModule.id, section, page.label);
-                      }}
-                    >
-                      <span className="rail-page-marker" aria-hidden="true" />
-                      {page.label}
-                    </button>
-                  </Fragment>
-                );
-              })}
-            </div>
-          ) : null}
+            <AccordionItem value="pages" className="border-0">
+              <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
+                pages
+              </AccordionTrigger>
+              <AccordionContent className="max-h-[190px] overflow-y-auto px-2 pb-2">
+                {activeModule.pages.map((page, index) => {
+                  const previousGroup = index > 0 ? activeModule.pages[index - 1]?.group : undefined;
+                  const showGroup = page.group != null && page.group !== previousGroup;
+                  const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+                  const registryKey = `${activeModule.id}:${section.split(":")[0] ?? section}`;
+                  const active = activeRegistryKey === registryKey;
+                  return (
+                    <Fragment key={page.id}>
+                      {showGroup ? (
+                        <div className="px-2 pb-1 pt-2 text-xs uppercase tracking-[0.1em] text-muted-foreground first:pt-0">
+                          {page.group}
+                        </div>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => onOpenPage(activeModule.id, section, page.label)}
+                      >
+                        {page.label}
+                      </Button>
+                    </Fragment>
+                  );
+                })}
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
         </section>
       ) : null}
 
-      <div className="rail-cases-header">
-        <h2 className="rail-section-heading">{activeModule.noun}</h2>
-        <button className="rail-new-button" type="button" onClick={() => onOpenIntake()}>
-          + New
-        </button>
+      <div className="flex min-h-12 items-center gap-2 border-b border-border px-3 py-2">
+        <span className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">{activeModule.noun}</span>
+        <Button
+          type="button"
+          size="xs"
+          className="ml-auto uppercase"
+          aria-label={`Open new work intake for ${activeModule.label}`}
+          onClick={() => onOpenIntake()}
+        >
+          <Plus aria-hidden="true" />
+          new
+        </Button>
       </div>
 
-      <div
-        className="rail-cases"
-        role={!source.isLoading && !source.isError && rows.length > 0 ? "list" : undefined}
-        aria-label={activeModule.noun}
-        tabIndex={0}
-      >
+      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 pb-2">
         {source.isLoading ? (
-          <p className="rail-message" role="status">Loading…</p>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground" role="status">loading...</div>
         ) : source.isError ? (
-          <p className="rail-message" role="alert">This worklist is unavailable. Use the module pages to retry.</p>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground" role="alert">This worklist is unavailable. Use the module pages to retry.</div>
         ) : rows.length === 0 ? (
-          <p className="rail-message">{emptyLabel}</p>
+          <div className="px-2 py-3 text-[13px] text-muted-foreground">{emptyLabel}</div>
         ) : (
-          rows.map((investigation) => {
-            const isPinned = pinned.includes(investigation.id) || Boolean(investigation.is_favorite);
-            const isActive = bound?.id === investigation.id;
-            const caseStyle = { "--case-tone": toneForStatus(investigation.status) } as CSSProperties;
+          rows.map((inv) => {
+            const isPinned = pinned.includes(inv.id) || Boolean(inv.is_favorite);
+            const isActive = bound?.id === inv.id;
+            const tone = toneForStatus(inv.status);
+            const caseId = shortCaseId(activeModule.id, inv.id);
             return (
-              <article
-                key={investigation.id}
-                className={`rail-case${isPinned ? " rail-case--pinned" : ""}${isActive ? " rail-case--active" : ""}`}
-                role="listitem"
-                style={caseStyle}
+              <div
+                key={inv.id}
+                className={`grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-1 rounded-md border bg-card ${isActive ? "border-primary bg-accent/40 shadow-[inset_3px_0_0_var(--primary)]" : isPinned ? "border-primary/55" : "border-border"}`}
               >
-                <button
-                  className="rail-case-main"
+                <Button
                   type="button"
+                  variant="ghost"
+                  className="h-auto min-h-14 min-w-0 flex-col items-stretch justify-start gap-0 whitespace-normal rounded-md px-2 py-1.5 text-left"
                   aria-pressed={isActive}
-                  title={isActive ? "Unbind this investigation" : "Bind and open this investigation"}
+                  aria-label={`${isActive ? "Unbind" : "Bind and open"} ${inv.title} (${caseId})`}
+                  title={isActive ? "Activate to unbind investigation" : "Activate to bind and open investigation"}
                   onClick={() => {
                     if (isActive) {
                       onBind(null);
                     } else {
-                      onBind({ id: investigation.id, title: investigation.title });
+                      onBind({ id: inv.id, title: inv.title });
                     }
                   }}
                 >
-                  <span className="rail-case-top">
-                    <span className="rail-case-id">{shortCaseId(activeModule.id, investigation.id)}</span>
-                    {isActive ? <span className="rail-bound">Bound</span> : null}
-                    <span className="rail-case-status">{investigation.status || "Unknown"}</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <span className={`status-icon ${tone}`} aria-hidden="true" />
+                    <span className="font-mono text-xs tabular-nums text-card-foreground">{caseId}</span>
+                    {isActive ? <Badge className="h-4 px-1 text-[10px] uppercase">bound</Badge> : null}
+                    <span className={`ml-auto text-xs uppercase tracking-[0.04em] ${tone}`}>{(inv.status ?? "").toUpperCase()}</span>
                   </span>
-                  <span className="rail-case-title">{investigation.title}</span>
-                </button>
-                <button
-                  className="rail-pin"
-                  type="button"
-                  aria-label={`${isPinned ? "Unpin" : "Pin"} ${investigation.title}`}
-                  aria-pressed={isPinned}
-                  onClick={() => {
-                    setPinned((current) =>
-                      current.includes(investigation.id)
-                        ? current.filter((id) => id !== investigation.id)
-                        : [...current, investigation.id],
-                    );
-                  }}
-                >
-                  {isPinned ? "Pinned" : "Pin"}
-                </button>
-              </article>
+                  <span className="mt-1 block min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs text-muted-foreground">{inv.title}</span>
+                </Button>
+                <div className="flex items-start pr-1 pt-1">
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={(
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className={isPinned ? "text-primary" : "text-muted-foreground"}
+                          aria-label={`Toggle pin for ${inv.title} (${caseId})`}
+                          aria-pressed={isPinned}
+                          onClick={() => {
+                            setPinned((previous) =>
+                              previous.includes(inv.id)
+                                ? previous.filter((id) => id !== inv.id)
+                                : [...previous, inv.id],
+                            );
+                          }}
+                        />
+                      )}
+                    >
+                      <Pin fill={isPinned ? "currentColor" : "none"} aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent side="right">{isPinned ? "Unpin" : "Pin"} {inv.title}</TooltipContent>
+                  </Tooltip>
+                </div>
+              </div>
             );
           })
         )}
       </div>
 
-      <section className="rail-admin" aria-label="Administration">
-        <button
-          className="rail-disclosure"
-          type="button"
-          aria-expanded={adminOpen}
-          aria-controls={`${railId}-admin`}
-          onClick={() => {
-            setAdminCatOpen({});
-            onToggleAdmin();
+      <div className="flex max-h-[250px] shrink-0 flex-col border-t border-border bg-background">
+        <Accordion
+          value={adminOpen ? ["admin"] : []}
+          onValueChange={(value) => {
+            if (value.includes("admin") !== adminOpen) toggleAdmin();
           }}
         >
-          <span aria-hidden="true">{adminOpen ? "▾" : "▸"}</span>
-          Admin settings
-        </button>
-        {adminOpen ? (
-          <div className="rail-admin-list" id={`${railId}-admin`} role="region" aria-label="Admin settings" tabIndex={0}>
-            {ADMIN_CATS.map((group, groupIndex) => {
-              const expanded = Boolean(adminCatOpen[group.cat]);
-              const categoryId = `${railId}-admin-${groupIndex}`;
-              return (
-                <Fragment key={group.cat}>
-                  <button
-                    className="rail-disclosure rail-category-button"
-                    type="button"
-                    aria-expanded={expanded}
-                    aria-controls={categoryId}
-                    onClick={() => setAdminCatOpen((current) => ({ ...current, [group.cat]: !current[group.cat] }))}
-                  >
-                    <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-                    {group.cat}
-                  </button>
-                  {expanded ? (
-                    <div id={categoryId}>
+          <AccordionItem value="admin" className="border-0">
+            <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
+              admin settings
+            </AccordionTrigger>
+            <AccordionContent className="relative px-2 pb-2">
+              <div
+                ref={adminScrollRef}
+                role="region"
+                aria-label="Admin settings pages"
+                tabIndex={0}
+                className="max-h-[200px] overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  setAdminOverflow(
+                    element.scrollHeight > element.clientHeight + 1
+                    && element.scrollTop + element.clientHeight < element.scrollHeight - 1,
+                  );
+                }}
+              >
+              <Accordion
+                multiple
+                value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat]).map((group) => group.cat)}
+                onValueChange={(value: string[]) => {
+                  setAdminCatOpen(Object.fromEntries(ADMIN_CATS.map((group) => [group.cat, value.includes(group.cat)])));
+                }}
+              >
+                {ADMIN_CATS.map((group) => (
+                  <AccordionItem key={group.cat} value={group.cat} className="border-0">
+                    <AccordionTrigger className="h-8 min-h-8 px-2 py-1 font-mono text-xs font-normal normal-case text-muted-foreground hover:no-underline">
+                      {group.cat}
+                    </AccordionTrigger>
+                    <AccordionContent className="overflow-visible px-0 pb-1">
                       {group.items
                         .filter((label) => godTier || !GOD_TIER_ONLY[label])
-                        .map((label) => (
-                          <button
-                            key={`${group.cat}:${label}`}
-                            className="rail-page-button"
-                            type="button"
-                            onClick={() => onOpenPage("admin", label.replace(/\s+/g, "-"), label)}
-                          >
-                            <span className="rail-page-marker" aria-hidden="true" />
-                            {label}
-                          </button>
-                        ))}
-                    </div>
-                  ) : null}
-                </Fragment>
-              );
-            })}
-          </div>
-        ) : null}
-      </section>
-
-      <button className="rail-settings" type="button" onClick={onOpenSettings}>
-        <svg
-          className="rail-settings-icon"
-          aria-hidden="true"
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+                        .map((label) => {
+                          const pageId = label.replace(/\s+/g, "-");
+                          const active = activeRegistryKey === `admin:${pageId}`;
+                          return (
+                            <Button
+                              key={`${group.cat}:${label}`}
+                              type="button"
+                              variant="ghost"
+                              className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+                              aria-current={active ? "page" : undefined}
+                              onClick={() => onOpenPage("admin", pageId, label)}
+                            >
+                              {label}
+                            </Button>
+                          );
+                        })}
+                    </AccordionContent>
+                  </AccordionItem>
+                ))}
+              </Accordion>
+              </div>
+              {adminOverflow ? (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-2 bottom-2 bg-gradient-to-t from-background via-background to-transparent px-2 pb-1 pt-5 text-center font-mono text-[11px] text-muted-foreground"
+                >
+                  More admin settings ↓
+                </div>
+              ) : null}
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-10 w-full justify-start rounded-none px-3 font-mono text-[13px] font-normal text-muted-foreground"
+          onClick={onOpenSettings}
         >
-          <circle cx="12" cy="12" r="3" />
-          <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z" />
-        </svg>
-        User settings
-      </button>
-    </aside>
+          <Settings className="rail-settings-icon" aria-hidden="true" />
+          user settings
+        </Button>
+      </div>
+    </nav>
   );
 }

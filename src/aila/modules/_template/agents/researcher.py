@@ -41,6 +41,7 @@ from aila.platform.agents.prompt_sections import outcome_payload
 from aila.platform.agents.turn_runner import (
     AgentTurnResult,
     AgentTurnRunnerBase,
+    guard_personal_tool_decision,
 )
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import SenderKind
@@ -51,8 +52,6 @@ from aila.platform.contracts.reasoning import (
     ReasoningPromptContext,
     ReasoningTurnDecision,
 )
-from aila.platform.mcp.adapters import register_bridge_tools
-from aila.platform.mcp.icuhub_tools import fetch_icuhub_agent_tools
 from aila.platform.prompts import LoadedPrompt, PromptNotFoundError, PromptRegistry
 from aila.platform.services.context_assembler import ContextSection, ContextTier
 from aila.platform.services.reasoning import CyberReasoningEngine
@@ -100,6 +99,32 @@ class TemplateResearcher(AgentTurnRunnerBase):
     # module's observation namespace when the flag is on.
     _MODULE_ID = "_template"
 
+    def _maybe_reject_unsupported_action(
+        self,
+        *,
+        decision: Any,
+        case_state: Any,
+        turn_number: int,
+    ) -> Any:
+        """Flag ``artifact_query`` (forensics-only) as unsupported for the template.
+
+        The shared ``ReasoningAction`` schema accepts it, so the template
+        must reject it explicitly rather than let it fall through to a
+        plain TEXT turn.
+        """
+        del turn_number
+        if decision.action != "artifact_query":
+            return decision
+        case_state.observables["_directive.unsupported_action_rejected"] = (
+            "[UNSUPPORTED ACTION: artifact_query]\n"
+            "artifact_query is not supported for this module. Nothing was "
+            "queried or recorded as a success.\n\n"
+            "Valid actions: tool_run / reasoning / submit / "
+            "submit_outcome_review / edit_outcome. Pick one of these for "
+            "your next turn."
+        )
+        return decision
+
     def __init__(
         self,
         reasoning_engine: CyberReasoningEngine,
@@ -126,7 +151,6 @@ class TemplateResearcher(AgentTurnRunnerBase):
             track="template",
             fn=run_template_outcome_dispatch,
             kwargs={"outcome_id": outcome_id},
-            user_id="system",
             group_id="template_dispatcher",
         )
 
@@ -413,15 +437,9 @@ async def _fetch_tool_specs(
     target_kind: str | None = None,
     primary_language: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Return the per-server tool spec map the prompt renders.
-
-    The template scaffold ships ZERO MCP bridges so the map is always
-    empty. A copier adds one entry per applicable bridge here.
-    """
+    """Return module-local tools; shared turns add personal ICUHUB tools."""
     del target_kind, primary_language
-    specs = await fetch_icuhub_agent_tools("template", recorder=None)
-    register_bridge_tools("icuhub", [s.get("name") for s in specs if s.get("name")])
-    return {"icuhub": specs}
+    return {}
 
 
 def _decision_to_message_payload(
@@ -433,6 +451,7 @@ def _decision_to_message_payload(
     OUTCOME_PENDING, submit_outcome_review -> OUTCOME_REVIEW, anything
     else -> TEXT.
     """
+    decision = guard_personal_tool_decision(decision)
     if decision.action == "tool_run":
         return PayloadKind.TOOL_CALL, {
             "command": decision.command or "",
@@ -460,6 +479,13 @@ def _decision_to_message_payload(
             ),
             "suggested_edits": decision.payload or {},
             "reasoning": decision.reasoning,
+        }
+    if decision.action == "artifact_query":
+        return PayloadKind.TEXT, {
+            "text": "Unsupported action 'artifact_query' for this module. The query was not executed.",
+            "expected_observation": decision.expected_observation,
+            "error": "unsupported_action",
+            "action": "artifact_query",
         }
     return PayloadKind.TEXT, {
         "text": decision.reasoning,

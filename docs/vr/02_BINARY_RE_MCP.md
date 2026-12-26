@@ -1,113 +1,71 @@
-# VR Module -- Binary Reverse-Engineering MCP Layer
+# Binary Reverse-Engineering MCP Layer
 
-Binary analysis is served by two native MCP servers. Both speak MCP
-JSON-RPC over stdio; AILA spawns one child per process on demand, so
-there is no standalone service, port, or upload step.
+VR binary investigations use two separately configured MCP servers: `rea` for core reverse engineering and `reverser_belt` for additional analysis. Both default to stdio children. Source-oriented `audit_mcp` remains available to source and mobile phases, but it is not a substitute for a binary artifact or decompiler.
 
-> **History.** This document replaces the archived ida-headless design
-> doc. The ida-headless HTTP server (81 tools over HTTP on port 18821)
-> is retired; its tool surface is preserved across the two servers
-> below, with REA covering core decompilation/disassembly and the
-> `reverser_belt` server covering everything REA lacks.
+## Default architecture
 
-## Server 1: rea (rea-agents)
+| Server | Default transport | Default command or endpoint | Configuration |
+|---|---|---|---|
+| `rea` | MCP stdio | `rea mcp` | `REA_MCP_COMMAND`; optional `REA_MCP_URL` or `vr.rea_mcp_url` for remote HTTP |
+| `reverser_belt` | MCP stdio | `python -m reverser_belt_mcp.server` in the AILA interpreter | `REVERSER_BELT_MCP_COMMAND`; optional `REVERSER_BELT_MCP_URL` or `vr.reverser_belt_mcp_url` for remote HTTP |
+| `audit_mcp` | HTTP | `http://127.0.0.1:18822` | `AUDIT_MCP_URL` or `vr.audit_mcp_url` |
 
-REA is the npm `rea-agents` package (morluto/rea) running its analysis
-provider as a native MCP server. AILA pins the Ghidra provider.
+The stdio children have no fixed network port. An HTTP URL is an explicit remote-server choice, not the default deployment. Remote servers must be able to read the same absolute binary paths supplied by VR middleware.
 
-- **Transport.** MCP stdio. One dedicated child per AILA process
-  (backend, each worker); REA's HTTP listener serves one client with
-  one shared active target, so a per-process stdio child avoids
-  cross-process target thrash.
-- **Spawn argv.** `REA_MCP_COMMAND` (shlex-split, forward slashes)
-  overrides the spec default `rea mcp`
-  (`src/aila/platform/mcp/server_specs.py`, `rea` entry;
-  `stdio_command` in `src/aila/platform/mcp/factory.py:114`).
-  `start.sh` exports working defaults alongside `GHIDRA_INSTALL_DIR`,
-  `JAVA_HOME`, and `REA_ANALYSIS_PROVIDER=ghidra`.
-- **Target binding.** `ReaMiddleware`
-  (`src/aila/platform/mcp/middleware/rea.py`) guarantees every call
-  runs with the binary named by the server-injected `target_path`
-  (absolute local path) as the active target; the module's tool
-  executor injects the kwarg and it is never exposed to the agent.
+REA uses the Ghidra provider by default. Configure `REA_ANALYSIS_PROVIDER=ghidra`, `GHIDRA_INSTALL_DIR`, and `JAVA_HOME`. Reverser-belt is an external Python package and must be importable by the AILA process, together with its Kuna/angr dependencies.
 
-Tool mapping from the retired ida-headless names:
+## Target binding
 
-| ida-headless | rea |
-|---|---|
-| `decompile` / `decompile_function` | `procedure_pseudo_code` |
-| `disassemble_function` | `procedure_assembly` |
-| `xrefs_to` | `xrefs` / `procedure_callers` |
-| `xrefs_from` | `procedure_callees` / `procedure_references` |
-| `list_functions` | `list_procedures` |
-| `list_strings` | `list_strings` |
-| `search_pattern` | `search_bytes` |
-| `imports` | `inspect_pe_imports` |
-| `exports` | `inspect_native_exports` |
-| `segments` | `list_segments` |
-| `binary_metadata` / `binary_survey` | `binary_overview` |
-| `read_memory` | `read_bytes` |
-| `build_call_tree` | `get_call_graph` |
-| `entropy_analysis` | `inspect_byte_entropy` |
-| `stack_frame` | `procedure_info` |
-| `open_binary` | `open_binary` |
+1. Target ingestion resolves an uploaded artifact or operator-provided local path and calls `rea.open_binary`.
+2. VR stores the absolute path in private target handles as `target_path`.
+3. The agent tool executor injects the current target's path into REA calls. Agent-supplied path arguments are not trusted to select another target.
+4. Reverser-belt middleware opens the same path once per analysis context and injects the resulting `binary_id` into calls. A slow open is polled with a bounded timeout.
+5. The agent sees tool arguments and results, but never needs to manage the target path, REA session, or reverser-belt handle.
 
-`upload_binary` is gone and REA has no `poll_analysis` / `list_binaries`:
-REA opens by local path, so target setup is the `target_path` injection.
+This path-based model differs from source indexing. Source targets carry an `audit_mcp_index_id`; Android targets carry a unified decompiled index ID as well as Android output handles. Those handles are implementation details, not operator-facing agent parameters.
 
-## Server 2: reverser_belt (external package)
+## Responsibility split
 
-`reverser_belt` is the standalone reverser-belt-mcp server (repository
-`ida-headless-mcp-exp`, Python package `reverser_belt_mcp`): a FastMCP
-server backed by the Kuna decompiler, LIEF, and the binbit SMT solver.
-It is not part of the AILA source tree; the in-platform `re_analytics`
-package was deleted. It owns every analytic REA lacks and keeps the
-legacy tool names. The static fallback catalog
-`REVERSER_BELT_TOOLS` (`src/aila/platform/mcp/adapters/known_tools.py:310`)
-lists its 84 tools; the live `tools/list` is authoritative at runtime.
+REA supplies the ordinary reverse-engineering surface: open and overview, decompile, disassembly, functions, symbols, segments, strings, bytes, cross-references, call graphs, and related live-server tools.
 
-- **Transport.** MCP stdio, one child per AILA process, default argv
-  `python -m reverser_belt_mcp.server` in the current interpreter
-  (`src/aila/platform/mcp/server_specs.py:142`). The package must be
-  importable in that interpreter (`pip install -e <checkout>`, see the
-  `start.sh` comment block above the `REA_MCP_COMMAND` defaults; Kuna and
-  angr must be installed). `REVERSER_BELT_MCP_COMMAND` overrides the argv;
-  `REVERSER_BELT_MCP_URL` (or the `reverser_belt_mcp_url` config key) set
-  to an http(s) URL targets a shared instance instead.
-- **Target binding.** The server is handle-based: `open_binary(path)`
-  returns a `binary_id` and every analysis tool takes it.
-  `ReverserBeltMiddleware`
-  (`src/aila/platform/mcp/middleware/reverser_belt.py`) opens the
-  server-injected `target_path` once per path, rewrites each call to carry
-  the `binary_id`, never forwards `target_path`, and re-polls calls that
-  answer `pending` / `queued` / `running` within a bounded wall-clock
-  budget (`REVERSER_BELT_PENDING_POLL_TIMEOUT`, default 240 s). The agent
-  never supplies a path or id.
-- **Timeout.** 900 s default (`ServerSpec.default_timeout`), sized for a
-  cold Kuna decompile plus capa rule load on a large binary.
+Reverser-belt supplies additional analysis where implemented by the installed server, including capability and crypto inspection, dataflow and pointer analysis, emulation, SMT queries, binary/function diffing, YARA, mutation, and patching. The two servers do not need identical tool names.
 
-Tool groups in the catalog (not exhaustive): capability and
-classification (`capa_scan`, `verify_capabilities`, `classify_behavior`,
-`classify_strings`, `detect_anti_analysis`, `detect_dynamic_resolution`,
-`detect_crypto_primitives`, `detect_obfuscation`); string and hash
-recovery (`decrypt_function_strings`, `decrypt_binary_strings`,
-`detect_stack_strings`, `resolve_api_hashes`, `trace_hash_xrefs`);
-emulation and dataflow (`miasm_emulate`, `emulate_concrete`,
-`interprocedural_taint`, `value_ranges`, `path_feasibility`,
-`trace_dataflow`); SMT proofs (`prove_bounds_sufficient`,
-`prove_equivalence`, `prove_overflow`, `prove_predicate_opaque`,
-`assess_exploitability`); deobfuscation and patching (`deflat_function`,
-`patch_cff`, `patch_assemble`, `patch_bytes`); diffing and similarity
-(`diff_function`, `diff_binary`, `cross_binary_similarity`,
-`find_similar_functions`); `generate_yara_rule`; and the Hex-Rays-style
-reads and session mutations (`decompile`, `xrefs_to`, `rename_function`,
-`set_comment`, and the rest of the catalog). Tool results are rendered by
-the adapters in `src/aila/platform/mcp/adapters/reverser_belt.py`.
+Do not rely on a documented tool count or a copied enumeration. Query the live MCP `tools/list` for the installed version. Phase allowlists and branch capabilities can make a registered server unavailable for a particular turn.
 
-## Provenance
+## Adapters and evidence display
 
-Every bridge call is recorded through the module `record_call` audit
-context (`mcp_call_log` rows), giving the obligation system's rule
-engine an append-only ground-truth log of exactly what ran, when, and
-against which binary. The LLM's cited provenance is cross-referenced
-against this log; mismatches raise `ProvenanceMismatch`.
+Specialized adapters render REA and reverser-belt results into bounded observables:
+
+- Decompile output retains the function name, source path, language, and code body.
+- Disassembly output retains address-tagged instructions and preserves addresses when long bodies are bounded.
+- Memory and byte reads retain their address, expected length, encoding, and returned bytes.
+- Generic list-like results use stable JSON when no specialized renderer applies.
+
+Observable previews are capped by `MAX_OBS_DUMP_CHARS = 32 * 1024`, or **32 KiB**, in the shared adapter layer. This is a preview budget, not a 32 KiB binary or raw-message limit. Full raw responses remain in the message store for operator display.
+
+MCP call logging records the originating module, server, action, timing, status, and bounded request/response previews. The X-Ray **MCP calls** panel is the operator view of this audit trail.
+
+## Operational checks
+
+- A `ready` binary target with a missing bound local artifact is held by the readiness gate. Restore or re-stage the same absolute path before resuming analysis.
+- If REA cannot spawn, inspect `REA_MCP_COMMAND`, Node, JDK, and Ghidra configuration. Command overrides are argv-split; use forward slashes for Windows paths.
+- If reverser-belt cannot spawn, verify `python -c "import reverser_belt_mcp"` in the AILA interpreter and install the external package's prerequisites.
+- Cold REA analysis can be slow. The default VR call timeout is 900 seconds; reverser-belt open polling and call timeouts are separately bounded.
+- If a remote server returns file-not-found errors, its filesystem does not share the VR target path. A URL override does not transfer the artifact.
+
+## Current limitations
+
+- There is no IDA headless HTTP service, `ida-headless` URL, or port 18821 in the current transport map.
+- The module does not upload one binary to a shared long-lived binary-ID service. REA is path-based, while reverser-belt derives its per-path handle in middleware.
+- A decompiler or symbolic result is evidence for review, not proof that a finding is exploitable or that a PoC executes reliably.
+- Tool availability depends on the installed external server version and the current dispatch phase.
+
+## References
+
+- [Installation and operations](../VR_INSTALLATION_GUIDE.md)
+- [Current VR toolchain](../VR_MODULE_TOOLCHAIN.md)
+- [VR overview](README.md)
+- [MCP server specifications](../../src/aila/platform/mcp/server_specs.py)
+- [VR tool executor](../../src/aila/modules/vr/agents/tool_executor.py)
+- [Target analysis](../../src/aila/modules/vr/services/target_analysis.py)
+- [Shared observable limits](../../src/aila/platform/mcp/adapters/_shared.py)

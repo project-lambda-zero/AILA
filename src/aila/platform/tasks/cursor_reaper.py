@@ -1,6 +1,7 @@
 """Periodic sweep for orphan reserved-terminal workflow cursors.
 
-Per CLAUDE.md (D-86 + cursor lifecycle notes): ``workflow_state_cursor``
+Per the cursor lifecycle and D-86 guidance in
+``docs/DURABLE_STATEMACHINE_DESIGN.md``: ``workflow_state_cursor``
 rows whose ``current_state`` reaches a reserved terminal persist forever
 unless explicitly cleared. The terminal itself is recorded; the cursor
 row stays so the operator can inspect it. But once the underlying

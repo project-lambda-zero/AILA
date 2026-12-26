@@ -23,6 +23,7 @@ from sqlalchemy import (
     Computed,
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     SmallInteger,
@@ -30,6 +31,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlmodel import Field, SQLModel
@@ -715,6 +717,87 @@ class UserRecord(TeamScopedMixin, SQLModel, table=True):
     last_login_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
+class IcuHubAccountLinkRecord(SQLModel, table=True):
+    """One user-owned opaque ICUHUB grant reference and nonsecret link state."""
+
+    __tablename__ = "icuhub_account_links"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_icuhub_account_links_user"),
+        UniqueConstraint("grant_id", name="uq_icuhub_account_links_grant"),
+        CheckConstraint(
+            "status IN ('active', 'reauthorization_required', 'revoked')",
+            name="ck_icuhub_account_links_status",
+        ),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    grant_id: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_subject: str = Field(sa_column=Column(Text, nullable=False))
+    account_label: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    scopes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    status: str = Field(default="active", sa_column=Column(Text, nullable=False, index=True))
+    grant_generation: int = Field(default=1, sa_column=Column(Integer, nullable=False))
+    linked_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    last_verified_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    revoked_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    status_reason: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class IcuHubConnectionMetadataRecord(SQLModel, table=True):
+    """A stale-able, nonsecret connection display projection owned by one user."""
+
+    __tablename__ = "icuhub_connection_metadata"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_link_id", "connection_id", name="uq_icuhub_connection_account_connection"
+        ),
+        UniqueConstraint("user_id", "connection_id", name="uq_icuhub_connection_user_connection"),
+    )
+
+    id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
+    account_link_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("icuhub_account_links.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    user_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("user_records.id", ondelete="CASCADE"),
+            nullable=False,
+            index=True,
+        )
+    )
+    connection_id: str = Field(sa_column=Column(Text, nullable=False, index=True))
+    kind: str = Field(sa_column=Column(Text, nullable=False))
+    slug: str = Field(sa_column=Column(Text, nullable=False))
+    display_name: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(sa_column=Column(Text, nullable=False))
+    allowed_operations_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    manifest_version: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    health_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    last_health_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    enrollment_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    configured_secrets_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    last_synced_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
 class OIDCProviderRecord(SQLModel, table=True):
     """OIDC provider configuration for multi-provider authentication (Phase 177).
 
@@ -831,9 +914,11 @@ class ApiKeyRecord(TeamScopedMixin, SQLModel, table=True):
 
 
 class SessionRecord(SQLModel, table=True):
-    """Conversation session owned by a single API key user.
+    """Conversation session owned by one principal and effective team scope.
 
-    Scoped by user_id so users never see other users' sessions (D-25).
+    A NULL team is an explicit platform-scope session available only to an
+    unselected platform administrator. Scoped by user_id and team_id so the
+    same principal cannot cross resource teams by switching its selection.
     SSE streaming for session messages is handled via content negotiation (see api/routers/sessions.py).
 
     Written by: POST /sessions (API, TASK-02).
@@ -841,38 +926,301 @@ class SessionRecord(SQLModel, table=True):
     """
 
     __tablename__ = "session_records"
-    __table_args__ = (Index("ix_sr_user_id", "user_id"),)
+    __table_args__ = (
+        Index("ix_sr_user_id", "user_id"),
+        Index("ix_sr_user_team_id", "user_id", "team_id"),
+    )
 
     id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
     user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     title: str = Field(default="Untitled", sa_column=Column(Text, server_default="Untitled"))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    archived_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class SessionTurnRecord(SQLModel, table=True):
+    """Durable execution state for one user submission and its assistant reply.
+
+    Authentication fields are immutable execution snapshots. The partial
+    unique index permits only one queued/running/waiting/cancelling turn per
+    conversation, including while an operator response is outstanding.
+    """
+
+    __tablename__ = "session_turn_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "session_id",
+            "idempotency_key",
+            name="uq_str_user_session_idempotency",
+        ),
+        Index("ix_str_session_created", "session_id", "created_at"),
+        Index("ix_str_user_team", "user_id", "team_id"),
+        Index(
+            "uq_str_active_session",
+            "session_id",
+            unique=True,
+            postgresql_where=text(
+                "status IN ('queued', 'running', 'waiting_for_user', 'cancelling')"
+            ),
+            sqlite_where=text(
+                "status IN ('queued', 'running', 'waiting_for_user', 'cancelling')"
+            ),
+        ),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    session_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("session_records.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+    )
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    role: str = Field(sa_column=Column(Text, nullable=False))
+    auth_type: str = Field(sa_column=Column(Text, nullable=False))
+    auth_snapshot: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    user_message_id: str = Field(sa_column=Column(Text, nullable=False))
+    assistant_message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    idempotency_key: str = Field(sa_column=Column(Text, nullable=False))
+    request_hash: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(default="queued", sa_column=Column(Text, server_default="queued"))
+    task_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    attempt: int = Field(default=1, sa_column=Column(Integer, server_default="1", nullable=False))
+    provider_checkpoint: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    tool_steps_used: int = Field(default=0, sa_column=Column(Integer, server_default="0", nullable=False))
+    error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    started_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
 
 
 class SessionMessageRecord(SQLModel, table=True):
-    """Single turn in a conversation session (user or assistant role).
+    """One durable user or assistant message with rich structured parts.
 
-    run_id is set when the assistant response triggered a background scan (D-13/TASK-06).
-    Ordered by created_at for session replay (TASK-05).
-
-    Written by: POST /sessions/{id}/messages (API, TASK-03).
-    Consumed by: GET /sessions/{id}/messages (TASK-05).
+    ``content`` remains the plain-text projection used by existing clients;
+    ``parts_json`` is the lossless chat representation, including attachment
+    references and provider-visible tool parts.
     """
 
     __tablename__ = "session_message_records"
-    __table_args__ = (Index("ix_smr_session_id", "session_id"),)
+    __table_args__ = (
+        Index("ix_smr_session_id", "session_id"),
+        Index("ix_smr_turn_id", "turn_id"),
+    )
 
     id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
     session_id: str = Field(sa_column=Column(Text, nullable=False))
+    turn_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("session_turn_records.id", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
     role: str = Field(sa_column=Column(Text, nullable=False))  # "user" | "assistant"
     content: str = Field(default="", sa_column=Column(Text, server_default=""))
+    parts_json: list[dict[str, Any]] = Field(
+        default_factory=list,
+        sa_column=Column(JSONB, nullable=False),
+    )
     run_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    # req 25: JSON-encoded list of DanteAction dicts proposed on an
-    # assistant turn by the platform ``dante`` agent. NULL on legacy
-    # rows and on user turns. The frontend renders each action as a
-    # confirm/open button and executes the mapped mutation via the
-    # existing per-kind endpoint on operator confirm.
-    actions_json: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+
+
+class SessionOperationRecord(SQLModel, table=True):
+    """Durable, principal-bound operation proposal and its truthful outcome.
+
+    Canonical arguments are stored so confirmation never trusts browser-supplied
+    execution input. Request authentication headers and vendor credentials are
+    deliberately absent: they live only in the confirmation request context.
+    """
+
+    __tablename__ = "session_operation_records"
+    __table_args__ = (
+        Index("ix_sor_session_id", "session_id"),
+        Index("ix_sor_message_id", "message_id"),
+        Index("ix_sor_turn_id", "turn_id"),
+        Index("ix_sor_provider_tool_call_id", "provider_tool_call_id"),
+        Index("ix_sor_request_id", "request_id"),
+        Index("ix_sor_user_id", "user_id"),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_sor_user_idempotency_key",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "session_id",
+            "request_id",
+            name="uq_sor_user_session_request",
+        ),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    session_id: str = Field(sa_column=Column(Text, nullable=False))
+    turn_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("session_turn_records.id", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
+    provider_tool_call_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    request_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    role: str = Field(sa_column=Column(Text, nullable=False))
+    auth_type: str = Field(sa_column=Column(Text, nullable=False))
+    icuhub_grant_id: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
+    )
+    operation_id: str = Field(sa_column=Column(Text, nullable=False))
+    label: str = Field(sa_column=Column(Text, nullable=False))
+    summary: str = Field(default="", sa_column=Column(Text, server_default=""))
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    risk: str = Field(sa_column=Column(Text, nullable=False))
+    delivery: str = Field(sa_column=Column(Text, nullable=False))
+    fingerprint: str = Field(sa_column=Column(Text, nullable=False))
+    idempotency_key: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(default="pending", sa_column=Column(Text, server_default="pending"))
+    result: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    error: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    confirmed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    completed_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class SessionQuestionRecord(SQLModel, table=True):
+    """Provider-checkpointed question that blocks one session turn."""
+
+    __tablename__ = "session_question_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "turn_id",
+            "provider_tool_call_id",
+            name="uq_sqr_turn_provider_tool_call",
+        ),
+        Index("ix_sqr_session_status", "session_id", "status"),
+        Index("ix_sqr_turn_id", "turn_id"),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    turn_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("session_turn_records.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+    )
+    session_id: str = Field(sa_column=Column(Text, nullable=False))
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    provider_tool_call_id: str = Field(sa_column=Column(Text, nullable=False))
+    prompt: str = Field(sa_column=Column(Text, nullable=False))
+    options: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
+    allow_freeform: bool = Field(default=False, sa_column=Column(Boolean, nullable=False))
+    multi_select: bool = Field(default=False, sa_column=Column(Boolean, nullable=False))
+    dismissible: bool = Field(default=False, sa_column=Column(Boolean, nullable=False))
+    status: str = Field(default="pending", sa_column=Column(Text, server_default="pending"))
+    response: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    settled_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class SessionAttachmentRecord(SQLModel, table=True):
+    """Staged, owner-scoped document bytes and their bounded parse state."""
+
+    __tablename__ = "session_attachment_records"
+    __table_args__ = (
+        UniqueConstraint("storage_key", name="uq_sar_storage_key"),
+        Index("ix_sar_user_team", "user_id", "team_id"),
+        Index("ix_sar_session_id", "session_id"),
+        Index("ix_sar_turn_id", "turn_id"),
+        Index("ix_sar_expires_at", "expires_at"),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    session_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    turn_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("session_turn_records.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
+    message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    filename: str = Field(sa_column=Column(Text, nullable=False))
+    media_type: str = Field(sa_column=Column(Text, nullable=False))
+    size_bytes: int = Field(sa_column=Column(BigInteger, nullable=False))
+    sha256: str = Field(sa_column=Column(String(64), nullable=False))
+    storage_key: str = Field(sa_column=Column(Text, nullable=False))
+    status: str = Field(default="parsing", sa_column=Column(Text, server_default="parsing"))
+    metadata_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
+    error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
+    expires_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    bound_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+
+
+class SessionAttachmentChunkRecord(SQLModel, table=True):
+    """One bounded text chunk with a document-native source locator."""
+
+    __tablename__ = "session_attachment_chunk_records"
+    __table_args__ = (
+        UniqueConstraint("attachment_id", "sequence", name="uq_sacr_attachment_sequence"),
+        Index("ix_sacr_user_team", "user_id", "team_id"),
+        Index("ix_sacr_attachment_sequence", "attachment_id", "sequence"),
+    )
+
+    id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
+    attachment_id: str = Field(
+        sa_column=Column(
+            Text,
+            ForeignKey("session_attachment_records.id", ondelete="CASCADE"),
+            nullable=False,
+        )
+    )
+    user_id: str = Field(sa_column=Column(Text, nullable=False))
+    team_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    sequence: int = Field(sa_column=Column(Integer, nullable=False))
+    content: str = Field(sa_column=Column(Text, nullable=False))
+    source_locator: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(JSONB, nullable=False),
+    )
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
 
 
@@ -1471,7 +1819,7 @@ class RouterHardNegativeRecord(SQLModel, table=True):
 
     See migration 129_router_hard_negatives for constraint / index
     layout. Every constraint is ``router_hard_negative_``-prefixed
-    per the schema-global naming rule (CLAUDE.md common mistake 21).
+    per the schema-global naming rule in ``docs/DATABASE_MIGRATIONS.md``.
     """
 
     __tablename__ = "router_hard_negative"
@@ -1535,7 +1883,7 @@ class PlatformPatchAttemptRecord(SQLModel, table=True):
 
     See migration 130_auto_patch for the constraint / index layout.
     Every named constraint is ``platform_patch_attempt_``-prefixed per
-    the schema-global naming rule (CLAUDE.md common mistake 21).
+    the schema-global naming rule in ``docs/DATABASE_MIGRATIONS.md``.
 
     ``verify_status`` values:
         ``pending``   -- row created, verify not yet started (transient).

@@ -40,6 +40,7 @@ _log = logging.getLogger(__name__)
 # 04:00 UTC on the same window (proposer writes first so the trainer
 # sees the freshest CalibrationProposalRecord thresholds).
 _DEFAULT_SCHEDULES: tuple[tuple[str, str], ...] = (
+    ("platform.automation_retention", "0 2 * * *"),
     ("platform.calibration_proposer_sweep", "0 3 * * *"),
     ("platform.calibrator_trainer_sweep", "0 4 * * *"),
     # Issue #150 semantic-tier consolidation. Runs after the calibration

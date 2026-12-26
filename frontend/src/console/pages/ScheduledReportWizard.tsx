@@ -18,43 +18,41 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import type { ChangeEvent, JSX } from "react";
+import type { JSX } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 
 import type { ScheduledReportCreate, ScheduledReportRow } from "../../api/scheduledReports";
 import { useCreateScheduledReport, useScheduledReportKinds } from "../../api/scheduledReports";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import {
   apiErrMessage,
-  fieldCol,
-  inputStyle,
-  labelStyle,
   SchedulePicker,
   WizardShell,
-  KeyValueEditor,
-  FieldError,
-  kvRowsToObject,
   cronFromSchedule,
   initialSchedule,
 } from "../wizards";
-import type { KVRow, ScheduleState, WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
+import type { ScheduleState, WizardFieldIssue, WizardStepDef } from "../wizards";
 import { nextRuns } from "./cronPreview";
-import { KindCatalog, TypedOptionsForm, optionInitialValue, scheduledReportOptionId } from "./scheduledReport/fields";
+import { KeyvalEditor, KindCatalog, TypedOptionsForm, kvObjectFromRows, optionInitialValue } from "./scheduledReport/fields";
+import type { KVRow } from "./scheduledReport/fields";
 import { RecipientsEditor } from "./scheduledReport/RecipientsEditor";
 import { CreatedPanel, ReportReview } from "./scheduledReport/review";
 
 /* -------------------------------------------------------------------------- *
  * step chrome -- the five steps as WizardStepDefs the shared WizardShell reads
- * for its `step N of M` strip, purpose line, and progress segments.
+ * for its `step N of M` strip, purpose line, and progress bar.
  * -------------------------------------------------------------------------- */
 
 const WIZARD_STEPS: WizardStepDef[] = [
-  { id: "kind", title: "Choose a report", purpose: "Name the report and choose the generator it uses." },
-  { id: "options", title: "Configure options", purpose: "Set the generator options using typed fields when a schema is available." },
-  { id: "recipients", title: "Add recipients", purpose: "Add every email address that should receive the generated report." },
-  { id: "schedule", title: "Set the schedule", purpose: "Choose when the report runs, using a preset or a custom cron in UTC." },
-  { id: "review", title: "Review and create", purpose: "Check the report, recipients, and delivery schedule before creating it." },
+  { id: "kind", title: "pick kind", purpose: "name the report and choose which report kind it generates." },
+  { id: "options", title: "options", purpose: "configure the kind's options; kinds without declared options take a raw key/value editor." },
+  { id: "recipients", title: "recipients", purpose: "recipients receive the generated report on every fire -- one valid email per chip." },
+  { id: "schedule", title: "set schedule", purpose: "choose when it fires -- a preset or a raw cron, in utc; the server validates on submit." },
+  { id: "review", title: "review", purpose: "confirm the report, then submit it to the scheduler." },
 ];
 
 export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Element {
@@ -111,35 +109,33 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
   const stepIssues = (n: number): WizardFieldIssue[] => {
     if (n === 1) {
       const out: WizardFieldIssue[] = [];
-      if (name.trim() === "") out.push({ label: "Report name", reason: "enter a name", fieldId: "scheduled-report-name" });
-      if (kindsQ.isLoading) out.push({ label: "Report kinds", reason: "wait for the catalog to load", fieldId: "scheduled-report-kind-catalog" });
-      if (kindsQ.isError) out.push({ label: "Report kinds", reason: "could not load; retry the catalog request", fieldId: "scheduled-report-kind-catalog" });
-      if (reportType.trim() === "" && !kindsQ.isLoading && !kindsQ.isError) out.push({ label: "Report kind", reason: "choose one to continue", fieldId: "scheduled-report-kind-catalog" });
+      if (name.trim() === "") out.push({ label: "report name", reason: "required" });
+      if (kindsQ.isLoading) out.push({ label: "report kinds", reason: "loading catalog" });
+      if (reportType.trim() === "") out.push({ label: "report kind", reason: "pick one to continue" });
       return out;
     }
     if (n === 2 && selectedKind && selectedKind.config_schema.length > 0) {
       const out: WizardFieldIssue[] = [];
-      for (const option of selectedKind.config_schema) {
-        if (!option.required) continue;
-        const currentValue = typedOptions[option.key];
-        if (currentValue === undefined || String(currentValue).trim() === "") {
-          out.push({ label: option.label, reason: "enter a value", fieldId: scheduledReportOptionId(option.key) });
+      for (const opt of selectedKind.config_schema) {
+        if (!opt.required) continue;
+        const cur = typedOptions[opt.key];
+        if (cur === undefined || String(cur).trim() === "") {
+          out.push({ label: opt.label, reason: "required" });
         }
       }
       return out;
     }
     if (n === 3) {
       return recipients.length === 0
-        ? [{ label: "Recipients", reason: "add at least one valid email address", fieldId: "scheduled-report-recipients" }]
+        ? [{ label: "recipients", reason: "add at least one email" }]
         : [];
     }
     if (n === 4) {
-      const fieldId = schedule.presetId === "custom" ? "scheduled-report-schedule-expression" : "scheduled-report-schedule-preset";
       if (cronExpr.trim() === "") {
-        return [{ label: "Schedule", reason: "enter a valid cron expression", fieldId }];
+        return [{ label: "schedule", reason: "invalid cron or no fire time in the horizon" }];
       }
-      if (cronRuns.length === 0) {
-        return [{ label: "Schedule", reason: "no fire time in the next 370 days; adjust the expression", fieldId }];
+      if (nextRuns(cronExpr, 1).length === 0) {
+        return [{ label: "schedule", reason: "invalid cron or no fire time in the horizon" }];
       }
       return [];
     }
@@ -151,13 +147,9 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
 
   const goNext = (): void => {
     if (!canAdvance) return;
-    setError(null);
     setStep(Math.min(step + 1, 5));
   };
-  const goBack = (): void => {
-    setError(null);
-    setStep(Math.max(step - 1, 1));
-  };
+  const goBack = (): void => setStep(Math.max(step - 1, 1));
 
   const configForSubmit = useMemo<Record<string, unknown>>(() => {
     if (selectedKind && selectedKind.config_schema.length > 0) {
@@ -165,7 +157,7 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
       for (const [key, val] of Object.entries(typedOptions)) out[key] = val;
       return out;
     }
-    return kvRowsToObject(kvRows);
+    return kvObjectFromRows(kvRows);
   }, [selectedKind, typedOptions, kvRows]);
 
   const canSubmit =
@@ -192,78 +184,58 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
       const result = await createReport.mutateAsync(body);
       setCreated(result);
     } catch (err) {
-      setError(`Could not create the scheduled report: ${apiErrMessage(err)}`);
+      setError(apiErrMessage(err));
     }
   }
 
   /* ---- per-step body ---------------------------------------------------- */
 
   const step1 = (
-    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-      <div style={fieldCol}>
-        <label htmlFor="scheduled-report-name" style={labelStyle}>Report name</label>
-        <input
+    <div className="flex flex-col gap-3">
+      <Field>
+        <FieldLabel htmlFor="scheduled-report-name">report name</FieldLabel>
+        <Input
           id="scheduled-report-name"
-          style={inputStyle}
           value={name}
-          placeholder="Fleet weekly summary"
-          aria-invalid={Boolean(issues.find((issue) => issue.fieldId === "scheduled-report-name"))}
-          aria-describedby={issues.some((issue) => issue.fieldId === "scheduled-report-name") ? "scheduled-report-name-error" : undefined}
-          onChange={(event: ChangeEvent<HTMLInputElement>): void => setName(event.target.value)}
+          placeholder="fleet weekly summary"
+          onChange={(event): void => setName(event.target.value)}
+          className="font-mono text-[13px]"
         />
-        <FieldError fieldId="scheduled-report-name" message={issues.find((issue) => issue.fieldId === "scheduled-report-name")?.reason} />
-      </div>
+      </Field>
       <KindCatalog
         kinds={kindsRows}
         loading={kindsQ.isLoading}
         error={kindsErr}
         selectedType={reportType}
-        onPick={(type) => setReportType(type)}
-        onRetry={(): void => void kindsQ.refetch()}
+        onPick={(t) => setReportType(t)}
       />
     </div>
   );
 
-  const step2 = (
-    <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-      {selectedKind && selectedKind.config_schema.length > 0 ? (
-        <TypedOptionsForm
-          schema={selectedKind.config_schema}
-          values={typedOptions}
-          issues={issues}
-          onChange={(key, value) => setTypedOptions((currentValues) => ({ ...currentValues, [key]: value }))}
-        />
-      ) : (
-        <>
-          <p style={css("margin:0;font-size:14px;color:var(--text-muted);")}>This report kind has no typed options. Add only the key/value options its generator accepts.</p>
-          <KeyValueEditor idPrefix="scheduled-report-options" rows={kvRows} onChange={setKvRows} />
-        </>
-      )}
-    </div>
+  const step2 = selectedKind && selectedKind.config_schema.length > 0 ? (
+    <TypedOptionsForm
+      schema={selectedKind.config_schema}
+      values={typedOptions}
+      onChange={(key, value) => setTypedOptions((s) => ({ ...s, [key]: value }))}
+    />
+  ) : (
+    <KeyvalEditor rows={kvRows} onChange={setKvRows} />
   );
 
   const step3 = (
-    <RecipientsEditor
-      recipients={recipients}
-      onChange={setRecipients}
-      error={issues.find((issue) => issue.fieldId === "scheduled-report-recipients")?.reason}
-    />
+    <RecipientsEditor recipients={recipients} onChange={setRecipients} />
   );
 
   const step4 = (
-    <SchedulePicker
-      idPrefix="scheduled-report-schedule"
-      st={schedule}
-      error={issues.find((issue) => issue.label === "Schedule")?.reason}
-      onChange={(patch) => setSchedule((currentSchedule) => ({ ...currentSchedule, ...patch }))}
-    />
+    <SchedulePicker st={schedule} onChange={(patch) => setSchedule((s) => ({ ...s, ...patch }))} />
   );
 
   const step5 = (
     <ReportReview
       name={name}
       selectedKind={selectedKind}
-      config={configForSubmit}
+      typedOptions={typedOptions}
+      kvRows={kvRows}
       recipients={recipients}
       cronExpr={cronExpr}
       cronRuns={cronRuns}
@@ -273,48 +245,18 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
   );
 
   const stepBodies = [step1, step2, step3, step4, step5];
-  const summary: WizardSummaryItem[] = [];
-  if (step >= 2) {
-    summary.push({ label: "Report name", value: name });
-    summary.push({ label: "Report kind", value: selectedKind?.name ?? reportType });
-  }
-  if (step >= 3) {
-    const optionCount = Object.keys(configForSubmit).length;
-    summary.push({ label: "Options", value: optionCount === 0 ? "None" : `${optionCount} configured` });
-  }
-  if (step >= 4) summary.push({ label: "Recipients", value: recipients.join(", ") });
-  if (step >= 5) summary.push({ label: "Schedule", value: cronExpr });
 
   /* ---- render ----------------------------------------------------------- */
 
   const statusStrip = (
     <>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          background: "var(--accent)",
-          color: "var(--text-on-accent)",
-          fontWeight: 700,
-          letterSpacing: "0.14em",
-        }}
-      >
-        {"admin \u00b7 new scheduled report"}
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">
+        admin · new scheduled report
       </span>
-      <span
-        style={{
-          display: "flex",
-          alignItems: "center",
-          padding: "0 11px",
-          textTransform: "none",
-          letterSpacing: "0.03em",
-          color: "var(--text-muted)",
-        }}
-      >
+      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
         POST /scheduled-reports
       </span>
-      <span style={{ flex: 1 }} />
+      <span className="flex-1" />
     </>
   );
 
@@ -332,39 +274,22 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
       footerExtras={statusStrip}
     >
       {created ? (
-        <main
-          style={{
-            flex: 1,
-            minHeight: 0,
-            display: "flex",
-            flexDirection: "column",
-            gap: 14,
-            overflow: "auto",
-            padding: 18,
-          }}
-        >
+        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
           <CreatedPanel created={created} recipients={recipients} />
           <div>
-            <button
-              type="button"
-              onClick={onBack}
-              style={css(
-                "padding:8px 14px;min-height:44px;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:transparent;border:1px solid var(--border-soft);border-radius:4px;cursor:pointer;",
-              )}
-            >
-              Close
-            </button>
+            <Button type="button" variant="outline" className="min-h-8 px-4 font-mono text-[13px] uppercase" onClick={onBack}>
+              close
+            </Button>
           </div>
         </main>
       ) : (
-        <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <div style={{ flex: 1, minHeight: 0 }}>
+        <main className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">
             <WizardShell
-              heading="New scheduled report"
+              heading="new scheduled report"
               steps={WIZARD_STEPS}
               current={step - 1}
               issues={issues}
-              summary={summary}
               onBack={goBack}
               onNext={goNext}
               onFinish={(): void => void onSubmit()}
@@ -372,7 +297,6 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
               busy={createReport.isPending}
               error={error}
               onRetry={(): void => void onSubmit()}
-              retryLabel="Retry create report"
             >
               {stepBodies[step - 1]}
             </WizardShell>

@@ -62,8 +62,12 @@ class TaskRecord(TeamScopedMixin, SQLModel, table=True):
     """Platform-owned task lifecycle record.
 
     Written by ``TaskQueue.submit``; updated by the ARQ hook layer on
-    state transitions. ``user_id`` comes from ApiKeyRecord.id; ``group_id``
-    from ApiKeyRecord.role (MOD-13). ``kwargs_json`` is the enqueue
+    state transitions. ``user_id`` retains legacy audit attribution and stores
+    the current execution user for new personal work. ``owner_user_id`` is the
+    immutable human owner, ``execution_user_id`` changes on explicit resume,
+    and ``icuhub_grant_id`` is an opaque grant reference owned by that executor.
+    Historical, API-key, and system rows leave the three personal fields NULL.
+    ``group_id`` comes from the caller role (MOD-13). ``kwargs_json`` is the
     payload. ``depends_on_json`` is a JSON list of task_id strings for
     dependency ordering (TASK-12). The retired INFRA-06 ``result_path``
     column (#144) was dropped by migration 126; task results now surface
@@ -81,6 +85,12 @@ class TaskRecord(TeamScopedMixin, SQLModel, table=True):
         sa_column=Column(Text, server_default="queued", index=True),
     )
     user_id: str = Field(sa_column=Column(Text, index=True))
+    # Nullable by design: rows written before personal ICUHUB execution have no
+    # separate owner/execution identity. New human-owned work populates both;
+    # API-key and system work leaves all three personal fields unset.
+    owner_user_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    execution_user_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    icuhub_grant_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     group_id: str = Field(sa_column=Column(Text, index=True))
     kwargs_json: str = Field(default="{}", sa_column=Column(Text, server_default="{}"))
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))

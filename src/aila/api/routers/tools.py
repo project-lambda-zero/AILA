@@ -1,11 +1,14 @@
 """Tools router for AILA REST API.
 
 Provides read access to registered tool metadata and direct invocation.
-POST /tools/{tool_key} requires operator+ role (D-20).
+POST /tools/{tool_key} requires operator+ role (D-20). Direct invocation is
+further restricted to tools that declare operator access (``operator_invocable``);
+all other tools are invocable only by platform administrators (admin role, no team).
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -14,19 +17,20 @@ from aila.api.auth import AuthContext, require_role, require_user_or_api_key
 from aila.api.constants import (
     AUDIT_ACTION_TOOL_INVOKE,
     AUDIT_STAGE_TOOL,
-    AUDIT_STATUS_COMPLETED,
     ROLE_OPERATOR,
     TRACK_PLATFORM,
 )
 from aila.api.deps import get_tool_registry
 from aila.api.limiter import limiter
+from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.tools import (
     ToolDetailResponse,
     ToolInvokeRequest,
     ToolInvokeResponse,
     ToolSummaryResponse,
 )
-from aila.platform.runtime.tools import ToolRegistry
+from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
+from aila.platform.runtime.tools import ToolProtocol, ToolRegistry
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
 
@@ -46,10 +50,10 @@ def _module_id_from_key(tool_key: str) -> str:
     return tool_key.split(".", maxsplit=1)[0] if "." in tool_key else TRACK_PLATFORM
 
 
-@router.get("", response_model=list[ToolSummaryResponse], summary="List registered tools")
+@router.get("", response_model=DataEnvelope[list[ToolSummaryResponse]], summary="List registered tools")
 async def list_tools(
     request: Request,
-) -> list[ToolSummaryResponse]:
+) -> DataEnvelope[list[ToolSummaryResponse]]:
     """Return summary info for all registered tools."""
     registry: ToolRegistry = get_tool_registry(request)  # type: ignore[assignment]
 
@@ -76,14 +80,14 @@ async def list_tools(
                 continue
         return results
 
-    return await asyncio.to_thread(_collect)
+    return DataEnvelope(data=await asyncio.to_thread(_collect))
 
 
-@router.get("/{tool_key:path}", response_model=ToolDetailResponse, summary="Get tool schema")
+@router.get("/{tool_key:path}", response_model=DataEnvelope[ToolDetailResponse], summary="Get tool schema")
 async def get_tool(
     tool_key: str,
     request: Request,
-) -> ToolDetailResponse:
+) -> DataEnvelope[ToolDetailResponse]:
     """Return full detail for a tool including input JSON schema and output type."""
     registry: ToolRegistry = get_tool_registry(request)  # type: ignore[assignment]
 
@@ -115,43 +119,63 @@ async def get_tool(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tool '{tool_key}' not registered -- list available tools via GET /tools",
         )
-    return result
+    return DataEnvelope(data=result)
 
 
+@router.post("/{tool_key:path}", response_model=DataEnvelope[ToolInvokeResponse], summary="Invoke a tool directly")
 @limiter.limit("60/minute")
-@router.post("/{tool_key:path}", response_model=ToolInvokeResponse, summary="Invoke a tool directly")
 async def invoke_tool(
     tool_key: str,
     body: ToolInvokeRequest,
     request: Request,
     operator: AuthContext = Depends(require_role(ROLE_OPERATOR)),
-) -> ToolInvokeResponse:
+) -> DataEnvelope[ToolInvokeResponse]:
     """Invoke a registered tool directly with the provided kwargs.
 
-    Requires operator role or higher. Tool errors are returned in the
-    error field rather than raised as HTTP errors.
+    Requires operator role or higher. A tool runs only if it declares operator
+    access (``operator_invocable is True``) or the caller is a platform
+    administrator (``is_platform_admin=True``); otherwise 403 is returned before
+    the tool runs. Undeclared tools, including protocol-only tools that do not
+    extend ``Tool``, stay admin-only. Tool errors are returned in the error
+    field rather than raised as HTTP errors.
     """
     registry: ToolRegistry = get_tool_registry(request)  # type: ignore[assignment]
 
-    def _invoke() -> tuple[object, str | None] | None:
+    def _resolve() -> ToolProtocol | None:
         try:
-            tool = registry.require(tool_key)
+            return registry.require(tool_key)
         except KeyError:
             return None
-        try:
-            result = tool.forward(**body.kwargs)
-            return result, None
-        except Exception as exc:
-            _log.warning("Tool %s invocation failed: %s", tool_key, exc, exc_info=True)
-            return None, str(exc)
 
-    invoke_result = await asyncio.to_thread(_invoke)
-    if invoke_result is None:
+    tool = await asyncio.to_thread(_resolve)
+    if tool is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tool '{tool_key}' not registered -- list available tools via GET /tools",
         )
-    result, error = invoke_result
+    # Only an explicit `is True` declaration grants operator access; undeclared tools,
+    # including protocol-only tools that do not extend Tool, stay admin-only.
+    is_platform_admin = operator.is_platform_admin
+    if getattr(tool, "operator_invocable", False) is not True and not is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Tool '{tool_key}' is restricted to platform administrators.",
+        )
+
+    def _invoke() -> tuple[object, str | None]:
+        try:
+            return tool.forward(**body.kwargs), None
+        except Exception as exc:
+            _log.warning("Tool %s invocation failed: %s", tool_key, exc, exc_info=True)
+            return None, str(exc)
+
+    result, error = await asyncio.to_thread(_invoke)
+    if inspect.isawaitable(result):
+        try:
+            result = await result
+        except Exception as exc:
+            _log.warning("Tool %s invocation failed: %s", tool_key, exc, exc_info=True)
+            result, error = None, str(exc)
 
     async def _audit_invoke() -> None:
         async with async_session_scope() as session:
@@ -170,4 +194,4 @@ async def invoke_tool(
 
     await _audit_invoke()
 
-    return ToolInvokeResponse(tool_key=tool_key, result=result, error=error)
+    return DataEnvelope(data=ToolInvokeResponse(tool_key=tool_key, result=result, error=error))

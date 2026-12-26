@@ -4,7 +4,9 @@ from .builtin import builtin_module_factories, load_builtin_modules, register_bu
 from .platform import PlatformModule
 from .protocol import (
     UNROUTABLE_ACTION_ID,
+    ModuleCapabilityDelivery,
     ModuleCapabilityProfile,
+    ModuleCapabilityRisk,
     ModuleContext,
     ModuleExecutionContext,
     ModuleKind,
@@ -12,13 +14,19 @@ from .protocol import (
     ModuleRequest,
     ModuleRouteSpec,
     ModuleRuntime,
+    SearchEntity,
+    TaskControlContext,
+    TaskControlPolicy,
+    TaskControlResult,
     action_id_for,
 )
 from .registry import ModuleRegistry
-from .standard import build_module_factory, validate_module_layout
+from .standard import validate_module_layout
 
 __all__ = [
+    "ModuleCapabilityDelivery",
     "ModuleCapabilityProfile",
+    "ModuleCapabilityRisk",
     "ModuleContext",
     "ModuleExecutionContext",
     "ModuleKind",
@@ -28,9 +36,12 @@ __all__ = [
     "ModuleRouteSpec",
     "ModuleRuntime",
     "PlatformModule",
+    "SearchEntity",
+    "TaskControlContext",
+    "TaskControlPolicy",
+    "TaskControlResult",
     "UNROUTABLE_ACTION_ID",
     "action_id_for",
-    "build_module_factory",
     "builtin_module_factories",
     "load_builtin_modules",
     "register_builtin_modules",

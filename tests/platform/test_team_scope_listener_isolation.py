@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import event
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 from sqlmodel import select
 
@@ -65,8 +66,8 @@ def _restore_team_scope_listener():
         # ``event.remove`` (which does not flip the module flag).
         try:
             event.remove(Session, "do_orm_execute", team_scope_mod._inject_team_filter)
-        except Exception:  # noqa: BLE001 -- benign; listener may already be gone
-            pass
+        except InvalidRequestError:
+            pass  # Listener was already absent; registration below restores it.
         team_scope_mod._LISTENER_REGISTERED = False
         team_scope_mod.register_team_scope_listener()
 

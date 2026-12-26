@@ -57,6 +57,12 @@ _TOPICS: tuple[_TopicSpec, ...] = (
     _TopicSpec("workflow-guide", "workflow guide", "docs/WORKFLOW_GUIDE.md"),
     _TopicSpec("security-model", "security model", "docs/SECURITY_MODEL.md"),
     _TopicSpec("honesty-audit", "honesty audit", "docs/HONESTY_AUDIT.md"),
+    _TopicSpec("deployment", "deployment", "docs/DEPLOYMENT.md"),
+    _TopicSpec("sse-guide", "sse guide", "docs/SSE_GUIDE.md"),
+    _TopicSpec("task-queue-ops", "task queue ops", "docs/TASK_QUEUE_OPS.md"),
+    _TopicSpec("chat-operations", "chat operations", "docs/CHAT_OPERATIONS.md"),
+    _TopicSpec("env-vars", "env vars", "docs/ENV_VARS.md"),
+    _TopicSpec("api-errors", "api errors", "docs/API_ERRORS.md"),
     _TopicSpec("changelog", "changelog", "CHANGELOG.md"),
 )
 

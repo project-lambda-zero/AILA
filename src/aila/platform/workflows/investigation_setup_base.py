@@ -16,18 +16,24 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select as _select
 
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
+from aila.platform.services.investigation_lifecycle import (
+    branch_recovery_kwargs,
+    merge_branch_recovery_state,
+)
 from aila.platform.services.specialist_registry import SpecialistAgentRegistry
 from aila.platform.uow import UnitOfWork
 from aila.platform.workflows.types import StateResult
 
 if TYPE_CHECKING:
+    from aila.platform.agents.tool_execution import ToolExecutionResult
+    from aila.platform.contracts.reasoning import ReasoningTurnDecision
     from aila.platform.eval.routing_learner import (
         RoutingRecommendation,
         RoutingSample,
@@ -36,6 +42,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "ActionDispatcher",
     "InvestigationStateBindings",
     "InvestigationStateHooks",
     "state_investigation_setup",
@@ -55,12 +62,35 @@ _STATUS_LOCKED: frozenset[str] = frozenset({
     InvestigationStatus.PAUSED.value,
     InvestigationStatus.COMPLETED.value,
     InvestigationStatus.FAILED.value,
+    InvestigationStatus.ABANDONED.value,
+    InvestigationStatus.CANCELLED.value,
 })
 _FAILURE_ESCALATION_THRESHOLD: int = 5
 # Per-worker-process consecutive-failure counter for the best-effort
 # pattern lookup. Shared across modules on the platform; escalation is a
 # log-severity signal only, so cross-module counting is harmless.
 _CONSECUTIVE_PATTERN_LOOKUP_FAILURES: int = 0
+
+
+class ActionDispatcher(Protocol):
+    """Module-bound handler for the actions a loop turn can request.
+
+    The loop calls the dispatcher for every non-terminal decision when one
+    is bound. It returns the :class:`ToolExecutionResult` for an action it
+    executed, or ``None`` when the decision requested no action the
+    dispatcher handles. A returned result is a tool turn for the hard-block
+    streak; ``None`` is a non-tool turn.
+    """
+
+    async def __call__(
+        self,
+        *,
+        investigation_id: str,
+        branch_id: str,
+        decision: ReasoningTurnDecision,
+        at_turn: int,
+        phase_allowed_servers: frozenset[str] | None,
+    ) -> ToolExecutionResult | None: ...
 
 
 @dataclass(frozen=True)
@@ -104,6 +134,10 @@ class InvestigationStateBindings:
     # loop-state (Phase 4b) inputs -- optional until the loop binds them.
     researcher_factory: Callable[..., Any] | None = None
     executor_factory: Callable[[], Any] | None = None
+    # Module-bound action handler for each loop turn. Exactly one of
+    # ``executor_factory`` (tool_run through a ToolExecutor) and
+    # ``action_dispatcher`` must be bound; the loop rejects both or neither.
+    action_dispatcher: ActionDispatcher | None = None
     max_turns_reader: Callable[[], Awaitable[int]] | None = None
     researcher_error: type[BaseException] | None = None
     # on-demand specialist spawn. Polls ratified request_specialist
@@ -308,6 +342,13 @@ def state_investigation_setup(
         dispatch_visited_pass_through = list(input.get("_dispatch_visited") or [])
         auto_continue_count_pass_through = int(input.get("_auto_continue_count") or 0)
         index_wait_count_pass_through = int(input.get("_index_wait_count") or 0)
+        stagnation_count_pass_through = int(input.get("_stagnation_count") or 0)
+        stagnation_prev_signature_pass_through = str(
+            input.get("_stagnation_prev_signature") or "",
+        )
+        reserve_verify_attempt_pass_through = int(
+            input.get("_reserve_verify_attempt") or 0,
+        )
 
         async with UnitOfWork() as uow:
             inv = (await uow.session.exec(
@@ -361,6 +402,10 @@ def state_investigation_setup(
                         # reset the dispatch walk / cycle counter.
                         "_dispatch_visited": dispatch_visited_pass_through,
                         "_auto_continue_count": auto_continue_count_pass_through,
+                        "_index_wait_count": index_wait_count_pass_through,
+                        "_stagnation_count": stagnation_count_pass_through,
+                        "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                        "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
                     },
                 )
 
@@ -403,6 +448,10 @@ def state_investigation_setup(
                             "outcome_id": None,
                             "_dispatch_visited": dispatch_visited_pass_through,
                             "_auto_continue_count": auto_continue_count_pass_through,
+                            "_index_wait_count": index_wait_count_pass_through,
+                            "_stagnation_count": stagnation_count_pass_through,
+                            "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                            "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
                         },
                     )
             else:
@@ -460,6 +509,10 @@ def state_investigation_setup(
                         case_state_json=inherited_case_state,
                         turn_count=inherited_turn_count,
                     )
+                    if prior_primary is not None:
+                        merge_branch_recovery_state(
+                            branch, branch_recovery_kwargs(prior_primary),
+                        )
                     uow.session.add(branch)
                     await uow.session.flush()
 
@@ -530,6 +583,19 @@ def state_investigation_setup(
                     branch.strategy_family = inv.strategy_family
                     uow.session.add(branch)
 
+            recovery_state = merge_branch_recovery_state(branch, input)
+            dispatch_visited_pass_through = recovery_state["_dispatch_visited"]
+            auto_continue_count_pass_through = recovery_state["_auto_continue_count"]
+            index_wait_count_pass_through = recovery_state["_index_wait_count"]
+            stagnation_count_pass_through = recovery_state["_stagnation_count"]
+            stagnation_prev_signature_pass_through = recovery_state[
+                "_stagnation_prev_signature"
+            ]
+            reserve_verify_attempt_pass_through = recovery_state[
+                "_reserve_verify_attempt"
+            ]
+            uow.session.add(branch)
+
             # fix §296 -- whitelist allowable prior status before flipping
             # to RUNNING. The prior unconditional flip silently overrode
             # operator-paused investigations that re-entered setup via a
@@ -551,6 +617,8 @@ def state_investigation_setup(
                 )
             else:
                 inv.status = InvestigationStatus.RUNNING.value
+                if inv.first_started_at is None:
+                    inv.first_started_at = inv.started_at or now
                 if inv.started_at is None:
                     inv.started_at = now
             inv.updated_at = now
@@ -871,6 +939,9 @@ def state_investigation_setup(
                 "_dispatch_visited": dispatch_visited_pass_through,
                 "_auto_continue_count": auto_continue_count_pass_through,
                 "_index_wait_count": index_wait_count_pass_through,
+                "_stagnation_count": stagnation_count_pass_through,
+                "_stagnation_prev_signature": stagnation_prev_signature_pass_through,
+                "_reserve_verify_attempt": reserve_verify_attempt_pass_through,
             },
         )
 

@@ -13,25 +13,40 @@
  * every 5s while status is running/pending.
  */
 import type { JSX, ReactNode } from "react";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft } from "lucide-react";
+
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { apiFetch } from "../../../api/client";
-import { useReasoningGraphs } from "../../../api/forensicsReasoning";
-import { css } from "../../css";
-import { QueryState } from "../../ui/QueryState";
-import { Panel } from "../../ui/Panel";
-import { Tabs } from "../../ui/Tabs";
-import { StatusBadge as SharedStatusBadge } from "../badges";
-import CodeBlock from "../CodeBlock";
 import {
+  parseForensicsPanelView,
+  parseOne,
+  useForensicsQuery,
+} from "../../../api/forensics";
+import { useReasoningGraphs } from "../../../api/forensicsReasoning";
+import {
+  ConfirmBtn,
   CtlBtn,
   DictPanel,
   KV,
-  H,
+  Panel,
+  StatusBadge,
 } from "./panels";
+import type { ForensicsTone } from "./panels";
 import { RerunForm, TagInvestigationForm } from "./forms";
+import { PanelSection } from "./PanelSection";
 import { ReasoningGraphReplay } from "./ReasoningGraphReplay";
 
 interface AgentStep {
@@ -92,11 +107,19 @@ export function InvestigationSubView({
   });
 
   const graphs = useReasoningGraphs(projectId, investigationId);
+  const detailStatus = detail.data?.status ?? "";
+  const panelQ = useForensicsQuery(
+    projectId,
+    ["investigation", investigationId, "panel"],
+    `/forensics/projects/${projectId}/investigations/${investigationId}/panel`,
+    (raw) => parseOne(raw, parseForensicsPanelView),
+    detailStatus === "running" || detailStatus === "pending" ? 5000 : false,
+  );
 
   const [rerunOpen, setRerunOpen] = useState(false);
   const [tagOpen, setTagOpen] = useState(false);
   const [openStepIds, setOpenStepIds] = useState<Record<string, true>>({});
-  const [pane, setPane] = useState<"steps" | "graphs">("steps");
+  const [pane, setPane] = useState<"steps" | "graphs" | "panel">("steps");
 
   const cancel = useMutation({
     mutationFn: () =>
@@ -119,123 +142,148 @@ export function InvestigationSubView({
     },
   });
 
-  if (detail.isLoading) return <QueryState loading />;
+  if (detail.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading investigation…"}</span>
+    </div>
+  );
   if (detail.isError) {
-    const msg = detail.error instanceof Error ? detail.error.message : "Request failed";
+    const msg = detail.error instanceof Error ? detail.error.message : "request failed";
     return (
-      <QueryState
-        error={new Error(`Could not load investigation ${investigationId}: ${msg}`)}
-        onRetry={() => { void detail.refetch(); }}
-      />
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load investigation {investigationId}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel="Retry investigation" tone="accent" onClick={() => void detail.refetch()} />
+        </AlertAction>
+      </Alert>
     );
   }
   const d = detail.data;
-  if (!d) return <QueryState empty emptyTitle="Investigation not found" emptyText="Return to investigations and refresh the list." />;
+  if (!d) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>investigation not found.</EmptyTitle></EmptyHeader>
+    </Empty>
+  );
 
   const running = d.status === "running" || d.status === "pending";
-  const actionError = cancel.error ?? reap.error;
 
   return (
-    <div style={css("flex:1;min-height:0;display:flex;flex-direction:column;gap:10px;")}>
+    <Tabs
+      value={pane}
+      onValueChange={(next) => setPane(next as "steps" | "graphs" | "panel")}
+      className="contents"
+    >
+    <div className="forensics-investigation">
       {/* HEADER --------------------------------------------------- */}
       <Panel
-        title="Investigation"
-        eyebrow={`#${d.id.slice(0, 12)}`}
-        className="forensics-panel"
-        actions={<CtlBtn label="Back to investigations" tone="muted" onClick={onBackToTabs} />}
+        title="investigation"
+        tag={`#${d.id.slice(0, 12)}`}
+        right={
+          <>
+            <CtlBtn label={<><ArrowLeft aria-hidden="true" />back to tabs</>} ariaLabel="← back to tabs" tone="muted" onClick={onBackToTabs} />
+          </>
+        }
       >
-        <div style={css("padding:12px 14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));gap:16px;min-width:0;")}>
+        <div className="forensics-investigation-summary">
           <div>
             <KV
               entries={[
                 ["question", d.question],
-                ["status", <SharedStatusBadge value={d.status} key="s" />],
+                ["status", <StatusBadge value={d.status} key="s" />],
                 ["attempts", `${d.attempts_used} / ${d.max_attempts}`],
-                ["confidence", d.confidence ?? "Unavailable"],
-                ["parent inv", d.parent_investigation_id ?? "Unavailable"],
+                ["confidence", d.confidence],
+                ["parent inv", d.parent_investigation_id],
               ]}
             />
           </div>
           <div>
             <KV
               entries={[
-                ["final answer", d.final_answer ?? "Unavailable"],
+                ["final answer", d.final_answer],
                 ["step count", d.steps.length],
               ]}
             />
             {d.needs_reap ? (
-              <div
-                style={css(
-                  `margin:12px 0 0;padding:10px 12px;border:1px solid ${H.warn};border-radius:var(--radius-md,3px);background:color-mix(in srgb,${H.warn} 12%,transparent);color:var(--text-primary);font-size:var(--text-body,0.875rem);line-height:1.5;overflow-wrap:anywhere;`,
-                )}
-              >
-                zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
-              </div>
+              <Alert variant="destructive" className="forensics-reap-note mt-2">
+                <AlertDescription>
+                  zombie: {d.needs_reap_reason ?? "worker task settled without cleanup"}. reap to force-flip to failed.
+                </AlertDescription>
+              </Alert>
             ) : null}
           </div>
         </div>
-        <div
-          style={css(
-            "display:flex;flex-wrap:wrap;gap:8px;padding:8px 14px 14px;border-top:1px solid var(--border-soft);",
-          )}
-        >
-          <CtlBtn label="Rerun" tone="accent" onClick={() => setRerunOpen(true)} />
-          <CtlBtn label="Cancel investigation" tone="warn" onClick={() => window.confirm("Cancel this investigation?") && cancel.mutate()} disabled={!running || cancel.isPending} />
-          <CtlBtn label={reap.isPending ? "Reaping\u2026" : "Reap"} tone="danger" onClick={() => reap.mutate()} disabled={!d.needs_reap || reap.isPending} />
-          <CtlBtn label="Tag as evidence" tone="accent" onClick={() => setTagOpen(true)} />
+        <div className="forensics-investigation-actions">
+          <CtlBtn label="rerun" tone="accent" onClick={() => setRerunOpen(true)} />
+          <ConfirmBtn
+            label={cancel.isPending ? "cancelling…" : "cancel"}
+            tone="warn"
+            description={`Cancel investigation "${d.question || d.id}" (${d.id})?`}
+            onConfirm={() => cancel.mutate()}
+            disabled={!running || cancel.isPending}
+          />
+          <ConfirmBtn
+            label={reap.isPending ? "reaping…" : "reap"}
+            tone="danger"
+            description={`Reap investigation "${d.question || d.id}" (${d.id}) and mark it failed?`}
+            onConfirm={() => reap.mutate()}
+            disabled={!d.needs_reap || reap.isPending}
+          />
+          <CtlBtn label="tag" tone="accent" onClick={() => setTagOpen(true)} />
+          <span className="forensics-panel-spacer" />
+          <TabsList variant="line" aria-label="Investigation views" className="h-auto min-h-8">
+            <TabsTrigger value="steps" className="forensics-project-tab min-h-8">steps</TabsTrigger>
+            <TabsTrigger value="graphs" className="forensics-project-tab min-h-8">
+              reasoning graphs{graphs.data ? ` · ${graphs.data.length}` : ""}
+            </TabsTrigger>
+            {(panelQ.data?.branches.length ?? 0) > 0 ? (
+              <TabsTrigger value="panel" className="forensics-project-tab min-h-8">panel</TabsTrigger>
+            ) : null}
+          </TabsList>
         </div>
-        {actionError ? (
-          <div role="alert" style={css("margin:0 14px 14px;color:var(--status-err);font-size:var(--text-body,0.875rem);")}>
-            {actionError instanceof Error ? actionError.message : "Request failed"}
-          </div>
-        ) : null}
       </Panel>
 
-      <div className="forensics-tabs-frame">
-        <Tabs
-          idPrefix={`forensics-investigation-${investigationId}`}
-        items={[
-          { id: "steps", label: "Agent steps", count: d.steps.length },
-          { id: "graphs", label: "Reasoning graphs", count: graphs.data?.length },
-        ]}
-        activeId={pane}
-        onChange={(id) => {
-          if (id === "steps" || id === "graphs") setPane(id);
-        }}
-        ariaLabel="Investigation details"
-        activation="manual"
-      >
-        {pane === "steps" ? (
-          <Panel title="Agent steps" eyebrow={`${d.steps.length}`} className="forensics-panel">
-            <QueryState
-              empty={d.steps.length === 0}
-              emptyTitle="No steps recorded yet"
-              emptyText="Steps appear after the investigation worker starts."
-            >
-              <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;")}>
-                {d.steps.map((s) => (
-                  <StepRow
-                    key={s.id}
-                    step={s}
-                    open={Boolean(openStepIds[s.id])}
-                    onToggle={() =>
-                      setOpenStepIds((cur) => {
-                        const next = { ...cur };
-                        if (next[s.id]) delete next[s.id];
-                        else next[s.id] = true;
-                        return next;
-                      })
-                    }
-                  />
-                ))}
-              </div>
-            </QueryState>
-          </Panel>
+      {/* BODY: STEPS, GRAPHS, OR PANEL ----------------------------- */}
+      <TabsContent value="steps" className="contents">
+        <Panel title="agent steps" tag={`${d.steps.length}`}>
+          {d.steps.length === 0 ? (
+            <Empty className="forensics-empty-note border-0">
+              <EmptyHeader><EmptyTitle>no steps recorded yet.</EmptyTitle></EmptyHeader>
+            </Empty>
+          ) : (
+            <div className="forensics-step-list">
+              {d.steps.map((s) => (
+                <StepRow
+                  key={s.id}
+                  step={s}
+                  open={Boolean(openStepIds[s.id])}
+                  onToggle={() =>
+                    setOpenStepIds((cur) => {
+                      const next = { ...cur };
+                      if (next[s.id]) delete next[s.id];
+                      else next[s.id] = true;
+                      return next;
+                    })
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </Panel>
+      </TabsContent>
+      <TabsContent value="graphs" className="contents">
+        <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
+      </TabsContent>
+      <TabsContent value="panel" className="contents">
+        {panelQ.data ? (
+          <PanelSection view={panelQ.data} />
         ) : (
-          <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
+          <div className="forensics-empty-note gap-2" role="status">
+            <Spinner aria-hidden="true" />
+            <span>loading panel deliberation...</span>
+          </div>
         )}
-        </Tabs>
-      </div>
+      </TabsContent>
 
       {rerunOpen ? (
         <RerunForm projectId={projectId} investigationId={investigationId} onClose={() => setRerunOpen(false)} />
@@ -244,58 +292,51 @@ export function InvestigationSubView({
         <TagInvestigationForm projectId={projectId} investigationId={investigationId} onClose={() => setTagOpen(false)} />
       ) : null}
     </div>
+    </Tabs>
   );
 }
 
 function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onToggle: () => void }): JSX.Element {
-  const contentId = useId();
   const hyp = step.hypotheses ?? [];
   const rej = step.rejected ?? [];
   const observables = step.observables ?? null;
   return (
-    <div
-      style={css(
-        "border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);overflow:hidden;",
-      )}
+    <Accordion
+      className="forensics-step"
+      value={open ? ["step"] : []}
+      onValueChange={(values) => {
+        if (values.includes("step") !== open) onToggle();
+      }}
     >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-expanded={open}
-        aria-controls={contentId}
-        style={css(
-          "width:100%;min-height:40px;text-align:left;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;background:var(--surface-chrome);border:0;color:var(--text-primary);cursor:pointer;font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);line-height:1.4;",
-        )}
-      >
-        <span aria-hidden="true" style={css("color:var(--accent);")}>{open ? "\u25be" : "\u25b8"}</span>
-        <span style={css("color:var(--text-muted);font-weight:600;")}>Step {step.step_number}</span>
-        <span style={css("color:var(--accent);font-weight:600;overflow-wrap:anywhere;")}>{step.action}</span>
-        <span style={css("flex:1 1 16rem;min-width:0;color:var(--text-primary);white-space:normal;overflow-wrap:anywhere;")}>
-          {step.reasoning || step.expected_observation || "No step summary"}
+      <AccordionItem value="step" className="border-0">
+      <AccordionTrigger className="forensics-step-toggle">
+        <span className="forensics-step-number">step {step.step_number}</span>
+        <span className="forensics-step-action">{step.action}</span>
+        <span className="forensics-step-summary">
+          {(step.reasoning || step.expected_observation || "Not recorded").slice(0, 200)}
         </span>
-        {step.submitted ? <SharedStatusBadge value="Submitted" tone="ok" /> : null}
+        {step.submitted ? <BadgeTag tone="ok" label="submitted" /> : null}
         {step.exit_code != null ? (
-          <SharedStatusBadge value={`Exit ${step.exit_code}`} tone={step.exit_code === 0 ? "ok" : "err"} />
+          <BadgeTag tone={step.exit_code === 0 ? "ok" : "err"} label={`exit ${step.exit_code}`} />
         ) : null}
-      </button>
-      {open ? (
-        <div id={contentId} style={css("padding:12px;display:flex;flex-direction:column;gap:16px;border-top:1px solid var(--border-soft);")}>
-          <StepSection label="reasoning" color={H.cream}>
-            <p style={css("margin:0;font-family:var(--font-sans,system-ui);font-size:var(--text-prose,1rem);line-height:1.5;color:var(--text-primary);white-space:pre-wrap;text-wrap:pretty;max-width:80ch;overflow-wrap:anywhere;")}>{step.reasoning || "Unavailable"}</p>
+      </AccordionTrigger>
+      <AccordionContent className="forensics-step-body">
+          <StepSection label="reasoning" tone="accent">
+            <p className="forensics-prose">{step.reasoning || "Not recorded"}</p>
           </StepSection>
           {step.expected_observation ? (
-            <StepSection label="expected observation" color={H.amber}>
-              <p style={css("margin:0;font-family:var(--font-sans,system-ui);font-size:var(--text-prose,1rem);line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;max-width:80ch;")}>{step.expected_observation}</p>
+            <StepSection label="expected observation" tone="warn">
+              <p className="forensics-body-text">{step.expected_observation}</p>
             </StepSection>
           ) : null}
           {step.contract ? (
-            <StepSection label="contract" color={H.mint}>
+            <StepSection label="contract" tone="ok">
               <DictPanel data={step.contract} initialOpen />
             </StepSection>
           ) : null}
           {hyp.length > 0 ? (
-            <StepSection label={`hypotheses (${hyp.length})`} color={H.lav}>
-              <div style={css("display:flex;flex-direction:column;gap:5px;")}>
+            <StepSection label={`hypotheses (${hyp.length})`} tone="info">
+              <div className="forensics-replay-list">
                 {hyp.map((h, i) => (
                   <DictPanel key={i} data={h} />
                 ))}
@@ -303,8 +344,8 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
             </StepSection>
           ) : null}
           {rej.length > 0 ? (
-            <StepSection label={`rejected (${rej.length})`} color={H.danger}>
-              <div style={css("display:flex;flex-direction:column;gap:5px;")}>
+            <StepSection label={`rejected (${rej.length})`} tone="err">
+              <div className="forensics-replay-list">
                 {rej.map((h, i) => (
                   <DictPanel key={i} data={h} />
                 ))}
@@ -312,52 +353,45 @@ function StepRow({ step, open, onToggle }: { step: AgentStep; open: boolean; onT
             </StepSection>
           ) : null}
           {observables ? (
-            <StepSection label="observables" color={H.sig}>
+            <StepSection label="observables" tone="info">
               <DictPanel data={observables} initialOpen />
             </StepSection>
           ) : null}
           {step.provenance ? (
-            <StepSection label="provenance" color={H.acc}>
+            <StepSection label="provenance" tone="accent">
               <DictPanel data={step.provenance} />
             </StepSection>
           ) : null}
           {step.command ? <CodeSection label="command" body={step.command} /> : null}
           {step.script_content ? <CodeSection label="script" body={step.script_content} /> : null}
           {step.stdout ? <CodeSection label="stdout" body={step.stdout} /> : null}
-          {step.stderr ? <CodeSection label="stderr" body={step.stderr} tone={H.danger} /> : null}
+          {step.stderr ? <CodeSection label="stderr" body={step.stderr} tone="err" /> : null}
           {step.created_at ? (
-            <div style={css("font-family:var(--font-mono);font-size:var(--text-meta,0.75rem);color:var(--text-muted);overflow-wrap:anywhere;")}>{step.created_at}</div>
+            <div className="forensics-step-timestamp">{step.created_at}</div>
           ) : null}
-        </div>
-      ) : null}
-    </div>
+      </AccordionContent>
+      </AccordionItem>
+    </Accordion>
   );
 }
 
-function StepSection({ label, color, children }: { label: string; color: string; children: ReactNode }): JSX.Element {
+function StepSection({ label, tone, children }: { label: string; tone: ForensicsTone | "accent"; children: ReactNode }): JSX.Element {
   return (
-    <div
-      style={css(
-        `border-left:2px solid ${color}88;padding:2px 0 2px 10px;display:flex;flex-direction:column;gap:5px;`,
-      )}
-    >
-      <div style={css(`font-family:var(--font-sans,system-ui);font-size:var(--text-body,0.875rem);font-weight:600;line-height:1.4;color:${color};`)}>{label}</div>
+    <div className={`forensics-step-section forensics-tone-${tone}`}>
+      <div className="forensics-step-section-label">{label}</div>
       {children}
     </div>
   );
 }
 
-function CodeSection({ label, body, tone }: { label: string; body: string; tone?: string }): JSX.Element {
+function CodeSection({ label, body, tone = "ok" }: { label: string; body: string; tone?: ForensicsTone }): JSX.Element {
   return (
-    <StepSection label={label} color={tone ?? H.mint}>
-      <div
-        role="region"
-        aria-label={`${label} output`}
-        tabIndex={0}
-        style={css("max-width:100%;min-width:0;overflow:auto;border:1px solid var(--border-soft);border-radius:var(--radius-md,3px);")}
-      >
-        <CodeBlock code={body} language={label === "command" ? "shell" : "plaintext"} />
-      </div>
+    <StepSection label={label} tone={tone}>
+      <pre className="forensics-code">{body}</pre>
     </StepSection>
   );
+}
+
+function BadgeTag({ tone, label }: { tone: ForensicsTone; label: string }): JSX.Element {
+  return <StatusBadge value={label} tone={tone} />;
 }

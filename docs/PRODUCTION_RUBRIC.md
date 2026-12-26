@@ -1,159 +1,177 @@
 # Production Rubric
 
-Pre-merge readiness checklist for any change that lands a feature module
-in production. Run every gate below -- green across the board is the bar.
+[Documentation index](README.md) | [Golden rules](GOLDEN_RULES.md) | [Test guide](TEST_GUIDE.md)
 
-The rubric is enforced by `make check` plus targeted tests; the per-item
-rows below explain *what* each gate asserts and *why* a green result means
-the change is shippable.
+Use this rubric before merging a feature, production module, or platform change. A green static check is necessary but is not a substitute for behavioral tests, migration review, or operator readiness.
 
----
+## Scope
 
-## 0. Scope and Definitions
+The current production feature modules are `vulnerability`, `vr`, `malware`, `forensics`, and `pentest`. `hello_world` is a synchronous reference module. `_template` is a scaffold excluded from discovery by its leading underscore.
 
-"Module" means a package under `src/aila/modules/<name>/` that the platform
-discovers via `pkgutil.iter_modules`. The reference module is
-`hello_world`; the production set today is `forensics`, `vr`,
-`vulnerability`. Platform-level changes (`src/aila/platform/*`,
-`src/aila/api/*`) use the same gates but additionally require sign-off
-from a code-reviewer agent.
+Module packages are discovered automatically under `src/aila/modules/`; there is no central hand-maintained module list. All module UI is part of the single `@aila/shell` SPA.
 
----
+## 1. Static and build gates
 
-## 1. Build Gates
+| Gate | Command | Required result |
+|---|---|---|
+| Install | `pip install -e ".[dev]"` and `pnpm install` | Declared backend/frontend toolchains installed without dependency drift |
+| Python lint | `python -m ruff check src/aila/` | Zero findings |
+| Honesty audit | `python -m aila.tools.honesty_audit src/aila --whitelist honesty_whitelist.py` | Zero unapproved findings |
+| Liveness audit | `python -m aila.tools.liveness_audit src/aila --whitelist liveness_whitelist.py` | Zero unapproved findings |
+| Liveness authority | `python -m aila.tools.liveness_guard src/aila` | Passes |
+| Compile | `python -m compileall -q src/aila` | No syntax errors |
+| Workspace typecheck | `pnpm -r run type-check` | Clean |
+| Frontend lint | `pnpm --filter @aila/shell run lint` | Clean for the changed frontend |
+| Frontend production build | `pnpm --filter @aila/shell run build` | Typecheck, Vite build, and entry-bundle check pass |
+| Frozen workspace install | `pnpm install --frozen-lockfile` | Manifest and lockfile agree |
+| Security scan | `make security-scan` | pip-audit and Bandit findings addressed or explicitly reviewed |
 
-| Gate | Command | Pass criterion |
-|------|---------|---------------|
-| Bytecode compile | `python -m compileall -q src/aila` | Exits 0. No syntax errors anywhere in the package. |
-| Lint | `python -m ruff check src/aila/` | Clean. Per-file ignores in `pyproject.toml` are intentional; new code must not extend them. |
-| Honesty audit | `python -m aila.tools.honesty_audit src/aila --whitelist honesty_whitelist.py` | Zero findings. Catches structural dishonesty (mirroring constants, forwarding wrappers, fake managers, eager `api_router` imports in `module.py`, bare `except Exception`, missing `__all__`, direct DB-driver imports). |
-| Security scan | `make security-scan` (= `pip-audit` + `bandit`) | Zero unaddressed advisories on production deps. Documented exceptions go in `pyproject.toml [tool.bandit]` or a per-finding `# nosec` with justification. |
-| Frontend typecheck | `pnpm -r run type-check` (or `make typecheck`) | Clean for `@aila/shell`, the single frontend package. |
-| Frontend build | `pnpm --filter @aila/shell run build` | Exits 0; emits the single SPA bundle. |
-| Lockfile drift | `pnpm install --frozen-lockfile` | Exits 0. Catches `package.json` ↔ `pnpm-lock.yaml` drift before CI does. |
+`make check` is an aggregate for only these targets: `lint`, `honesty`, `liveness`, `liveness-guard`, `compile`, and `typecheck`.
 
-Aggregate: `make check` runs lint + honesty + compile + typecheck. Run
-`make security-scan` separately (it's not part of `make check` because
-the upstream advisories shift independently of the codebase).
+It does **not** run backend tests, frontend tests, frontend lint, the production frontend build, frozen-lockfile verification, or security scanning. Run those separately.
 
----
+## 2. Behavioral test gates
 
-## 2. Test Gates
+| Changed surface | Required verification |
+|---|---|
+| Backend logic/API | `make test` plus focused files that cover the changed behavior |
+| Workflow/task/recovery | Focused PostgreSQL-backed workflow tests and broker-backed tests where Redis behavior changed |
+| Frontend | `pnpm --filter @aila/shell test` plus focused Vitest files |
+| Frontend production behavior | Shell production build; add real live acceptance only when the change requires it and the environment exists |
+| Live SSH/LLM/advisory flow | Explicit E2E run in an intentionally provisioned environment, not a mocked unit-test claim |
+| Persistent schema | Migration and schema-parity tests relevant to the model change, against PostgreSQL |
 
-| Gate | Command | Pass criterion |
-|------|---------|---------------|
-| Backend unit tests | `python -m pytest tests/ --ignore=tests/test_e2e.py --ignore=tests/test_e2e_live.py` | Every test the module adds passes. Pre-existing failures are documented in the PR description, not silenced. |
-| Module-specific tests | Tests under `tests/<module>_*.py` cover every state machine branch, every error path, every contract field a caller relies on. | Domain logic, not plumbing -- the test would actually break if the bug came back. No `assert True`-style sentinels. |
-| Optional E2E | `pytest tests/test_e2e.py` (Playwright + live infra) | Green only when the change affects user-visible flows; otherwise skipped and noted in the PR. |
+Test expectations:
 
-Test conduct:
+- Tests fail when a plausible consumer-visible regression returns.
+- Success and at least one meaningful failure path are covered for each changed public surface.
+- Authorization tests include role and team scope, not only a platform administrator.
+- Workflow tests cover retry/resume, terminal behavior, and side-effect idempotency where applicable.
+- Frontend tests exercise rendered interaction, request/error behavior, and accessibility where relevant.
+- No narrowed test, deleted assertion, fake fallback, or changed fixture is used to hide a regression.
 
-- Test behaviour, not defaults. Changing a config default must not break a
-  test that asserts the config default.
-- Exercise every conditional branch and at least one error path per public
-  surface (HTTP route, tool, workflow handler).
-- No new mocks of internal AILA code. Mocks for paramiko, openai, httpx
-  upstreams are fine.
+The shared test database bootstrap destroys its target schema. Use only a dedicated `aila_test` or other disposable URL. See [Test Guide](TEST_GUIDE.md#required-test-infrastructure).
 
----
+## 3. CI distinctions
 
-## 3. Architectural Rules
+The current main GitHub Actions workflow runs:
 
-| Rule | How to verify |
-|------|---------------|
-| Platform does not import from `aila.modules.*` | `python -m aila.tools.honesty_audit` plus a manual `grep` if you added a new import. |
-| Modules do not import from each other (Python or frontend) | Python: honesty audit. Frontend: module UI lives in the shell, and `pnpm install` fails on undeclared bare imports in strict mode. |
-| Module config goes through `ConfigRegistry`, not `os.getenv` | Search the module for `os.getenv` / `os.environ.get`. Allowed cases: the platform `app.py`, `cli.py`, `_dotenv.py`, and the `argon2` / `redis` / `openai` provider plumbing that resolves credentials. Module code paths use `await registry.get("<module_id>", "<key>")` with a registered schema. |
-| Multi-step behaviour is an explicit state machine | The module exposes a `workflow.py` (or `workflow/` package) that names states and transitions. Long if/elif chains over `status` strings are a red flag. |
-| All DDL goes through Alembic | A new column, table, or index requires a versioned file under `src/aila/alembic/versions/`. No `metadata.create_all()` outside test fixtures. No runtime `CREATE TABLE`. |
-| Errors raise typed exceptions | New error paths raise an `AILAError` subclass with `ClassVar code` + `http_status` + `user_message`. Generic `RuntimeError` for user-visible failures is a regression. |
-| Direct DB drivers banned in modules | No module imports `asyncpg`, `psycopg`, `psycopg2`, `sqlite3`, `create_engine`, or `create_async_engine` directly. All access goes through `UnitOfWork` / `async_session_scope`. Honesty audit catches this. |
-| `session.merge` for potentially-existing rows | `WorkflowRunRecord`, durable cursors, and other rows the platform may have pre-created use `session.merge()`. `session.add()` for these rows produces an `IntegrityError` on the second run. |
-| No direct writes to `__crashed__` cursors | The platform-owned reaper (`platform/tasks/cursor_reaper.py`) clears cursors in reserved terminal states (`__crashed__`, `__failed__`, `__cancelled__`, `__succeeded__`) whose `run_id` no longer has an active `TaskRecord`. Module code never sets or reads these reserved states directly. |
+- backend: Ruff, compileall, honesty audit, liveness audit, and liveness guard;
+- frontend: frozen pnpm install, workspace typecheck, and shell production build;
+- frontend oxlint as `continue-on-error`.
 
----
+It currently runs **neither pytest nor Vitest**. A green CI workflow therefore does not prove either test suite passed. Report local/focused test results separately and do not describe CI as end-to-end certification.
 
-## 4. Surface Conformance
+## 4. Architecture and ownership
 
-| Surface | Bar |
-|---------|-----|
-| `module.py` | Defers the `api_router` import inside `route_specs()`. Eager import at module top is caught by the honesty audit. |
-| Tool keys | Prefixed by `module_id.` (e.g. `vr.search_functions`). Constants live in `tool_keys.py`. |
-| Public exports | Every `__init__.py` and public module declares `__all__`. Private submodules start with `_`. |
-| HTTP responses | Success bodies wrap in `DataEnvelope`. Errors raise typed exceptions or `HTTPException`; see `docs/API_ERRORS.md` for the envelope contract. |
-| LLM calls | Route through `AilaLLMClient` (`platform.llm.client`) with a routing `task_type`. Modules never instantiate `openai.AsyncOpenAI` directly. |
-| Task functions | Decorated with `@platform_task`. All kwargs JSON-serializable (Pydantic models pass `.model_dump(mode="json")`). |
-| Task results | Surface results through the module's own result table (`vr_findings`, `scan_findings`, …). The historical `TaskRecord.result_path` column was dropped by migration 126 (#144); the file-path pattern is retired. |
-| Frontend imports | Every bare import declared in `frontend/package.json`. Shared deps reference `pnpm-workspace.yaml` catalogs (`catalog:react19`, `catalog:query`, ...), never literal versions. |
-| Frontend registration | A module UI is a `MODULES` entry in `frontend/src/console/nav.ts` plus a `PAGE_CONFIGS` entry (`frontend/src/console/pages/configs.ts`) or `BESPOKE` entry (`frontend/src/console/pages/registry.tsx`) for every rail page. No nav entry without a registry entry. |
-| Frontend styling | Plain CSS custom properties from `frontend/src/styles/globals.css` plus `css()` inline styles; no CSS framework, no hardcoded hex colors in new components. |
-| Frontend data access | Page components call the backend only through `frontend/src/api/` hooks (`apiFetch`); no raw `fetch()` in pages. |
+| Rule | Production bar |
+|---|---|
+| Automatic discovery | A non-underscored module package satisfies the required layout, exports zero-argument `create_module()`, returns `ModuleProtocol`, and uses the folder name as `module_id`. |
+| Discovery failures | No unexpected "module disabled" warning during startup. Discovery can skip a malformed package, so successful API startup alone does not prove the module loaded. |
+| Platform boundaries | Platform runtime/services do not import feature-module internals. The sanctioned exceptions are package discovery in `platform/modules/builtin.py` and task bootstrap scanning in `platform/tasks/worker.py`; these load entry points rather than implement domain behavior. |
+| Module boundaries | Python modules do not import each other. Shared behavior moves to platform contracts/services or stays duplicated only when the domains are genuinely different. |
+| Frontend ownership | No per-module frontend package. Add shell navigation, page registry/config, wizards, and typed API hooks as needed. |
+| Configuration | Module-scoped runtime configuration uses `ConfigRegistry` and its schema, with `AILA_<NAMESPACE>_<KEY>` resolution. Do not add ad hoc `os.getenv` reads for registry-owned values. |
+| Async database | Async code uses `UnitOfWork` or `async_session_scope`; synchronous `session_scope()` is not called directly on the event loop. |
+| Persistence | Every table/column/index/constraint change has an Alembic revision in the same change. Existing bootstrap/runtime `create_all` paths do not replace upgrade migrations. |
+| State machines | Multi-step background behavior uses `WorkflowDefinition`/`@platform_task` or the platform phase graph. Simple synchronous flows use explicit named stages. |
+| Task registration | Tasks live on an importable `workflow/task.py` path or an explicit platform bootstrap module and use their fully qualified registry key. |
+| Task payloads | All task kwargs and workflow state are strict JSON values. Pydantic models are serialized before submission. |
+| Recovery | Modules use task controls, lifecycle operations, and platform reconciliation rather than manual cursor/Redis rewrites. |
+| Errors | Public failures use the platform's typed error/envelope contract. Expected infra exceptions are specific; unexpected errors are not silently swallowed. |
 
----
+## 5. Backend surface conformance
 
-## 5. Operational Readiness
+- `module.py` defers the optional `api_router` import until `route_specs()` to avoid import cycles.
+- Route specs use the platform auth mount contract and tuple-valued tool-key declarations.
+- Tool keys are prefixed with `module_id.` and declared in `tool_keys.py`.
+- Public modules and `__init__.py` files declare accurate `__all__`; private names are not exported.
+- Success responses use the current `DataEnvelope` conventions and errors follow [API Errors](API_ERRORS.md).
+- Pydantic response models include every emitted field, especially under `extra="forbid"`; persistence can already have committed when response validation fails.
+- Database access stays behind platform session/UoW boundaries rather than direct asyncpg/psycopg engine construction in modules.
+- Potentially existing rows use load/update or `session.merge()` semantics appropriate to the model.
+- LLM calls use `AilaLLMClient`, an intentional `task_type`, team/run attribution where available, and configured pricing for new models.
+- State-changing operations write the required audit events without logging secrets or sensitive payloads.
+- Long-running tasks emit truthful progress and store results/artifacts through the task artifact services when those outputs are exposed.
 
-| Item | Bar |
-|------|-----|
-| Logs | Module code uses structlog via `aila.logging_config`; every log emission inherits the request `correlation_id` automatically. No `print()`. |
-| Metrics | Long-running paths emit Prometheus counters/histograms via `aila.api.metrics` or module-local registries; new metrics include label cardinality docs. |
-| Audit | State-changing operations write to `AuditEventRecord` via `record_audit_event(stage="<module>", action="<verb>", ...)`. |
-| LLM cost | Calls pass `run_id` so `LLMCostRecord` rows land with the right scope; pricing is configured for any new `model_id` (see `docs/LLM_INTEGRATION.md`). |
-| Worker queue | If the module uses ARQ, the worker target is documented (`python -m aila worker -q <queue>` / `make worker-<queue>`) and the operator-facing notes in `docs/TASK_QUEUE_OPS.md` + `docs/DEPLOYMENT.md` are updated. The full reaper sub-sweep set (heartbeat, stage, cursor, queued, VR caps, branches) is in TASK_QUEUE_OPS §Reapers. |
-| Database | New Alembic revision listed in the PR. Migration is idempotent and tested locally with `make migrate` against a non-empty DB. |
-| Bootstrap impact | First-boot behaviour (`AILA_ADMIN_PASSWORD` requirement, `AILA_BOOTSTRAP_KEY` idempotency, Alembic head) is preserved. |
-| Config defaults | Every new `ConfigRegistry` key has a sensible default, an env-var override pattern (`AILA_<NS>_<KEY>`), and is documented in `docs/ENV_VARS.md`. |
+## 6. Frontend surface conformance
 
----
+### Registration and data
 
-## 6. Docs and Communication
+- Add a `ModuleDef` and page entries to `frontend/src/console/nav.ts` for rail navigation.
+- Every `<module>:<page>` key resolves through `PAGE_CONFIGS` or `BESPOKE` in `frontend/src/console/pages/registry.tsx`.
+- Bespoke pages use `ModulePageProps` and shared shell/window primitives rather than creating a second window system.
+- Wizards and widgets resolve to real registry entries.
+- Page data access goes through typed helpers/hooks in `frontend/src/api/`; no raw `fetch()` in page components.
+- URL state uses the existing History API/query-string model in `pageHistory.ts`; do not add a second router without an explicit architecture change.
 
-| Item | Bar |
-|------|-----|
-| Module README | `src/aila/modules/<name>/README.md` reflects the current contracts, routes, and tools. |
-| Top-level docs | If the change shifts an externally-visible contract (auth surface, error envelope, LLM behaviour), `docs/SECURITY_MODEL.md`, `docs/API_ERRORS.md`, `docs/LLM_INTEGRATION.md`, or `docs/DATA_PROTECTION.md` are updated in the same PR. |
-| Env vars | Any new env var lands in `.env.example` with a default appropriate for local development and a comment if production needs a different value. Windows operators run via `start.sh`, which injects `.env` vars into PowerShell-spawned workers via a `set KEY=VAL && ` cmd-line prefix -- so the var name must be a literal in `.env` (the sed-with-no-key footgun: a missing key is silently ignored; use the append pattern from `docs/ENV_VARS.md`). |
-| PR description | Lists the gates that ran green, the migrations involved, and the operator actions required at deploy (env vars to add, workers to restart). |
+### Styling and components
 
----
+The current frontend uses **Tailwind 4, shadcn, Tailwind-aware CSS custom properties, and bespoke CSS**. `globals.css` imports Tailwind, shadcn, tw-animate, and tw-shimmer; Vite loads `@tailwindcss/vite`.
 
-## 7. Verification Checklist (paste into the PR)
+- Use existing `frontend/src/components/ui/` shadcn primitives and shared console components.
+- Use Tailwind utilities and theme tokens coherently with existing component styles; retain bespoke CSS where it expresses product-specific layout.
+- Do not introduce a competing component library, CSS framework, or parallel design-token set.
+- Do not add one-off hardcoded palette values when existing theme/status tokens express the same meaning.
 
+### Chat
+
+`WorkstreamChat` is built on `@assistant-ui/react`, `@assistant-ui/react-markdown`, and shell-owned assistant-ui elements. Extend the existing runtime, thread, attachment, tool-approval, and session integration. Do not replace it with a custom chat shell or add another chat framework for one module.
+
+### Dependencies and tests
+
+- Every bare import is declared in `frontend/package.json`.
+- Catalog-managed dependencies use `catalog:*` entries from `pnpm-workspace.yaml`; no literal shared versions.
+- Regenerate `pnpm-lock.yaml` with pnpm, never by hand.
+- Add or update real Vitest/Testing Library tests for changed user-visible behavior.
+
+## 7. Queue and operational readiness
+
+The ten full-stack queues are `default`, `vr`, `vulnerability`, `forensics`, `malware`, `pentest`, `pentest_runtime`, `forensics_readiness`, `reporting`, and `sessions`.
+
+For any task change:
+
+- document the queue and start the required listener;
+- remember that `make dev-all` starts only four queues and `start-linux.sh` omits `vr` and `malware`;
+- restart affected workers after Python changes;
+- verify qualified task registration and no import-time bootstrap warnings;
+- preserve same-job-id cursor recovery and active-task deduplication;
+- exercise cancellation, retry, and dead-letter behavior where the change affects them;
+- update [Task Queue Operations](TASK_QUEUE_OPS.md) and deployment notes for operator-visible changes.
+
+Also verify:
+
+- structured logs with useful task/run correlation and no secret values;
+- appropriate Prometheus metrics without unbounded label cardinality;
+- PostgreSQL and Redis health behavior under the changed path;
+- migrations on an existing populated database, not only fresh bootstrap;
+- configuration defaults and `.env.example`/environment documentation when knobs change;
+- backup/restore or external runtime prerequisites when deployment assets change.
+
+## 8. Documentation and release evidence
+
+- Update the owning guide for every observable behavior change; do not copy stale claims forward.
+- Keep source-derived inventories and contracts synchronized, including module pages, queues, tests, and configuration.
+- Record the exact commands actually run. Do not claim an unrun test or live certification.
+- List migrations, operator actions, worker restarts, external service prerequisites, and remaining limitations in the change description.
+- Follow the repository's branch, version-site, changelog, and release process when the change is being released.
+
+## Pre-merge checklist
+
+```text
+[ ] make check
+[ ] make test, plus focused backend tests
+[ ] pnpm --filter @aila/shell test, if frontend changed
+[ ] pnpm --filter @aila/shell run lint, if frontend changed
+[ ] pnpm --filter @aila/shell run build, if frontend changed
+[ ] pnpm install --frozen-lockfile, if JS manifests/lockfile changed
+[ ] make security-scan, or documented reason it was not required
+[ ] Dedicated PostgreSQL/Redis prerequisites used safely
+[ ] Alembic migration and upgrade evidence included for schema changes
+[ ] Module discovery and qualified task registration checked
+[ ] Required queues and worker restart steps documented
+[ ] Every nav/wizard/widget key resolves to a real registry entry
+[ ] Tailwind/shadcn/assistant-ui conventions preserved
+[ ] No stale imports, dead code, silent fallback, or unverified capability claim
+[ ] Exact verification results and remaining limitations reported
 ```
-[ ] make check                       (compile + lint + honesty + typecheck)
-[ ] make security-scan               (pip-audit + bandit)
-[ ] pnpm install --frozen-lockfile   (lockfile in sync with package.json)
-[ ] pnpm --filter @aila/shell run build
-[ ] make test                        (or: pytest tests/ --ignore=tests/test_e2e*)
-[ ] Alembic head matches src/aila/alembic/versions/ tip (if DDL touched)
-[ ] LLMCostRecord pricing configured for any new model_id
-[ ] No new os.getenv in module code (search src/aila/modules/<name>/)
-[ ] No new bare except Exception in module code
-[ ] Every new nav page has a registry entry (nav.ts <-> pages/registry.tsx / configs.ts)
-[ ] pnpm --filter @aila/shell run lint   (if frontend changed)
-[ ] No new direct DB-driver imports (asyncpg / psycopg / sqlite3 / create_engine)
-[ ] Affected docs updated in the same PR
-```
-
----
-
-## 8. Known Platform Caveats
-
-Carry-overs callers may hit while the gates above stay green. Document
-per-module exposure in the PR if the change touches these areas:
-
-- **Unattributed LLM spend** -- An agent turn threads the investigation
-  id as `LLMCostRecord.run_id` (`src/aila/platform/agents/turn_runner.py:1258`),
-  `compute_live_investigation_cost`
-  (`src/aila/platform/services/investigation_cost.py:34`) sums on it, and
-  `persist_cost_record` accrues the stored `cost_actual_usd` column
-  (`src/aila/platform/llm/cost.py:406-410`). An LLM call made without a
-  `run_id` is recorded under the `_no_run` sentinel and is excluded from
-  every investigation total and budget check. See `docs/LLM_INTEGRATION.md`.
-- **Restricted-behavior env values** -- `.env.example` ships `transparent`
-  for `AILA_PLATFORM_LLM_PIPELINE_CLASSIFY_RESTRICTED_BEHAVIOR_*`. The
-  resolver only recognises `redact`; any other value (including
-  `transparent`) falls back to `fail`. See `docs/DATA_PROTECTION.md`.
-- **JWT secret in dev** -- Missing `AILA_JWT_SECRET_KEY` synthesises a
-  random secret per process start and invalidates every issued JWT on
-  restart. Production deployments MUST set it explicitly.

@@ -79,7 +79,13 @@ class InvestigationRecordBase(TableDerivedConstraintsMixin, TeamScopedMixin, SQL
     initial_question: str = Field(default="", sa_type=Text, sa_column_kwargs={"nullable": True})
     status: str = Field(default="created", index=True, max_length=32)
     pause_reason: str | None = Field(default=None, max_length=32)
-    auto_pilot: bool = Field(default=True)
+    auto_pilot: bool = Field(
+        default=True,
+        description=(
+            "When False, an unknown-confidence decision pauses the investigation "
+            "(low_confidence) for operator input instead of continuing."
+        ),
+    )
     # Index shape differs per module (vr = partial index, malware = full
     # column). The subclass carries the module-specific Index in its own
     # __table_args__; the base column stays plain.
@@ -111,6 +117,13 @@ class InvestigationRecordBase(TableDerivedConstraintsMixin, TeamScopedMixin, SQL
     )
 
     started_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    # Unlike started_at (which may describe the current dispatch), this is
+    # written once and never reset by recovery. Absolute execution caps use
+    # it so stall gaps and busy activity cannot restart or defer the limit.
+    first_started_at: datetime | None = Field(
+        default=None, sa_type=DateTime(timezone=True),
+    )
+    recovery_attempt_count: int = Field(default=0, nullable=False)
     stopped_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))

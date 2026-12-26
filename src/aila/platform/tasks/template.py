@@ -26,11 +26,14 @@ Authorization is enforced upstream by the FastAPI route layer
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import functools
 import hashlib
 import inspect
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -44,11 +47,14 @@ from sqlmodel import select
 
 from aila.platform.tasks.context import TaskContext
 from aila.platform.workflows import (
+    RESERVED_FAILED,
     DurableStateMachine,
     WorkflowConflictError,
     WorkflowDefinition,
     default_backoff,
 )
+from aila.platform.workflows.engine import _heartbeat_while_running
+from aila.platform.workflows.run_lifecycle import finalize_run
 
 __all__ = [
     "PlatformTask",
@@ -71,6 +77,56 @@ _ArqJob = Callable[..., Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True, slots=True)
+class _DirectDispatchIdentity:
+    """Trusted caller identity for in-process module workflow dispatch."""
+
+    user_id: str
+    team_id: str | None
+    auth_type: str
+    icuhub_grant_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.user_id.strip() or self.user_id == "__unknown__":
+            raise ValueError("Direct module dispatch requires an identified caller")
+        if self.auth_type not in {"user", "api_key", "system"}:
+            raise ValueError("Direct module dispatch requires a known authentication type")
+        if self.auth_type != "user" and self.icuhub_grant_id is not None:
+            raise ValueError("Only interactive users can bind a personal grant")
+
+
+@dataclass(slots=True)
+class _DirectDispatchState:
+    """Mutable execution facts used to classify the durable action outcome."""
+
+    identity: _DirectDispatchIdentity
+    module_dispatched: bool = False
+    task_started: bool = False
+    task_exception: bool = False
+    terminal_error: str | None = None
+
+
+_DIRECT_DISPATCH_STATE: contextvars.ContextVar[_DirectDispatchState | None] = (
+    contextvars.ContextVar("aila_direct_module_dispatch_state", default=None)
+)
+
+
+@contextmanager
+def _direct_dispatch_scope(
+    identity: _DirectDispatchIdentity,
+) -> Iterator[_DirectDispatchState]:
+    """Bind trusted identity without consulting a TaskRecord or run row."""
+
+    if _DIRECT_DISPATCH_STATE.get() is not None:
+        raise RuntimeError("Nested direct module dispatch is not supported")
+    state = _DirectDispatchState(identity=identity)
+    token = _DIRECT_DISPATCH_STATE.set(state)
+    try:
+        yield state
+    finally:
+        _DIRECT_DISPATCH_STATE.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
 class PlatformTask:
     """Immutable record describing a registered platform task.
 
@@ -85,10 +141,9 @@ class PlatformTask:
             when the wrapper observes it via ARQ's ``max_tries`` kwarg on
             ``enqueue_job``.
         timeout_s: Per-task job timeout applied by the wrapper.
-        retriable_on: Tuple of exception classes that should be converted
-            to ``arq.Retry`` instead of bubbling. Currently unused on
-            PlatformTask; retry policy is owned by StateSpec.retriable_on
-            in the workflow engine.
+        retriable_on: Tuple of typed transient handler exceptions converted by
+            this wrapper into ARQ Retry. Workflow states may additionally use
+            StateSpec.retriable_on inside the durable engine.
         definition: Frozen workflow definition. ``None`` means the wrapped
             body runs directly (D-06). Otherwise the wrapper invokes
             :meth:`DurableStateMachine.execute` (D-05).
@@ -134,7 +189,8 @@ class _Registry:
         # Return ``arq.worker.Function`` objects keyed on the fully-qualified
         # ``{fn.__module__}.{fn.__qualname__}`` registry name so ARQ's
         # internal function map cannot collide across modules that happen to
-        # share a bare callable name (CLAUDE.md #19, #40-5). Without the
+        # share a bare callable name (see the qualified-name contract in
+        # ``docs/TASK_QUEUE_OPS.md``, #40-5). Without the
         # explicit ``name=`` override ARQ would fall back to
         # ``coroutine.__qualname__`` (bare), and a second module defining
         # e.g. ``run_target_analysis`` would silently overwrite the first --
@@ -172,7 +228,11 @@ async def _ensure_run_record(run_id: str, query_text: str) -> None:
     record is absent. This helper ensures the record exists before the engine
     starts. Concurrent retries are safe -- INSERT ON CONFLICT DO NOTHING.
     """
-    from aila.platform.tasks.queue import _current_task_team_id
+    from aila.platform.tasks.queue import (
+        _current_task_execution_user_id,
+        _current_task_team_id,
+        set_transaction_local_identity,
+    )
     from aila.storage.database import async_session_scope
     from aila.storage.db_models import WorkflowRunRecord
 
@@ -181,12 +241,36 @@ async def _ensure_run_record(run_id: str, query_text: str) -> None:
     team_id = _current_task_team_id.get()
     tbl = WorkflowRunRecord.__table__  # type: ignore[attr-defined]
     async with async_session_scope() as session:
+        await set_transaction_local_identity(
+            session,
+            user_id=_current_task_execution_user_id.get(),
+            team_id=team_id,
+        )
         await session.execute(
             pg_insert(tbl)
             .values(id=run_id, query_text=query_text, status="running", team_id=team_id)
             .on_conflict_do_nothing(index_elements=["id"])
         )
         await session.commit()
+
+
+async def _workflow_run_status(run_id: str) -> str | None:
+    """Return the ``WorkflowRunRecord.status`` the engine recorded for ``run_id``.
+
+    The engine closes the run row in the same transaction as the terminal
+    cursor (``run_lifecycle.finalize_run``): ``completed`` for
+    ``__succeeded__``, ``failed`` for ``__failed__`` / ``__crashed__``,
+    ``cancelled`` for ``__cancelled__``. A normal return from
+    ``DurableStateMachine.execute`` therefore carries its outcome here.
+    """
+    from aila.storage.database import async_session_scope
+    from aila.storage.db_models import WorkflowRunRecord
+
+    status_col = WorkflowRunRecord.__table__.c.status  # type: ignore[attr-defined]
+    id_col = WorkflowRunRecord.__table__.c.id  # type: ignore[attr-defined]
+    async with async_session_scope() as session:
+        row = (await session.execute(sa.select(status_col).where(id_col == run_id))).first()
+    return None if row is None else str(row[0])
 
 
 async def _update_plan_json(run_id: str, plan: dict[str, Any]) -> None:
@@ -221,6 +305,33 @@ async def _update_plan_json(run_id: str, plan: dict[str, Any]) -> None:
                 f"WorkflowRunRecord missing for run_id={run_id!r} "
                 "-- plan_json not persisted"
             )
+        await session.commit()
+
+
+async def _fail_run_before_handoff(run_id: str, definition: WorkflowDefinition) -> None:
+    """Close a dispatcher run ``failed`` when the dispatch layer will not hand it off.
+
+    Called when the dispatcher produced no usable ``selected_definition_id``, or
+    selected a key that is not in ``dispatches_to``. A cursor already owned by
+    another definition means the handoff happened and that inner definition owns
+    the terminal, so nothing is written. The cursor row is locked so the check
+    serializes against the engine's handoff.
+    """
+    from aila.storage.database import async_session_scope
+    from aila.storage.db_models import WorkflowStateCursor
+
+    cursor_table = WorkflowStateCursor.__table__  # type: ignore[attr-defined]
+    async with async_session_scope() as session:
+        owner = (
+            await session.execute(
+                sa.select(cursor_table.c.definition_id)
+                .where(cursor_table.c.run_id == run_id)
+                .with_for_update()
+            )
+        ).first()
+        if owner is not None and owner[0] != definition.definition_id:
+            return
+        await finalize_run(session, run_id, definition, RESERVED_FAILED)
         await session.commit()
 
 
@@ -300,6 +411,7 @@ async def _run_two_phase_dispatch(
             dispatcher_error_class=dispatcher_output.get("error_class"),
             dispatcher_failed_state=dispatcher_output.get("failed_state"),
         )
+        await _fail_run_before_handoff(run_id, definition)
         return {
             "response": None,
             "error": "dispatcher_failed",
@@ -322,6 +434,7 @@ async def _run_two_phase_dispatch(
         }
 
     if selected_id not in definition.dispatches_to:
+        await _fail_run_before_handoff(run_id, definition)
         raise WorkflowConflictError(
             f"selected_definition_id {selected_id!r} not in dispatches_to "
             f"(run_id={run_id!r}, available={sorted(definition.dispatches_to.keys())})"
@@ -389,14 +502,14 @@ async def _run_two_phase_dispatch(
     return {"response": response}
 
 
-async def _load_task_identity(task_id: str) -> tuple[str, str | None]:
-    """Load ``(user_id, team_id)`` from TaskRecord for TaskContext construction.
+async def _load_task_identity(
+    task_id: str,
+) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """Load legacy attribution plus personal execution identity for TaskContext.
 
-    Returns ``("__unknown__", None)`` when the record is missing. Callers
-    log-and-continue; an absent TaskRecord for a running ARQ job means
-    submit raced with a hard delete, which we surface in the hook (not
-    the wrapper) so the exception path is consistent with the rest of
-    the matrix.
+    Returns ``("__unknown__", None, None, None, None)`` when the record is
+    missing. Nullable fields remain unset for historical, API-key, and system
+    records rather than guessing a principal from their legacy user_id.
     """
     # Imports deferred so template.py is safe to import at ARQ worker boot
     # before the DB is reachable (registry population must not hit Postgres).
@@ -408,8 +521,40 @@ async def _load_task_identity(task_id: str) -> tuple[str, str | None]:
             await session.exec(select(TaskRecord).where(TaskRecord.id == task_id))
         ).first()
     if record is None:
-        return "__unknown__", None
-    return record.user_id, getattr(record, "team_id", None)
+        return "__unknown__", None, None, None, None
+    return (
+        record.user_id,
+        getattr(record, "team_id", None),
+        record.owner_user_id,
+        record.execution_user_id,
+        record.icuhub_grant_id,
+    )
+
+
+async def _load_required_task_identity(
+    task_id: str,
+) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """Load one exact queued/running row or refuse admission before user code."""
+    from aila.platform.tasks.models import TaskRecord, TaskStatus
+    from aila.storage.database import async_session_scope
+
+    async with async_session_scope() as session:
+        record = (
+            await session.exec(select(TaskRecord).where(TaskRecord.id == task_id))
+        ).first()
+    if record is None:
+        raise PermissionError(f"Task {task_id!r} has no persisted TaskRecord; admission refused")
+    if record.status not in (TaskStatus.QUEUED, TaskStatus.RUNNING):
+        raise PermissionError(
+            f"Task {task_id!r} is terminal, paused, or tombstoned; admission refused"
+        )
+    return (
+        record.user_id,
+        record.team_id,
+        record.owner_user_id,
+        record.execution_user_id,
+        record.icuhub_grant_id,
+    )
 
 
 def platform_task(
@@ -420,6 +565,7 @@ def platform_task(
     timeout_s: float = 3600.0,
     retriable_on: tuple[type[BaseException], ...] = (),
     definition: WorkflowDefinition | None = None,
+    require_task_record: bool = False,
 ) -> Callable[[Callable[..., Awaitable[dict[str, Any]]]], _ArqJob]:
     """Register an async callable as an ARQ-callable platform task.
 
@@ -445,6 +591,9 @@ def platform_task(
         TypeError: If the decorated callable is not ``async def``.
         ValueError: If a task with the same qualified name is already
             registered (set via ``_REGISTRY.register``).
+
+        ``require_task_record=True`` refuses queued execution when the exact
+        expected TaskRecord is absent. Direct in-process dispatch is unchanged.
     """
 
     def _decorator(fn: Callable[..., Awaitable[dict[str, Any]]]) -> _ArqJob:
@@ -461,24 +610,70 @@ def platform_task(
             # Deferred import: hooks.py imports template.py indirectly via
             # worker.py at boot, so a top-level import would form a cycle
             # during `aila.platform.tasks` package init.
-            from aila.api.auth import TeamContext
+            from aila.api.auth import TeamContext, resolve_current_user_auth
+            from aila.platform.services.icuhub import (
+                bind_icuhub_principal,
+                resolve_icuhub_principal,
+            )
             from aila.platform.services.team_scope import team_context_scope
             from aila.platform.tasks.hooks import _JobOutcome, _stash_outcome
             from aila.platform.tasks.queue import (
+                _current_task_execution_user_id,
+                _current_task_icuhub_grant_id,
+                _current_task_owner_user_id,
                 _current_task_team_id,
                 _current_task_user_id,
             )
 
             job_id = str(ctx.get("job_id", ""))
             job_try = int(ctx.get("job_try", 1))
+            direct_dispatch = _DIRECT_DISPATCH_STATE.get()
 
-            user_id, team_id = await _load_task_identity(job_id)
+            if direct_dispatch is None:
+                identity_loader = (
+                    _load_required_task_identity
+                    if require_task_record
+                    else _load_task_identity
+                )
+                (
+                    user_id,
+                    team_id,
+                    owner_user_id,
+                    execution_user_id,
+                    icuhub_grant_id,
+                ) = await identity_loader(job_id)
+            else:
+                identity = direct_dispatch.identity
+                user_id = identity.user_id
+                team_id = identity.team_id
+                owner_user_id = identity.user_id if identity.auth_type == "user" else None
+                execution_user_id = owner_user_id
+                icuhub_grant_id = identity.icuhub_grant_id
             task_context = TaskContext(
                 task_id=job_id,
                 job_try=job_try,
                 user_id=user_id,
                 team_id=team_id,
+                owner_user_id=owner_user_id,
+                execution_user_id=execution_user_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
+
+            # A queued identity is only a historical claim. Reauthorize the
+            # current DB user and exact effective resource team before any
+            # personal handler, workflow, or ORM work. In particular, never
+            # let a home move silently retarget an old unscoped task.
+            task_is_admin = team_id is None
+            if execution_user_id is not None:
+                current_auth = await resolve_current_user_auth(
+                    execution_user_id,
+                    requested_team_id=team_id,
+                )
+                if current_auth.team_id != team_id:
+                    raise PermissionError(
+                        "Task execution team no longer matches the current user scope"
+                    )
+                task_is_admin = current_auth.is_platform_admin and team_id is None
 
             # #53: expose this task's team_id so a follow-up submitted from the
             # body (or a nested agent) inherits it without threading team_id
@@ -489,17 +684,46 @@ def platform_task(
             # audit rows can bind identity to the caller instead of trusting
             # agent-supplied strings (AuditLogTool).
             _user_token = _current_task_user_id.set(user_id)
+            _owner_token = _current_task_owner_user_id.set(owner_user_id)
+            _execution_token = _current_task_execution_user_id.set(execution_user_id)
+            _grant_token = _current_task_icuhub_grant_id.set(icuhub_grant_id)
             # #53: bind the ambient TeamContext for this task so bare
             # ``UnitOfWork()`` / ``async_session_scope()`` opened inside the
             # body auto-inherit tenant scope. team_id=None means an
             # admin/system task (platform sweeps, cross-team reapers) and
             # yields the god-tier bypass -- exactly today's behavior.
             _team_ctx_cm = team_context_scope(
-                TeamContext(team_id=team_id, is_admin=team_id is None),
+                TeamContext(team_id=team_id, is_admin=task_is_admin),
             )
             _team_ctx_cm.__enter__()
 
+            # Clear any outer principal immediately. A personal task with a
+            # grant then resolves that exact grant -- never the user's newer
+            # current link -- and binds it for token brokers and MCP/REST.
+            _principal_cm = bind_icuhub_principal(None)
+            await _principal_cm.__aenter__()
+            # Direct handlers need the generic refresher; workflow handlers
+            # already run inside the engine's equivalent heartbeat scope.
+            _heartbeat_cm = (
+                _heartbeat_while_running(job_id)
+                if definition is None
+                else contextlib.nullcontext()
+            )
+            await _heartbeat_cm.__aenter__()
+
             try:
+                if execution_user_id is not None and icuhub_grant_id is not None:
+                    principal = await resolve_icuhub_principal(
+                        execution_user_id,
+                        team_id=team_id,
+                        grant_id=icuhub_grant_id,
+                    )
+                    await _principal_cm.__aexit__(None, None, None)
+                    _principal_cm = bind_icuhub_principal(principal)
+                    await _principal_cm.__aenter__()
+
+                if direct_dispatch is not None:
+                    direct_dispatch.task_started = True
                 if definition is not None:
                     if definition.is_dispatcher:
                         # Phase 183: platform-owned two-phase dispatch. The
@@ -537,12 +761,44 @@ def platform_task(
                     # its return shape; we only require it be a dict.
                     result = await fn(task_context, **kwargs)
 
+                # The engine returns normally for every terminal cursor, so
+                # a workflow run's outcome is read from the run row it
+                # closed: a failed or crashed run is not a success, and a
+                # cancelled run is recorded cancelled.
+                outcome = _JobOutcome(kind="success", result=result)
+                run_status: str | None = None
+                if definition is not None:
+                    run_status = await _workflow_run_status(task_context.task_id)
+                    if run_status == "failed":
+                        outcome = _JobOutcome(kind="workflow_failed", result=result)
+                    elif run_status == "cancelled":
+                        outcome = _JobOutcome(kind="cancelled", result=result)
+                if direct_dispatch is not None:
+                    result_error = result.get("error") if isinstance(result, dict) else None
+                    if run_status == "failed" or (
+                        isinstance(result, dict)
+                        and result.get("response") is None
+                        and result_error is not None
+                    ):
+                        direct_dispatch.terminal_error = str(
+                            result_error or "Module workflow reached a failed terminal state"
+                        )
+                _stash_outcome(job_id, job_try, outcome)
+                return result
+
+            except retriable_on as retryable:
+                # Direct handlers declare typed transient failures through the
+                # decorator; only this authority converts them to ARQ Retry.
                 _stash_outcome(
                     job_id,
                     job_try,
-                    _JobOutcome(kind="success", result=result),
+                    _JobOutcome(
+                        kind="retry_signalled",
+                        exception=retryable,
+                        exception_class=type(retryable).__name__,
+                    ),
                 )
-                return result
+                raise Retry(defer=default_backoff(job_try - 1)) from retryable
 
             except WorkflowConflictError as conflict:
                 # D-09/D-14 last row: engine optimistic-lock conflict -- let
@@ -578,6 +834,8 @@ def platform_task(
                 raise
 
             except asyncio.CancelledError as cancel_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -590,6 +848,8 @@ def platform_task(
                 raise
 
             except TimeoutError as timeout_exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -602,6 +862,8 @@ def platform_task(
                 raise
 
             except BaseException as exc:
+                if direct_dispatch is not None:
+                    direct_dispatch.task_exception = True
                 _stash_outcome(
                     job_id,
                     job_try,
@@ -613,7 +875,12 @@ def platform_task(
                 )
                 raise
             finally:
+                await _heartbeat_cm.__aexit__(None, None, None)
+                await _principal_cm.__aexit__(None, None, None)
                 _team_ctx_cm.__exit__(None, None, None)
+                _current_task_icuhub_grant_id.reset(_grant_token)
+                _current_task_execution_user_id.reset(_execution_token)
+                _current_task_owner_user_id.reset(_owner_token)
                 _current_task_user_id.reset(_user_token)
                 _current_task_team_id.reset(_team_token)
 

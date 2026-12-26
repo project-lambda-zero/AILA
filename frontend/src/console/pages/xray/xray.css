@@ -309,6 +309,7 @@
   background: transparent;
   color: var(--text-primary);
   font: 0.875rem/1.5 var(--font-sans, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
   text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;

@@ -45,6 +45,12 @@ if (!existingStorage) {
   });
 }
 
+Object.defineProperty(document, "queryCommandSupported", {
+  configurable: true,
+  writable: true,
+  value: () => false,
+});
+
 if (!Element.prototype.scrollIntoView) {
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,

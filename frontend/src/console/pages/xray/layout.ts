@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import "../../ui/ui.css";
 import "./xray.css";
 
@@ -56,9 +58,12 @@ export const SHORTCUTS = [
   ["Esc", "close zoom / help / palette"],
 ] as const satisfies readonly (readonly [key: string, action: string])[];
 
-// Per-pane focus and zoom classes, spread onto each canonical Panel as
-// {...pv(id)}. Responsive geometry lives in xray.css rather than inline tracks.
+// Per-pane focus, zoom, and responsive classes, spread onto each Panel as
+// {...pv(id)}. CSS classes serve every panel implementation; the canonical
+// X-Ray Panel also exposes semantic focus and inline geometry directly.
 export interface PaneProps {
+  focused: boolean;
+  style?: CSSProperties;
   className?: string;
 }
 export type PaneView = (id: string, className?: string) => PaneProps;

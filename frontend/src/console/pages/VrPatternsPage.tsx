@@ -1,22 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import type { ChangeEvent, FormEvent, JSX } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, JSX } from "react";
 
 import { apiFetch } from "../../api/client";
 import { fetchFieldOptions } from "../../api/mutations";
 import type { FieldOption } from "../../api/mutations";
 import { asRecord } from "../../api/parse";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
-import { css } from "../css";
-import { Dialog, Panel, QueryState } from "../ui";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
 import { PAGE_CONFIGS } from "./configs";
 import DataPage from "./DataPage";
-
-const CTL =
-  "min-height:var(--control-h);width:100%;box-sizing:border-box;padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);";
-const LABEL = "font-size:var(--text-body);font-weight:var(--weight-medium);color:var(--text-primary);";
-const FORM_GRID = "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:var(--space-3);";
 
 /** One `/vr/patterns/applicable` result: the pattern plus its retrieval score
  * and the signals that matched it. */
@@ -42,7 +44,11 @@ function toRanked(raw: unknown): Ranked[] {
  * workspace + free-text question (plus optional target_kind / primary_language
  * / k) and sees the ranked patterns the retrieval gate would surface to an
  * agent. Read-only -- it never mutates a pattern. */
-function ApplicablePreview({ onClose }: { onClose: () => void }): JSX.Element {
+function ApplicablePreview({
+  onClose,
+}: {
+  onClose: () => void;
+}): JSX.Element {
   const wsQ = useQuery<FieldOption[]>({
     queryKey: ["vr-workspaces-options"],
     queryFn: () => fetchFieldOptions({ endpoint: "/vr/workspaces", valueField: "id", labelField: "name" }),
@@ -59,6 +65,12 @@ function ApplicablePreview({ onClose }: { onClose: () => void }): JSX.Element {
   const [results, setResults] = useState<Ranked[] | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const invokerRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  useEffect(() => () => {
+    invokerRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const canRun = workspaceId !== "" && query.trim() !== "" && !running;
 
@@ -82,140 +94,155 @@ function ApplicablePreview({ onClose }: { onClose: () => void }): JSX.Element {
     }
   };
 
-  const run = (e: FormEvent): void => {
-    e.preventDefault();
+  const run = (event: FormEvent): void => {
+    event.preventDefault();
     void runPreview();
   };
 
   return (
-    <Dialog title="Applicable patterns preview" onClose={onClose} wide>
-      <form onSubmit={run} style={css("display:flex;flex-direction:column;gap:var(--space-3);padding-bottom:var(--space-4);border-bottom:1px solid var(--border-soft);")}>
-        <p style={css("margin:0;max-width:var(--content-measure);font-size:var(--text-prose);color:var(--text-muted);line-height:var(--line-height-body);")}>
-          Simulate the retrieval gate an agent uses. Only active patterns in the workspace, team, and global scope chain are ranked.
-        </p>
-        {wsQ.isError ? <QueryState error={wsQ.error} onRetry={() => { void wsQ.refetch(); }} /> : null}
-        <div style={css(FORM_GRID)}>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(LABEL)}>Workspace</span>
-            <select
-              value={workspaceId}
-              onChange={(e: ChangeEvent<HTMLSelectElement>) => setWorkspaceId(e.target.value)}
-              style={css(CTL + "cursor:pointer;")}
-              required
-              disabled={wsQ.isLoading || wsQ.isError}
-            >
-              <option value="">{wsQ.isLoading ? "Loading workspaces…" : "Select a workspace"}</option>
-              {workspaces.map((w) => (
-                <option key={w.value} value={w.value}>{w.label}</option>
-              ))}
-            </select>
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(LABEL)}>Number of results</span>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={k}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setK(e.target.value)}
-              style={css(CTL)}
-              required
-            />
-          </label>
-        </div>
-        <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-          <span style={css(LABEL)}>Question</span>
-          <input
-            type="text"
-            value={query}
-            onChange={(e: ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-            placeholder="For example: how do I fuzz a WASM parser for out-of-bounds reads?"
-            style={css(CTL)}
-            required
-          />
-        </label>
-        <div style={css(FORM_GRID)}>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(LABEL)}>Target kind (optional)</span>
-            <input
-              type="text"
-              value={targetKind}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setTargetKind(e.target.value)}
-              style={css(CTL)}
-            />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(LABEL)}>Primary language (optional)</span>
-            <input
-              type="text"
-              value={primaryLanguage}
-              onChange={(e: ChangeEvent<HTMLInputElement>) => setPrimaryLanguage(e.target.value)}
-              style={css(CTL)}
-            />
-          </label>
-        </div>
-        <div style={css("display:flex;justify-content:flex-end;")}>
-          <button
-            className="ui-button"
-            type="submit"
-            disabled={!canRun}
-            style={css("background:var(--accent);border-color:var(--accent);color:var(--text-on-accent);")}
-          >
-            {running ? "Running preview…" : "Preview applicable patterns"}
-          </button>
-        </div>
-      </form>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        aria-modal="true"
+        finalFocus={false}
+        aria-label="applicable patterns preview"
+        showCloseButton={false}
+        className="flex max-h-[85vh] w-[min(720px,94vw)] flex-col overflow-hidden p-0 sm:max-w-3xl"
+      >
+        <DialogHeader className="flex-none flex-row items-center justify-between border-b border-border px-4 py-3">
+          <DialogTitle>applicable patterns preview</DialogTitle>
+          <DialogClose render={<Button type="button" variant="ghost" size="icon-sm" aria-label="close" autoFocus />}>
+            <span aria-hidden="true">×</span>
+          </DialogClose>
+        </DialogHeader>
 
-      <div style={css("display:flex;flex-direction:column;gap:var(--space-3);padding-top:var(--space-4);")}>
-        {running && results === null ? <QueryState loading /> : null}
-        {error ? <QueryState error={error} onRetry={() => { void runPreview(); }} /> : null}
-        {error && results !== null && results.length > 0 ? (
-          <p style={css("margin:0;font-size:var(--text-body);color:var(--text-muted);")}>Showing the previous results while the preview recovers.</p>
-        ) : null}
-        {!running && !error && results === null ? (
-          <QueryState
-            empty
-            emptyTitle="Preview pattern retrieval"
-            emptyText="Choose a workspace and enter a question, then run the preview."
-          />
-        ) : null}
-        {!running && !error && results !== null && results.length === 0 ? (
-          <QueryState
-            empty
-            emptyTitle="No applicable patterns"
-            emptyText="Try a broader question or different optional target details."
-          />
-        ) : null}
-        {results !== null && results.length > 0 ? (
-          <>
-            <h3 style={css("margin:0;font-size:var(--text-body);font-weight:var(--weight-medium);")}>{results.length} ranked patterns</h3>
-            {results.map((r, i) => {
-              const p = r.pattern;
-              const id = String(p["id"] ?? i);
-              const summary = String(p["summary"] ?? p["title"] ?? "Untitled pattern");
-              return (
-                <Panel
-                  key={id}
-                  title={summary}
-                  eyebrow={<code style={css("font-family:var(--font-mono);font-size:var(--text-body);overflow-wrap:anywhere;")}>{id}</code>}
-                  status={<span style={css("font-size:var(--text-body);font-variant-numeric:tabular-nums;color:var(--text-primary);")}>Relevance score: {r.score.toFixed(3)}</span>}
+        <form onSubmit={run} className="flex flex-none flex-col gap-3 border-b border-border px-4 py-3">
+          <DialogDescription>
+            simulate the retrieval gate an agent hits: only active patterns in the workspace/team/global scope chain are ranked and returned.
+          </DialogDescription>
+          <FieldGroup className="gap-3">
+            {wsQ.isError ? (
+              <Alert variant="destructive">
+                <AlertTitle>Could not load workspaces</AlertTitle>
+                <AlertDescription>{wsQ.error instanceof Error ? wsQ.error.message : "The workspace request failed."}</AlertDescription>
+                <AlertAction><Button type="button" variant="outline" size="sm" disabled={wsQ.isFetching} onClick={() => void wsQ.refetch()}>Retry workspaces</Button></AlertAction>
+              </Alert>
+            ) : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="pattern-preview-workspace">workspace *</FieldLabel>
+                <Select
+                  value={workspaceId || "__none__"}
+                  onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}
                 >
-                  <div style={css("display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;")}>
-                    <span>Kind <StatusBadge value={String(p["kind"] ?? "Unknown").replace(/_/g, " ")} tone="muted" /></span>
-                    <span>Status <StatusBadge value={String(p["status"] ?? "Unknown")} tone={String(p["status"] ?? "") === "active" ? "ok" : "muted"} /></span>
-                    <span>Scope <StatusBadge value={String(p["scope"] ?? "Unknown")} tone="muted" /></span>
-                  </div>
-                  {r.matched_by.length > 0 ? (
-                    <p style={css("margin:var(--space-2) 0 0;font-size:var(--text-body);color:var(--text-muted);overflow-wrap:anywhere;")}>
-                      Matched by: {r.matched_by.join(", ")}
-                    </p>
-                  ) : null}
-                </Panel>
-              );
-            })}
-          </>
-        ) : null}
-      </div>
+                  <SelectTrigger id="pattern-preview-workspace" className="w-full" aria-label="workspace" disabled={wsQ.isLoading || wsQ.isError}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">{wsQ.isLoading ? "loading…" : "select a workspace"}</SelectItem>
+                    {workspaces.map((w) => <SelectItem key={w.value} value={w.value}>{w.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="pattern-preview-k">results (k)</FieldLabel>
+                <Input
+                  id="pattern-preview-k"
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={k}
+                  onChange={(event) => setK(event.target.value)}
+                />
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="pattern-preview-query">question *</FieldLabel>
+              <Input
+                id="pattern-preview-query"
+                type="text"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="e.g. how do I fuzz a wasm parser for OOB reads"
+              />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="pattern-preview-target-kind">target kind</FieldLabel>
+                <Input
+                  id="pattern-preview-target-kind"
+                  type="text"
+                  value={targetKind}
+                  onChange={(event) => setTargetKind(event.target.value)}
+                  placeholder="optional"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="pattern-preview-language">primary language</FieldLabel>
+                <Input
+                  id="pattern-preview-language"
+                  type="text"
+                  value={primaryLanguage}
+                  onChange={(event) => setPrimaryLanguage(event.target.value)}
+                  placeholder="optional"
+                />
+              </Field>
+            </div>
+          </FieldGroup>
+          <DialogFooter className="m-0 rounded-none border-0 bg-transparent p-0">
+            <Button type="submit" disabled={!canRun}>
+              {running ? <Spinner aria-label="Running preview" /> : null}
+              {running ? "running…" : "preview"}
+            </Button>
+          </DialogFooter>
+        </form>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 py-3">
+          {error ? (
+            <Alert variant="destructive">
+              <AlertTitle>{results !== null ? "Showing the previous pattern results" : "Preview failed"}</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+              <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canRun} onClick={() => void runPreview()}>Retry preview</Button></AlertAction>
+            </Alert>
+          ) : null}
+          {results === null && !error ? (
+            <Empty className="gap-0 border-0 p-4">
+              <EmptyDescription>choose a workspace and question, then run a preview.</EmptyDescription>
+            </Empty>
+          ) : results === null ? null : results.length === 0 ? (
+            <Empty className="gap-0 border-0 p-4">
+              <EmptyDescription>no applicable patterns for this query.</EmptyDescription>
+            </Empty>
+          ) : (
+            <>
+              <div className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                {results.length} ranked
+              </div>
+              {results.map((r, i) => {
+                const p = r.pattern;
+                const id = String(p["id"] ?? i);
+                return (
+                  <Card key={id} className="gap-2 py-2">
+                    <CardHeader className="flex-row items-center justify-between gap-2 px-3">
+                      <CardTitle className="min-w-0 break-words text-sm font-normal">{String(p["summary"] ?? p["title"] ?? "Untitled pattern")}</CardTitle>
+                      <span className="shrink-0 font-mono text-[13px] tabular-nums text-primary" aria-label={`Relevance score ${r.score.toFixed(3)}`}>{r.score.toFixed(3)}</span>
+                    </CardHeader>
+                    <CardContent className="flex flex-wrap items-center gap-1.5 px-3">
+                      <StatusBadge value={String(p["kind"] ?? "—").replace(/_/g, " ")} tone="muted" />
+                      <StatusBadge value={String(p["status"] ?? "—")} tone={String(p["status"] ?? "") === "active" ? "ok" : "muted"} />
+                      <StatusBadge value={String(p["scope"] ?? "—")} tone="muted" />
+                      {r.matched_by.length > 0 ? (
+                        <span className="font-mono text-xs text-muted-foreground">
+                          matched by {r.matched_by.join(", ")}
+                        </span>
+                      ) : null}
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </>
+          )}
+        </div>
+      </DialogContent>
     </Dialog>
   );
 }
@@ -233,13 +260,9 @@ export default function VrPatternsPage(p: WindowChromeProps & PageOpenerProps): 
         configKey="vr:patterns"
         {...p}
         toolbarExtra={
-          <button
-            className="ui-button"
-            type="button"
-            onClick={() => setPreviewOpen(true)}
-          >
-            Preview applicable
-          </button>
+          <Button type="button" variant="outline" onClick={() => setPreviewOpen(true)}>
+            preview applicable
+          </Button>
         }
       />
       {previewOpen ? <ApplicablePreview onClose={() => setPreviewOpen(false)} /> : null}

@@ -16,14 +16,30 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError, apiFetch, apiFetchEnvelope } from "../../api/client";
+import { ApiError, apiFetch } from "../../api/client";
+import { fetchTaskStatus } from "../../api/tasks";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
 import { MODULES } from "../nav";
-import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
 
 /* ------------------------------- types ----------------------------------- */
@@ -54,112 +70,20 @@ interface CorpusExportResponse {
   lookback_days: number | null;
 }
 
-interface TaskStatusView {
-  status: string;
-  error: string | null;
-}
-
 // The four terminal TaskRecord states (mirrors TaskResponse.status literals).
 const TERMINAL: Record<string, true> = { done: true, failed: true, cancelled: true, dead_letter: true };
 const POLL_INTERVAL_MS = 2000;
 
 /* ------------------------------- styles ---------------------------------- */
 
-const scroll: CSSProperties = css("flex:1;min-height:0;overflow:auto;");
-const body: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-4);min-width:0;",
-);
-const prose: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);max-width:var(--content-measure);",
-);
-const cardGrid: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
-  gap: "var(--space-3)",
-  minWidth: 0,
-};
-const card: CSSProperties = css(
-  "display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-card);min-width:0;",
-);
-const cardLabel: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);",
-);
-const bigNumber: CSSProperties = css(
-  "font-family:var(--font-display);font-size:30px;line-height:1.1;color:var(--text-primary);font-variant-numeric:tabular-nums;",
-);
-const caption: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);",
-);
-const formStack: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-3);min-width:0;");
-const kvGrid: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-2);margin:0;min-width:0;");
-const kvRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 12rem), 1fr))",
-  gap: "var(--space-2) var(--space-4)",
-  minWidth: 0,
-};
-const kvLabel: CSSProperties = css("font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);");
-const kvVal: CSSProperties = css(
-  "margin:0;color:var(--text-primary);font-family:var(--font-mono);font-size:var(--text-body);line-height:var(--line-height-body);overflow-wrap:anywhere;font-variant-numeric:tabular-nums;min-width:0;",
-);
-const tableWrap: CSSProperties = css(
-  "border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);overflow:auto;width:100%;max-width:100%;",
-);
-const tableEl: CSSProperties = css("width:100%;border-collapse:collapse;font-family:var(--font-sans);font-size:var(--text-body);");
-const tableCaption: CSSProperties = css(
-  "caption-side:top;text-align:left;padding:var(--space-2) var(--space-3);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);background:var(--surface-chrome);",
-);
-const thStyle: CSSProperties = css(
-  "text-align:left;padding:var(--space-2) var(--space-3);background:var(--surface-chrome);border-bottom:1px solid var(--border-soft);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);",
-);
-const tdStyle: CSSProperties = css(
-  "padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);vertical-align:top;overflow-wrap:anywhere;",
-);
-const tdNum: CSSProperties = css(
-  "padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);color:var(--text-primary);text-align:right;font-variant-numeric:tabular-nums;",
-);
-const chipRow: CSSProperties = css("display:flex;flex-wrap:wrap;gap:var(--space-2);min-width:0;");
-const chip: CSSProperties = css(
-  "display:inline-block;padding:var(--space-1) var(--space-2);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-mono);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);background:var(--surface-sunk);overflow-wrap:anywhere;",
-);
-const chipBtn: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-primary);background:transparent;cursor:pointer;",
-);
-const chipBtnOn: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-1) var(--space-3);border:1px solid var(--accent);border-radius:var(--radius-sm);font-family:var(--font-sans);font-size:var(--text-body);color:var(--text-on-accent);background:var(--accent);cursor:pointer;",
-);
-const textInput: CSSProperties = css(
-  "padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:var(--surface-sunk);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);min-height:var(--control-h);min-width:0;width:100%;",
-);
-const btnPrimary: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-4);border:1px solid var(--accent);border-radius:var(--radius-sm);background:var(--accent);color:var(--text-on-accent);font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);cursor:pointer;",
-);
-const btnGhost: CSSProperties = css(
-  "min-height:var(--control-h);padding:var(--space-2) var(--space-3);border:1px solid var(--border-soft);border-radius:var(--radius-sm);background:transparent;color:var(--text-primary);font-family:var(--font-sans);font-size:var(--text-body);cursor:pointer;",
-);
-const detailNote: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-muted);overflow-wrap:anywhere;",
-);
-const errorNote: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--status-signal);white-space:pre-wrap;overflow-wrap:anywhere;",
-);
-const runningNote: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);line-height:var(--line-height-body);color:var(--text-primary);",
-);
-const stepLabel: CSSProperties = css(
-  "margin:0;font-family:var(--font-sans);font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-primary);",
-);
-const rowBetween: CSSProperties = css(
-  "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--space-3);min-width:0;",
-);
-const rowGap: CSSProperties = css("display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;min-width:0;");
-const fieldGroup: CSSProperties = css("display:flex;flex-direction:column;gap:var(--space-1);min-width:0;width:100%;");
-const footerLine: CSSProperties = css(
-  "font-family:var(--font-sans);font-size:var(--text-meta);line-height:var(--line-height-body);color:var(--text-muted);border-top:1px solid var(--border-faint);padding-top:var(--space-3);overflow-wrap:anywhere;",
-);
-const statusMeta: CSSProperties = css(
-  "display:inline-flex;align-items:center;padding:0 var(--space-3);font-size:var(--text-meta);color:var(--text-muted);",
-);
+const sectionTitle = "font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground";
+const cardGrid = "grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3";
+const card = "min-w-0 gap-1 rounded-md bg-card/85 py-3";
+const cardLabel = "font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
+const bigNumber = "font-[var(--font-display)] text-3xl leading-none tabular-nums text-foreground";
+const caption = "font-mono text-sm leading-relaxed text-muted-foreground";
+const panel = "gap-3 rounded-md bg-card/85 py-3";
+const footerLine = "border-t border-border pt-3 font-mono text-sm leading-relaxed tracking-[0.03em] text-muted-foreground";
 
 /* ------------------------------ helpers ---------------------------------- */
 
@@ -175,50 +99,67 @@ function fmtInt(n: number): string {
 
 /* ---------------------------- sub-renderers ------------------------------ */
 
-function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
-  // Null paths are absent until an export runs; omit them rather than implying
-  // that a file exists.
-  const rows: { label: string; value: string }[] = [
-    { label: "Corpus directory", value: stats.corpus_dir },
-  ];
-  if (stats.sft_path) rows.push({ label: "SFT path", value: stats.sft_path });
-  if (stats.dpo_path) rows.push({ label: "DPO path", value: stats.dpo_path });
-  if (stats.manifest_path) rows.push({ label: "Manifest path", value: stats.manifest_path });
-  if (stats.generated_at) {
-    const date = new Date(stats.generated_at);
-    rows.push({
-      label: "Generated at",
-      value: Number.isNaN(date.getTime()) ? stats.generated_at : date.toLocaleString(),
-    });
-  }
-  rows.push(
-    { label: "Minimum turns", value: fmtInt(stats.min_turns) },
-    { label: "Maximum field characters", value: fmtInt(stats.max_field_chars) },
-    { label: "Skipped short branches", value: fmtInt(stats.skipped_short_branches) },
-    { label: "Skipped unparseable decisions", value: fmtInt(stats.skipped_unparseable_decisions) },
-  );
+function Panel({ title, children }: { title: string; children: ReactNode }): JSX.Element {
   return (
-    <Panel title="Manifest metadata">
-      <div style={formStack}>
-        <dl style={kvGrid}>
-          {rows.map((row) => (
-            <div key={row.label} style={kvRow}>
-              <dt style={kvLabel}>{row.label}</dt>
-              <dd style={kvVal}>{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-        {stats.modules.length > 0 ? (
-          <div style={formStack}>
-            <h3 style={stepLabel}>Modules in the last export</h3>
-            <div style={chipRow}>
-              {stats.modules.map((moduleId) => (
-                <code key={moduleId} style={chip}>{moduleId}</code>
-              ))}
-            </div>
+    <Card className={panel}>
+      <CardHeader className="px-4"><CardTitle className={sectionTitle}>{title}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-3 px-4">{children}</CardContent>
+    </Card>
+  );
+}
+
+function MetricCard({ label, value, children }: { label: string; value: ReactNode; children: ReactNode }): JSX.Element {
+  return (
+    <Card className={card}>
+      <CardHeader className="px-4"><CardTitle className={cardLabel}>{label}</CardTitle></CardHeader>
+      <CardContent className="flex flex-col gap-1 px-4">
+        <span className={bigNumber}>{value}</span>
+        <span className={caption}>{children}</span>
+      </CardContent>
+    </Card>
+  );
+}
+
+function KvRows({ rows }: { rows: readonly (readonly [string, ReactNode])[] }): JSX.Element {
+  return (
+    <dl className="grid grid-cols-[minmax(140px,180px)_minmax(0,1fr)] content-start gap-x-4 gap-y-1 font-mono text-sm">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="tracking-[0.04em] text-muted-foreground">{label}</dt>
+          <dd className="m-0 break-words tabular-nums text-foreground">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
+  // manifest_path / sft_path / dpo_path are absent (null) until an export runs;
+  // corpus_dir is always resolved. Skip the null rows so nothing renders a lie.
+  const rows: { label: string; value: string }[] = [];
+  rows.push({ label: "corpus dir", value: stats.corpus_dir });
+  if (stats.sft_path) rows.push({ label: "sft path", value: stats.sft_path });
+  if (stats.dpo_path) rows.push({ label: "dpo path", value: stats.dpo_path });
+  if (stats.manifest_path) rows.push({ label: "manifest path", value: stats.manifest_path });
+  if (stats.generated_at) {
+    const d = new Date(stats.generated_at);
+    rows.push({ label: "generated at", value: Number.isNaN(d.getTime()) ? stats.generated_at : d.toLocaleString() });
+  }
+  rows.push({ label: "min turns", value: fmtInt(stats.min_turns) });
+  rows.push({ label: "max field chars", value: fmtInt(stats.max_field_chars) });
+  rows.push({ label: "skipped short branches", value: fmtInt(stats.skipped_short_branches) });
+  rows.push({ label: "skipped unparseable", value: fmtInt(stats.skipped_unparseable_decisions) });
+  return (
+    <Panel title="manifest metadata">
+      <KvRows rows={rows.map((r) => [r.label, r.value] as const)} />
+      {stats.modules.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">modules in last export</span>
+          <div className="flex flex-wrap gap-2">
+            {stats.modules.map((m) => <Badge key={m} variant="secondary" className="font-mono">{m}</Badge>)}
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </Panel>
   );
 }
@@ -226,32 +167,30 @@ function CorpusMetadata({ stats }: { stats: CorpusStats }): JSX.Element {
 function ModuleBreakdown({ breakdown }: { breakdown: Record<string, number> }): JSX.Element {
   const rows = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
   return (
-    <Panel title="Module breakdown">
-      <QueryState
-        empty={rows.length === 0}
-        emptyTitle="No module rows"
-        emptyText="The latest manifest contains no per-module rows."
-      >
-        <div style={tableWrap} role="region" aria-label="Module breakdown table" tabIndex={0}>
-          <table style={tableEl}>
-            <caption style={tableCaption}>Rows in the latest export</caption>
-            <thead>
-              <tr>
-                <th scope="col" style={thStyle}>Module</th>
-                <th scope="col" aria-sort="descending" style={{ ...thStyle, textAlign: "right" }}>Rows</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(([moduleId, count]) => (
-                <tr key={moduleId}>
-                  <th scope="row" style={{ ...tdStyle, textAlign: "left" }}>{moduleId}</th>
-                  <td style={tdNum}>{fmtInt(count)}</td>
-                </tr>
+    <Panel title="module breakdown">
+      {rows.length === 0 ? (
+        <Empty className="min-h-24 p-4"><EmptyHeader><EmptyTitle>No per-module rows recorded in this manifest.</EmptyTitle></EmptyHeader></Empty>
+      ) : (
+        <div role="region" aria-label="Corpus module breakdown" tabIndex={0} className="min-w-0 max-w-[520px] overflow-x-auto rounded-md border border-border">
+          <Table>
+            <TableCaption className="mb-2 mt-0 text-left">Corpus module breakdown</TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Module</TableHead>
+                <TableHead scope="col" className="text-right">Rows</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map(([mod, count]) => (
+                <TableRow key={mod}>
+                  <TableCell>{mod}</TableCell>
+                  <TableCell className="text-right tabular-nums">{fmtInt(count)}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </div>
-      </QueryState>
+      )}
     </Panel>
   );
 }
@@ -324,7 +263,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
 
   const taskQ = useQuery({
     queryKey: ["task", taskId],
-    queryFn: () => apiFetchEnvelope<TaskStatusView>(`/tasks/${taskId ?? ""}`),
+    queryFn: () => fetchTaskStatus(taskId ?? ""),
     enabled: taskId !== null,
     // The task row can lag the enqueue by a beat; tolerate a few 404s.
     retry: (count, err) => err instanceof ApiError && err.status === 404 && count < 5,
@@ -353,165 +292,170 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
 
   const statusStrip = (
     <>
-      <span style={{ ...statusMeta, background: "var(--status-ok)", color: "var(--text-on-accent)" }}>
-        Admin · platform
-      </span>
-      <span style={statusMeta}>GET /platform/eval/corpus/stats</span>
-      <span style={{ flex: 1 }} />
+      <span className="flex items-center bg-primary px-3 font-bold tracking-[0.14em] text-primary-foreground">admin &middot; platform</span>
+      <span className="flex items-center px-3 tracking-[0.03em] text-muted-foreground normal-case">GET /platform/eval/corpus/stats</span>
+      <span className="flex-1" />
     </>
   );
 
   const wizard = wizardOpen ? (
-    <Panel
-      title="Build corpus"
-      eyebrow={`Step ${step + 1} of 3`}
-      status={running ? `Task ${pollStatus ?? "queued"}` : undefined}
-    >
-      <div style={formStack}>
-        {step === 0 ? (
-          <section style={formStack} aria-labelledby="corpus-modules-heading">
-            <h3 id="corpus-modules-heading" style={stepLabel}>Modules</h3>
-            <p style={detailNote}>
-              Select modules to export, or leave all unselected to use the configured platform.corpus_modules default.
-            </p>
-            <div style={chipRow} role="group" aria-label="Modules to export">
-              {candidateModules.map((moduleId) => {
-                const on = selectedModules.includes(moduleId);
-                return (
-                  <button
-                    key={moduleId}
-                    className="ui-button"
-                    type="button"
-                    style={on ? chipBtnOn : chipBtn}
-                    aria-pressed={on}
-                    onClick={() =>
-                      setSelectedModules((prev) => (prev.includes(moduleId) ? prev.filter((x) => x !== moduleId) : [...prev, moduleId]))
-                    }
-                  >
-                    {moduleId}
-                  </button>
-                );
-              })}
-            </div>
-            <div style={fieldGroup}>
-              <label htmlFor="corpus-custom-module" style={stepLabel}>Custom module ID</label>
-              <div style={rowGap}>
-                <input
-                  id="corpus-custom-module"
-                  style={{ ...textInput, flex: "1 1 16rem" }}
-                  placeholder="Module ID"
-                  value={customModule}
-                  onChange={(e) => setCustomModule(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addCustomModule();
-                    }
-                  }}
-                />
-                <button className="ui-button" type="button" style={btnGhost} onClick={addCustomModule} disabled={!customModule.trim()}>
-                  Add module
-                </button>
-              </div>
-            </div>
-          </section>
-        ) : null}
+    <Card className="gap-3 rounded-md border-primary bg-card p-4">
+      <div className="flex items-center justify-between gap-3">
+        <span className={sectionTitle}>build corpus</span>
+        <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">step {step + 1} / 3</span>
+      </div>
 
-        {step === 1 ? (
-          <section style={formStack} aria-labelledby="corpus-lookback-heading">
-            <h3 id="corpus-lookback-heading" style={stepLabel}>Lookback window</h3>
-            <label style={{ ...rowGap, minHeight: "var(--control-h)", color: "var(--text-primary)", fontSize: "var(--text-body)" }}>
-              <input
-                type="checkbox"
-                checked={fullHistory}
-                onChange={(e) => setFullHistory(e.target.checked)}
-                style={{ width: 20, height: 20, accentColor: "var(--accent)" }}
-              />
-              Export full history from every outcome table
-            </label>
-            {!fullHistory ? (
-              <div style={fieldGroup}>
-                <label htmlFor="corpus-lookback-days" style={stepLabel}>Days back from now</label>
-                <input
-                  id="corpus-lookback-days"
-                  style={{ ...textInput, maxWidth: "12rem" }}
-                  type="number"
-                  min={1}
-                  max={3650}
-                  value={Number.isFinite(lookbackDays) ? String(lookbackDays) : ""}
-                  aria-invalid={!lookbackValid}
-                  aria-describedby={`corpus-lookback-help${!lookbackValid ? " corpus-lookback-error" : ""}`}
-                  onChange={(e) => setLookbackDays(e.target.value === "" ? Number.NaN : Number(e.target.value))}
-                />
-                <p id="corpus-lookback-help" style={detailNote}>Enter a whole number from 1 to 3650 days.</p>
-              </div>
-            ) : null}
-            {!lookbackValid ? (
-              <p id="corpus-lookback-error" role="alert" style={errorNote}>
-                Lookback window must be a whole number between 1 and 3650 days.
-              </p>
-            ) : null}
-          </section>
-        ) : null}
-
-        {step === 2 ? (
-          <section style={formStack} aria-labelledby="corpus-review-heading">
-            <h3 id="corpus-review-heading" style={stepLabel}>Review export</h3>
-            <dl style={kvGrid}>
-              <div style={kvRow}>
-                <dt style={kvLabel}>Modules</dt>
-                <dd style={kvVal}>
-                  {selectedModules.length ? selectedModules.join(", ") : "Configured default (platform.corpus_modules)"}
-                </dd>
-              </div>
-              <div style={kvRow}>
-                <dt style={kvLabel}>Lookback</dt>
-                <dd style={kvVal}>
-                  {fullHistory ? "Full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`}
-                </dd>
-              </div>
-            </dl>
-            {running ? <p role="status" style={runningNote}>Export task {pollStatus ?? "queued"}…</p> : null}
-            {submitError ? <p role="alert" style={errorNote}>{submitError}</p> : null}
-          </section>
-        ) : null}
-
-        <div style={rowBetween}>
-          <button className="ui-button" type="button" style={btnGhost} onClick={closeWizard} disabled={running}>
-            Cancel
-          </button>
-          <div style={rowGap}>
-            <button className="ui-button" type="button" style={btnGhost} onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>
-              Back
-            </button>
-            {step < 2 ? (
-              <button
-                className="ui-button"
-                type="button"
-                style={btnPrimary}
-                onClick={() => setStep((s) => s + 1)}
-                disabled={step === 1 && !lookbackValid}
-              >
-                Next
-              </button>
-            ) : (
-              <button
-                className="ui-button"
-                type="button"
-                style={btnPrimary}
-                onClick={() => exportMut.mutate()}
-                disabled={running || !lookbackValid}
-              >
-                {running ? "Building\u2026" : "Build corpus"}
-              </button>
-            )}
+      {step === 0 ? (
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">modules</span>
+          <span className={caption}>select modules to export, or leave all off to use the configured platform.corpus_modules default.</span>
+          <div className="flex flex-wrap gap-2">
+            {candidateModules.map((m) => {
+              const on = selectedModules.includes(m);
+              return (
+                <Button
+                  key={m}
+                  type="button"
+                  size="sm"
+                  variant={on ? "default" : "outline"}
+                  aria-pressed={on}
+                  className="font-mono"
+                  onClick={() => setSelectedModules((prev) => (prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]))}
+                >
+                  {m}
+                </Button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              className="w-48 font-mono"
+              aria-label="add module id"
+              placeholder="add module id"
+              value={customModule}
+              onChange={(e) => setCustomModule(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addCustomModule();
+                }
+              }}
+            />
+            <Button type="button" variant="outline" onClick={addCustomModule} disabled={!customModule.trim()}>add</Button>
           </div>
         </div>
+      ) : null}
+
+      {step === 1 ? (
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">lookback window</span>
+          <label className="flex flex-wrap items-center gap-2">
+            <Checkbox checked={fullHistory} onCheckedChange={(checked) => setFullHistory(checked === true)} />
+            <span className={caption}>full history (scan everything the outcome tables carry)</span>
+          </label>
+          {!fullHistory ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <Input
+                className="w-32 font-mono"
+                aria-label="lookback days"
+                type="number"
+                min={1}
+                max={3650}
+                value={Number.isFinite(lookbackDays) ? String(lookbackDays) : ""}
+                onChange={(e) => setLookbackDays(e.target.value === "" ? Number.NaN : Number(e.target.value))}
+              />
+              <span className={caption}>days back from now (1..3650)</span>
+            </div>
+          ) : null}
+          {!lookbackValid ? (
+            <Alert variant="destructive"><AlertTitle>lookback window must be an integer between 1 and 3650 days.</AlertTitle></Alert>
+          ) : null}
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="flex flex-col gap-3">
+          <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">review</span>
+          <KvRows rows={[
+            ["modules", selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"],
+            ["lookback", fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`],
+          ]} />
+          {running ? (
+            <div className="flex items-center gap-2 font-mono text-sm tracking-[0.04em] text-foreground" aria-busy="true">
+              <Spinner /><span>export task {pollStatus ?? "queued"}…</span>
+            </div>
+          ) : null}
+          {submitError ? <Alert variant="destructive"><AlertTitle>Corpus export failed</AlertTitle><AlertDescription className="whitespace-pre-wrap break-words">{submitError}</AlertDescription></Alert> : null}
+        </div>
+      ) : null}
+
+      <div className="flex items-center justify-between gap-3">
+        <Button type="button" variant="outline" onClick={closeWizard} disabled={running}>cancel</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" onClick={() => setStep((s) => s - 1)} disabled={step === 0 || running}>back</Button>
+          {step < 2 ? (
+            <Button type="button" onClick={() => setStep((s) => s + 1)} disabled={step === 1 && !lookbackValid}>next</Button>
+          ) : (
+            <Button type="button" onClick={() => exportMut.mutate()} disabled={running || !lookbackValid}>
+              {running ? <Spinner aria-hidden="true" /> : null}
+              {running ? "building…" : "build corpus"}
+            </Button>
+          )}
+        </div>
       </div>
-    </Panel>
+    </Card>
   ) : null;
 
-  const stats = q.data;
+  let content: JSX.Element;
+  if (q.isPending) {
+    content = (
+      <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground" aria-busy="true">
+        <Spinner /><span>Loading corpus stats…</span>
+      </div>
+    );
+  } else if (q.isError) {
+    content = (
+      <Alert variant="destructive" className="m-4">
+        <AlertTitle>Could not load corpus stats</AlertTitle>
+        <AlertDescription>{apiErrMessage(q.error)}</AlertDescription>
+        <Button className="mt-2 w-fit" type="button" variant="ghost" size="sm" onClick={() => void q.refetch()}>Retry</Button>
+      </Alert>
+    );
+  } else if (!q.data) {
+    content = <Empty className="m-4"><EmptyHeader><EmptyTitle>No corpus stats returned.</EmptyTitle></EmptyHeader></Empty>;
+  } else {
+    const stats = q.data;
+    content = (
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="flex flex-col gap-4 p-4">
+          {wizard}
+
+          {stats.has_corpus ? (
+            <>
+              <div className={cardGrid}>
+                <MetricCard label="sft rows" value={fmtInt(stats.sft_count)}>supervised fine-tune examples</MetricCard>
+                <MetricCard label="dpo rows" value={fmtInt(stats.dpo_count)}>preference-pair examples</MetricCard>
+                <MetricCard label="investigations" value={fmtInt(stats.investigations)}>trajectories exported</MetricCard>
+              </div>
+
+              <ModuleBreakdown breakdown={stats.module_breakdown} />
+              <CorpusMetadata stats={stats} />
+            </>
+          ) : (
+            <Panel title="no corpus yet">
+              <span className="font-mono text-sm leading-relaxed text-muted-foreground">
+                {stats.detail ?? "no corpus yet -- build one from the header button."}
+              </span>
+              <KvRows rows={[["corpus dir", stats.corpus_dir]]} />
+              <div><Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button></div>
+            </Panel>
+          )}
+
+          <div className={footerLine}>corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only</div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ConsoleWindow
@@ -526,101 +470,19 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <main style={scroll}>
-        <div style={body}>
-          <Panel
-            title="Platform corpus"
-            eyebrow="Admin · evaluation"
-            actions={(
-              <div style={rowGap}>
-                <button
-                  className="ui-button"
-                  type="button"
-                  onClick={() => setWizardOpen(true)}
-                  disabled={wizardOpen}
-                  style={btnPrimary}
-                >
-                  Build corpus
-                </button>
-                <button className="ui-button" type="button" onClick={() => void q.refetch()} disabled={q.isFetching} style={btnGhost}>
-                  {q.isFetching ? "Refreshing\u2026" : "Refresh"}
-                </button>
-              </div>
-            )}
-          >
-            <p style={prose}>
-              Export investigation trajectories into SFT and DPO bundles, then inspect the latest manifest and
-              per-module row counts.
-            </p>
-          </Panel>
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
+        <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">admin &middot; platform corpus</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">trajectory &rarr; SFT/DPO export</span>
+        <span className="flex-1" />
+        <Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button>
+        <Button type="button" variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching}>
+          {q.isFetching ? <Spinner aria-hidden="true" /> : null}
+          {q.isFetching ? "refreshing…" : "refresh"}
+        </Button>
+      </header>
 
-          <QueryState
-            loading={q.isLoading && q.data === undefined}
-            error={q.isError ? q.error : null}
-            empty={!stats}
-            emptyTitle="No corpus statistics"
-            emptyText="The corpus statistics endpoint returned no data. Retry the request."
-            onRetry={() => void q.refetch()}
-          >
-            {stats ? (
-              <>
-                {wizard}
-
-                {stats.has_corpus ? (
-                  <>
-                    <Panel title="Corpus summary" status={`${fmtInt(stats.investigations)} investigations`}>
-                      <div style={cardGrid}>
-                        <article style={card}>
-                          <span style={cardLabel}>SFT rows</span>
-                          <span style={bigNumber}>{fmtInt(stats.sft_count)}</span>
-                          <span style={caption}>Supervised fine-tuning examples</span>
-                        </article>
-                        <article style={card}>
-                          <span style={cardLabel}>DPO rows</span>
-                          <span style={bigNumber}>{fmtInt(stats.dpo_count)}</span>
-                          <span style={caption}>Preference-pair examples</span>
-                        </article>
-                        <article style={card}>
-                          <span style={cardLabel}>Investigations</span>
-                          <span style={bigNumber}>{fmtInt(stats.investigations)}</span>
-                          <span style={caption}>Trajectories exported</span>
-                        </article>
-                      </div>
-                    </Panel>
-                    <ModuleBreakdown breakdown={stats.module_breakdown} />
-                    <CorpusMetadata stats={stats} />
-                  </>
-                ) : (
-                  <Panel title="Corpus export" status="Not built">
-                    <div style={formStack}>
-                      <QueryState
-                        empty
-                        emptyTitle="No corpus yet"
-                        emptyText={stats.detail ?? "Build a corpus from investigation trajectories to populate this page."}
-                      />
-                      <dl style={kvGrid}>
-                        <div style={kvRow}>
-                          <dt style={kvLabel}>Corpus directory</dt>
-                          <dd style={kvVal}>{stats.corpus_dir}</dd>
-                        </div>
-                      </dl>
-                      <div>
-                        <button className="ui-button" type="button" style={btnPrimary} onClick={() => setWizardOpen(true)} disabled={wizardOpen}>
-                          Build corpus
-                        </button>
-                      </div>
-                    </div>
-                  </Panel>
-                )}
-
-                <footer style={footerLine}>
-                  Corpus output: {stats.corpus_dir} · Export is restricted to platform administrators.
-                </footer>
-              </>
-            ) : null}
-          </QueryState>
-        </div>
-      </main>
+      <main className="flex min-h-0 flex-1 flex-col">{content}</main>
     </ConsoleWindow>
   );
 }

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
+import { Check, Info, Minus, Play, TriangleAlert, X, type LucideIcon } from "lucide-react";
 
-import { css } from "../css";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 /**
  * Shared status / severity badge rendering for DataPage columns and bespoke
@@ -13,18 +15,36 @@ import { css } from "../css";
 type Tone = "ok" | "live" | "warn" | "err" | "muted" | "info";
 
 const TONE_COLOR: Record<Tone, string> = {
-  ok: "var(--status-ok)", // mint -- terminal success (completed / done / succeeded)
-  live: "var(--accent)", // hot pink -- actively running; the live state, must stand apart from settled `ok`
-  warn: "var(--status-warn, #e6b84c)",
-  err: "var(--status-err, #d64545)",
+  ok: "var(--status-ok)",
+  live: "var(--status-info)",
+  warn: "var(--status-warn)",
+  err: "var(--status-err)",
   muted: "var(--text-faint)",
-  info: "var(--status-info)", // lavender -- pre-run / neutral (created / queued / waiting)
+  info: "var(--status-info)",
+};
+
+const TONE_ICON: Record<Tone, LucideIcon> = {
+  ok: Check,
+  live: Play,
+  warn: TriangleAlert,
+  err: X,
+  muted: Minus,
+  info: Info,
+};
+
+const TONE_BADGE_CLASS: Record<Tone, string> = {
+  ok: "border-[var(--status-ok)] text-[var(--status-ok)]",
+  live: "border-[var(--status-info)] text-[var(--status-info)]",
+  warn: "border-[var(--status-warn)] text-[var(--status-warn)]",
+  err: "border-destructive text-destructive",
+  muted: "border-border text-muted-foreground",
+  info: "border-[var(--status-info)] text-[var(--status-info)]",
 };
 
 const STATUS_TONE: Record<string, Tone> = {
   // live states -- distinct from settled `ok` so a running row never reads as done
   running: "live",
-  active: "live",
+  active: "muted",
   created: "info",
   queued: "info",
   waiting: "info",
@@ -76,19 +96,32 @@ function SemanticBadge({ value, tone, kind }: { value: unknown; tone: Tone; kind
   const color = TONE_COLOR[tone];
   const icon = kind === "Severity" ? "\u25c6" : kind === "Workflow status" ? "\u25a0" : "\u25cf";
   return (
-    <span
+    <Badge
+      variant="outline"
       aria-label={`${kind}: ${label}`}
       data-badge-kind={kind === "Severity" ? "severity" : kind === "Status" ? "status" : "workflow"}
-      style={css(`display:inline-flex;align-items:center;gap:6px;width:max-content;padding:2px 8px;border:1px solid ${color}55;border-radius:2px;font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:${color};background:color-mix(in srgb,${color} 8%,transparent);white-space:nowrap;overflow-wrap:normal;word-break:normal;`)}
+      className="h-auto gap-1.5 rounded-sm px-2 py-0.5 font-sans text-sm font-normal"
+      style={{
+        borderColor: `${color}55`,
+        color,
+        background: `color-mix(in srgb, ${color} 8%, transparent)`,
+      }}
     >
-      <span aria-hidden="true" style={css(`font-size:var(--text-meta,12px);color:${color};flex:0 0 auto;`)}>{icon}</span>
+      <span aria-hidden="true" className="shrink-0 text-xs">{icon}</span>
       <span>{label}</span>
-    </span>
+    </Badge>
   );
 }
 
-export function StatusBadge({ value, tone }: { value: unknown; tone?: Tone }): ReactNode {
-  return <SemanticBadge value={value} tone={tone ?? toneFor(STATUS_TONE, value)} kind="Status" />;
+export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Tone; label?: string }): ReactNode {
+  const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
+  const Icon = TONE_ICON[resolvedTone];
+  return (
+    <Badge variant="outline" className={cn("font-mono text-[13px] font-normal", TONE_BADGE_CLASS[resolvedTone])}>
+      <Icon aria-hidden="true" />
+      {label ?? String(value ?? "")}
+    </Badge>
+  );
 }
 
 export function SeverityBadge({ value }: { value: unknown }): ReactNode {
@@ -139,30 +172,72 @@ export function statusRailColor(value: unknown): string | null {
 
 /** Semantic cell renderers for PageColumn. Register a column `kind` to get the
  * shared treatment (status/severity/timestamp/cost) instead of raw text. */
-export type ColumnKind = "status" | "severity" | "time" | "cost";
+export type ColumnKind = "status" | "severity" | "time" | "cost" | "boolean" | "identifier";
+
+const TIMESTAMP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+export function formatTimestamp(value: number | string): string {
+  let source: number | string = value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    // A timezone-less ISO datetime is treated as UTC, never as the browser's
+    // local timezone. Explicit offsets are normalized to UTC for comparison.
+    source = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)
+      ? `${trimmed.replace(" ", "T")}Z`
+      : trimmed;
+  }
+  const date = new Date(typeof source === "number" ? source * 1000 : source);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const pad = (part: number): string => String(part).padStart(2, "0");
+  return `${pad(date.getUTCDate())} ${TIMESTAMP_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}, `
+    + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
+}
+
+export function humanizeAction(value: unknown): string {
+  return String(value ?? "").trim().replace(/_/g, " ");
+}
+
+export function displayAuditActor(row: Record<string, unknown>): string {
+  const username = String(row["user_name"] ?? "").trim();
+  if (username) return username;
+  const actorId = String(row["user_id"] ?? "").trim();
+  return actorId === "system" || actorId === "__system__" ? "System" : "Unknown actor";
+}
+
+export function formatCost(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "Unpriced";
+  if (!Number.isFinite(value)) return "Unknown";
+  if (value === 0) return "$0";
+  const absolute = Math.abs(value);
+  if (absolute < 0.000001) return `${value < 0 ? "-" : ""}$${absolute.toExponential(2)}`;
+  const maximumFractionDigits = absolute >= 1
+    ? 2
+    : Math.min(8, Math.max(4, Math.ceil(-Math.log10(absolute)) + 3));
+  const magnitude = (absolute + Number.EPSILON * absolute).toFixed(maximumFractionDigits);
+  return `${value < 0 ? "-" : ""}$${absolute >= 1 ? magnitude : magnitude.replace(/\.?0+$/, "")}`;
+}
 
 export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
-  if (value === null || value === undefined) return "\u2014";
+  const missing = value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+  if (kind === "cost" && missing) return "Unpriced";
+  if (missing) return "\u2014";
   switch (kind) {
     case "status":
       return <StatusBadge value={value} />;
     case "severity":
       return <SeverityBadge value={value} />;
-    case "time": {
-      if (typeof value === "number") {
-        const d = new Date(value * 1000);
-        return Number.isNaN(d.getTime()) ? String(value) : d.toISOString().slice(0, 19).replace("T", " ");
-      }
-      if (typeof value === "string") {
-        const d = new Date(value);
-        return Number.isNaN(d.getTime()) ? value : d.toISOString().slice(0, 19).replace("T", " ");
-      }
-      return String(value);
-    }
+    case "time":
+      return typeof value === "number" || typeof value === "string" ? formatTimestamp(value) : String(value);
     case "cost": {
       const n = typeof value === "number" ? value : Number(value);
-      if (Number.isNaN(n)) return String(value);
-      return `$${n.toFixed(4)}`;
+      return formatCost(n);
+    }
+    case "boolean":
+      return value === true || value === 1 || String(value).toLowerCase() === "true" ? "Yes" : "No";
+    case "identifier": {
+      const text = String(value);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text;
+      return <span className="font-mono" title={text}>{text.slice(0, 8)}…</span>;
     }
     default:
       return String(value);

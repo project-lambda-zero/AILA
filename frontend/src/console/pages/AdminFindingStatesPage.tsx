@@ -10,13 +10,14 @@
  * per-finding on the module's findings view, gated by role and the module-
  * scoped transition graph.
  */
-import type { CSSProperties, JSX } from "react";
+import type { JSX } from "react";
 
+import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Spinner } from "@/components/ui/spinner";
 import { useFindingWorkflowStates } from "../../api/findingWorkflow";
 import type { WindowChromeProps } from "../contract";
-import { css } from "../css";
-import { Panel, QueryState } from "../ui";
 import { ConsoleWindow } from "../window";
+import { Section } from "./admin/kit";
 import { WorkflowStateBadge } from "./badges";
 
 function moduleOfState(state: string): string {
@@ -25,33 +26,6 @@ function moduleOfState(state: string): string {
 }
 
 const MODULE_ORDER: readonly string[] = ["base", "vr", "malware", "forensics"];
-
-const pageScroll = css("position:absolute;inset:0;overflow:auto;");
-const pageBody = css("display:flex;flex-direction:column;gap:var(--space-4);padding:var(--space-4);min-width:0;");
-const prose = css(
-  "margin:0;max-width:var(--content-measure);font-family:var(--font-sans);font-size:var(--text-prose);line-height:var(--line-height-body);color:var(--text-muted);",
-);
-const stateList = css("display:flex;flex-direction:column;gap:var(--space-2);min-width:0;");
-const stateRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 14rem), 1fr))",
-  gap: "var(--space-3)",
-  padding: "var(--space-3)",
-  border: "1px solid var(--border-soft)",
-  background: "var(--surface-sunk)",
-  borderRadius: "var(--radius-sm)",
-  minWidth: 0,
-};
-const stateGroup = css("display:flex;flex-direction:column;gap:var(--space-2);align-items:flex-start;min-width:0;");
-const stateLabel = css("font-size:var(--text-body);font-weight:var(--weight-semibold);color:var(--text-muted);");
-const transitionList = css("display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2);font-size:var(--text-body);color:var(--text-muted);");
-const terminalText = css("font-size:var(--text-body);color:var(--text-muted);");
-
-function moduleTitle(moduleId: string): string {
-  if (moduleId === "base") return "Platform base states";
-  const label = moduleId === "vr" ? "VR" : moduleId.charAt(0).toUpperCase() + moduleId.slice(1);
-  return `${label} module extensions`;
-}
 
 function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
   const machineQ = useFindingWorkflowStates(null);
@@ -81,72 +55,49 @@ function AdminFindingStatesPage(props: WindowChromeProps): JSX.Element {
       isFullscreen={props.isFullscreen}
       onToggleFullscreen={props.onToggleFullscreen}
     >
-      <main style={pageScroll}>
-        <div style={pageBody}>
-          <Panel
-            title="Finding workflow states"
-            eyebrow="Admin · read-only"
-            status={def ? `${def.states.length} states` : undefined}
-            actions={(
-              <button
-                className="ui-button"
-                type="button"
-                onClick={() => void machineQ.refetch()}
-                disabled={machineQ.isFetching}
-                style={{ fontSize: "var(--text-body)" }}
-              >
-                {machineQ.isFetching ? "Refreshing\u2026" : "Refresh"}
-              </button>
-            )}
-          >
-            <p style={prose}>
-              Review every registered finding state and its legal outbound transitions. State changes are performed
-              on each finding and remain governed by its module-specific workflow.
-            </p>
-          </Panel>
+      <div className="absolute inset-0 flex flex-col gap-3 overflow-auto bg-background p-4 text-foreground">
+        <h2 className="font-mono text-xs tracking-[0.14em] uppercase">{"finding workflow · read-only overview"}</h2>
 
-          <QueryState
-            loading={machineQ.isLoading}
-            error={machineQ.isError ? machineQ.error : null}
-            empty={!def || def.states.length === 0}
-            emptyTitle="No workflow states"
-            emptyText="The platform returned no finding workflow states. Retry the request."
-            onRetry={() => void machineQ.refetch()}
-          >
-            {def ? moduleKeys.map((mod) => (
-              <Panel
+        {machineQ.isLoading ? (
+          <div className="flex items-center justify-center gap-2 p-6 text-sm text-muted-foreground" aria-busy="true">
+            <Spinner />
+            <span>loading state machine …</span>
+          </div>
+        ) : machineQ.isError || !def ? (
+          <Alert variant="destructive"><AlertTitle>failed to load finding workflow states.</AlertTitle></Alert>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {moduleKeys.map((mod) => (
+              <Section
                 key={mod}
-                title={moduleTitle(mod)}
-                status={`${grouped[mod].length} state${grouped[mod].length === 1 ? "" : "s"}`}
+                title={mod === "base" ? "platform base states" : mod + " module extensions"}
+                aside={<span className="text-sm text-muted-foreground">{grouped[mod].length + " state(s)"}</span>}
               >
-                <div style={stateList}>
+                <div className="flex flex-col gap-2">
                   {grouped[mod].map((state) => {
                     const outs = def.transitions[state] ?? [];
                     return (
-                      <div key={state} style={stateRow}>
-                        <div style={stateGroup}>
-                          <span style={stateLabel}>Current state</span>
-                          <WorkflowStateBadge value={state} />
-                        </div>
-                        <div style={stateGroup}>
-                          <span style={stateLabel}>Allowed next states</span>
-                          <div style={transitionList}>
-                            {outs.length === 0 ? (
-                              <span style={terminalText}>Terminal state; no outbound transitions.</span>
-                            ) : outs.map((target) => (
-                              <WorkflowStateBadge key={target} value={target} />
-                            ))}
-                          </div>
+                      <div key={state} className="grid gap-3 rounded-md border border-border bg-muted/30 p-2 md:grid-cols-[220px_minmax(0,1fr)]">
+                        <div className="flex items-center"><WorkflowStateBadge value={state} /></div>
+                        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                          {outs.length === 0 ? (
+                            <span className="italic text-muted-foreground">terminal (no outbound transitions)</span>
+                          ) : (
+                            <>
+                              <span className="mr-1 text-sm uppercase tracking-[0.08em] text-muted-foreground" aria-hidden="true">→</span>
+                              {outs.map((t) => <WorkflowStateBadge key={t} value={t} />)}
+                            </>
+                          )}
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              </Panel>
-            )) : null}
-          </QueryState>
-        </div>
-      </main>
+              </Section>
+            ))}
+          </div>
+        )}
+      </div>
     </ConsoleWindow>
   );
 }

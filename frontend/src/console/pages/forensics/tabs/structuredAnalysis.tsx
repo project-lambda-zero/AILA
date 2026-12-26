@@ -7,13 +7,13 @@ import type { JSX } from "react";
 import { useMemo, useState } from "react";
 
 import { parseStructuredAnalysis, useForensicsQuery } from "../../../../api/forensics";
-import { css } from "../../../css";
-import { QueryState } from "../../../ui/QueryState";
-import { Panel } from "../../../ui/Panel";
-import { Select } from "../formControls";
-import { DataTable, DictPanel, renderValue } from "../panels";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CtlBtn, DataTable, DictPanel, Panel, renderValue } from "../panels";
 import type { TableColumn } from "../panels";
-import { FilterField, TableWithDetail } from "./shared";
+import { detailCaption } from "./shared";
 import type { TabProps } from "./shared";
 
 /** [payload key, section label] pairs in display order. */
@@ -45,10 +45,7 @@ const REGISTRY_SECTIONS: SectionDefs = [
   ["recent_docs", "recent docs"],
   ["network_interfaces", "network interfaces"],
   ["shellbags", "shellbags"],
-  ["amcache", "amcache"],
   ["shimcache", "shimcache"],
-  ["bam", "bam"],
-  ["security_packages", "security packages"],
 ];
 
 export function NetworkAnalysisTab({ projectId }: TabProps): JSX.Element {
@@ -100,50 +97,76 @@ function StructuredAnalysisTab({
     ),
   );
   const [active, setActive] = useState<string>(sections[0][0]);
-  if (q.isLoading) return <QueryState loading />;
+  if (q.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading…"}</span>
+    </div>
+  );
   if (q.isError) {
-    const msg = q.error instanceof Error ? q.error.message : "Request failed";
-    return <QueryState error={new Error(`Could not load ${title}: ${msg}`)} onRetry={() => { void q.refetch(); }} />;
+    const msg = q.error instanceof Error ? q.error.message : "request failed";
+    return (
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load {title}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel={`Retry ${title}`} tone="accent" onClick={() => void q.refetch()} />
+        </AlertAction>
+      </Alert>
+    );
   }
   const data = q.data;
-  if (!data) return <QueryState empty emptyTitle={`No ${title} data`} />;
+  if (!data) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader><EmptyTitle>no data.</EmptyTitle></EmptyHeader>
+    </Empty>
+  );
   const rows = data.sections[active] ?? [];
   const stats = data.stats;
 
   return (
-    <Panel title={title} eyebrow={`${sections.length} sections`} className="forensics-panel">
-      <div style={css("padding:12px;display:flex;flex-direction:column;gap:12px;min-width:0;")}>
-        {stats && Object.keys(stats).length ? (
-          <section aria-label={`${title} statistics`}>
-            <DictPanel data={stats} initialOpen />
-          </section>
-        ) : null}
-        <FilterField label="Analysis section">
-          <Select
-            value={active}
-            onChange={setActive}
-            options={sections.map(([id, label]) => ({
-              value: id,
-              label: `${label} (${data.sections[id]?.length ?? 0})`,
-            }))}
-          />
-        </FilterField>
-        <section aria-label={sections.find(([key]) => key === active)?.[1] ?? active} style={css("min-width:0;")}>
-          {rows.length === 0 ? (
-            <QueryState empty emptyTitle="No rows in this section" emptyText="Choose another section to inspect the collected records." />
-          ) : (
-            <SectionAutoTable key={active} rows={rows} />
-          )}
-        </section>
-      </div>
-    </Panel>
+    <Tabs value={active} onValueChange={setActive} className="contents">
+      <Panel
+        title={title}
+        tag={`${sections.length} sections`}
+        right={
+          <TabsList variant="line" aria-label={`${title} sections`} className="forensics-section-switcher h-auto min-h-8">
+            {sections.map(([key, label]) => {
+              const count = data.sections[key]?.length ?? 0;
+              return (
+                <TabsTrigger key={key} value={key} className="forensics-section-button min-h-8 flex-none">
+                  {label} {count ? `· ${count}` : ""}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        }
+      >
+        <TabsContent value={active} className="contents">
+          <div className="forensics-structured-body">
+            {stats && Object.keys(stats).length ? (
+              <div>
+                <div className={detailCaption}>stats</div>
+                <DictPanel data={stats} initialOpen />
+              </div>
+            ) : null}
+            <div>
+              <div className={detailCaption}>{sections.find(([key]) => key === active)?.[1] ?? active}</div>
+              {rows.length === 0 ? (
+                <Empty className="forensics-inline-note min-h-16 border-0 p-3">
+                  <EmptyHeader><EmptyTitle>no rows in this section.</EmptyTitle></EmptyHeader>
+                </Empty>
+              ) : <SectionAutoTable rows={rows} />}
+            </div>
+          </div>
+        </TabsContent>
+      </Panel>
+    </Tabs>
   );
 }
 
 /** Columns are the first ten keys seen across the first 60 rows; section
  * rows are open-ended tool records, so no fixed schema applies. */
 function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.Element {
-  const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
   const cols = useMemo<TableColumn<Record<string, unknown>>[]>(() => {
     const keys: string[] = [];
     const seen = new Set<string>();
@@ -155,25 +178,23 @@ function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.El
         }
       }
     }
-    return keys.slice(0, 10).map((k) => ({
-      field: k,
-      label: k.replace(/_/g, " "),
-      render: (row) => {
-        const v = row[k];
-        if (v === null || v === undefined) return <span style={css("color:var(--text-faint);")}>{"Unavailable"}</span>;
-        if (typeof v === "object") return renderValue(v);
-        return String(v);
-      },
-    }));
+    return keys.slice(0, 10).map((k) => {
+      const values = rows.slice(0, 60).map((row) => row[k]).filter((value) => value !== null && value !== undefined && value !== "");
+      const numeric = values.length > 0 && values.every((value) =>
+        typeof value === "number" ? Number.isFinite(value) : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)),
+      );
+      return {
+        field: k,
+        label: k.replace(/_/g, " "),
+        numeric,
+        render: (row) => {
+          const v = row[k];
+          if (v === null || v === undefined || v === "") return <span className="forensics-missing">Not recorded</span>;
+          if (typeof v === "object") return renderValue(v);
+          return String(v);
+        },
+      };
+    });
   }, [rows]);
-  return (
-    <TableWithDetail
-      title="Section records"
-      tag={`${rows.length}`}
-      table={<DataTable rows={rows} columns={cols} selected={selected} onSelect={(row) => setSelected((current) => current === row ? null : row)} />}
-      detail={selected}
-      onClose={() => setSelected(null)}
-      detailRenderer={(row) => <DictPanel data={row} initialOpen />}
-    />
-  );
+  return <DataTable rows={rows} columns={cols} />;
 }

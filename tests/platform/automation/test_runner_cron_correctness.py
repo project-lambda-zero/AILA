@@ -272,6 +272,7 @@ class _RecordingQueue:
         kwargs: dict[str, Any],
         user_id: str,
         team_id: str | None,
+        **identity: Any,
     ) -> TaskHandle:
         self.calls.append(
             {
@@ -280,15 +281,19 @@ class _RecordingQueue:
                 "kwargs": dict(kwargs),
                 "user_id": user_id,
                 "team_id": team_id,
+                **identity,
             }
         )
-        return TaskHandle(task_id=f"task-{len(self.calls):04d}")
+        return TaskHandle(task_id=identity.get("task_id", f"task-{len(self.calls):04d}"))
 
 
 @dataclass
 class _StubAction:
     action_id: str
     module_id: str
+    requires_icuhub_grant: bool = False
+    target_kind: str = "managed_system"
+    validate_schedule: Any = None
 
     @staticmethod
     def handler_fn(**_kwargs: Any) -> None:
@@ -370,7 +375,7 @@ async def test_tick_disables_schedule_with_unparseable_cron() -> None:
 
     # The good schedule fired; the bad one never reached submit.
     assert submitted == 1
-    call_targets = [c["kwargs"]["target_name"] for c in queue.calls]
+    call_targets = [c["kwargs"]["action_kwargs"]["target_name"] for c in queue.calls]
     assert call_targets == ["tests.target"], (
         f"only the good schedule should reach submit(), got {call_targets!r}"
     )
@@ -576,7 +581,7 @@ async def test_tick_respects_cron_timezone_end_to_end(
 
     # Exactly one schedule (the UTC one) fired.
     assert submitted == 1
-    call_targets = [c["kwargs"]["target_name"] for c in queue.calls]
+    call_targets = [c["kwargs"]["action_kwargs"]["target_name"] for c in queue.calls]
     assert call_targets == ["utc-target"], (
         f"only utc-target should have fired, got {call_targets!r} -- "
         "46-2 tz interpretation is broken if ny-target also fires here"

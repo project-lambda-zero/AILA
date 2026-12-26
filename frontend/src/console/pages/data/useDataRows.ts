@@ -1,15 +1,15 @@
 /** List-side state for DataPage: parent scope, filters (client and server),
  * pagination, and the fetched rows. */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 
 import { apiFetch, apiFetchEnvelope } from "../../../api/client";
 import { fetchFieldOptions } from "../../../api/mutations";
 import type { FieldOption } from "../../../api/mutations";
-import { asRecord, readArray, readNum } from "../../../api/parse";
+import { asRecord, readNum } from "../../../api/parse";
 import {
   asList,
   asRange,
@@ -17,16 +17,14 @@ import {
   envelopeTotal,
   filterHasValue,
   matchFilter,
-  rowIdentifier,
   serverFilterQuery,
   toRows,
 } from "./rows";
-import type { DataRow, FilterValue, PageColumn, PageFilter, PageListConfig, SortState } from "./types";
+import type { DataRow, FilterValue, PageColumn, PageFilter, PageListConfig } from "./types";
 
-export const PAGE_SIZE = 25;
-export const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
-/** Backend maximum page size, used when fetching every page. */
-const FULL_PAGE = 250;
+export const PAGE_SIZE = 50;
+/** Full-scan page size; respects the malware-target and VR-disclosure caps. */
+const FULL_PAGE = 200;
 
 export interface FilterOptions {
   options: FieldOption[];
@@ -42,10 +40,9 @@ export interface DataRows {
   setScope: (id: string) => void;
   isLoading: boolean;
   isFetching: boolean;
+  isPlaceholderData: boolean;
   isError: boolean;
   error: Error | null;
-  dataUpdatedAt: number;
-  refetch: () => Promise<unknown>;
   /** Every fetched row, before client-side filters. */
   allRows: DataRow[];
   /** The rows to render (filtered, and sliced when paging client-side). */
@@ -55,15 +52,8 @@ export interface DataRows {
   numericFields: Set<string>;
   page: number;
   pageCount: number;
-  pageSize: number;
-  setPageSize: (size: number) => void;
   setPage: Dispatch<SetStateAction<number>>;
-  sort: SortState;
-  toggleSort: (field: string) => void;
-  orderNeedsRefresh: boolean;
-  reapplySort: () => void;
   filterVals: Record<string, FilterValue>;
-  clearFilters: () => void;
   setFilter: (name: string, value: string) => void;
   toggleFilter: (name: string, value: string) => void;
   setRangeFilter: (name: string, key: "lo" | "hi", value: string) => void;
@@ -80,111 +70,7 @@ function initialFilters(filters: PageFilter[]): Record<string, FilterValue> {
   return init;
 }
 
-function readPageSize(configKey: string): number {
-  try {
-    const stored = Number(window.localStorage.getItem(`aila:datapage:${configKey}:page-size`));
-    return (PAGE_SIZE_OPTIONS as readonly number[]).includes(stored) ? stored : PAGE_SIZE;
-  } catch {
-    return PAGE_SIZE;
-  }
-}
-
-function initialSort(config: PageListConfig, columns: PageColumn[]): SortState {
-  const configured = config.defaultSort;
-  if (configured && columns.some((column) => column.field === configured.field)) return configured;
-  const timestamp = columns.find((column) => column.kind === "time");
-  return { field: (timestamp ?? columns[0])?.field ?? "", direction: timestamp ? "descending" : "ascending" };
-}
-
-function emptySortValue(value: unknown): boolean {
-  return value === null || value === undefined || value === "" || (typeof value === "number" && Number.isNaN(value));
-}
-
-function compareValues(a: unknown, b: unknown, column: PageColumn | undefined): number {
-  if (column?.kind === "time") {
-    const aTime = Date.parse(String(a));
-    const bTime = Date.parse(String(b));
-    if (Number.isFinite(aTime) && Number.isFinite(bTime)) return aTime - bTime;
-  }
-  if (column?.numeric || column?.kind === "cost" || (typeof a === "number" && typeof b === "number")) {
-    const aNumber = Number(a);
-    const bNumber = Number(b);
-    if (Number.isFinite(aNumber) && Number.isFinite(bNumber)) return aNumber - bNumber;
-  }
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
-}
-
-function sortedRows(rows: DataRow[], columns: PageColumn[], sort: SortState, idField: string): DataRow[] {
-  const column = columns.find((candidate) => candidate.field === sort.field);
-  if (!column) return [...rows];
-  const sign = sort.direction === "descending" ? -1 : 1;
-  return rows
-    .map((row, index) => ({ row, index, value: column.sortValue ? column.sortValue(row) : row[column.field] }))
-    .sort((a, b) => {
-      const aEmpty = emptySortValue(a.value);
-      const bEmpty = emptySortValue(b.value);
-      if (aEmpty || bEmpty) {
-        if (aEmpty && bEmpty) {
-          const tie = rowIdentifier(a.row, idField).localeCompare(rowIdentifier(b.row, idField), undefined, { numeric: true });
-          return tie || a.index - b.index;
-        }
-        return aEmpty ? 1 : -1;
-      }
-      const compared = compareValues(a.value, b.value, column);
-      if (compared !== 0) return compared * sign;
-      const tie = rowIdentifier(a.row, idField).localeCompare(rowIdentifier(b.row, idField), undefined, { numeric: true });
-      return tie || a.index - b.index;
-    })
-    .map(({ row }) => row);
-}
-
-interface OrderCache {
-  key: string;
-  ids: string[];
-}
-
-/** Polls update cell content in place. Existing row positions only change when
- * the operator changes sort/filter/page or explicitly reapplies the sort. */
-function useStableRowOrder(
-  rows: DataRow[],
-  columns: PageColumn[],
-  sort: SortState,
-  idField: string,
-  resetKey: string,
-): { rows: DataRow[]; orderNeedsRefresh: boolean; reapplySort: () => void } {
-  const [revision, setRevision] = useState(0);
-  const cache = useRef<OrderCache | null>(null);
-  const result = useMemo(() => {
-    const expectedRows = sortedRows(rows, columns, sort, idField);
-    const expectedIds = expectedRows.map((row, index) => rowIdentifier(row, idField) || `__row_${index}`);
-    const key = `${resetKey}|${sort.field}|${sort.direction}|${revision}`;
-    if (!cache.current || cache.current.key !== key || (cache.current.ids.length === 0 && expectedIds.length > 0)) {
-      cache.current = { key, ids: expectedIds };
-      return { rows: expectedRows, orderNeedsRefresh: false };
-    }
-
-    const byId = new Map(rows.map((row, index) => [rowIdentifier(row, idField) || `__row_${index}`, row]));
-    const used = new Set<string>();
-    const stable: DataRow[] = [];
-    for (const id of cache.current.ids) {
-      const row = byId.get(id);
-      if (row) {
-        stable.push(row);
-        used.add(id);
-      }
-    }
-    for (const [id, row] of byId) {
-      if (!used.has(id)) stable.push(row);
-    }
-    const actualIds = stable.map((row, index) => rowIdentifier(row, idField) || `__row_${index}`);
-    const orderNeedsRefresh = actualIds.length !== expectedIds.length || actualIds.some((id, index) => id !== expectedIds[index]);
-    return { rows: stable, orderNeedsRefresh };
-  }, [rows, columns, sort, idField, resetKey, revision]);
-
-  return { ...result, reapplySort: () => setRevision((current) => current + 1) };
-}
-
-export function useDataRows(config: PageListConfig, configKey: string): DataRows {
+export function useDataRows(config: PageListConfig): DataRows {
   const filters = config.filters ?? [];
   // Some list endpoints require a parent scope (e.g. /malware/families needs
   // ?workspace_id=). Resolve the first available parent id, then scope the URL.
@@ -211,53 +97,21 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
         : `${config.endpoint}?${scopeFrom.param ?? "id"}=${encodeURIComponent(activeScope)}`;
   const waitingForScope = Boolean(scopeFrom) && !scopedEndpoint && scopeQ.isLoading;
 
-  // fetchAllPages pages through every page and merges the items arrays so
-  // client-side filters + pagination see the full dataset. Server pagination
-  // sends page/page_size (or offset/limit) and reads the envelope total.
-  const fetchAllPages = Boolean(config.fetchAllPages);
+  // fetchAllPages pages through every page and merges the row arrays so
+  // client-side filters + pagination see the full dataset. A server-paged
+  // config also enters this mode only while one of its client-side filters is
+  // active: without a backend param, filtering one 50-row slice would falsely
+  // present page-local matches as collection-wide results.
   const pagination = Boolean(config.pagination);
   const offsetParams = config.paginationParams === "offset";
-  const serverPaged = pagination && !fetchAllPages;
   const [page, setPage] = useState<number>(1);
-  const [pageSize, setPageSizeState] = useState<number>(() => readPageSize(configKey));
-  const [sort, setSort] = useState<SortState>(() => initialSort(config, config.columns));
-  const idField = config.idField ?? "id";
-
-  useEffect(() => {
-    setPageSizeState(readPageSize(configKey));
-    setSort(initialSort(config, config.columns));
-    setPage(1);
-  }, [configKey, config]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(`aila:datapage:${configKey}:page-size`, String(pageSize));
-    } catch {
-      // Storage may be unavailable in private or embedded contexts.
-    }
-  }, [configKey, pageSize]);
-
-  const updatePageSize = (size: number): void => {
-    if (!(PAGE_SIZE_OPTIONS as readonly number[]).includes(size)) return;
-    setPageSizeState(size);
-    setPage(1);
-  };
-
-  const changeScope = (id: string): void => {
+  const setScope = (id: string): void => {
     setScopeSel(id);
     setPage(1);
   };
 
   // One active value per configured filter. Any change resets to page 1.
   const [filterVals, setFilterVals] = useState<Record<string, FilterValue>>(() => initialFilters(filters));
-  useEffect(() => {
-    setFilterVals(initialFilters(config.filters ?? []));
-    setPage(1);
-  }, [configKey, config.filters]);
-  const clearFilters = (): void => {
-    setFilterVals({});
-    setPage(1);
-  };
   const setFilter = (name: string, value: string): void => {
     setFilterVals((cur) => ({ ...cur, [name]: value }));
     setPage(1);
@@ -275,6 +129,9 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
     setFilterVals((cur) => ({ ...cur, [name]: { ...asRange(cur[name]), [key]: value } }));
     setPage(1);
   };
+  const clientFilterActive = filters.some((f) => !f.server && filterHasValue(f, filterVals[f.name]));
+  const fetchAllPages = Boolean(config.fetchAllPages) || (pagination && clientFilterActive);
+  const serverPaged = pagination && !fetchAllPages;
   const pageUrl = (endpoint: string, n: number, size: number): string => {
     const sep = endpoint.includes("?") ? "&" : "?";
     return offsetParams
@@ -284,7 +141,7 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
   // Server-side filters go to the endpoint as query params so the backend
   // narrows the full dataset. Inputs are debounced ~250ms so a text search
   // issues one request per pause, not one per keystroke.
-  const [debouncedVals, setDebouncedVals] = useState<Record<string, FilterValue>>({});
+  const [debouncedVals, setDebouncedVals] = useState<Record<string, FilterValue>>(() => initialFilters(filters));
   useEffect(() => {
     const t = setTimeout(() => setDebouncedVals(filterVals), 250);
     return () => clearTimeout(t);
@@ -308,26 +165,33 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
   const itemsKey = config.itemsKey ?? "items";
   const fetchPage = serverPaged ? page : 1;
   const q = useQuery({
-    queryKey: ["datapage", endpoint, fetchPage, pageSize],
+    // The fourth key segment separates a 50-row server page from the full
+    // collection fetched for a client filter. Both retain the established
+    // ["datapage", endpoint, page] prefix used by live invalidation.
+    queryKey: ["datapage", endpoint, fetchPage, fetchAllPages ? "all" : "page"],
     queryFn: async () => {
-      const firstUrl = pageUrl(endpoint, fetchPage, serverPaged ? pageSize : FULL_PAGE);
+      const firstUrl = pageUrl(endpoint, fetchPage, serverPaged ? PAGE_SIZE : FULL_PAGE);
       // Offset-paginated endpoints report the true total in a sibling `meta`
-      // object; apiFetch unwraps to `data` and drops it, so read the full
-      // envelope there and let toRows find rows under `data`.
-      const first = await (serverPaged && offsetParams ? apiFetchEnvelope<unknown>(firstUrl) : apiFetch<unknown>(firstUrl));
+      // object; apiFetch unwraps to `data` and drops it, so retain the full
+      // envelope for both a single page and a full-collection scan.
+      const fetchJson = offsetParams ? apiFetchEnvelope<unknown> : apiFetch<unknown>;
+      const first = await fetchJson(firstUrl);
       const firstObj = fetchAllPages ? asRecord(first) : null;
-      const pages = firstObj ? readNum(firstObj, "pages") ?? 1 : 1;
+      const reportedTotal = firstObj ? envelopeTotal(first, FULL_PAGE, offsetParams) : null;
+      const pages = firstObj
+        ? readNum(firstObj, "pages") ?? Math.max(1, Math.ceil((reportedTotal ?? 0) / FULL_PAGE))
+        : 1;
       if (!firstObj || pages <= 1) return first;
       const rest = await Promise.all(
-        Array.from({ length: pages - 1 }, (_, i) => apiFetch<unknown>(pageUrl(endpoint, i + 2, FULL_PAGE))),
+        Array.from({ length: pages - 1 }, (_, i) => fetchJson(pageUrl(endpoint, i + 2, FULL_PAGE))),
       );
-      const restObjs = rest.map((p) => asRecord(p) ?? {});
-      const items = [firstObj, ...restObjs].flatMap((p) => readArray(p, itemsKey) ?? []);
-      return { ...firstObj, ...restObjs.at(-1), [itemsKey]: items };
+      const items = [first, ...rest].flatMap((payload) => toRows(payload, itemsKey));
+      return { ...firstObj, [itemsKey]: items };
     },
     enabled: Boolean(endpoint),
     retry: false,
     refetchInterval: 15000,
+    placeholderData: keepPreviousData,
   });
   const allRows = useMemo(() => toRows(q.data, config.itemsKey), [q.data, config.itemsKey]);
 
@@ -342,80 +206,84 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
     return { options: deriveOptions(allRows, f.name), loading: false };
   };
 
-  // A config with no explicit columns derives up to 8 scalar columns from the
-  // first fetched row so the table still renders something real.
-  const columns = useMemo<PageColumn[]>(() => {
-    if (config.columns.length) return config.columns;
-    const first = allRows[0];
-    if (!first) return [];
-    return Object.keys(first)
-      .filter((key) => first[key] === null || typeof first[key] !== "object")
-      .slice(0, 8)
-      .map((field) => ({ field, label: field.replace(/_/g, " ") }));
-  }, [config.columns, allRows]);
-
-  const numericFields = useMemo(() => {
-    const out = new Set<string>();
-    for (const column of columns) {
-      if (
-        column.numeric === true ||
-        column.kind === "cost" ||
-        allRows.some((row) => {
-          const value = row[column.field];
-          return typeof value === "number" && Number.isFinite(value);
-        })
-      ) {
-        out.add(column.field);
-      }
-    }
-    return out;
-  }, [columns, allRows]);
-
-  const activeSort = columns.some((column) => column.field === sort.field) ? sort : initialSort(config, columns);
-  const toggleSort = (field: string): void => {
-    setSort({
-      field,
-      direction: activeSort.field === field && activeSort.direction === "ascending" ? "descending" : "ascending",
-    });
-  };
-
   const filteredRows = useMemo(() => {
-    const active = (config.filters ?? []).filter((filter) => !filter.server && filterHasValue(filter, filterVals[filter.name]));
+    const active = (config.filters ?? []).filter((f) => !f.server && filterHasValue(f, filterVals[f.name]));
     if (active.length === 0) return allRows;
-    return allRows.filter((row) => active.every((filter) => matchFilter(filter, filterVals[filter.name], row)));
+    return allRows.filter((row) => active.every((f) => matchFilter(f, filterVals[f.name], row)));
   }, [allRows, config.filters, filterVals]);
 
-  const orderResetKey = `${endpoint}|${fetchPage}|${pageSize}|${JSON.stringify(filterVals)}`;
-  const ordered = useStableRowOrder(filteredRows, columns, activeSort, idField, orderResetKey);
-
-  // fetchAllPages slices the client-side filtered and stably sorted set; server
-  // pagination takes `total` from the envelope (or the fetched rows if absent).
+  // fetchAllPages slices the client-side filtered set; server pagination
+  // takes `total` from the envelope (or the fetched rows when absent).
   const { rows, total } = useMemo(() => {
     if (fetchAllPages) {
-      return { rows: ordered.rows.slice((page - 1) * pageSize, page * pageSize), total: ordered.rows.length };
+      return { rows: filteredRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total: filteredRows.length };
     }
-    const envTotal = pagination ? envelopeTotal(q.data, pageSize, offsetParams) : null;
-    return { rows: ordered.rows, total: envTotal ?? ordered.rows.length };
-  }, [fetchAllPages, pagination, offsetParams, ordered.rows, page, pageSize, q.data]);
-  const pageCount = pagination ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+    const envTotal = pagination ? envelopeTotal(q.data, PAGE_SIZE, offsetParams) : null;
+    return { rows: filteredRows, total: envTotal ?? filteredRows.length };
+  }, [fetchAllPages, pagination, offsetParams, filteredRows, page, q.data]);
+  const pageCount = pagination ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : 1;
 
+  // keepPreviousData can describe the old, larger collection while a requested
+  // page is in flight. Only a successful, non-placeholder response proves that
+  // the current page is now outside the collection.
   useEffect(() => {
-    setPage((current) => Math.min(current, pageCount));
-  }, [pageCount]);
+    if (!q.isSuccess || q.isFetching || q.isPlaceholderData || page <= pageCount) return;
+    setPage(pageCount);
+  }, [page, pageCount, q.dataUpdatedAt, q.isFetching, q.isPlaceholderData, q.isSuccess]);
+
+  // A config with no explicit columns derives up to 8 scalar columns from the
+  // first row so the table still renders something real.
+  const columns = useMemo<PageColumn[]>(() => {
+    if (config.columns.length) return config.columns;
+    const first = rows[0];
+    if (!first) return [];
+    return Object.keys(first)
+      .filter((k) => first[k] === null || typeof first[k] !== "object")
+      .slice(0, 8)
+      .map((k) => ({ field: k, label: k.replace(/_/g, " ") }));
+  }, [config.columns, rows]);
+  // Numeric columns get right alignment + tabular figures. Explicit numeric and
+  // cost columns always qualify. Otherwise require a real finite number in at
+  // least one loaded row, and allow only numeric or missing values elsewhere.
+  const numericFields = useMemo(() => {
+    const out = new Set<string>();
+    for (const c of columns) {
+      if (c.numeric === true || c.kind === "cost") {
+        out.add(c.field);
+        continue;
+      }
+      let sawFiniteNumber = false;
+      let allValuesNumeric = true;
+      for (const row of allRows) {
+        const value = row[c.field];
+        if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) continue;
+        if (typeof value === "number") {
+          if (!Number.isFinite(value)) {
+            allValuesNumeric = false;
+            break;
+          }
+          sawFiniteNumber = true;
+          continue;
+        }
+        if (typeof value === "string" && Number.isFinite(Number(value))) continue;
+        allValuesNumeric = false;
+        break;
+      }
+      if (allValuesNumeric && sawFiniteNumber) out.add(c.field);
+    }
+    return out;
+  }, [allRows, columns]);
 
   return {
     endpoint,
     activeScope,
     scopeParents,
-    setScope: changeScope,
-    isLoading: q.isLoading || waitingForScope,
-    isFetching: q.isFetching || scopeQ.isFetching,
-    isError: q.isError || scopeQ.isError,
-    error: q.error ?? scopeQ.error,
-    dataUpdatedAt: q.dataUpdatedAt,
-    refetch: async () => {
-      await Promise.all([scopeFrom ? scopeQ.refetch() : Promise.resolve(), q.refetch()]);
-    },
+    setScope,
+    isLoading: q.isLoading || (fetchAllPages && q.isPlaceholderData) || waitingForScope,
+    isFetching: q.isFetching,
+    isPlaceholderData: q.isPlaceholderData,
+    isError: scopeQ.isError || q.isError,
+    error: scopeQ.error ?? q.error,
     allRows,
     rows,
     total,
@@ -423,15 +291,8 @@ export function useDataRows(config: PageListConfig, configKey: string): DataRows
     numericFields,
     page,
     pageCount,
-    pageSize,
-    setPageSize: updatePageSize,
     setPage,
-    sort: activeSort,
-    toggleSort,
-    orderNeedsRefresh: ordered.orderNeedsRefresh,
-    reapplySort: ordered.reapplySort,
     filterVals,
-    clearFilters,
     setFilter,
     toggleFilter,
     setRangeFilter,

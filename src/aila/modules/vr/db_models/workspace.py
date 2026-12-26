@@ -5,7 +5,7 @@ Per D-49: a VRWorkspace groups related VRTargets under a thematic project
 scope for pattern promotion (D-43 GA-41) above the single-investigation
 level.
 
-Written by: POST /api/vr/workspaces.
+Written by: POST /vr/workspaces.
 Consumed by: workspace dashboard, target list per workspace, cross-target
 pattern surfacing, investigation creation flow.
 

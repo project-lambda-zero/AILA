@@ -492,7 +492,7 @@ def _loop_builder(phase: PhaseSpec, next_state: str) -> HandlerFn:
     # rejected by a phase whose allowed_servers lists only code-analysis
     # backends. A None gate (no phase restriction) already permits it.
     phase_servers = (
-        (*phase.allowed_servers, "knowledge")
+        (*phase.allowed_servers, "knowledge", "icuhub")
         if phase.allowed_servers
         else phase.allowed_servers
     )

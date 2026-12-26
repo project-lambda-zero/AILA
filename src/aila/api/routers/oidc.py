@@ -40,9 +40,10 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from aila.api.auth import (
+    AuthContext,
     issue_user_jwt,
     issue_user_refresh_token,
-    require_role,
+    require_user_or_api_key,
 )
 from aila.api.constants import JWT_ALGORITHM, ROLE_ADMIN, ROLE_OPERATOR, VALID_ROLES
 from aila.api.limiter import limiter
@@ -162,24 +163,6 @@ class OIDCProviderPublicResponse(BaseModel):
 def _secret_key_for_provider(provider_id: str) -> str:
     """SecretStore key used for a given provider id."""
     return f"client_secret_{provider_id}"
-
-
-async def _encrypt_client_secret(provider_id: str, plaintext: str) -> str:
-    """Encrypt and persist a provider's client_secret.
-
-    Returns the SecretRecord id stored on ``OIDCProviderRecord.client_secret_encrypted``.
-    Uses SecretStore.upsert_secret which handles encryption and record lifecycle.
-    """
-    store = SecretStore()
-    secret_key = _secret_key_for_provider(provider_id)
-    async with async_session_scope() as session:
-        record = await store.upsert_secret(
-            session,
-            scope=_OIDC_SECRET_SCOPE,
-            secret_key=secret_key,
-            plaintext=plaintext,
-        )
-        return record.id
 
 
 async def _decrypt_client_secret(provider: OIDCProviderRecord) -> str:
@@ -718,6 +701,13 @@ async def oidc_callback(
         user: UserRecord | None = result.first()
 
         if user is None:
+            # A team-less account would receive an unscoped (TEAM-06) token,
+            # so refuse before any row is created.
+            if provider.default_team_id is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="OIDC sign-in requires a team. Set a default team on this identity provider.",
+                )
             username = (name or email or oidc_sub).replace(" ", "_").lower()[:64]
             now = utc_now()
             # #36: resolve the IdP-issued role from the id_token claims
@@ -734,8 +724,7 @@ async def oidc_callback(
                 oidc_sub=oidc_sub,
                 role=provisioned_role,
                 # #36: bind the auto-provisioned user to the provider's
-                # configured team so it is scoped on first login. None keeps
-                # the prior behavior (god-tier, TEAM-06) but now explicitly.
+                # configured team so it is scoped on first login.
                 team_id=provider.default_team_id,
                 is_active=True,
                 created_at=now,
@@ -749,23 +738,18 @@ async def oidc_callback(
             )
         elif not user.is_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated")
+        elif user.team_id is None and user.role != ROLE_ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This account has no team. Ask an administrator to assign one before signing in with OIDC.",
+            )
 
         user_id = user.id
         role = user.role
-        user_team_id = getattr(user, "team_id", None)
+        user_team_id = user.team_id
 
-    # #36: the issued JWT must carry the user's team. Previously the team
-    # claim was omitted, so a team-assigned OIDC login received a god-tier
-    # (TEAM-06) token for its whole lifetime. With no team the token stays
-    # god-tier; log it so the grant does not pass silently.
-    if user_team_id is None:
-        _log.warning(
-            "OIDC user %s has no team -- token grants god-tier access "
-            "(TEAM-06). Set the provider default_team_id or assign a team "
-            "via user management to scope this account.",
-            user_id,
-        )
-
+    # The issued JWT carries the user's home team. NULL is reserved for a
+    # current home-less platform admin; regular users always carry a team.
     access_token, expires_in = issue_user_jwt(user_id, role, team_id=user_team_id)
     refresh_token = await issue_user_refresh_token(user_id, role, team_id=user_team_id)
 
@@ -791,10 +775,22 @@ async def oidc_callback(
 # ---------------------------------------------------------------------------
 
 
+async def _require_platform_admin(
+    ctx: AuthContext = Depends(require_user_or_api_key),
+) -> AuthContext:
+    """OIDC providers and client secrets are global control-plane state."""
+    if not ctx.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="OIDC provider management is restricted to platform administrators.",
+        )
+    return ctx
+
+
 _admin_router = APIRouter(
     prefix="",
     tags=["oidc"],
-    dependencies=[Depends(require_role(ROLE_ADMIN))],
+    dependencies=[Depends(_require_platform_admin)],
 )
 
 
@@ -825,13 +821,13 @@ async def list_providers() -> DataEnvelope[list[OIDCProviderResponse]]:
     return DataEnvelope(data=[_provider_to_response(p) for p in providers])
 
 
-@limiter.limit("60/minute")
 @_admin_router.post(
     "/providers",
     response_model=DataEnvelope[OIDCProviderResponse],
     status_code=status.HTTP_201_CREATED,
     summary="Create an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def create_provider(
     request: Request, body: OIDCProviderCreateRequest
 ) -> DataEnvelope[OIDCProviderResponse]:
@@ -840,7 +836,9 @@ async def create_provider(
 
     scopes_json = json.dumps(body.scopes) if body.scopes else '["openid","email","profile"]'
 
-    # Create the record first so we have a stable id for the secret key.
+    # The provider id is generated client-side, so the secret key is known before
+    # the row is written. Row and secret share one transaction: no committed
+    # provider ever references a missing or empty client secret.
     provider = OIDCProviderRecord(
         provider_name=body.provider_name,
         provider_type=body.provider_type,
@@ -848,46 +846,44 @@ async def create_provider(
         tenant_id=body.tenant_id,
         issuer_url=body.issuer_url,
         client_id=body.client_id,
-        client_secret_encrypted="",  # Filled after secret persisted
+        client_secret_encrypted="",  # Set to the SecretRecord id before commit
         scopes_json=scopes_json,
         is_enabled=body.is_enabled,
         default_team_id=body.default_team_id,
         created_at=utc_now(),
     )
 
+    store = SecretStore()
     async with async_session_scope() as session:
+        session.add(provider)
+        secret = await store.stage_secret(
+            session,
+            scope=_OIDC_SECRET_SCOPE,
+            secret_key=_secret_key_for_provider(provider.id),
+            plaintext=body.client_secret,
+        )
+        provider.client_secret_encrypted = secret.id
         session.add(provider)
         await session.commit()
         await session.refresh(provider)
-
-    secret_ref = await _encrypt_client_secret(provider.id, body.client_secret)
-
-    async with async_session_scope() as session:
-        fresh = await session.get(OIDCProviderRecord, provider.id)
-        if fresh is None:
-            raise HTTPException(status_code=500, detail="Provider vanished after create")
-        fresh.client_secret_encrypted = secret_ref
-        session.add(fresh)
-        await session.commit()
-        await session.refresh(fresh)
-        provider = fresh
 
     _invalidate_metadata_cache()
     return DataEnvelope(data=_provider_to_response(provider))
 
 
-@limiter.limit("60/minute")
 @_admin_router.put(
     "/providers/{provider_id}",
     response_model=DataEnvelope[OIDCProviderResponse],
     summary="Update an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def update_provider(
     request: Request,
     provider_id: str,
     body: OIDCProviderUpdateRequest,
 ) -> DataEnvelope[OIDCProviderResponse]:
     """Partial update. Only non-None fields are applied."""
+    store = SecretStore()
     async with async_session_scope() as session:
         provider = await session.get(OIDCProviderRecord, provider_id)
         if provider is None:
@@ -911,32 +907,29 @@ async def update_provider(
             provider.is_enabled = body.is_enabled
         if body.default_team_id is not None:
             provider.default_team_id = body.default_team_id
+        if body.client_secret is not None:
+            secret = await store.stage_secret(
+                session,
+                scope=_OIDC_SECRET_SCOPE,
+                secret_key=_secret_key_for_provider(provider_id),
+                plaintext=body.client_secret,
+            )
+            provider.client_secret_encrypted = secret.id
 
         session.add(provider)
         await session.commit()
         await session.refresh(provider)
 
-    if body.client_secret is not None:
-        secret_ref = await _encrypt_client_secret(provider_id, body.client_secret)
-        async with async_session_scope() as session:
-            fresh = await session.get(OIDCProviderRecord, provider_id)
-            if fresh is not None:
-                fresh.client_secret_encrypted = secret_ref
-                session.add(fresh)
-                await session.commit()
-                await session.refresh(fresh)
-                provider = fresh
-
     _invalidate_metadata_cache()
     return DataEnvelope(data=_provider_to_response(provider))
 
 
-@limiter.limit("60/minute")
 @_admin_router.delete(
     "/providers/{provider_id}",
     response_model=DataEnvelope[dict],
     summary="Delete an OIDC provider",
 )
+@limiter.limit("60/minute")
 async def delete_provider(
     request: Request, provider_id: str
 ) -> DataEnvelope[dict]:

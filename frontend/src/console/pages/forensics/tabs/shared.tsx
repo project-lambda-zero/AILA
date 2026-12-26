@@ -8,20 +8,37 @@ import type { JSX, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { useMutation } from "@tanstack/react-query";
+import { ArrowLeft, Download, X } from "lucide-react";
 
-import { downloadForensicsFile } from "../../../../api/forensics";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
+
+import { downloadForensicsFile, pathBaseName, retrieveImageFile } from "../../../../api/forensics";
+import type { EvidenceItem } from "../../../../api/forensics";
+import { ApiError } from "../../../../api/client";
 import { apiErrDetail, asRecord } from "../../../../api/parse";
-import { css } from "../../../css";
 import { toast } from "../../../toast";
-import { QueryState } from "../../../ui/QueryState";
-import { Panel } from "../../../ui/Panel";
-import { CtlBtn, KV } from "../panels";
+import { Field, Select } from "../formControls";
+import { CtlBtn, KV, Panel, rowRecordId } from "../panels";
 
 export interface TabProps {
   projectId: string;
   /** Sub-route callback shared with the page-level router (opens the
    *  Investigations drill-down via `section="inv:<id>"`). */
   onOpenInvestigation: (investigationId: string) => void;
+}
+
+/** Human-readable API detail without dumping an unparsed JSON error envelope. */
+export function forensicsErrorMessage(error: unknown): string {
+  const detail = apiErrDetail(error).trim();
+  try {
+    JSON.parse(detail);
+  } catch {
+    return detail;
+  }
+  return error instanceof ApiError ? `Request failed (HTTP ${error.status}).` : "Request failed.";
 }
 
 /** Loading / error / empty placeholder for a tab query, or `null` when the
@@ -33,18 +50,31 @@ export function queryState(
   endpoint: string,
   empty: boolean,
 ): JSX.Element | null {
-  if (!q.isLoading && !q.isError && !empty) return null;
-  const message = q.error instanceof Error ? q.error.message : "Request failed";
-  return (
-    <QueryState
-      loading={q.isLoading}
-      error={q.isError ? new Error(`Could not load ${endpoint}: ${message}`) : null}
-      empty={!q.isLoading && !q.isError && empty}
-      emptyTitle={emptyLabel}
-      emptyText="No records matched this view."
-      onRetry={q.isError ? () => { void q.refetch(); } : undefined}
-    />
+  if (q.isLoading) return (
+    <div className="forensics-empty-note gap-2" role="status">
+      <Spinner aria-hidden="true" />
+      <span>{"loading…"}</span>
+    </div>
   );
+  if (q.isError) {
+    const msg = forensicsErrorMessage(q.error);
+    return (
+      <Alert variant="destructive" className="forensics-empty-note forensics-query-error tone-err">
+        <AlertDescription className="forensics-query-error-message">could not load {endpoint}: {msg}</AlertDescription>
+        <AlertAction className="static">
+          <CtlBtn label="Retry" ariaLabel={`Retry ${endpoint}`} tone="accent" onClick={() => void q.refetch()} />
+        </AlertAction>
+      </Alert>
+    );
+  }
+  if (empty) return (
+    <Empty className="forensics-empty-note border-0">
+      <EmptyHeader>
+        <EmptyTitle>{emptyLabel}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
+  return null;
 }
 
 export const CONF_OPTIONS = [
@@ -53,10 +83,40 @@ export const CONF_OPTIONS = [
   { value: "high", label: "high (confirmed only)" },
 ];
 
+/** Select by stable record id and always resolve the newest object from the
+ * latest rows. Reconciliation runs only after a settled successful load so a
+ * transient loading/error state cannot discard the operator's selection. */
+export function useStableRowSelection<R extends object>(
+  rows: R[],
+  idOf: (row: R) => string,
+  reconcile: boolean,
+): {
+  selectedId: string | null;
+  selected: R | null;
+  toggleRow: (row: R) => void;
+  close: () => void;
+} {
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = selectedId === null ? null : rows.find((row) => rowRecordId(row, idOf) === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!reconcile || selectedId === null) return;
+    if (!rows.some((row) => rowRecordId(row, idOf) === selectedId)) setSelectedId(null);
+  }, [idOf, reconcile, rows, selectedId]);
+
+  return {
+    selectedId,
+    selected,
+    toggleRow: (row) => {
+      const id = rowRecordId(row, idOf);
+      setSelectedId((current) => (current === id ? null : id));
+    },
+    close: () => setSelectedId(null),
+  };
+}
+
 /** Uppercase section caption used above detail sub-blocks. */
-export const detailCaption = css(
-  "font-size:var(--text-meta,0.75rem);font-weight:600;line-height:1.4;color:var(--text-muted);margin:8px 0 4px;",
-);
+export const detailCaption = "forensics-detail-caption mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground";
 
 /** Download control: fetches `path` with the Bearer token, shows a pending
  * label while the request runs, and toasts the backend detail on failure. */
@@ -66,14 +126,12 @@ export function DownloadBtn({
   label,
   tone = "muted",
   disabled,
-  ariaLabel,
 }: {
   path: string;
   filename: string;
   label: string;
   tone?: "accent" | "muted";
   disabled?: boolean;
-  ariaLabel?: string;
 }): JSX.Element {
   const m = useMutation({
     mutationFn: () => downloadForensicsFile(path, filename),
@@ -81,14 +139,89 @@ export function DownloadBtn({
   });
   return (
     <CtlBtn
-      label={m.isPending ? "downloading\u2026" : label}
+      label={<><Download aria-hidden="true" />{m.isPending ? "downloading…" : label}</>}
       title={filename}
-      ariaLabel={ariaLabel}
       tone={tone}
       onClick={() => m.mutate()}
       disabled={disabled || m.isPending}
     />
   );
+}
+
+/** Extract an in-image path from a disk image and save it locally. Success
+ * and failure both surface as toasts. */
+function useExtractFile(projectId: string) {
+  return useMutation({
+    mutationFn: ({ virtualPath, evidenceId }: { virtualPath: string; evidenceId: string | null }) =>
+      retrieveImageFile(projectId, virtualPath, evidenceId),
+    onSuccess: (name) => toast.success(`saved ${name}`),
+    onError: (e) => toast.fail("extract", apiErrDetail(e)),
+  });
+}
+
+/** Extract control for an in-image path. Renders nothing when the project has
+ * no disk image. With several images it adds a picker; the chosen image's id
+ * is sent as `evidence_id`, otherwise the backend uses the only image. */
+export function ExtractBtn({
+  projectId,
+  virtualPath,
+  diskImages,
+}: {
+  projectId: string;
+  virtualPath: string;
+  diskImages: EvidenceItem[];
+}): JSX.Element | null {
+  const [chosen, setChosen] = useState("");
+  const m = useExtractFile(projectId);
+  const first = diskImages[0];
+  if (first === undefined) return null;
+  const selected = diskImages.find((i) => i.id === chosen) ?? first;
+  const multi = diskImages.length > 1;
+  const trimmed = virtualPath.trim();
+  return (
+    <>
+      {multi ? (
+        <Select
+          ariaLabel="Evidence image for extraction"
+          value={selected.id}
+          onChange={setChosen}
+          options={diskImages.map((i) => ({ value: i.id, label: pathBaseName(i.file_path) ?? i.file_path }))}
+        />
+      ) : null}
+      <CtlBtn
+        label={m.isPending ? "extracting\u2026" : "extract"}
+        title="save this in-image path to a local file"
+        onClick={() => m.mutate({ virtualPath: trimmed, evidenceId: multi ? selected.id : null })}
+        disabled={trimmed === "" || m.isPending}
+      />
+    </>
+  );
+}
+
+const RECORD_NAME_FIELDS = [
+  "display_name",
+  "name",
+  "title",
+  "file_path",
+  "question_text",
+  "question",
+  "description",
+  "path",
+  "executable",
+  "artifact_type",
+  "event_type",
+  "reason",
+] as const;
+
+function existingRecordName(row: unknown): string | null {
+  const record = asRecord(row);
+  if (!record) return null;
+  for (const field of RECORD_NAME_FIELDS) {
+    const value = record[field];
+    if (typeof value === "string" && value.trim() !== "") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return null;
 }
 
 export function TableWithDetail<R>({
@@ -98,6 +231,7 @@ export function TableWithDetail<R>({
   filters,
   table,
   detail,
+  detailId,
   onClose,
   detailRenderer,
 }: {
@@ -107,68 +241,79 @@ export function TableWithDetail<R>({
   filters?: ReactNode;
   table: ReactNode;
   detail: R | null;
+  detailId: string | null;
   onClose: () => void;
   detailRenderer?: (row: R) => ReactNode;
 }): JSX.Element {
   const showDetail = detail !== null && detail !== undefined;
   const rootRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const detailRef = useRef<HTMLDivElement>(null);
-  const hadDetail = useRef(false);
-  const [singlePane, setSinglePane] = useState(false);
-
+  const backRef = useRef<HTMLButtonElement>(null);
+  const returnFocusId = useRef<string | null>(null);
   useEffect(() => {
-    const node = rootRef.current;
-    if (!node) return;
-    const update = (width: number) => setSinglePane(width < 760);
-    update(node.getBoundingClientRect().width);
-    if (typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver((entries) => update(entries[0]?.contentRect.width ?? node.clientWidth));
-      observer.observe(node);
-      return () => observer.disconnect();
+    if (showDetail) {
+      returnFocusId.current = detailId;
+      if (window.matchMedia?.("(max-width: 900px)").matches) backRef.current?.focus({ preventScroll: true });
+      return;
     }
-    const onResize = () => update(node.clientWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  useEffect(() => {
-    if (showDetail && singlePane && !hadDetail.current) detailRef.current?.focus();
-    if (!showDetail && hadDetail.current) listRef.current?.focus();
-    hadDetail.current = showDetail;
-  }, [showDetail, singlePane]);
-
+    const focusId = returnFocusId.current;
+    returnFocusId.current = null;
+    if (!focusId) return;
+    const row = Array.from(rootRef.current?.querySelectorAll<HTMLTableRowElement>("tr[data-row-id]") ?? [])
+      .find((candidate) => candidate.dataset.rowId === focusId);
+    row?.focus({ preventScroll: true });
+  }, [detailId, showDetail]);
+  const recordName = showDetail ? existingRecordName(detail) : null;
+  const identity = (
+    <span className="forensics-detail-identity">
+      <span className="forensics-detail-name">{recordName ?? "Record details"}</span>
+      <span className="forensics-detail-id">ID {detailId?.trim() || "Not recorded"}</span>
+    </span>
+  );
   return (
-    <div ref={rootRef} style={css("flex:1;min-height:0;min-width:0;display:flex;gap:12px;flex-direction:column;")}>
-      {filters ? (
-        <div
-          style={css(
-            "display:flex;flex-wrap:wrap;gap:12px;align-items:end;padding:12px;border:1px solid var(--border);border-radius:var(--radius-md,3px);background:var(--surface-card);",
-          )}
-        >
-          {filters}
+    <div className="forensics-table-detail" ref={rootRef}>
+      {filters ? <div className="forensics-filters">{filters}</div> : null}
+      <div className={`forensics-table-detail-body${showDetail ? " has-detail" : ""}`}>
+        <div className="forensics-table-list">
+          <Panel title={title} tag={tag} right={right}>
+            {table}
+          </Panel>
         </div>
-      ) : null}
-      <div
-        style={css(
-          `flex:1;min-height:0;min-width:0;display:grid;grid-template-columns:${showDetail && !singlePane ? "repeat(2,minmax(0,1fr))" : "minmax(0,1fr)"};gap:12px;align-items:stretch;`,
-        )}
-      >
-        {!showDetail || !singlePane ? (
-          <div ref={listRef} tabIndex={-1} style={css("min-width:0;min-height:0;display:flex;")}>
-            <Panel title={title} eyebrow={tag || undefined} actions={right} className="forensics-panel">
-              {table}
-            </Panel>
-          </div>
-        ) : null}
         {showDetail ? (
-          <div ref={detailRef} tabIndex={-1} style={css("min-width:0;min-height:0;display:flex;")}>
-            <Panel title={`${title} details`} actions={<CtlBtn label="Back to list" onClick={onClose} />} className="forensics-panel">
-              {detailRenderer && detail
-                ? detailRenderer(detail)
-                : detail
-                  ? <KV entries={Object.entries(asRecord(detail) ?? {})} />
-                  : null}
+          <div className="forensics-table-detail-pane">
+            <Panel
+              title={identity}
+              right={
+                <span className="forensics-detail-actions">
+                  <Button
+                    ref={backRef}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="forensics-detail-back"
+                    onClick={onClose}
+                  >
+                    <ArrowLeft aria-hidden="true" />
+                    Back to list
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="forensics-detail-close"
+                    aria-label="Close detail"
+                    title="Close detail"
+                    onClick={onClose}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                </span>
+              }
+            >
+              {detailRenderer ? (
+                detailRenderer(detail)
+              ) : (
+                <KV entries={Object.entries(asRecord(detail) ?? {})} />
+              )}
             </Panel>
           </div>
         ) : null}
@@ -179,9 +324,8 @@ export function TableWithDetail<R>({
 
 export function FilterField({ label, children }: { label: string; children: ReactNode }): JSX.Element {
   return (
-    <label style={css("display:flex;flex:1 1 10rem;flex-direction:column;gap:4px;min-width:min(100%,8rem);max-width:100%;font-size:var(--text-body,0.875rem);")}>
-      <span style={css("font-weight:600;line-height:1.4;color:var(--text-muted);")}>{label}</span>
-      {children}
-    </label>
+    <div className="forensics-filter-field">
+      <Field label={label}>{children}</Field>
+    </div>
   );
 }

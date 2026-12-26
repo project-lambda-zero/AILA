@@ -1,10 +1,10 @@
 /** Widget subsystem contract (req 32).
  *
- * A widget is a small, read-only surface that renders live platform state. The
- * host (`WidgetHost`) measures the shell and presents the same stable widget
- * instances in side docks or a reflowable list; each widget component renders
- * BODY content only and reads its own live data source. The persisted layout
- * (`WidgetLayout`) is a client-owned array stored verbatim through
+ * A widget is a compact surface that renders live platform state. When an
+ * operator explicitly enables one, the host positions its ConsoleWindow around
+ * the focused workstream using the live shell geometry; each widget component
+ * renders BODY content only and reads its own live data source. The persisted
+ * layout (`WidgetLayout`) is a client-owned array stored verbatim through
  * `PUT /widgets/layout`. */
 
 import type { JSX } from "react";

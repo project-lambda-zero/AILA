@@ -36,7 +36,9 @@ describe("VR PDF report export", () => {
       if (url.pathname === "/vr/investigations/inv-1/report.pdf" && init?.method === "POST") {
         return json({ data: { task_id: "task-1", status: "queued" } }, 202);
       }
-      if (url.pathname === "/tasks/task-1" && !init?.method) return json({ status: "done", error: null });
+      if (url.pathname === "/tasks/task-1" && !init?.method) {
+        return json({ data: { status: "done", error: null }, error: null, meta: {} });
+      }
       if (url.pathname === "/tasks/task-1/result") return json({ data: { filename: "investigation.pdf" } });
       if (url.pathname === "/tasks/task-1/artifact") {
         return new Response("%PDF-1.4", {
@@ -70,7 +72,9 @@ describe("VR PDF report export", () => {
       if (url.pathname === "/vr/investigations/inv-1/report.pdf" && init?.method === "POST") {
         return json({ data: { task_id: "task-failed", status: "queued" } }, 202);
       }
-      if (url.pathname === "/tasks/task-failed") return json({ status: "failed", error: "Report writer unavailable" });
+      if (url.pathname === "/tasks/task-failed") {
+        return json({ data: { status: "failed", error: "Report writer unavailable" }, error: null, meta: {} });
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);

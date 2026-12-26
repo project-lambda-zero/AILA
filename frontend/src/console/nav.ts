@@ -48,6 +48,7 @@ export const MODULES: ModuleDef[] = [
       page("patterns"),
       page("disclosures"),
       page("fuzz campaigns"),
+      page("fuzz proposals"),
     ],
   },
   {
@@ -78,6 +79,12 @@ export const MODULES: ModuleDef[] = [
     pages: [page("projects")],
   },
   {
+    id: "pentest",
+    label: "Agent Endpoint Tests",
+    noun: "endpoint tests",
+    pages: [{ id: "assessments", label: "Agent Endpoint Tests", href: null }, page("campaigns"), page("live settings")],
+  },
+  {
     id: "malware",
     label: "malware analysis",
     noun: "investigations",
@@ -97,10 +104,14 @@ export const MODULES: ModuleDef[] = [
   },
 ];
 
+export function moduleLabel(moduleId: string): string {
+  return MODULES.find((module) => module.id === moduleId)?.label ?? moduleId;
+}
+
 /** Collapsible ADMIN SETTINGS categories -- verbatim from the mock adminCats. */
 export const ADMIN_CATS: { cat: string; items: string[] }[] = [
   { cat: "access", items: ["users", "teams", "teams cross-view", "cross-team heatmap", "api keys", "oidc providers"] },
-  { cat: "operations", items: ["ops war room", "lifecycle", "eval benchmarks", "eval suites", "reconcile", "task queue", "queue depth", "dead letter", "health", "automation", "automation actions", "workflows", "scheduled reports", "mcp instances", "mcp servers", "mcp call log", "icuhub", "eval calibrators", "calibration proposals"] },
+  { cat: "operations", items: ["operations", "ops war room", "lifecycle", "eval benchmarks", "eval suites", "reconcile", "task queue", "queue depth", "dead letter", "health", "automation", "automation actions", "workflows", "scheduled reports", "mcp instances", "mcp servers", "mcp call log", "eval calibrators", "calibration proposals"] },
   { cat: "platform", items: ["dashboard", "global search", "systems", "sessions", "specialist agents", "persona routing", "prompts", "prompt aliases", "platform corpus", "knowledge", "sandbox", "widget layout", "onboarding"] },
   { cat: "cost & reporting", items: ["cost"] },
   { cat: "data & config", items: ["config", "tools", "finding states"] },
@@ -110,4 +121,11 @@ export const ADMIN_CATS: { cat: string; items: string[] }[] = [
 /** Admin rail entries restricted to god-tier admins (admin with no team, as
  * the backend's TEAM-06 deny-default requires). LeftRail hides these for
  * anyone else; the pages themselves also gate. */
-export const GOD_TIER_ADMIN_ITEMS: readonly string[] = ["reconcile", "cross-team heatmap", "icuhub"];
+export const GOD_TIER_ADMIN_ITEMS: readonly string[] = [
+  "ops war room",
+  "task queue",
+  "queue depth",
+  "dead letter",
+  "reconcile",
+  "cross-team heatmap",
+];

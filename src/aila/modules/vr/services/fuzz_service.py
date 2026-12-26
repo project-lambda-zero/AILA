@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import posixpath
 import shlex
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -63,6 +65,7 @@ from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import SenderKind
 from aila.platform.contracts.mcp_payload import PayloadKind
 from aila.platform.exceptions import AILAError
+from aila.platform.services.investigation_cost import replace_investigation_cost_stream
 from aila.platform.services.ssh import SSHService
 from aila.platform.uow import UnitOfWork
 from aila.storage.db_models import ManagedSystemRecord
@@ -501,6 +504,51 @@ def _get_registry() -> ConfigRegistry:
     if _registry is None:
         _registry = ConfigRegistry()
     return _registry
+
+
+async def _resolve_fuzz_infra_cost_per_hour() -> float:
+    """Resolve the accounting rate without silently losing fuzz charges."""
+    try:
+        raw = await _get_registry().get("vr", "fuzz_infra_cost_per_hour_usd")
+        rate = 0.0 if raw is None else float(raw)
+    except (OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError) as exc:
+        raise FuzzServiceError(
+            f"Could not resolve vr/fuzz_infra_cost_per_hour_usd: {exc}",
+        ) from exc
+    if not math.isfinite(rate) or rate < 0.0:
+        raise FuzzServiceError(
+            "vr/fuzz_infra_cost_per_hour_usd must be finite and non-negative",
+        )
+    return rate
+
+
+async def _materialize_fuzz_investigation_cost(
+    session: Any,
+    source_investigation_id: str | None,
+    *,
+    hourly_rate: float,
+    now: datetime,
+) -> None:
+    """Recompute all linked campaigns inside the campaign write transaction."""
+    if not source_investigation_id:
+        return
+    campaigns = (await session.exec(
+        _select(VRFuzzCampaignRecord).where(
+            VRFuzzCampaignRecord.source_investigation_id == source_investigation_id,
+        ),
+    )).all()
+    total_hours = 0.0
+    for campaign in campaigns:
+        if campaign.started_at is None:
+            continue
+        end = campaign.stopped_at or now
+        total_hours += max(0.0, (end - campaign.started_at).total_seconds()) / 3600.0
+    await replace_investigation_cost_stream(
+        session,
+        source_investigation_id,
+        "fuzz_infra",
+        total_hours * hourly_rate,
+    )
 
 
 async def _resolve_coverage_delta_threshold() -> float:
@@ -1116,6 +1164,7 @@ class FuzzCampaignService:
             except ValueError:
                 continue
 
+        hourly_rate = await _resolve_fuzz_infra_cost_per_hour()
         async with UnitOfWork() as uow:
             record = (await uow.session.exec(
                 _select(VRFuzzCampaignRecord).where(
@@ -1137,6 +1186,12 @@ class FuzzCampaignService:
                 record.started_at = now
             record.last_progress_at = now
             record.updated_at = now
+            await _materialize_fuzz_investigation_cost(
+                uow.session,
+                record.source_investigation_id,
+                hourly_rate=hourly_rate,
+                now=now,
+            )
             await uow.session.commit()
             await uow.session.refresh(record)
 
@@ -1204,6 +1259,7 @@ class FuzzCampaignService:
         else:
             outcome = "no-remote-pid"
 
+        hourly_rate = await _resolve_fuzz_infra_cost_per_hour()
         async with UnitOfWork() as uow:
             record = (await uow.session.exec(
                 _select(VRFuzzCampaignRecord).where(
@@ -1219,6 +1275,12 @@ class FuzzCampaignService:
             if record.stopped_at is None:
                 record.stopped_at = now
             record.updated_at = now
+            await _materialize_fuzz_investigation_cost(
+                uow.session,
+                record.source_investigation_id,
+                hourly_rate=hourly_rate,
+                now=now,
+            )
             await uow.session.commit()
             await uow.session.refresh(record)
             summary = _campaign_record_to_summary(record)
@@ -1280,6 +1342,7 @@ class FuzzCampaignService:
         # so the ConfigRegistry lookup (async, may hit its own session)
         # never races the fuzz-campaign SELECT ... FOR UPDATE below.
         coverage_delta_threshold = await _resolve_coverage_delta_threshold()
+        hourly_rate = await _resolve_fuzz_infra_cost_per_hour()
         # State captured for post-commit feedback emit. Populated below
         # when the patch decision crosses the coverage-delta threshold
         # on a campaign that is linked back to a source investigation.
@@ -1383,6 +1446,12 @@ class FuzzCampaignService:
                 # gets a sparkline without a separate POST loop.
                 if telemetry_changed:
                     _record_telemetry_snapshot(uow, record, now)
+                await _materialize_fuzz_investigation_cost(
+                    uow.session,
+                    record.source_investigation_id,
+                    hourly_rate=hourly_rate,
+                    now=now,
+                )
                 await uow.session.commit()
                 await uow.session.refresh(record)
             summary = _campaign_record_to_summary(record)

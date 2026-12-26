@@ -15,7 +15,7 @@ function renderPanel() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <EvidenceGraphPanel pane={{}} invId="inv-1" />
+      <EvidenceGraphPanel pane={{ focused: false }} invId="inv-1" />
     </QueryClientProvider>,
   );
 }

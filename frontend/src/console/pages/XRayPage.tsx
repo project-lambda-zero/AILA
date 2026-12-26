@@ -1,5 +1,19 @@
-import { useMemo, useState, type JSX } from "react";
+import { useCallback, useMemo, useState, type JSX } from "react";
 
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import {
   useBranches,
   useDispatch,
@@ -14,11 +28,11 @@ import {
   useToggleFavorite,
 } from "../../api/hooks";
 import type { Branch, DispatchState, Hypothesis, LedgerRow, McpCall, Message } from "../../api/types";
+import { apiErrDetail } from "../../api/parse";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
 import { shortCaseId } from "../ids";
-import { QueryState } from "../ui/QueryState";
 import { ConsoleWindow } from "../window";
-import { RecordContext, StatusStrip, ViewTabs } from "./xray/chrome";
+import { StatusStrip } from "./xray/chrome";
 import { nodeStateOf } from "./xray/dispatch";
 import { parseView } from "./xray/layout";
 import { CommandPalette, KeymapHelp, shellCommands, type PalCmd } from "./xray/Overlays";
@@ -34,14 +48,19 @@ import { OracleView } from "./xray/vr/OracleView";
 import { OverviewView } from "./xray/vr/OverviewView";
 import { RecordsView } from "./xray/vr/RecordsView";
 import { SteeringBar } from "./xray/vr/SteeringBar";
+import type { VrControl } from "./xray/vr/TurnsPanel";
+
+// Backend InvestigationStatus lifecycle (aila.platform.contracts.enums). Page-only loading,
+// error, unknown, and unrecognized statuses are read-only and never expose run commands.
+const KNOWN_INVESTIGATION_STATUSES: readonly string[] = ["created", "running", "paused", "completed", "failed", "abandoned", "stalled"];
 
 /*
  * XRayPage -- faithful port of "VR Investigation - X-Ray.dc.html". A five-layout
  * multi-panel analysis workspace over one VR investigation, switched by the
- * accessible view tabs or number keys 1-5:
+ * status-bar buttons or number keys 1-5:
  *   1 OVERVIEW -> the multi-agent TURNS stream
  *   2 RECORDS  -> LEDGER + LEDGER ENTRY + HYPOTHESES + HYPOTHESIS
- *   3 GRAPHS   -> DISPATCH HUB + evidence snapshot + branch lanes
+ *   3 GRAPHS   -> DISPATCH HUB node graph + branch lanes
  *   4 ORACLE   -> ORACLE requests + DISPATCH HUB gate + MCP CALLS + DETAIL
  *   5 FINDING  -> FINDING + REACHABILITY + PROOF OF CONCEPT + CRASH
  * Every data-backed panel reads the live /vr investigation, branches,
@@ -54,16 +73,19 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const invId = investigationId ?? null;
 
   const inv = useInvestigation(invId);
-  const branches = useBranches(invId);
-  const hyps = useHypotheses(invId);
-  const msgs = useMessages(invId);
-  const post = usePostMessage(invId);
-  const dispatch = useDispatch(invId);
-  const ledgerRows = useLedger(invId);
-  const mcpCallLog = useMcpCalls(invId);
-  const control = useInvestigationControl(invId);
-  const favorite = useToggleFavorite(invId);
-  const narrative = useGenerateNarrative(invId);
+  // Resolve the bound entity before starting any dependent reads or mutations.
+  // A successful response for a different id is not proof that this deep link exists.
+  const liveId = inv.isSuccess && invId !== null && inv.data?.id === invId ? invId : null;
+  const branches = useBranches(liveId);
+  const hyps = useHypotheses(liveId);
+  const msgs = useMessages(liveId);
+  const post = usePostMessage(liveId);
+  const dispatch = useDispatch(liveId);
+  const ledgerRows = useLedger(liveId);
+  const mcpCallLog = useMcpCalls(liveId);
+  const control = useInvestigationControl(liveId);
+  const favorite = useToggleFavorite(liveId);
+  const narrative = useGenerateNarrative(liveId);
 
   const [openDrawer, setOpenDrawer] = useState<string | null>(null);
   const [openTurn, setOpenTurn] = useState<string | null>(null);
@@ -71,19 +93,48 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const [showAudit, setShowAudit] = useState(false);
   const [hypSel, setHypSel] = useState<Hypothesis | null>(null);
   const [detail, setDetail] = useState<DetailItem | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"reset" | "re-enqueue" | null>(null);
 
-  const invStatus = (inv.data?.status ?? "").toLowerCase();
-  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: invStatus, control, onNavigate });
+  // Loading, rejected, unbound, statusless, and unrecognized details are never live runs.
+  const detailStatus = inv.isError
+    ? "error"
+    : !invId
+      ? "unknown"
+      : inv.isPending
+        ? "loading"
+        : inv.isSuccess && liveId === null
+          ? "error"
+          : (inv.data?.status ?? "").toLowerCase() || "unknown";
+  const detailActive = KNOWN_INVESTIGATION_STATUSES.includes(detailStatus);
+  const knownLoaded = liveId !== null && inv.isSuccess && inv.data !== undefined && detailActive;
+  const invRunning = knownLoaded && detailStatus === "running";
+  const isPaused = knownLoaded && detailStatus === "paused";
+  const guardedControl: VrControl = {
+    isPending: control.isPending,
+    isError: control.isError,
+    isSuccess: control.isSuccess,
+    error: control.error,
+    variables: control.variables,
+    data: control.data,
+    mutate: (action: string) => {
+      const allowed = action === "pause" ? invRunning : action === "resume" ? isPaused : knownLoaded;
+      if (allowed) control.mutate(action);
+    },
+  };
+  const shell = useXRayShell({ view, panes: VR_LAYOUT_PANES, status: detailStatus, controllable: invRunning || isPaused, control: guardedControl, onNavigate });
 
-  const branchList: Branch[] = branches.data ?? [];
+  const branchList: Branch[] = useMemo(() => branches.data ?? [], [branches.data]);
   const branchMap = useMemo(() => {
     const map = new Map<string, Branch>();
     for (const b of branchList) map.set(b.id, b);
     return map;
   }, [branchList]);
-  const resolvePersona = (m: Message): Persona => personaOf(m, branchMap, VR_PERSONA_RULES);
+  const resolvePersona = useCallback(
+    (m: Message): Persona => personaOf(m, branchMap, VR_PERSONA_RULES),
+    [branchMap],
+  );
 
-  const allMsgs: Message[] = msgs.data ?? [];
+  const allMsgs: Message[] = useMemo(() => msgs.data ?? [], [msgs.data]);
   const turnGroups: Message[][] = useMemo(() => groupTurns(allMsgs), [allMsgs]);
   const recentMsgs: Message[] = useMemo(() => newestFirst(allMsgs), [allMsgs]);
   const mcpCalls = useMemo(
@@ -104,7 +155,6 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const dispatchState: DispatchState | undefined = dispatch.data;
   const visitedSet = useMemo(() => new Set(dispatchState?.visited ?? []), [dispatchState]);
   const currentSet = useMemo(() => new Set(dispatchState?.current ?? []), [dispatchState]);
-  const invRunning = !["completed", "failed", "cancelled"].includes(invStatus);
   const nodeState = (id: string) => nodeStateOf(id, { invRunning, visited: visitedSet, current: currentSet, branchCount: branchList.length });
 
   // Real append-only investigation ledger; oracle requests are its kind=request
@@ -124,14 +174,13 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const visibleLedger = showAudit ? ledgerData : narrativeLedger;
   const mcpData: McpCall[] = mcpCallLog.data ?? [];
 
-  const caseId = invId ? shortCaseId("vr", invId) : "Unavailable";
+  const caseId = invId ? shortCaseId("vr", invId) : "--";
   const target = inv.data?.title ?? "investigation";
   const promoted = branchList.filter((b) => b.promoted).length;
   const turnCount = inv.data?.message_count ?? allMsgs.length;
-  const isPaused = invStatus === "paused";
 
   const doExport = (): void => {
-    if (!invId) return;
+    if (!invId || !knownLoaded) return;
     const blob = new Blob(
       [JSON.stringify({ investigation: inv.data, messages: allMsgs, ledger: ledgerData, dispatch: dispatchState }, null, 2)],
       { type: "application/json" },
@@ -144,50 +193,83 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
     URL.revokeObjectURL(url);
   };
   const doReset = (): void => {
-    if (!invId) return;
-    if (window.confirm("Hard-reset this investigation? This permanently deletes all messages, outcomes, and non-root branches. No undo.")) {
-      control.mutate("reset");
-    }
+    if (knownLoaded) setConfirmAction("reset");
   };
   const doReenqueue = (): void => {
-    if (!invId) return;
-    if (window.confirm("Re-enqueue this investigation? Clears all prior cursors, cancels queued/running tasks, and dispatches a fresh run from CREATED. No checkpoint is resumed. No undo.")) {
-      control.mutate("re-enqueue");
-    }
+    if (knownLoaded) setConfirmAction("re-enqueue");
   };
 
   /* -------------------------------- layouts ------------------------------ */
 
   const { pv } = shell;
-  const loading = inv.isLoading || msgs.isLoading;
-  const hasBlockingError = (!inv.data && inv.isError) || (!msgs.data && msgs.isError);
-  const hasStaleError = Boolean((inv.data && inv.isError) || (msgs.data && msgs.isError));
-  const blockingError = inv.error ?? msgs.error;
-  const retryData = (): void => {
-    void inv.refetch();
-    void msgs.refetch();
-  };
+  const feedFailures = [
+    { label: "messages", query: msgs },
+    { label: "branches", query: branches },
+    { label: "hypotheses", query: hyps },
+    { label: "dispatch", query: dispatch },
+    { label: "ledger", query: ledgerRows },
+    { label: "MCP calls", query: mcpCallLog },
+  ].filter((feed) => feed.query.isError);
+  const loading = inv.isLoading || msgs.isLoading || branches.isLoading || hyps.isLoading || dispatch.isLoading || ledgerRows.isLoading || mcpCallLog.isLoading;
   let body: JSX.Element;
 
   if (!invId) {
-    body = <QueryState empty emptyTitle="No investigation bound" emptyText="Open an investigation from the console to inspect its reasoning, evidence, and next actions." />;
+    body = (
+      <Empty className="border-0">
+        <EmptyHeader><EmptyTitle>No investigation bound</EmptyTitle><EmptyDescription>Open one from the console.</EmptyDescription></EmptyHeader>
+      </Empty>
+    );
+  } else if (inv.isError) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Could not load investigation.</AlertTitle>
+          <AlertDescription className="break-words">{apiErrDetail(inv.error)}</AlertDescription>
+          <AlertAction><Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>Retry</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  } else if (inv.isSuccess && liveId === null) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Investigation not found.</AlertTitle>
+          <AlertDescription className="break-words">The response did not match the requested investigation "{invId}". No investigation actions are available.</AlertDescription>
+          <AlertAction><Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { void inv.refetch(); }} disabled={inv.isFetching}>Retry</Button></AlertAction>
+        </Alert>
+      </div>
+    );
+  } else if (feedFailures.length > 0) {
+    body = (
+      <div className="flex flex-1 items-center justify-center">
+        <Alert variant="destructive" className="m-5 max-w-xl">
+          <AlertTitle>Could not load investigation data.</AlertTitle>
+          <AlertDescription className="break-words">{feedFailures.map((feed) => `${feed.label}: ${apiErrDetail(feed.query.error)}`).join("; ")}</AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="destructive" size="sm" data-tone="err" onClick={() => { for (const feed of feedFailures) void feed.query.refetch(); }} disabled={feedFailures.some((feed) => feed.query.isFetching)}>Retry investigation data</Button>
+          </AlertAction>
+        </Alert>
+      </div>
+    );
   } else if (loading) {
-    body = <QueryState loading />;
-  } else if (hasBlockingError) {
-    body = <QueryState error={blockingError ?? "The investigation data could not be loaded."} onRetry={retryData} />;
+    body = <div role="status" className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"><Spinner /> loading investigation…</div>;
   } else if (view === "overview") {
     body = (
       <OverviewView
         turns={{
           pane: pv("transcript"),
           inv: inv.data,
-          invId,
+          actionsEnabled: knownLoaded,
           caseId,
           target,
-          control,
-          onNarrative: () => narrative.mutate(),
+          control: guardedControl,
+          onNarrative: () => {
+            if (knownLoaded) narrative.mutate();
+          },
           narrativePending: narrative.isPending,
-          onFavorite: () => favorite.mutate(),
+          onFavorite: () => {
+            if (knownLoaded) favorite.mutate();
+          },
           invRunning,
           isPaused,
           messageCount: allMsgs.length,
@@ -261,30 +343,26 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   // same investigation controls as the turns toolbar.
   const palCommands: PalCmd[] = shellCommands(view, VR_LAYOUT_PANES, shell, onNavigate);
   const palHasOutcome = (inv.data?.outcome_count ?? 0) > 0;
-  palCommands.push({ group: "run", label: isPaused ? "resume investigation" : "pause investigation", hint: "p", run: () => control.mutate(isPaused ? "resume" : "pause") });
-  if (palHasOutcome) {
-    palCommands.push({ group: "run", label: "generate narrative", run: () => narrative.mutate() });
-    palCommands.push({ group: "run", label: "re-verify outcome", run: () => control.mutate("verify") });
+  if (knownLoaded) {
+    if (invRunning || isPaused) {
+      palCommands.push({ group: "run", label: isPaused ? "resume investigation" : "pause investigation", hint: "p", run: () => guardedControl.mutate(isPaused ? "resume" : "pause") });
+    }
+    if (palHasOutcome) {
+      palCommands.push({ group: "run", label: "generate narrative", run: () => narrative.mutate() });
+      palCommands.push({ group: "run", label: "re-verify outcome", run: () => guardedControl.mutate("verify") });
+    }
+    palCommands.push({ group: "run", label: "export report (json)", run: doExport });
+    palCommands.push({ group: "run", label: inv.data?.is_favorite ? "unfavorite" : "favorite", run: () => favorite.mutate() });
+    palCommands.push({ group: "run", label: "reset investigation", run: doReset });
+    palCommands.push({ group: "run", label: "re-enqueue investigation", run: doReenqueue });
   }
-  palCommands.push({ group: "run", label: "export report (json)", run: doExport });
-  palCommands.push({ group: "run", label: inv.data?.is_favorite ? "unfavorite" : "favorite", run: () => favorite.mutate() });
-  palCommands.push({ group: "run", label: "reset investigation", run: doReset });
-  palCommands.push({ group: "run", label: "re-enqueue investigation", run: doReenqueue });
 
   /* -------------------------------- render ------------------------------- */
 
   const statusStrip = (
-    <StatusStrip status={inv.data?.status} shell={shell}>
-      <span className="xray-status-meta xray-status-group" role="group" aria-label="Keyboard shortcuts">
-        <span>1 to 5 views</span>
-        <span>h/j/k/l focus</span>
-        <span>f zoom</span>
-        <span>/ commands</span>
-        <span>p pause</span>
-        <span>Shift+P pin</span>
-        <span>? shortcuts</span>
-      </span>
-      <span className="xray-status-meta">{branchList.length} branches</span>
+    <StatusStrip status={detailStatus} inactive={!detailActive} view={view} onNavigate={onNavigate} shell={shell}>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
     </StatusStrip>
   );
 
@@ -302,26 +380,30 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       footerExtras={statusStrip}
     >
       <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-        <RecordContext
-          target={target}
-          caseId={caseId}
-          status={inv.data?.status}
-          confidence={inv.data?.primary_outcome_confidence}
-          branchCount={branchList.length}
-          recordCount={hypList.length}
-          recordLabel="Hypotheses"
-          isPaused={isPaused}
-          pauseEnabled={Boolean(invId) && !control.isPending && (invRunning || isPaused)}
-          onPauseResume={() => control.mutate(isPaused ? "resume" : "pause")}
-        />
-        {hasStaleError ? <QueryState error={blockingError ?? "The latest refresh failed. Showing the last loaded data."} onRetry={retryData} /> : null}
-        <ViewTabs idPrefix={`xray-${windowId}`} view={view} onNavigate={onNavigate}>
-          {body}
-        </ViewTabs>
-        <SteeringBar invId={invId} post={post} />
+        {body}
+        <SteeringBar invId={knownLoaded ? invId : null} post={post} />
       </main>
       {shell.palette ? <CommandPalette commands={palCommands} shell={shell} /> : null}
-      {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} /> : null}
+      {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} suspended={shell.palette} /> : null}
+      <AlertDialog open={confirmAction !== null} onOpenChange={(open) => { if (!open) setConfirmAction(null); }}>
+        <AlertDialogContent data-xray-confirm>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmAction === "re-enqueue" ? "Re-enqueue this investigation?" : "Hard-reset this investigation?"}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction === "re-enqueue"
+                ? "Clears all prior cursors, cancels queued/running tasks, and dispatches a fresh run from CREATED. No checkpoint is resumed. No undo."
+                : "This permanently deletes all messages, outcomes, and non-root branches. No undo."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => {
+              if (confirmAction) guardedControl.mutate(confirmAction);
+              setConfirmAction(null);
+            }}>{confirmAction === "re-enqueue" ? "Re-enqueue" : "Hard-reset"}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </ConsoleWindow>
   );
 }

@@ -113,9 +113,6 @@ export function Tabs({
       <div className="ui-tabs__list" role="tablist" aria-label={ariaLabel} aria-orientation="horizontal">
         {items.map((item) => {
           const isSelected = item.id === selectedId;
-          const countLabel = item.count === undefined
-            ? undefined
-            : `${item.label}, ${item.count} ${item.count === 1 ? "item" : "items"}`;
           return (
             <button
               key={item.id}
@@ -129,7 +126,6 @@ export function Tabs({
               role="tab"
               aria-selected={isSelected}
               aria-controls={panelId(idPrefix, item.id)}
-              aria-label={countLabel}
               disabled={item.disabled}
               tabIndex={item.id === focusId ? 0 : -1}
               onClick={() => {
@@ -141,7 +137,11 @@ export function Tabs({
             >
               <span>{item.label}</span>
               {item.count !== undefined ? (
-                <span className="ui-tabs__count" aria-hidden="true">{item.count}</span>
+                <>
+                  {" "}
+                  <span className="ui-tabs__count">{item.count}</span>
+                  <span className="sr-only">{item.count === 1 ? " item" : " items"}</span>
+                </>
               ) : null}
             </button>
           );

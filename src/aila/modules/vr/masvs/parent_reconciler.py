@@ -67,6 +67,7 @@ from aila.modules.vr.db_models import (
     VRTargetRecord,
 )
 from aila.modules.vr.db_models.outcome_review import VRInvestigationOutcomeReviewRecord
+from aila.modules.vr.sast.orchestrator import advance_sast_batches
 
 # Phase C moved the implementations of these helpers out of this
 # MASVS-specific module into the canonical
@@ -112,6 +113,7 @@ _TERMINAL_STATUSES: frozenset[str] = frozenset(
 _BATCH_PARENT_KINDS: tuple[str, ...] = (
     InvestigationKind.MASVS_AUDIT.value,
     InvestigationKind.APK_STATIC_AUDIT.value,
+    InvestigationKind.SAST_AUDIT.value,
 )
 
 
@@ -377,7 +379,6 @@ async def _refill_apk_batches(uow: UnitOfWork) -> int:
                     track="vr",
                     fn=run_vr_investigate,
                     kwargs={"investigation_id": child_id},
-                    user_id="system",
                     group_id="system",
                     team_id=None,
                 )
@@ -405,12 +406,11 @@ async def _refill_apk_batches(uow: UnitOfWork) -> int:
 
 async def _enforce_total_turn_cap(uow: UnitOfWork) -> int:
     """Force-close children whose total turn count across all branches
-    exceeds ``VR_INVESTIGATION_TOTAL_TURN_CAP`` (default 200).
+    exceeds ``vr.investigation_turn_cap`` (default 300).
 
     Why: ``vuln_researcher``'s per-task ``max_turns`` (70) auto-re-enqueues
     on overflow (``investigation_emit.py:181``), keeping branches alive
-    forever when no terminal_submit lands. Cost cap is broken
-    (``cost_actual_usd`` stays 0). Without a cumulative ceiling the audit
+    forever when no terminal_submit lands. Without a cumulative ceiling the audit
     pipeline burns LLM tokens indefinitely on children that won't
     naturally converge -- operator's 4-of-5 stuck investigations on
     MASVS audit 5d627a39 had 6 branches each pushing toward 70 turns
@@ -431,10 +431,8 @@ async def _enforce_total_turn_cap(uow: UnitOfWork) -> int:
 
     Returns the count of investigations force-closed this tick.
     """
-    # ConfigRegistry (namespace=vr, key=investigation_total_turn_cap).
-    # Schema field enforces ge=50 so a typo cannot fall below the floor.
-    cap = await _cfg.get_int("investigation_total_turn_cap")
-    cap = max(50, cap)
+    # ConfigRegistry (namespace=vr, key=investigation_turn_cap).
+    cap = await _cfg.get_int("investigation_turn_cap")
 
     inv = VRInvestigationRecord
 
@@ -807,7 +805,6 @@ async def _wake_stale_branches(uow: UnitOfWork) -> int:
                 track="vr",
                 fn=run_vr_investigate,
                 kwargs={"investigation_id": inv_id_local, "branch_id": bid},
-                user_id="system",
                 group_id="vr_escalator_wake",
             )
             enqueued += 1
@@ -982,6 +979,9 @@ async def sweep_masvs_audit_parents() -> dict[str, int]:
         await _run_sweep_step(
             "synthesize_no_finding_outcomes",
             _synthesize_no_finding_outcomes, uow, default=0,
+        )
+        await _run_sweep_step(
+            "advance_sast_batches", advance_sast_batches, uow, default=0,
         )
         # Candidate parents: kind=masvs_audit, parent_investigation_id
         # IS NULL (true batch root), status in {CREATED, RUNNING}. PAUSED

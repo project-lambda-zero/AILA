@@ -1,97 +1,101 @@
-"""Secret-safe AILA admin contracts for ICUHUB configuration and probes."""
+"""Secret-minimized API schemas for personal ICUHUB account linking."""
+
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
-from urllib.parse import urlparse
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 __all__ = [
-    "ICUHUBMcpToolView",
-    "ICUHUBMcpProbe",
-    "ICUHUBProbeView",
-    "ICUHUBRestProbe",
-    "ICUHUBSettingsUpdate",
-    "ICUHUBSettingsView",
+    "IcuHubBrowserTokenRequest",
+    "IcuHubBrowserTokenResponse",
+    "IcuHubConnectionView",
+    "IcuHubDeploymentClientRequest",
+    "IcuHubDeploymentClientView",
+    "IcuHubLinkStartRequest",
+    "IcuHubLinkStartResponse",
+    "IcuHubLinkView",
 ]
 
 
-class ICUHUBSettingsView(BaseModel):
-    enabled: bool
-    mcp_enabled: bool
-    mcp_allow_writes: bool
-    base_url: str
-    request_timeout_seconds: float
-    verify_tls: bool
-    ca_bundle: str | None
-    credential_configured: bool
-    credential_source: str
-    configuration_sources: dict[str, str]
-
-
-class ICUHUBSettingsUpdate(BaseModel):
+class _ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool | None = None
-    mcp_enabled: bool | None = None
-    mcp_allow_writes: bool | None = None
-    base_url: str | None = None
-    request_timeout_seconds: float | None = Field(default=None, gt=0, le=600)
-    verify_tls: bool | None = None
-    ca_bundle: str | None = None
-    credential: str | None = Field(default=None, max_length=16384)
 
-    @model_validator(mode="after")
-    def reject_null_non_secret_fields(self) -> ICUHUBSettingsUpdate:
-        for name in (
-            "enabled",
-            "mcp_enabled",
-            "mcp_allow_writes",
-            "base_url",
-            "request_timeout_seconds",
-            "verify_tls",
-        ):
-            if name in self.model_fields_set and getattr(self, name) is None:
-                raise ValueError(f"{name} cannot be null; omit the field to preserve it")
-        return self
-
-    @field_validator("base_url")
-    @classmethod
-    def validate_url(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        value = value.strip().rstrip("/")
-        parsed = urlparse(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            raise ValueError("base_url must be an absolute http(s) URL")
-        if parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ValueError("base_url cannot contain credentials, query, or fragment")
-        return value
+class IcuHubConnectionView(_ApiModel):
+    id: str
+    kind: str
+    slug: str
+    display_name: str
+    status: str
+    allowed_operations: list[str] | None
+    manifest_version: str | None
+    health_status: str | None
+    last_health_at: datetime | None
+    enrollment_status: str | None
+    configured_secrets: list[str]
+    last_synced_at: datetime
 
 
-class ICUHUBRestProbe(BaseModel):
-    status: Literal["ready", "disabled", "not_configured", "error"]
-    http_status: int | None = None
-    detail: str | None = None
-    connector_count: int | None = None
-    connection_count: int | None = None
+class IcuHubLinkView(_ApiModel):
+    configured: bool
+    service_url: str | None = None
+    status: Literal[
+        "not_configured",
+        "unlinked",
+        "active",
+        "reauthorization_required",
+        "revoked",
+        "unavailable",
+    ]
+    account_label: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    grant_generation: int | None = None
+    grant_id: str | None = Field(default=None, max_length=128)
+    linked_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    revoked_at: datetime | None = None
+    status_reason: str | None = None
+    connections: list[IcuHubConnectionView] = Field(default_factory=list)
 
 
-class ICUHUBMcpProbe(BaseModel):
-    status: Literal["ready", "disabled", "not_configured", "error"]
-    tool_count: int | None = None
-    detail: str | None = None
+class IcuHubLinkStartRequest(_ApiModel):
+    authorization_mode: Literal["bootstrap", "full"] = "full"
 
 
-class ICUHUBProbeView(BaseModel):
-    checked_at: datetime
-    rest: ICUHUBRestProbe
-    mcp: ICUHUBMcpProbe
+class IcuHubLinkStartResponse(_ApiModel):
+    authorization_url: str
+    expires_at: datetime
 
 
-class ICUHUBMcpToolView(BaseModel):
-    name: str
-    description: str = ""
-    input_schema: dict[str, Any] = Field(default_factory=dict)
-    annotations: dict[str, Any] = Field(default_factory=dict)
+class IcuHubBrowserTokenRequest(_ApiModel):
+    scope: Literal["connections:read", "connections:manage", "operations:execute"]
+
+
+class IcuHubBrowserTokenResponse(_ApiModel):
+    access_token: str = Field(repr=False)
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_at: datetime
+    expires_in: int = Field(le=300)
+    service_url: str
+    scope: str
+
+
+class IcuHubDeploymentClientRequest(_ApiModel):
+    """Provision AILA's own confidential client, never a vendor credential."""
+
+    base_url: str = Field(min_length=1, max_length=2048)
+    client_id: str = Field(min_length=1, max_length=256)
+    client_secret: SecretStr = Field(min_length=1, max_length=4096)
+    callback_url: str = Field(min_length=1, max_length=2048)
+    link_return_url: str = Field(min_length=1, max_length=2048)
+
+
+class IcuHubDeploymentClientView(_ApiModel):
+    configured: bool
+    base_url: str
+    client_id: str
+    callback_url: str
+    link_return_url: str
+    credential_configured: bool

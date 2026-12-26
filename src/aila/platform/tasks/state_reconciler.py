@@ -44,9 +44,9 @@ operators can heal one runaway task without waiting a minute for the
 next cron tick or reasoning through the three tables in the admin
 console.
 
-Reuse, not reimplementation: the classification predicates delegate to
-:func:`aila.platform.tasks.worker._should_drop_lock` and
-:func:`aila.platform.tasks.worker._workflow_cursor_is_resumable`. The
+Reuse, not reimplementation: lock-drop classification delegates to
+:func:`aila.platform.tasks.worker._should_drop_lock`; cursor resumability
+uses the shared non-resumable state set below. The
 delete-cursor path delegates to the same reserved-terminal set the
 periodic reaper uses (:mod:`aila.platform.tasks.cursor_reaper`). The
 resumable-cursor re-enqueue on the D-86 SKIP path goes through
@@ -64,10 +64,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from redis import asyncio as aioredis
 from sqlalchemy import delete as _delete
@@ -77,6 +76,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import InvestigationStatus
+from aila.platform.workflows.run_lifecycle import record_run_outcome
 from aila.platform.workflows.types import (
     RESERVED_CANCELLED,
     RESERVED_FAILED,
@@ -94,6 +94,11 @@ from .constants import (
 )
 from .models import TaskRecord, TaskStatus
 from .queue import requeue_same_job_id
+
+if TYPE_CHECKING:
+    # Annotation-only: investigation_lifecycle loads this package at import
+    # time, so a runtime import here would cycle back through aila.platform.tasks.
+    from aila.platform.services.investigation_lifecycle import PrepareSubmit
 
 # ``get_default_resilience_layer`` is imported lazily inside ``reconcile``
 # because ``aila.platform.services.__init__`` pulls in the audit / journal
@@ -148,6 +153,28 @@ def _extract_investigation_id(kwargs_json: str | None) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
+
+
+async def _resume_orphaned_tasks(
+    task_ids: list[tuple[str, str | None, str | None]],
+) -> list[tuple[str, str, str | None, dict[str, Any]]]:
+    """Resume reverse-sweep orphans and return their recovery events."""
+    healed_events: list[tuple[str, str, str | None, dict[str, Any]]] = []
+    for task_id, track, inv_id in task_ids:
+        requeued = await requeue_same_job_id(task_id, track=track)
+        if not requeued:
+            _log.warning(
+                "worker.reverse_sweep: tracked resume refused for %s; "
+                "leaving RUNNING for the next pass", task_id,
+            )
+            continue
+        healed_events.append((
+            "orphan_task_resume_same_job",
+            task_id,
+            inv_id,
+            {"task_id": task_id, "job_id": task_id, "track": track},
+        ))
+    return healed_events
 
 
 # Reserved terminal cursor states -- the same four members the workflow
@@ -277,6 +304,7 @@ _OPERATOR_TERMINAL_INVESTIGATION_STATUSES: frozenset[str] = frozenset({
     InvestigationStatus.COMPLETED.value,
     InvestigationStatus.FAILED.value,
     InvestigationStatus.ABANDONED.value,
+    InvestigationStatus.CANCELLED.value,
     InvestigationStatus.STALLED.value,
 })
 
@@ -294,6 +322,7 @@ _INVESTIGATION_STATUS_TO_CURSOR_TERMINAL: dict[str, str] = {
     InvestigationStatus.COMPLETED.value: RESERVED_SUCCEEDED,
     InvestigationStatus.FAILED.value: RESERVED_FAILED,
     InvestigationStatus.ABANDONED.value: RESERVED_CANCELLED,
+    InvestigationStatus.CANCELLED.value: RESERVED_CANCELLED,
 }
 
 # Cursor states the terminal-cursor reconciliation MUST NOT rewrite: the
@@ -348,8 +377,9 @@ class InvestigationRecoveryBinding:
 
     - ``investigations_table`` is a trusted module constant interpolated
       into SQL (Postgres disallows bind parameters for identifiers).
-    - ``submit_one(inv_id, branch_id | None)`` enqueues exactly one
-      worker task (same contract as
+    - ``prepare_submit(inv_id, branch_id | None)`` builds exactly one
+      worker dispatch before the reset transaction and returns a zero-arg
+      send closure that runs after the commit (same contract as
       :func:`aila.platform.services.investigation_lifecycle.reenqueue_investigation`).
     - ``branch_model`` + ``branch_status_active`` select the reenqueue
       fan-out: ``None`` submits once (VR style); a model submits one task
@@ -377,7 +407,7 @@ class InvestigationRecoveryBinding:
     track: str
     fn_path_pattern: str
     inv_model: type[Any]
-    submit_one: Callable[[str, str | None], Awaitable[None]]
+    prepare_submit: PrepareSubmit
     branch_model: type[Any] | None = None
     branch_status_active: str | None = None
     timestamp_column: str = "updated_at"
@@ -482,6 +512,16 @@ class StateReconciler:
 
         signals = await self.read_signals(task_id)
         actions: list[ReconcileAction] = []
+
+        if signals.cursor_state == RESERVED_PAUSED:
+            _log.info(
+                "state_reconciler.reconcile task_id=%s cursor=__paused__ "
+                "-- operator-owned checkpoint, no-op", task_id,
+            )
+            return ReconcileReport(
+                task_id=task_id, signals=signals,
+                healed=False, actions=(),
+            )
 
         # Never resurrect an operator-terminated task.
         if signals.task_status in _OPERATOR_TERMINAL_STATUSES:
@@ -1093,9 +1133,13 @@ class StateReconciler:
                         investigation_id,
                         inv_model=binding.inv_model,
                         fn_path_pattern=binding.fn_path_pattern,
-                        submit_one=binding.submit_one,
+                        prepare_submit=binding.prepare_submit,
                         branch_model=binding.branch_model,
                         branch_status_active=binding.branch_status_active,
+                        allowed_prior_statuses=(
+                            InvestigationStatus.RUNNING.value,
+                            InvestigationStatus.CREATED.value,
+                        ),
                     )
                     investigation_action = "reenqueued"
                 except (
@@ -1158,7 +1202,9 @@ class StateReconciler:
         Selects the investigation's cursor rows whose ``current_state``
         is a live mid-pipeline position (not in :data:`_UNTOUCHABLE_CURSOR_STATES`,
         so engine terminals and the operator ``__paused__`` sentinel are
-        left alone) and UPDATEs them in a single idempotent statement.
+        left alone) and UPDATEs them in a single idempotent statement,
+        closing each affected ``WorkflowRunRecord`` with the mapped status in
+        the same transaction.
         Emits one aggregated recovery event so operators see the pass in
         the ledger. A concurrent DELETE / independent terminal write
         races to a rowcount-0 no-op; the caller path stays idempotent.
@@ -1180,8 +1226,14 @@ class StateReconciler:
                         current_state=target_state,
                         updated_at=utc_now(),
                     )
+                    .returning(WorkflowStateCursor.run_id)
                     .execution_options(synchronize_session=False)
                 )
+                terminalized_run_ids = list(update_result.scalars().all())
+                # Close each run row in the same transaction as its cursor;
+                # an operator-terminal investigation has no handoff to follow.
+                for run_id in terminalized_run_ids:
+                    await record_run_outcome(session, run_id, target_state)
                 await session.commit()
         except SQLAlchemyError as exc:
             _log.warning(
@@ -1194,7 +1246,7 @@ class StateReconciler:
                 healed=False,
                 refusal_reason="read_failed",
             )
-        terminalized = int(update_result.rowcount or 0)
+        terminalized = len(terminalized_run_ids)
         if terminalized == 0:
             # No stranded cursor for this operator-terminal investigation
             # -- nothing to heal. Return the historical refusal so the
@@ -1268,13 +1320,13 @@ class StateReconciler:
     def _cursor_is_resumable(self, cursor_state: str | None) -> bool:
         """Return True when a cursor row is present and non-terminal.
 
-        Mirrors :func:`aila.platform.tasks.worker._workflow_cursor_is_resumable`
-        without needing a live session, so ``read_signals`` can decide
-        the heal path from the pre-fetched snapshot.
+        Uses the shared non-resumable state set without needing a live
+        session, so ``read_signals`` can decide the heal path from the
+        pre-fetched snapshot.
         """
         if cursor_state is None:
             return False
-        return cursor_state not in _TERMINAL_CURSOR_STATES
+        return cursor_state not in _NON_RESUMABLE_CURSOR_STATES
 
     def _reap_reason(self, signals: TaskSignals) -> str | None:
         """Return the reap reason string when the row is a stale zombie.
@@ -1364,6 +1416,7 @@ class StateReconciler:
             stmt = (
                 _delete(WorkflowStateCursor)
                 .where(WorkflowStateCursor.run_id == task_id)
+                .where(WorkflowStateCursor.current_state != RESERVED_PAUSED)
                 .execution_options(synchronize_session=False)
             )
             await session.exec(stmt)

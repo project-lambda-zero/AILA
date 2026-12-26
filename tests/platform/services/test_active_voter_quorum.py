@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
+    VRInvestigationMessageRecord,
     VRInvestigationOutcomeRecord,
     VRInvestigationOutcomeReviewRecord,
     VRInvestigationRecord,
@@ -28,12 +29,15 @@ from aila.modules.vr.db_models import (
 from aila.platform.services.outcome_review import (
     OUTCOME_STATE_APPROVED,
     OUTCOME_STATE_DRAFT,
+    OUTCOME_STATE_HELD,
     OUTCOME_STATE_REJECTED,
     VOTE_ABSTAIN,
     VOTE_APPROVE,
     VOTE_NOT_READY,
     VOTE_REJECT,
+    compute_quorum,
     evaluate_quorum,
+    reconcile_outcome_review_worklist,
 )
 from aila.platform.uow import UnitOfWork
 
@@ -193,8 +197,8 @@ async def test_no_active_voters_holds_for_operator(test_db) -> None:
     )
     assert res.quorum_k == 3
     assert res.siblings_active == 0
-    assert res.new_state == OUTCOME_STATE_DRAFT
-    assert res.transition_occurred is False
+    assert res.new_state == OUTCOME_STATE_HELD
+    assert res.transition_occurred is True
     assert "held_for_operator_no_active_voters" in res.transition_reason
     assert "auto_approved" not in res.transition_reason
 
@@ -284,8 +288,8 @@ async def test_all_siblings_not_ready_blocked_pending_evidence(
     )
     assert res.not_ready_count == 3
     assert res.siblings_active == 0
-    assert res.new_state == OUTCOME_STATE_DRAFT
-    assert res.transition_occurred is False
+    assert res.new_state == OUTCOME_STATE_HELD
+    assert res.transition_occurred is True
     assert "blocked_pending_evidence" in res.transition_reason
     assert "held_for_operator" not in res.transition_reason
     assert "auto_approved" not in res.transition_reason
@@ -315,8 +319,8 @@ async def test_mixed_abstain_and_not_ready_falls_back_to_operator_hold(
     )
     assert res.abstain_count == 1
     assert res.not_ready_count == 2
-    assert res.new_state == OUTCOME_STATE_DRAFT
-    assert res.transition_occurred is False
+    assert res.new_state == OUTCOME_STATE_HELD
+    assert res.transition_occurred is True
     assert "held_for_operator" in res.transition_reason
     assert "not_ready=2" in res.transition_reason
     assert "blocked_pending_evidence" not in res.transition_reason
@@ -356,3 +360,111 @@ async def test_not_ready_does_not_close_branch(test_db) -> None:
         assert row.status == "active", (
             f"sibling {row.id} incorrectly halted on a not_ready vote"
         )
+
+
+async def test_paused_panel_persists_held_review_state(test_db) -> None:
+    """D297(f): paused voters remain visible on the review worklist."""
+    del test_db
+    outcome_id = await _seed(
+        inv="inv-q-paused",
+        proposer="p",
+        sibling_ids=["s1", "s2"],
+        votes=[],
+        sibling_status="paused",
+    )
+    result = await evaluate_quorum(
+        outcome_id, veto_k=1, audit_stage="vr.outcome", **_MODELS,
+    )
+    assert result.new_state == OUTCOME_STATE_HELD
+    assert result.transition_occurred is True
+    assert result.transition_reason.startswith("paused_review_pending_")
+
+
+async def test_two_branch_quorum_is_reachable(test_db) -> None:
+    """D297(c): one eligible sibling needs one approval, not two forever."""
+    del test_db
+    assert compute_quorum(1) == 1
+    outcome_id = await _seed(
+        inv="inv-q-two-branch",
+        proposer="p",
+        sibling_ids=["s1"],
+        votes=[("s1", VOTE_APPROVE)],
+    )
+    result = await evaluate_quorum(
+        outcome_id, veto_k=1, audit_stage="source_audit", **_MODELS,
+    )
+    assert result.quorum_k == 1
+    assert result.new_state == OUTCOME_STATE_APPROVED
+    assert result.transition_reason == "approved_1_of_1_required"
+
+
+async def test_projected_statement_enters_held_worklist_and_settles(test_db) -> None:
+    """D297(a,b): projections get a deduped review request and reconciler."""
+    del test_db
+    await _seed(
+        inv="inv-q-projection",
+        proposer="p",
+        sibling_ids=["s1"],
+        votes=[],
+        sibling_status="completed",
+    )
+    projection_id = "ledger-discovery-review-me"
+    async with UnitOfWork() as uow:
+        uow.session.add(VRInvestigationOutcomeRecord(
+            id=projection_id,
+            investigation_id="inv-q-projection",
+            branch_id="p",
+            outcome_kind="assessment_report",
+            confidence="medium",
+            payload_json='{"answer":"projected statement"}',
+        ))
+        await uow.session.commit()
+
+    summary = await reconcile_outcome_review_worklist(
+        "inv-q-projection",
+        message_model=VRInvestigationMessageRecord,
+        veto_k=1,
+        audit_stage="vr.outcome",
+        **_MODELS,
+    )
+    assert summary["scanned"] == 2
+    assert summary["held"] == 2
+    async with UnitOfWork() as uow:
+        from sqlmodel import select as _sel
+        projection = await uow.session.get(
+            VRInvestigationOutcomeRecord, projection_id,
+        )
+        assert projection.state == OUTCOME_STATE_HELD
+        messages = (await uow.session.exec(_sel(VRInvestigationMessageRecord))).all()
+        projection_messages = [
+            row for row in messages
+            if row.auto_steering_key == f"draft_review_request:{projection_id}"
+        ]
+        assert len(projection_messages) == 1
+        uow.session.add(VRInvestigationOutcomeReviewRecord(
+            outcome_id=projection_id,
+            reviewer_branch_id="s1",
+            reviewer_persona="s1",
+            vote=VOTE_APPROVE,
+        ))
+        await uow.session.commit()
+
+    settled = await reconcile_outcome_review_worklist(
+        "inv-q-projection",
+        message_model=VRInvestigationMessageRecord,
+        veto_k=1,
+        audit_stage="vr.outcome",
+        **_MODELS,
+    )
+    assert settled["approved"] == 1
+    async with UnitOfWork() as uow:
+        from sqlmodel import select as _sel
+        projection = await uow.session.get(
+            VRInvestigationOutcomeRecord, projection_id,
+        )
+        assert projection.state == OUTCOME_STATE_APPROVED
+        messages = (await uow.session.exec(_sel(VRInvestigationMessageRecord))).all()
+        assert sum(
+            row.auto_steering_key == f"draft_review_request:{projection_id}"
+            for row in messages
+        ) == 1

@@ -2,9 +2,9 @@
  * SystemsRegistryPage -- platform-owned admin/systems page (req 11 of
  * system-registry-platform.md). Re-homes the SSH host registry off the
  * vulnerability module so a single page owns creation, edit, deletion,
- * tagging, and the live connectivity probe. ConsoleWindow owns the chrome;
- * SystemsSection owns the canonical registry panel, asynchronous states,
- * responsive detail view, and tag-vocabulary route.
+ * tagging, and the live connectivity probe. Mirrors DocsPage's shape:
+ * self-wraps ConsoleWindow with a display-font header and a body that
+ * renders SystemsPanel's rich registry surface.
  */
 import type { JSX } from "react";
 
@@ -38,7 +38,12 @@ export default function SystemsRegistryPage(props: WindowChromeProps & Pick<Sect
       onMinimize={onMinimize}
       onToggleFullscreen={onToggleFullscreen}
     >
-      <main className="systems-page-main">
+      <header className="systems-registry-header">
+        <span className="systems-registry-header__marker" aria-hidden="true" />
+        <span className="systems-registry-header__title">systems registry</span>
+        <span className="systems-registry-header__subtitle">platform-owned SSH host registry</span>
+      </header>
+      <main className="systems-registry-main">
         <SystemsSection initialVocabOpen={section === "systems:tags"} />
       </main>
     </ConsoleWindow>

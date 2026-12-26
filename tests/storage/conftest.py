@@ -110,12 +110,11 @@ def _dispose_engines_sync() -> None:
     Runs asyncpg connection cleanup while the event loop is still alive.
     Must be called from a sync context (fixture teardown).
     """
+    loop = asyncio.new_event_loop()
     try:
-        loop = asyncio.new_event_loop()
         loop.run_until_complete(dispose_engine())
+    finally:
         loop.close()
-    except Exception:  # noqa: BLE001 -- best-effort teardown cleanup
-        pass
 
 
 @pytest.fixture

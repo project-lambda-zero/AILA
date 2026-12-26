@@ -1,19 +1,27 @@
 /** The DataPage action modals: the pre-flight collection form (PageAction
  * `fields`) and the one-shot reveal modal (PageAction `reveal`). */
 
-import { useId, useState } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, JSX } from "react";
 
-import { css } from "../../css";
-import { Dialog } from "../../ui/Dialog";
-import { revealEntries } from "./rows";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import {
-  ACTION_INPUT,
-  actionErrBox,
-  actionGhostBtn,
-  actionLabel,
-  actionPrimaryBtn,
-} from "./styles";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+
+import { StructuredData } from "../../StructuredData";
+import { inertOutside } from "../../useDialogFocus";
+import { revealEntries } from "./rows";
 import type { ActionField, DataRow, PageAction } from "./types";
 
 export interface ActionFormState {
@@ -39,100 +47,176 @@ export interface ActionModalsProps {
   onRevealClose: () => void;
 }
 
+interface RevealCopyState {
+  copied: boolean;
+  error: string | null;
+}
+
+const COPY_FAILURE = "Copy failed. Select and copy the value manually.";
+
 export function ActionModals(props: ActionModalsProps): JSX.Element {
   const { actionForm, actionVals, setActionVals, actionErr, visibleFields, onSubmit, onCancel, actionPending, reveal, onRevealClose } = props;
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const formId = useId();
-  const copyReveal = (key: string, value: string): void => {
-    void navigator.clipboard?.writeText(value);
-    setCopiedKey(key);
+  const [copyStates, setCopyStates] = useState<Record<string, RevealCopyState>>({});
+  const fieldIdPrefix = useId();
+  const actionDialogRef = useRef<HTMLDivElement | null>(null);
+  const revealDialogRef = useRef<HTMLDivElement | null>(null);
+  const revealCloseRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const dialog = reveal ? revealDialogRef.current : actionForm ? actionDialogRef.current : null;
+    if (!dialog) return;
+    return inertOutside(dialog);
+  }, [actionForm, reveal]);
+  const closeReveal = (): void => {
+    setCopyStates({});
+    onRevealClose();
+  };
+  const copyReveal = async (field: string, value: string): Promise<void> => {
+    setCopyStates((current) => ({
+      ...current,
+      [field]: { copied: current[field]?.copied ?? false, error: null },
+    }));
+    if (!navigator.clipboard) {
+      setCopyStates((current) => ({
+        ...current,
+        [field]: { copied: false, error: COPY_FAILURE },
+      }));
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyStates((current) => ({
+        ...current,
+        [field]: { copied: true, error: null },
+      }));
+    } catch {
+      setCopyStates((current) => ({
+        ...current,
+        [field]: { copied: false, error: COPY_FAILURE },
+      }));
+    }
   };
 
   return (
     <>
-      {actionForm ? (
-        <Dialog
-          title={actionForm.action.label}
-          onClose={onCancel}
-          footer={
+      <Dialog
+        open={actionForm !== null}
+        disablePointerDismissal={actionPending}
+        onOpenChange={(open) => {
+          if (!open && !actionPending) onCancel();
+        }}
+      >
+        <DialogContent ref={actionDialogRef} showCloseButton={false} aria-modal="true" className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+          {actionForm ? (
+            <form
+              className="grid gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                onSubmit();
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>{actionForm.action.label}</DialogTitle>
+              </DialogHeader>
+              {visibleFields(actionForm.action).map((field) => {
+                const fieldId = `${fieldIdPrefix}-${field.name}`;
+                const value = actionVals[field.name] ?? "";
+                return (
+                  <div key={field.name} className="grid gap-1.5">
+                    <Label htmlFor={fieldId}>
+                      {field.label}{field.required ? " *" : ""}
+                    </Label>
+                    {field.type === "textarea" ? (
+                      <Textarea
+                        id={fieldId}
+                        value={value}
+                        placeholder={field.placeholder}
+                        onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
+                      />
+                    ) : field.type === "select" ? (
+                      <Select
+                        items={[{ value: "", label: field.placeholder ?? "select…" }, ...(field.options ?? [])]}
+                        value={value}
+                        onValueChange={(next: string | null) => setActionVals({ ...actionVals, [field.name]: next ?? "" })}
+                      >
+                        <SelectTrigger id={fieldId} className="w-full">
+                          <SelectValue placeholder={field.placeholder ?? "select…"} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="">{field.placeholder ?? "select…"}</SelectItem>
+                          {(field.options ?? []).map((option) => (
+                            <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        id={fieldId}
+                        type={field.type === "number" ? "number" : "text"}
+                        value={value}
+                        placeholder={field.type === "tags" ? (field.placeholder ?? "comma or space separated") : field.placeholder}
+                        onChange={(event: ChangeEvent<HTMLInputElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              {actionErr ? <Alert variant="destructive"><AlertDescription>{actionErr}</AlertDescription></Alert> : null}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={onCancel}>cancel</Button>
+                <Button type="submit" disabled={actionPending}>{actionForm.action.label}</Button>
+              </DialogFooter>
+            </form>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={reveal !== null}
+        onOpenChange={(open) => {
+          if (!open) closeReveal();
+        }}
+      >
+        <DialogContent
+          ref={revealDialogRef}
+          showCloseButton={false}
+          aria-modal="true"
+          initialFocus={revealCloseRef}
+          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+        >
+          {reveal ? (
             <>
-              <button type="button" onClick={onCancel} style={actionGhostBtn}>Cancel</button>
-              <button type="submit" form={formId} disabled={actionPending} style={actionPrimaryBtn}>
-                {actionPending ? "Working…" : actionForm.action.label}
-              </button>
-            </>
-          }
-        >
-          <form
-            id={formId}
-            onSubmit={(event) => {
-              event.preventDefault();
-              onSubmit();
-            }}
-            style={css("display:flex;flex-direction:column;gap:12px;")}
-          >
-            {visibleFields(actionForm.action).map((field) => (
-              <label key={field.name} style={actionLabel}>
-                <span>{field.label}{field.required ? " *" : ""}</span>
-                {field.type === "textarea" ? (
-                  <textarea
-                    value={actionVals[field.name] ?? ""}
-                    placeholder={field.placeholder}
-                    onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
-                    style={css(ACTION_INPUT + "min-height:80px;resize:vertical;")}
-                  />
-                ) : field.type === "select" ? (
-                  <select
-                    value={actionVals[field.name] ?? ""}
-                    onChange={(event: ChangeEvent<HTMLSelectElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
-                    style={css(ACTION_INPUT + "cursor:pointer;")}
-                  >
-                    <option value="">{field.placeholder ?? "Select…"}</option>
-                    {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                ) : (
-                  <input
-                    type={field.type === "number" ? "number" : "text"}
-                    value={actionVals[field.name] ?? ""}
-                    placeholder={field.type === "tags" ? (field.placeholder ?? "Comma or space separated") : field.placeholder}
-                    onChange={(event: ChangeEvent<HTMLInputElement>) => setActionVals({ ...actionVals, [field.name]: event.target.value })}
-                    style={css(ACTION_INPUT)}
-                  />
-                )}
-              </label>
-            ))}
-            {actionErr ? <div role="alert" style={actionErrBox}>{actionErr}</div> : null}
-          </form>
-        </Dialog>
-      ) : null}
-      {reveal ? (
-        <Dialog
-          title={reveal.action.reveal?.title ?? reveal.action.label}
-          onClose={onRevealClose}
-          footer={<button type="button" onClick={onRevealClose} style={actionPrimaryBtn}>Done</button>}
-        >
-          <div style={css("display:flex;flex-direction:column;gap:12px;")}>
-            {reveal.action.reveal?.note ? (
-              <p style={css("margin:0;font-family:var(--font-sans);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--status-ok);")}>
-                {reveal.action.reveal.note}
-              </p>
-            ) : null}
-            {revealEntries(reveal.action, reveal.payload).map(([key, value]) => (
-              <div key={key} style={css("display:flex;flex-direction:column;gap:4px;")}>
-                <span style={css("font-family:var(--font-sans);font-size:var(--text-meta,12px);color:var(--text-faint);")}>{key.replace(/_/g, " ")}</span>
-                <div style={css("display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;")}>
-                  <code style={css("flex:1 1 240px;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;background:var(--surface-sunk);border:1px solid var(--border);border-radius:2px;padding:8px 10px;font-family:var(--font-mono);font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--text-primary);")}>
-                    {value}
-                  </code>
-                  <button type="button" onClick={() => copyReveal(key, value)} style={actionGhostBtn}>
-                    {copiedKey === key ? "Copied" : "Copy"}
-                  </button>
+              <DialogHeader>
+                <DialogTitle>{reveal.action.reveal?.title ?? reveal.action.label}</DialogTitle>
+                {reveal.action.reveal?.note ? <DialogDescription>{reveal.action.reveal.note}</DialogDescription> : null}
+              </DialogHeader>
+              {revealEntries(reveal.action, reveal.payload).map(([key, value]) => (
+                <div key={key} className="data-action-modal-reveal-entry grid gap-1.5">
+                  <span className="text-sm font-medium">{key}</span>
+                  <div className="flex min-w-0 items-start gap-2">
+                    <div className="min-w-0 flex-1 break-words">
+                      <StructuredData label={key} value={value} />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={`copy ${key}`}
+                      onClick={() => void copyReveal(key, typeof value === "string" ? value : JSON.stringify(value) ?? "")}
+                    >
+                      {copyStates[key]?.copied ? "copied" : "copy"}
+                    </Button>
+                  </div>
+                  {copyStates[key]?.error ? (
+                    <Alert variant="destructive"><AlertDescription>{copyStates[key].error}</AlertDescription></Alert>
+                  ) : null}
                 </div>
-              </div>
-            ))}
-          </div>
-        </Dialog>
-      ) : null}
+              ))}
+              <DialogFooter>
+                <Button ref={revealCloseRef} type="button" onClick={closeReveal}>done</Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

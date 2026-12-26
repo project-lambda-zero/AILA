@@ -9,8 +9,11 @@
 
 import type { JSX } from "react";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Card } from "@/components/ui/card";
+import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useCostConfig, useCostHistory } from "../../api/cost";
-import { QueryState } from "../ui";
 import type { WidgetProps } from "./types";
 
 function fmtUsd(v: number): string {
@@ -26,16 +29,30 @@ function currentYearMonth(now: Date): string {
 export default function BudgetWidget(_props: WidgetProps): JSX.Element {
   const history = useCostHistory(3);
   const config = useCostConfig();
-  const hasHistory = history.data !== undefined;
-  const hasConfig = config.data !== undefined;
-  const initialLoading = (!hasHistory && history.isLoading) || (!hasConfig && config.isLoading);
-  const initialError = (!hasHistory && history.isError) || (!hasConfig && config.isError);
-  const refreshFailed = (hasHistory && history.isError) || (hasConfig && config.isError);
 
-  const retry = (): void => {
-    void history.refetch();
-    void config.refetch();
-  };
+  if (history.isLoading || config.isLoading) {
+    return (
+      <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+        <div className="flex flex-col gap-2" role="status">
+          <span className="sr-only">loading...</span>
+          <Skeleton className="h-5 w-2/3" />
+          <Skeleton className="h-1 w-full" />
+          <Skeleton className="h-3.5 w-1/3" />
+        </div>
+      </Card>
+    );
+  }
+  if (history.isError) {
+    return (
+      <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">failed to load cost history</AlertDescription>
+        </Alert>
+      </Card>
+    );
+  }
 
   const months = history.data?.months ?? [];
   const ym = currentYearMonth(new Date());
@@ -44,57 +61,44 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
     ?? null;
   const spend = current ? current.total_cost_usd : 0;
 
-  const capRows = (config.data ?? []).filter((row) => row.key.startsWith("llm_monthly_budget_usd_"));
+  const rows = config.data ?? [];
+  const capRows = rows.filter((row) => row.key.startsWith("llm_monthly_budget_usd_"));
   let cap = 0;
   let capValid = false;
   for (const row of capRows) {
-    const value = Number.parseFloat(row.effective_value);
-    if (Number.isFinite(value)) {
-      cap += value;
+    const v = parseFloat(row.effective_value);
+    if (Number.isFinite(v)) {
+      cap += v;
       capValid = true;
     }
   }
 
   const over = capValid && spend > cap;
-  const spendColor = capValid ? (over ? "var(--status-warn)" : "var(--status-ok)") : "var(--text-primary)";
+  const ratio = capValid && cap > 0 ? Math.min(1, spend / cap) : 0;
 
   return (
-    <div className="widget-body" role="region" aria-label="Budget content" tabIndex={0}>
-      <p className="widget-body__heading">This month</p>
-      {refreshFailed ? (
-        <div className="widget-body__notice" role="alert">
-          <p>Refresh failed. Showing the last loaded spend and budget data.</p>
-          <button type="button" className="widget-button" onClick={retry}>Retry</button>
-        </div>
-      ) : null}
-      <QueryState
-        loading={initialLoading}
-        error={initialError ? "Could not load monthly spend or budget settings. Retry to refresh both." : null}
-        onRetry={retry}
-      >
-        <div className="widget-body__line">
-          <span className="widget-body__value widget-body__value--spend" style={{ color: spendColor }}>
-            {fmtUsd(spend)}
-          </span>
-          <span className="widget-body__value">{capValid ? `of ${fmtUsd(cap)}` : "No budget cap set"}</span>
-        </div>
+    <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+      <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+      <div className="flex items-baseline gap-1.5 tabular-nums">
+        <span className={`text-lg ${capValid ? (over ? "text-chart-4" : "text-chart-3") : "text-foreground"}`}>
+          {fmtUsd(spend)}
+        </span>
         {capValid ? (
-          <>
-            <progress
-              max={cap > 0 ? cap : 1}
-              value={cap > 0 ? Math.min(spend, cap) : 0}
-              aria-label="Monthly budget used"
-              aria-valuetext={`${fmtUsd(spend)} of ${fmtUsd(cap)}${over ? "; over budget" : ""}`}
-            />
-            <p className="widget-body__meta">
-              {over ? `Over budget by ${fmtUsd(spend - cap)}.` : cap > 0 ? `${fmtUsd(Math.max(0, cap - spend))} remaining.` : "Budget cap is zero."}
-            </p>
-          </>
-        ) : null}
-        <p className="widget-body__meta">
-          {current ? `Reporting month: ${current.year_month}` : "No spend has been recorded for the available cost history."}
-        </p>
-      </QueryState>
-    </div>
+          <span className="text-[13px] text-muted-foreground">{` / ${fmtUsd(cap)}`}</span>
+        ) : (
+          <span className="ml-1 text-[13px] text-muted-foreground">no cap set</span>
+        )}
+      </div>
+      {capValid ? (
+        <Progress value={ratio * 100} className="w-full" aria-label="Monthly budget used">
+          <ProgressTrack className="h-[3px] rounded-none">
+            <ProgressIndicator className={over ? "bg-chart-4" : "bg-primary"} />
+          </ProgressTrack>
+        </Progress>
+      ) : null}
+      <div className="text-[13px] text-muted-foreground">
+        {current ? current.year_month : "no spend recorded"}
+      </div>
+    </Card>
   );
 }

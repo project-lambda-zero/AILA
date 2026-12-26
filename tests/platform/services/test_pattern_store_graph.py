@@ -34,6 +34,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from sqlmodel import select
+
+from aila.api.auth import TeamContext
 from aila.modules.vr.db_models import (
     VRPatternRecord,
     VRWorkspaceRecord,
@@ -45,6 +48,7 @@ from aila.platform.contracts.enums import (
     PatternStatus,
     PatternTrustTier,
 )
+from aila.platform.services.team_scope import team_context_scope
 from aila.platform.uow import UnitOfWork
 
 
@@ -72,6 +76,7 @@ async def _add_pattern(  # noqa: PLR0913 -- test factory; every arg maps to one 
     scope: PatternScope = PatternScope.WORKSPACE,
     tier: PatternTrustTier = PatternTrustTier.UNREVIEWED,
     kind: str = "exploitation_technique",
+    team_id: str | None = None,
 ) -> None:
     """Insert one pattern row with the requested status/scope/tier."""
     async with UnitOfWork() as uow:
@@ -80,6 +85,7 @@ async def _add_pattern(  # noqa: PLR0913 -- test factory; every arg maps to one 
                 id=pattern_id,
                 workspace_id=workspace_id,
                 investigation_id=None,
+                team_id=team_id,
                 kind=kind,
                 summary=f"Test pattern {pattern_id[:8]}",
                 body="Sample body",
@@ -269,3 +275,77 @@ async def test_applicable_sparse_workspace_no_edges_returns_seed_ranking(
     assert results[0].matched_by == "both", (
         "hop-0 seed hit keeps the semantic+structured label in the sparse case"
     )
+
+
+async def test_applicable_team_scope_recalls_cross_team_global_only(
+    test_db,
+) -> None:
+    """GLOBAL is shared; unrelated TEAM patterns remain private."""
+    workspace_id = str(uuid4())
+    other_workspace_id = str(uuid4())
+    await _seed_workspace(workspace_id, "team-scope")
+    await _seed_workspace(other_workspace_id, "team-scope-other")
+
+    global_id = str(uuid4())
+    own_team_id = str(uuid4())
+    other_team_id = str(uuid4())
+    other_workspace_pattern_id = str(uuid4())
+    await _add_pattern(
+        pattern_id=global_id,
+        workspace_id=workspace_id,
+        scope=PatternScope.GLOBAL,
+        team_id="team-b",
+    )
+    await _add_pattern(
+        pattern_id=own_team_id,
+        workspace_id=workspace_id,
+        scope=PatternScope.TEAM,
+        team_id="team-a",
+    )
+    await _add_pattern(
+        pattern_id=other_team_id,
+        workspace_id=workspace_id,
+        scope=PatternScope.TEAM,
+        team_id="team-b",
+    )
+    await _add_pattern(
+        pattern_id=other_workspace_pattern_id,
+        workspace_id=other_workspace_id,
+        scope=PatternScope.WORKSPACE,
+        team_id="team-a",
+    )
+
+    knowledge = AsyncMock()
+    knowledge.retrieve_routed = AsyncMock(return_value=_routed([]))
+    store = PatternStore(knowledge)
+    with team_context_scope(TeamContext(team_id="team-a", is_admin=False)):
+        results = await store.applicable(
+            workspace_id=workspace_id,
+            team_id="team-a",
+            query="anything",
+            k=10,
+        )
+
+    # No semantic hits forces structured backfill, making this a direct
+    # assertion on the stage-1 team/scope predicate rather than ranking.
+    assert {result.pattern.id for result in results} == {global_id, own_team_id}
+    retrieve_kwargs = knowledge.retrieve_routed.await_args.kwargs
+    assert retrieve_kwargs["namespaces"] == [
+        f"vr.pattern.workspace.{workspace_id}",
+        "vr.pattern.team.team-a",
+        "vr.pattern.global",
+    ]
+
+    # Counter writes use the same deliberate cross-team GLOBAL view; the
+    # private team-b row was neither returned nor touched.
+    async with UnitOfWork() as uow:
+        rows = (await uow.session.exec(
+            select(VRPatternRecord).where(VRPatternRecord.id.in_([
+                global_id, own_team_id, other_team_id, other_workspace_pattern_id,
+            ])),
+        )).all()
+    counters = {row.id: row.times_retrieved for row in rows}
+    assert counters[global_id] == 1
+    assert counters[own_team_id] == 1
+    assert counters[other_team_id] == 0
+    assert counters[other_workspace_pattern_id] == 0

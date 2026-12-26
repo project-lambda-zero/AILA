@@ -4,6 +4,7 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -43,30 +44,55 @@ const appVersion = readPackageVersion();
 const buildSha = readBuildSha();
 
 /**
- * Partition vendor code into deterministic chunks. Without this, Rollup
- * packs every eager import into a single oversized index chunk.
+ * Named vendor chunks. Monaco is reachable only through the lazy CodeBlock
+ * import, so its chunk, CSS, and workers never enter the entry document.
  *
- * Regex tolerates both POSIX `/` and Windows `\` separators because
- * Vite reports module ids with the host platform's path style.
+ * React, TanStack, AG Grid, and Monaco leave their dependencies unassigned so a
+ * feature library cannot claim an unrelated runtime. Markdown owns its
+ * dependency subtree instead: leaving shared parser utilities unassigned lets
+ * the WorkstreamChat feature chunk capture them and creates a circular
+ * initialization dependency. Assistant UI stays in the lazy chat feature;
+ * a self-contained vendor group would pull shared UI dependencies into the
+ * eager entry graph.
+ *
+ * Regexes tolerate both POSIX `/` and Windows `\` separators because Vite
+ * reports module ids with the host platform's path style.
  */
-function manualChunks(id: string): string | undefined {
-  if (!id.includes("node_modules")) {
-    return undefined;
-  }
-  if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
-    return "vendor-react";
-  }
-  if (/[\\/]node_modules[\\/]@tanstack[\\/]/.test(id)) {
-    return "vendor-tanstack";
-  }
-  if (/[\\/]node_modules[\\/](monaco-editor|@monaco-editor)[\\/]/.test(id)) {
-    return "vendor-monaco";
-  }
-  return undefined;
-}
+const vendorChunkGroups = [
+  {
+    name: "vendor-react",
+    test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+    priority: 2,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-tanstack",
+    test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+    priority: 1,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-markdown",
+    test: /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|rehype-[^\\/]+|micromark|mdast-[^\\/]+|unist-[^\\/]+|unified|vfile|hast-[^\\/]+)[\\/]/,
+    priority: 1,
+    includeDependenciesRecursively: true,
+  },
+  {
+    name: "vendor-ag-grid",
+    test: /[\\/]node_modules[\\/]ag-grid-(community|react)[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+  {
+    name: "vendor-monaco",
+    test: /[\\/]node_modules[\\/](monaco-editor|@monaco-editor|state-local)[\\/]/,
+    priority: 0,
+    includeDependenciesRecursively: false,
+  },
+];
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   define: {
     // Compile-time substitutions for the app version and build SHA.
     // JSON.stringify wraps each value as a string literal so the
@@ -91,9 +117,11 @@ export default defineConfig({
     port: 4173,
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks,
+        codeSplitting: {
+          groups: vendorChunkGroups,
+        },
       },
     },
   },

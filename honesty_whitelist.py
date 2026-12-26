@@ -1,6 +1,6 @@
 # honesty_whitelist.py
 # Suppressions for known false positives in the AILA honesty audit.
-# See also docs/MODULE_AGENT_GUIDE.md §18 for absolute rules.
+# See also docs/GOLDEN_RULES.md and docs/MODULE_STANDARD.md for absolute rules.
 # Run: python -m aila.tools.honesty_audit src/ --whitelist honesty_whitelist.py
 # Exit code 0 = no findings (clean).
 # Exit code 1 = findings exist (investigate before ignoring).
@@ -107,6 +107,10 @@ HONESTY_WHITELIST = [
     # so the state-file registration cycle stays unbroken.
     ("malware/agents/outcome_dispatcher.py", "_dispatch_sub_investigation", "noqa"),
     ("vr/workflow/states/investigation_emit.py", "_run_pattern_extraction", "noqa"),
+    # The panel task imports the phase definition, which imports emit. The
+    # revised-draft reviewer re-drive therefore resolves the task callable
+    # only when it runs, after registration has completed.
+    ("forensics/workflow/panel/emit.py", "noqa_inline", "noqa"),
     ("vr/workflow/task.py", "run_target_analysis", "noqa"),
     ("vr/workflow/task.py", "run_fuzz_campaign_launch", "noqa"),
     ("vr/services/target_analysis.py", "_run_git", "noqa"),
@@ -288,6 +292,10 @@ HONESTY_WHITELIST = [
     ("api/routers/tools.py", "broad_exception_catch", "catches everything"),
     ("api/routers/topology.py", "broad_exception_catch", "catches everything"),
     ("api/routers/users.py", "broad_exception_catch", "catches everything"),
+
+    # PyRIT converts each arbitrary scanner/plugin failure into that attempt's
+    # structured outcome while independent attempts continue.
+    ("pentest/services/pyrit_child.py", "broad_exception_catch", "catches everything"),
 
     # platform/ -- LLM client, routing/runtime, services, task queue, and
     # workflow engine. These are the platform's outermost frames and
@@ -474,6 +482,14 @@ HONESTY_WHITELIST = [
     # module_id at. Same public facade shape as vr / malware; inlining
     # would scatter the module_id binding across every panel spawn site.
     ("forensics/_task_queue.py", "default_task_queue", "consider inlining"),
+    # pentest uses the same canonical ConfigRegistry + module_id factory;
+    # keeping it named also lets API tests inject a recording queue.
+    ("pentest/_task_queue.py", "default_task_queue", "consider inlining"),
+    # Module declaration helpers centralize discovery and aggregation for worker
+    # health and idempotency middleware; duplicating the comprehensions at each
+    # caller would create two copies of the declaration contract.
+    ("platform/modules/builtin.py", "declared_worker_tracks", "consider inlining"),
+    ("platform/modules/builtin.py", "declared_idempotency_exempt_post_paths", "consider inlining"),
     # _template/_task_queue.default_task_queue: same public factory shape
     # as vr / malware / forensics; the scaffold ships it so a copier's
     # ``from aila.modules.<mod>._task_queue import default_task_queue``
@@ -621,7 +637,11 @@ HONESTY_WHITELIST = [
      "promotion_without_gate"),
     ("forensics/agents/investigator.py", "seed_prompt_versions",
      "promotion_without_gate"),
+    ("forensics/agents/panel_prompts.py", "seed_prompt_versions",
+     "promotion_without_gate"),
     ("platform/prompts/seeds.py", "seed_platform_prompts",
+     "promotion_without_gate"),
+    ("pentest/services/endpoint_planner.py", "seed_prompt_version",
      "promotion_without_gate"),
 
     # Category (b): rule 68 content_slice_truncation. These cap the query
@@ -677,6 +697,13 @@ HONESTY_WHITELIST = [
     # on every services bundle; VRWorkflowServices.build is that contract's
     # implementation, not a forwarding wrapper.
     ("vr/workflow/services.py", "build", "consider inlining"),
+
+    # Category (g): these constructors centralize scoreability invariants and
+    # sanitized public projections; inlining would duplicate those rules.
+    ("pentest/services/endpoint_onboarding.py", "profile_summary", "consider inlining"),
+    ("pentest/services/endpoint_onboarding.py", "validation_summary", "consider inlining"),
+    ("pentest/services/transports/common.py", "failure", "consider inlining"),
+    ("pentest/services/transports/common.py", "success", "consider inlining"),
 
     # Category: rule 68 content_slice_truncation. RFC #149 auto-patch.
     # These two caps bound LLM-SYNTHESIS PROMPT INPUT, not stored or
@@ -776,6 +803,169 @@ HONESTY_WHITELIST = [
     ("re_analytics/tools_dataflow.py",
      "noqa_inline",
      "documented justification"),
+
+    # Deferred imports in these platform modules break storage/config/cost
+    # initialization cycles. Each call site catches concrete infrastructure
+    # errors; top-level imports would reintroduce partially initialized modules.
+    ("platform/config.py", "noqa_inline", "documented justification"),
+    ("platform/agents/outcome_dispatcher.py", "noqa_inline", "documented justification"),
+    ("platform/services/investigation_caps.py", "noqa_inline", "documented justification"),
+    # ChatTurnSuspended is required public control flow, not an error suffix
+    # candidate; N818 is suppressed only on that exception declaration.
+    ("platform/sessions/contracts.py", "noqa_inline", "documented justification"),
+    # Audit middleware owns the bounded virtual-tool protocol dispatch. Heavy
+    # operations already live in focused helpers; this is not module-domain logic.
+    ("platform/mcp/middleware/audit.py", "_forward_impl", "action-dispatch branches"),
+
+    # Native pentest children intentionally bootstrap before ConfigRegistry and
+    # AILA platform imports. They receive a scrubbed environment and must read
+    # only interpreter paths and isolated runtime locations. PyRIT's blocking
+    # native API runs in its own subprocess entry point, not the AILA worker.
+    ("pentest/services/child_launcher.py", "service_env_read", "ConfigRegistry"),
+    ("pentest/services/child_launcher.py", "noqa_inline", "documented justification"),
+    ("pentest/services/child_launcher.py", "isolated_data_dir", "return str"),
+    ("pentest/services/process.py", "service_env_read", "ConfigRegistry"),
+    ("pentest/services/process.py", "except_return_default", "except returns empty default"),
+    ("pentest/services/process.py", "asyncio_in_module", "threading belongs"),
+    ("pentest/services/pyrit_child.py", "asyncio_in_module", "threading belongs"),
+    ("pentest/services/pyrit_child.py", "noqa_inline", "documented justification"),
+
+    # Live campaign fingerprint/canonicalization helpers define stable
+    # persistence formats; record loaders centralize populate_existing reads.
+    ("pentest/live/contracts/__init__.py", "canonical_scope_json", "consider inlining"),
+    ("pentest/live/services/campaigns.py", "campaign_fingerprint", "consider inlining"),
+    ("pentest/live/services/campaigns.py", "load_campaign", "consider inlining"),
+    ("pentest/live/services/campaigns.py", "load_action", "consider inlining"),
+    # ModuleProtocol mandates this one-line override. Route and task-control
+    # imports stay deferred to preserve the module-standard import boundary.
+    ("pentest/module.py", "required_tools", "inlining"),
+    ("pentest/module.py", "noqa_inline", "documented justification"),
+    # Issue #568 live services use async_session_scope for FastAPI session
+    # dependencies and cross-campaign sweep/mutation transactions. These are the
+    # same documented SDA-05 carve-outs as the existing stall-recovery services.
+    ("pentest/live/api_router.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/campaign_guard.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/effectiveness_runtime.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/health_runtime.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/oci_attribution.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/planner.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/scope_runtime.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/todo_runtime.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/oob_runtime.py", "module_imports_session_scope", "async_session_scope"),
+    ("pentest/live/services/oob_runtime.py", "oast_session_view", "consider inlining"),
+    ("pentest/live/workflow/deps.py", "module_imports_session_scope", "async_session_scope"),
+
+    # Pydantic validators and named immutable constructors are public contract
+    # methods. Serialization facades own their representation at one boundary;
+    # inlining them would duplicate persistence and API formats across callers.
+    ("pentest/live/contracts/__init__.py", "staged_path_relative", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "encode_raw_base64", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "sha256_valid", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "metadata_valid", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "hashes_valid", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "hash_valid", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "created_aware", "consider inlining"),
+    ("pentest/live/contracts/wordlists.py", "pack_hash_valid", "consider inlining"),
+    ("pentest/live/services/action_options.py", "bindings_json", "consider inlining"),
+    ("pentest/live/services/attribution.py", "correlate", "consider inlining"),
+    ("pentest/live/services/attribution.py", "format_json", "consider inlining"),
+    ("pentest/live/services/attribution.py", "health", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "valid_operation_id", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "normalize_url", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "valid_handle", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "valid_lineage_id", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "valid_request_lineage_id", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "valid_cleanup_key", "consider inlining"),
+    ("pentest/live/services/authorization_matrix.py", "result", "consider inlining"),
+    ("pentest/live/services/effectiveness.py", "as_dict", "consider inlining"),
+    ("pentest/live/services/effectiveness.py", "canonical_json", "consider inlining"),
+    ("pentest/live/services/http_protocol_parsers.py", "result", "consider inlining"),
+    ("pentest/live/services/oci_attribution.py", "connection_flow_event", "consider inlining"),
+    ("pentest/live/services/oob_toolchain.py", "aware_timestamps", "consider inlining"),
+    ("pentest/live/services/oob_toolchain.py", "dump_oob_poll_result", "consider inlining"),
+    ("pentest/live/services/oob_toolchain.py", "load_oob_poll_result", "consider inlining"),
+    ("pentest/live/services/parsers.py", "collector", "consider inlining"),
+    ("pentest/live/services/restler_toolchain.py", "endpoint_safe", "consider inlining"),
+    ("pentest/live/services/scope_runtime.py", "drain_wakeups", "consider inlining"),
+    ("pentest/live/services/scope_versions.py", "history", "consider inlining"),
+    ("pentest/live/services/target_health.py", "as_dict", "consider inlining"),
+    ("pentest/live/services/target_health.py", "canonical_json", "consider inlining"),
+    ("pentest/live/services/target_health.py", "initial", "consider inlining"),
+    ("pentest/live/services/todos.py", "snapshot", "consider inlining"),
+    ("pentest/live/services/todos.py", "get", "consider inlining"),
+    ("pentest/live/services/toolchain.py", "schema_path_safe", "consider inlining"),
+    ("pentest/live/services/toolchain.py", "credential_handle_format", "consider inlining"),
+    ("pentest/live/services/toolchain.py", "handle_format", "consider inlining"),
+    ("pentest/live/services/websocket_security.py", "flow", "consider inlining"),
+    ("pentest/live/services/websocket_security.py", "result", "consider inlining"),
+    ("platform/services/plaintext_evidence.py", "open", "consider inlining"),
+
+    # Runtime type guards protect Python callers and persisted/untrusted values;
+    # annotations alone do not validate runtime input. Cursor, limit, media-type,
+    # identifier, and snapshot guards are intentional boundary validation.
+    ("pentest/live/services/attribution_store.py", "_limit", "already annotated"),
+    ("pentest/live/services/attribution_store.py", "_decode_cursor", "already annotated"),
+    ("pentest/live/services/evidence_index.py", "_normalize_media_type", "already annotated"),
+    ("pentest/live/services/evidence_index.py", "_bounded_limit", "already annotated"),
+    ("pentest/live/services/evidence_index.py", "_positive_bound", "already annotated"),
+    ("pentest/live/services/evidence_index.py", "search_plaintext", "already annotated"),
+    ("pentest/live/services/evidence_index.py", "_link_text", "already annotated"),
+    ("pentest/live/services/global_assets.py", "_identifier", "already annotated"),
+    ("pentest/live/services/global_assets.py", "search_assets", "already annotated"),
+    ("pentest/live/services/oob_toolchain.py", "_normalize_domain", "already annotated"),
+    ("pentest/live/services/oob_toolchain.py", "_normalize_server_url", "already annotated"),
+    ("pentest/live/services/provider_parsers.py", "parse_uncover_output", "already annotated"),
+    ("pentest/live/services/todos.py", "_input_key", "already annotated"),
+    ("pentest/live/services/todos.py", "add_step", "already annotated"),
+    ("platform/services/plaintext_evidence.py", "__init__", "already annotated"),
+    ("platform/services/plaintext_evidence.py", "put", "already annotated"),
+    ("platform/services/plaintext_evidence.py", "_path_for_digest", "already annotated"),
+    ("platform/services/plaintext_evidence.py", "_normalize_media_type", "already annotated"),
+
+    # Optional-value parsers reject malformed provider rows with None. Their
+    # callers acknowledge skipped/malformed rows; no infrastructure exception or
+    # tool failure is swallowed. OOB timestamps likewise become explicit errors.
+    ("pentest/live/services/artifact_parsers.py", "except_return_default", "except returns empty default"),
+    ("pentest/live/services/oob_parsers.py", "except_return_default", "except returns empty default"),
+    ("pentest/live/services/provider_parsers.py", "except_return_default", "except returns empty default"),
+
+    # Fixed transport/guard interfaces require these parameters even when one
+    # implementation does not consume them. SSLyze attempt parsing is one tagged
+    # union mapping, not action dispatch. Todo validation branches report distinct
+    # state/dependency errors and are clearer with the explicit nested guard.
+    ("pentest/live/services/campaign_guard.py", "wait_for_decision", "request"),
+    ("pentest/live/services/guard_repository.py", "wait_for_decision", "request"),
+    ("pentest/live/services/guard_repository.py", "evaluate", "request"),
+    ("pentest/live/services/guard_repository.py", "evaluate", "rule"),
+    ("pentest/live/services/oob_toolchain.py", "_send", "manifest"),
+    ("pentest/live/services/api_protocol_parsers.py", "_sslyze_attempt", "action-dispatch branches"),
+    ("pentest/live/services/todos.py", "nested_if_collapsible", "nested if"),
+
+    # Generic operation boundaries with intentional non-success sentinels. An
+    # unauthenticated idempotency probe lets the endpoint own the 401 shape;
+    # best-effort MCP search omits an inactive grant while strict invocation
+    # rechecks it; unresolved local schema references become closed schemas;
+    # malformed pubsub notifications are ignored without dispatch.
+    ("api/middleware/idempotency.py", "except_return_default", "returns empty default"),
+    ("platform/operations/mcp.py", "except_return_default", "returns empty default"),
+    ("platform/operations/policy.py", "except_return_default", "returns empty default"),
+    ("platform/services/icuhub/tokens.py", "except_return_default", "returns empty default"),
+
+    # These named adapters own report/normalization semantics rather than
+    # forwarding unchanged arguments: coverage snapshots freeze builder state,
+    # and deployment identity normalization validates every resolved field.
+    ("platform/operations/catalog.py", "report", "consider inlining"),
+    ("platform/mcp/icuhub_gateway.py", "deployment_identity", "consider inlining"),
+    ("platform/services/icuhub/models.py", "normalize_deployment_identity", "consider inlining"),
+
+    # Deferred imports here close real transport/catalog dependency cycles.
+    ("platform/operations/service.py", "noqa_inline", "noqa"),
+    ("platform/services/icuhub/tokens.py", "noqa_inline", "noqa"),
+    ("forensics/tool_keys.py", "noqa_inline", "noqa"),
+
+    # SSH reader threads capture every BaseException, close the channel, and
+    # re-raise it on the caller thread; this is not a silent broad catch.
+    ("platform/services/ssh.py", "noqa_inline", "documented justification"),
 ]
 
 

@@ -9,14 +9,16 @@ import type { JSX } from "react";
 import { fetchAuditSealExport, useAuditSeals } from "../../../api/admin";
 import type { AuditSeal } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
-import { css } from "../../css";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { toast } from "../../toast";
-import { Panel, QueryState } from "../../ui";
-import { ActionButton, AdminWindow, FAINT, Field, MONO, SubmitButton, Table, actionRow, controlStyle, fmtTime } from "./kit";
+import { ActButton } from "../xray/actions";
+import { StatusBadge } from "../badges";
+import { AdminWindow, Field, QueryState, Section, SubmitButton, Table, fmtTime } from "./kit";
 
 function boolMark(v: boolean | null): JSX.Element {
-  if (v == null) return <span style={css(FAINT)}>Unavailable</span>;
-  return <span style={css(`color:${v ? "var(--status-ok)" : "var(--status-warn)"};`)}>{v ? "pass" : "fail"}</span>;
+  if (v == null) return <span className="text-muted-foreground">—</span>;
+  return <StatusBadge value={v ? "pass" : "fail"} tone={v ? "ok" : "warn"} />;
 }
 
 function downloadJson(filename: string, rows: unknown[]): void {
@@ -41,12 +43,12 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
   const [exporting, setExporting] = useState(false);
 
   const sealColumns = [
-    { label: "Timestamp", cell: (s: AuditSeal) => fmtTime(s.timestamp), sortValue: (s: AuditSeal) => s.timestamp },
-    { label: "Task", cell: (s: AuditSeal) => s.task_type },
-    { label: "Model", cell: (s: AuditSeal) => s.model_id },
-    { label: "Seal hash", cell: (s: AuditSeal) => <code style={css(MONO + "overflow-wrap:anywhere;")}>{s.seal_hash}</code> },
-    { label: "Evidence", cell: (s: AuditSeal) => boolMark(s.evidence_validation_pass) },
-    { label: "Content", cell: (s: AuditSeal) => (s.content_stored ? "stored" : "Not stored") },
+    { label: "timestamp", cell: (s: AuditSeal) => fmtTime(s.timestamp) },
+    { label: "task", cell: (s: AuditSeal) => s.task_type },
+    { label: "model", cell: (s: AuditSeal) => s.model_id },
+    { label: "seal hash", cell: (s: AuditSeal) => <span className="font-mono">{s.seal_hash.slice(0, 16)}…</span> },
+    { label: "evidence", cell: (s: AuditSeal) => boolMark(s.evidence_validation_pass) },
+    { label: "content", cell: (s: AuditSeal) => (s.content_stored ? "stored" : "—") },
   ] as const;
 
   const pages = sealsQ.data?.pages ?? 0;
@@ -64,65 +66,58 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
 
   return (
     <AdminWindow page={props}>
-      <Panel title="Seals for run">
+      <Section title="seals for run">
         <form
-          style={actionRow}
+          className="flex flex-wrap items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             setRunId(runDraft.trim());
             setPage(1);
           }}
         >
-          <Field label="Run ID">
-            <input value={runDraft} onChange={(e) => setRunDraft(e.target.value)} placeholder="Run identifier" style={{ ...controlStyle, maxWidth: 560 }} />
-          </Field>
-          <label style={css("display:flex;align-items:center;gap:var(--space-2);min-height:max(var(--space-8),var(--control-h));font-size:0.875rem;color:var(--text-muted);cursor:pointer;")}>
-            <input type="checkbox" checked={includeContent} onChange={(e) => setIncludeContent(e.target.checked)} style={css("width:var(--space-6);height:var(--space-6);margin:0;accent-color:var(--accent);")} />
-            Include content
+          <Input className="w-[min(340px,100%)]" aria-label="run id" value={runDraft} onChange={(e) => setRunDraft(e.target.value)} placeholder="run id" />
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Checkbox checked={includeContent} onCheckedChange={(checked) => setIncludeContent(checked === true)} />
+            include content
           </label>
-          <SubmitButton label="List seals" disabled={runDraft.trim() === ""} pending={sealsQ.isFetching} />
+          <SubmitButton label="list" disabled={runDraft.trim() === ""} pending={sealsQ.isFetching} />
         </form>
         {runId === "" ? (
-          <div style={css(FAINT + "font-size:0.875rem;")}>Enter a run id to list its seals.</div>
+          <div className="text-sm text-muted-foreground">Enter a run id to list its seals.</div>
         ) : (
           <>
-            <QueryState loading={sealsQ.isLoading} error={sealsQ.error} empty={(sealsQ.data?.items.length ?? 0) === 0} emptyTitle="No seals recorded" emptyText="No seals were recorded for this run." onRetry={() => void sealsQ.refetch()} />
+            <QueryState loading={sealsQ.isLoading} error={sealsQ.error} empty={(sealsQ.data?.items.length ?? 0) === 0} emptyText="no seals recorded for this run" />
             {(sealsQ.data?.items.length ?? 0) > 0 ? (
               <>
-                <Table caption="Audit seals" rows={sealsQ.data?.items ?? []} columns={sealColumns} rowKey={(s) => `${s.id ?? s.seal_hash}`} />
-                <div style={actionRow}>
-                  <ActionButton label="Previous page" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} />
-                  <span style={css(FAINT + MONO + "font-size:0.875rem;")}>
-                    Page {page} of {pages}
+                <Table rows={sealsQ.data?.items ?? []} columns={sealColumns} rowKey={(s) => `${s.id ?? s.seal_hash}`} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <ActButton label="prev" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} />
+                  <span className="font-mono text-xs text-muted-foreground">
+                    page {page} of {pages} · {sealsQ.data?.total ?? 0} seals
                   </span>
-                  <span style={css(FAINT + MONO + "font-size:0.875rem;")}>
-                    {sealsQ.data?.total ?? 0} seals
-                  </span>
-                  <ActionButton label="Next page" disabled={page >= pages} onClick={() => setPage((p) => p + 1)} />
+                  <ActButton label="next" disabled={page >= pages} onClick={() => setPage((p) => p + 1)} />
                 </div>
               </>
             ) : null}
           </>
         )}
-      </Panel>
+      </Section>
 
-      <Panel title="Export by time window">
-        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:var(--space-2);max-width:560px;")}>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(FAINT + "font-size:0.875rem;")}>Since (ISO datetime)</span>
-            <input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} style={controlStyle} />
-          </label>
-          <label style={css("display:flex;flex-direction:column;gap:var(--space-1);")}>
-            <span style={css(FAINT + "font-size:0.875rem;")}>Until (ISO datetime)</span>
-            <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} style={controlStyle} />
-          </label>
+      <Section title="export by window">
+        <div className="grid max-w-xl gap-2 sm:grid-cols-2">
+          <Field label="since (ISO datetime)">
+            <Input type="datetime-local" value={since} onChange={(e) => setSince(e.target.value)} />
+          </Field>
+          <Field label="until (ISO datetime)">
+            <Input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} />
+          </Field>
         </div>
-        <div style={actionRow}>
-          <span style={css(FAINT + "font-size:0.875rem;")}>Exports every page of GET /audit/seals/export with the session Bearer token and downloads a JSON file.</span>
-          <span style={css("flex:1;")} />
-          <ActionButton label="Export seals" tone="accent" pending={exporting} disabled={since === "" || until === ""} onClick={runExport} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-muted-foreground">Exports every page of GET /audit/seals/export with the session Bearer token and downloads a JSON file.</span>
+          <span className="flex-1" />
+          <ActButton label="export" tone="accent" pending={exporting} disabled={since === "" || until === ""} onClick={runExport} />
         </div>
-      </Panel>
+      </Section>
     </AdminWindow>
   );
 }

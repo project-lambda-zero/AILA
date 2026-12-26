@@ -9,28 +9,45 @@ heavy-tool semaphore, generic-Java-name refusal, read_function
 NOT-INDEXED 4-step fallback chain, xref zero-result enrichment, status
 injection) lives here so the transport can collapse.
 
-Behaviour-preservation contract: the only thing that changed relative
-to the pre-Tier-C bridge is the transport hop -- every raw ``httpx``
-call is replaced by :meth:`McpClient.post` (with ``ctx`` for the one
-recorded call and ``ctx=None`` for prewarm / fallback / poll fan-out).
-Return-dict shapes, error strings, ``_bridge_note`` / ``_bridge_policy``
-markers, class-level TTL cache, per-instance prewarm registry, alias
-map, and semaphore caps are byte-for-byte the bridge's.
+Behaviour-preservation contract: the transport hop remains owned by
+:class:`McpClient`. Server-specific request/response shaping stays here.
+D299 adds bounded successful-response replay, local-call audit rows,
+null-investigation poll brakes, stale-root recovery, heavy-tool polling,
+usage-aware prompt pruning, and configurable schema invalidation. Every
+logical call exposes its cache provenance and final outcome to the same
+recorder envelope; helper/poll fan-out remains unrecorded.
 """
 from __future__ import annotations
 
 import asyncio
+import copy
 import difflib
+import hashlib
 import itertools
 import logging
 import os
 import re
 import time
 import weakref
+from collections import OrderedDict
 from contextvars import ContextVar
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import select
+
+from aila.platform.llm.correlation import current_join_keys
+from aila.platform.mcp.call_log_record import McpCallLogRecord
+from aila.platform.mcp.client import (
+    _canonical_args_json,
+    _classify_error_kind,
+    _payload_bytes,
+    _payload_error_excerpt,
+)
 from aila.platform.mcp.middleware._kwarg_alias import (
     build_alias_map,
     build_known_params,
@@ -38,6 +55,7 @@ from aila.platform.mcp.middleware._kwarg_alias import (
     normalize_kwargs,
     wrap_list_aliases,
 )
+from aila.platform.uow import UnitOfWork
 
 # Per-async-context binding of the resolved audit_mcp index_id for the
 # in-flight tool dispatch. The VR ``ToolExecutor._maybe_correct_index_id``
@@ -524,20 +542,66 @@ def _looks_like_class_basename(name: str, file_path: str) -> bool:
 
 # ── Middleware plugin ────────────────────────────────────────────────
 
+_READY_STATUSES = ("ready", "completed", "ok")
+_PENDING_STATUSES = ("pending", "queued", "running")
+
+
+@dataclass
+class _ResponseCacheEntry:
+    payload: dict[str, Any]
+    stored_at: float
+    size_bytes: int
+    branch_id: str | None
+    turn_number: int | None
+
+
+@dataclass
+class _NotFoundEntry:
+    attempts: int
+    error: str
+
+
+@dataclass
+class _PollErrorEntry:
+    count: int
+    updated_at: float
+    excerpt: str
+
+
+# These actions supply discovery, source reading, indexing, and asynchronous
+# job control. They remain in every prompt regardless of usage; pruning may
+# only remove optional tools absent from recent call telemetry.
+_CATALOG_REQUIRED_TOOLS = frozenset({
+    "index_codebase", "poll_index", "poll_task", "list_tasks", "list_indexes",
+    "summary", "preanalysis", "semantic_search", "find_related",
+    "search_functions", "read_function", "read_lines",
+    "callers_of", "callees_of", "ancestors_of", "reachable_from",
+    "paths_between", "taint_paths_to", "attack_surface",
+    "complexity_hotspots", "fuzzing_targets",
+})
+
+# Lifecycle, mutation, and polling calls must always reach their server. Only
+# read-only terminal results are eligible for successful-response replay.
+_NON_CACHEABLE_ACTIONS = frozenset({
+    "index_codebase", "clone_repo", "poll_index", "poll_task", "list_tasks",
+    "list_indexes", "cache_stats", "memory_usage", "semble_stats",
+    "browser_info", "list_scanners", "export_graph",
+    "clear_cache", "clear_annotations", "annotate_function", "augment_sarif",
+    "run_scanner", "scan_and_correlate", "test_in_browser", "delete_index",
+    "remove_index", "cancel_task",
+})
+
 
 class AuditMcpMiddleware:
     """audit-mcp server behaviour layered over :class:`McpClient`.
 
     Implements :class:`aila.platform.mcp.middleware.McpMiddleware`. Every
     per-call decision -- kwarg normalisation, generic-name refusal,
-    virtual ``read_lines`` dispatch, prewarm fan-out, heavy-tool
-    semaphore, read_function fallback chain, xref zero-result
-    enrichment, status injection -- is ported verbatim from
-    ``AuditMcpBridgeTool``. Only the transport call site changed:
-    ``await client.post(action, payload, ctx=ctx)`` for the primary
-    recorded call, ``await client.post(action, payload)`` (no ctx) for
-    every prewarm / fallback / helper hop so exactly one audit row is
-    written per ``forward`` call.
+    virtual ``read_lines`` dispatch, bounded response replay, prewarm
+    fan-out, heavy-tool submit/poll, read_function fallback chain, xref
+    zero-result enrichment, and status injection -- lives here. The outer
+    :meth:`forward` opens one reentrant recorder envelope for local and
+    upstream outcomes; helper calls use ``client.post(..., ctx=None)``.
     """
 
     # ── LLM kwarg synonym map ─────────────────────────────────────────
@@ -648,13 +712,44 @@ class AuditMcpMiddleware:
     #
     # The MCP server exposes the full JSON Schema for every tool via
     # GET /tools. Fetch once per process, hand the parsed form to the
-    # prompt builder. Cache TTL: audit-mcp restarts can ship new tools
-    # / renamed kwargs. Without a TTL, the first-startup schema stays
-    # stuck until AILA restarts. 300s matches operator-observable
-    # "I just restarted audit-mcp, when do schemas refresh?" latency.
+    # prompt builder. Cache TTL: audit-mcp restarts can ship new tools or
+    # renamed kwargs. The default is 300s; AUDIT_MCP_SCHEMA_CACHE_TTL_S
+    # overrides it per middleware instance, and explicit invalidation bypasses
+    # the window.
     _SPEC_CACHE: list[dict[str, Any]] | None = None
     _SPEC_CACHE_TTL_S: float = 300.0
     _SPEC_CACHE_FETCHED_AT: float | None = None
+
+    # Successful terminal responses are shared only inside one investigation,
+    # across its sibling branches. Both entry count and aggregate payload bytes
+    # are bounded; oversized responses bypass the cache rather than evicting
+    # every useful small reading. Negative retries and null-investigation poll
+    # failures have separate, small bounded ledgers.
+    _RESPONSE_CACHE: OrderedDict[str, _ResponseCacheEntry] = OrderedDict()
+    _RESPONSE_CACHE_BYTES: int = 0
+    _RESPONSE_CACHE_MAX_ENTRIES: int = 128
+    _RESPONSE_CACHE_MAX_BYTES: int = 8 * 1024 * 1024
+    _RESPONSE_CACHE_MAX_ENTRY_BYTES: int = 512 * 1024
+    _RESPONSE_CACHE_TTL_S: float = 300.0
+    _NOT_FOUND_ATTEMPTS: OrderedDict[str, _NotFoundEntry] = OrderedDict()
+    _NOT_FOUND_MAX_ENTRIES: int = 256
+    _POLL_ERRORS: OrderedDict[str, _PollErrorEntry] = OrderedDict()
+    _POLL_ERROR_MAX_ENTRIES: int = 128
+    _POLL_ERROR_TTL_S: float = 600.0
+    _POLL_ERROR_BRAKE_AFTER: int = 2
+
+    # Usage snapshots drive optional-catalog pruning. ``None`` means telemetry
+    # was unavailable and fails open to the full catalog; an empty mapping is a
+    # successful query proving no recent usage and prunes to required tools.
+    _TOOL_USAGE_CACHE: dict[str, int] | None = None
+    _TOOL_USAGE_FETCHED_AT: float | None = None
+    _TOOL_USAGE_TTL_S: float = 60.0
+    _TOOL_USAGE_WINDOW_DAYS: int = 28
+    _CATALOG_MAX_TOOLS: int = 32
+    # Usage selects optional names once; later count changes do not churn the
+    # tool-description hash. Full schema refreshes update the selected specs,
+    # and explicit invalidation recomputes membership from fresh usage.
+    _PROMPT_TOOL_NAMES: tuple[str, ...] | None = None
 
     # Index root cache. Maps index_id -> absolute root_path on disk.
     # Populated lazily from list_indexes; refreshed on a miss.
@@ -674,6 +769,8 @@ class AuditMcpMiddleware:
     # read_lines, search_functions, callers_of) stay unbounded.
     _HEAVY_TOOL_CAPS: dict[str, int] = {
         "fuzzing_targets":     2,
+        "clone_repo":          1,
+        "index_codebase":      1,
         "complexity_hotspots": 2,
         "attack_surface":      3,
         "preanalysis":         3,
@@ -711,6 +808,19 @@ class AuditMcpMiddleware:
         self.default_timeout = float(
             os.environ.get("AUDIT_MCP_TIMEOUT", spec.default_timeout),
         )
+        try:
+            self._spec_cache_ttl_s = max(0.0, float(os.environ.get(
+                "AUDIT_MCP_SCHEMA_CACHE_TTL_S",
+                self.__class__._SPEC_CACHE_TTL_S,
+            )))
+        except (TypeError, ValueError):
+            _log.warning(
+                "audit_mcp_bridge: invalid AUDIT_MCP_SCHEMA_CACHE_TTL_S; "
+                "using %.0fs", self.__class__._SPEC_CACHE_TTL_S,
+            )
+            self._spec_cache_ttl_s = self.__class__._SPEC_CACHE_TTL_S
+        self._heavy_poll_interval_s = 1.0
+        self._heavy_poll_timeout_s = self.default_timeout
         self.module_id = module_id
         # Per-instance prewarm registry -- class-level storage leaked
         # across instances (tests saw stale state) and grew monotonically
@@ -798,19 +908,340 @@ class AuditMcpMiddleware:
         action: str | None,
         kwargs: dict[str, Any],
     ) -> dict[str, Any]:
-        """Dispatch one agent tool call through the audit-mcp middleware."""
+        """Record every logical call and replay only terminal read results."""
         if not action:
             return await self._list_tools(client)
-        # Bridge-side virtual tools -- handled locally without HTTP.
-        # ``read_lines`` resolves index_id -> root_path via list_indexes
-        # and slices the file from disk. Bypasses semble chunking and
-        # every broken indexer. NO recorder row: the read is local.
-        if action == "read_lines":
-            return await self._read_lines_local(client, kwargs)
 
         normalized_kwargs, kw_notes = self._normalize_kwargs(action, kwargs)
+        if action in _VIRTUAL_ACTIONS:
+            normalized_kwargs.setdefault("include_virtual", True)
         for note in kw_notes:
             _log.info("audit_mcp_bridge %s", note)
+        cache_key = self._cache_key(action, normalized_kwargs)
+
+        async with client.recorder_context(action, reentrant=True) as ctx:
+            ctx["args"] = _canonical_args_json(normalized_kwargs)
+            ctx["cached"] = False
+
+            terminal_miss = self._terminal_not_found(action, cache_key)
+            if terminal_miss is not None:
+                self._finalize_call_context(ctx, normalized_kwargs, terminal_miss)
+                return terminal_miss
+
+            poll_block = self._poll_loop_block(action, cache_key)
+            if poll_block is not None:
+                self._finalize_call_context(ctx, normalized_kwargs, poll_block)
+                return poll_block
+
+            cached = self._cache_get(action, cache_key)
+            if cached is not None:
+                replay = self._cached_payload(cache_key, cached)
+                self._finalize_call_context(
+                    ctx, normalized_kwargs, replay, cached=True,
+                )
+                return replay
+
+            payload = await self._forward_impl(
+                client, action, normalized_kwargs, normalized=True,
+            )
+            # Validation may populate the alias map or inject fallback values.
+            # Re-normalize the original arguments after that first schema load,
+            # but do not include validator mutations in the durable cache key.
+            outcome_kwargs, _ = self._normalize_kwargs(action, kwargs)
+            if action in _VIRTUAL_ACTIONS:
+                outcome_kwargs.setdefault("include_virtual", True)
+            outcome_key = self._cache_key(action, outcome_kwargs)
+            self._record_poll_outcome(action, outcome_key, payload)
+            payload = self._record_not_found_outcome(action, outcome_key, payload)
+            if (
+                isinstance(payload, dict)
+                and payload.get("status") in _READY_STATUSES
+            ):
+                self.__class__._NOT_FOUND_ATTEMPTS.pop(outcome_key, None)
+                self._cache_store(action, outcome_key, payload)
+            self._finalize_call_context(ctx, normalized_kwargs, payload)
+            return payload
+
+    def _cache_key(self, action: str, kwargs: dict[str, Any]) -> str:
+        investigation_id, _, _ = current_join_keys()
+        canonical = _canonical_args_json({
+            "server": self.server_id,
+            "tool": action,
+            "module": self.module_id,
+            "investigation_id": investigation_id,
+            "args": kwargs,
+        }, max_chars=None, redact=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _cache_get(
+        self, action: str, key: str,
+    ) -> _ResponseCacheEntry | None:
+        if action in _NON_CACHEABLE_ACTIONS:
+            return None
+        cls = self.__class__
+        entry = cls._RESPONSE_CACHE.get(key)
+        if entry is None:
+            return None
+        if time.monotonic() - entry.stored_at >= cls._RESPONSE_CACHE_TTL_S:
+            cls._RESPONSE_CACHE.pop(key, None)
+            cls._RESPONSE_CACHE_BYTES = max(
+                0, cls._RESPONSE_CACHE_BYTES - entry.size_bytes,
+            )
+            return None
+        cls._RESPONSE_CACHE.move_to_end(key)
+        return entry
+
+    def _cache_store(
+        self, action: str, key: str, payload: dict[str, Any],
+    ) -> None:
+        if action in _NON_CACHEABLE_ACTIONS:
+            return
+        size = _payload_bytes(payload)
+        cls = self.__class__
+        if size > cls._RESPONSE_CACHE_MAX_ENTRY_BYTES:
+            return
+        previous = cls._RESPONSE_CACHE.pop(key, None)
+        if previous is not None:
+            cls._RESPONSE_CACHE_BYTES = max(
+                0, cls._RESPONSE_CACHE_BYTES - previous.size_bytes,
+            )
+        while cls._RESPONSE_CACHE and (
+            len(cls._RESPONSE_CACHE) >= cls._RESPONSE_CACHE_MAX_ENTRIES
+            or cls._RESPONSE_CACHE_BYTES + size > cls._RESPONSE_CACHE_MAX_BYTES
+        ):
+            _, evicted = cls._RESPONSE_CACHE.popitem(last=False)
+            cls._RESPONSE_CACHE_BYTES = max(
+                0, cls._RESPONSE_CACHE_BYTES - evicted.size_bytes,
+            )
+        _, branch_id, turn_number = current_join_keys()
+        cls._RESPONSE_CACHE[key] = _ResponseCacheEntry(
+            payload=copy.deepcopy(payload),
+            stored_at=time.monotonic(),
+            size_bytes=size,
+            branch_id=branch_id,
+            turn_number=turn_number,
+        )
+        cls._RESPONSE_CACHE_BYTES += size
+
+    @staticmethod
+    def _cached_payload(
+        key: str, entry: _ResponseCacheEntry,
+    ) -> dict[str, Any]:
+        payload = copy.deepcopy(entry.payload)
+        turn = entry.turn_number
+        steering = (
+            f"CACHE HIT: this exact server/tool/argument call was already "
+            f"made at turn {turn}; reuse this result and do not issue the "
+            "same call again."
+            if turn is not None else
+            "CACHE HIT: this exact server/tool/argument call already ran; "
+            "reuse this result and do not issue the same call again."
+        )
+        existing_note = payload.get("_bridge_note")
+        payload["_bridge_note"] = (
+            f"{existing_note}\n\n{steering}" if isinstance(existing_note, str)
+            and existing_note else steering
+        )
+        payload["cached"] = True
+        payload["_cache_provenance"] = {
+            "key_sha256": key,
+            "original_branch_id": entry.branch_id,
+            "original_turn_number": turn,
+            "age_s": max(0.0, time.monotonic() - entry.stored_at),
+        }
+        return payload
+
+    @staticmethod
+    def _finalize_call_context(
+        ctx: dict[str, Any], kwargs: dict[str, Any], payload: dict[str, Any],
+        *, cached: bool = False,
+    ) -> None:
+        ctx["args"] = _canonical_args_json(kwargs)
+        ctx["result_bytes"] = _payload_bytes(payload)
+        ctx["cached"] = cached
+        status = payload.get("status")
+        if status in _READY_STATUSES:
+            ctx["status"] = "ready"
+            ctx["error_excerpt"] = None
+            ctx["error_kind"] = None
+            return
+        if status in _PENDING_STATUSES:
+            ctx["status"] = "pending"
+            ctx["error_kind"] = None
+            return
+        ctx["status"] = "error"
+        excerpt = _payload_error_excerpt(payload) or "MCP call failed"
+        ctx["error_excerpt"] = excerpt
+        supplied_kind = payload.get("error_kind")
+        if isinstance(supplied_kind, str) and supplied_kind:
+            ctx["error_kind"] = supplied_kind
+        elif payload.get("_bridge_policy") == "generic_name_blocked":
+            ctx["error_kind"] = "local_policy"
+        elif payload.get("_bridge_policy") == "poll_loop_blocked":
+            ctx["error_kind"] = "poll_loop_blocked"
+        else:
+            kind = _classify_error_kind(excerpt)
+            existing_kind = ctx.get("error_kind")
+            if existing_kind:
+                ctx["error_kind"] = existing_kind
+            elif kind == "validation_error" and ctx.get("http_status") is None:
+                ctx["error_kind"] = "local_validation"
+            elif kind == "upstream_error" and ctx.get("http_status") is None:
+                ctx["error_kind"] = "local_error"
+            else:
+                ctx["error_kind"] = kind
+
+    def _terminal_not_found(
+        self, action: str, key: str,
+    ) -> dict[str, Any] | None:
+        if action != "read_lines":
+            return None
+        entry = self.__class__._NOT_FOUND_ATTEMPTS.get(key)
+        if entry is None or entry.attempts < 2:
+            return None
+        self.__class__._NOT_FOUND_ATTEMPTS.move_to_end(key)
+        return {
+            "status": "error",
+            "error": entry.error,
+            "error_kind": "not_found",
+            "_bridge_policy": "not_found_terminal",
+            "_terminal_replay": True,
+        }
+
+    def _record_not_found_outcome(
+        self, action: str, key: str, payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        if (
+            action != "read_lines"
+            or payload.get("status") == "ready"
+            or "file not found" not in str(payload.get("error") or "").lower()
+        ):
+            return payload
+        cls = self.__class__
+        previous = cls._NOT_FOUND_ATTEMPTS.pop(key, None)
+        attempts = 1 if previous is None else previous.attempts + 1
+        base_error = str(payload.get("error") or "read_lines: file not found")
+        if attempts == 1:
+            guidance = (
+                " RETRY ONCE ONLY after confirming the current index root "
+                "and verbatim on-disk path; a repeated miss becomes terminal."
+            )
+            policy = "not_found_retry_available"
+        else:
+            guidance = (
+                " TERMINAL: this exact read_lines was already retried once "
+                "after file-not-found. Do NOT issue it again; pivot to "
+                "list_indexes, semantic_search, or read_function."
+            )
+            policy = "not_found_terminal"
+        error = f"{base_error}{guidance}"
+        stored_error = f"{base_error[:2000]}{guidance}"
+        cls._NOT_FOUND_ATTEMPTS[key] = _NotFoundEntry(attempts, stored_error)
+        cls._NOT_FOUND_ATTEMPTS.move_to_end(key)
+        while len(cls._NOT_FOUND_ATTEMPTS) > cls._NOT_FOUND_MAX_ENTRIES:
+            cls._NOT_FOUND_ATTEMPTS.popitem(last=False)
+        return {
+            **payload, "error": error, "error_kind": "not_found",
+            "_bridge_policy": policy,
+        }
+
+    def _poll_loop_block(
+        self, action: str, key: str,
+    ) -> dict[str, Any] | None:
+        investigation_id, _, _ = current_join_keys()
+        if action != "poll_index" or investigation_id is not None:
+            return None
+        cls = self.__class__
+        entry = cls._POLL_ERRORS.get(key)
+        now = time.monotonic()
+        if entry is None or now - entry.updated_at > cls._POLL_ERROR_TTL_S:
+            cls._POLL_ERRORS.pop(key, None)
+            return None
+        if entry.count < cls._POLL_ERROR_BRAKE_AFTER:
+            return None
+        return {
+            "status": "error",
+            "error": (
+                f"audit_mcp.poll_index poll loop blocked outside an "
+                f"investigation after {entry.count} identical errors. Last "
+                f"error: {entry.excerpt}. TERMINAL: do not retry this task; "
+                "reconcile the index through list_indexes or re-ingestion."
+            ),
+            "error_kind": "poll_loop_blocked",
+            "_bridge_policy": "poll_loop_blocked",
+        }
+
+    def _record_poll_outcome(
+        self, action: str, key: str, payload: dict[str, Any],
+    ) -> None:
+        investigation_id, _, _ = current_join_keys()
+        if action != "poll_index" or investigation_id is not None:
+            return
+        cls = self.__class__
+        if payload.get("status") in _READY_STATUSES:
+            cls._POLL_ERRORS.pop(key, None)
+            return
+        if payload.get("status") in _PENDING_STATUSES:
+            return
+        now = time.monotonic()
+        previous = cls._POLL_ERRORS.pop(key, None)
+        if previous is not None and now - previous.updated_at > cls._POLL_ERROR_TTL_S:
+            previous = None
+        entry = _PollErrorEntry(
+            count=1 if previous is None else previous.count + 1,
+            updated_at=now,
+            excerpt=_payload_error_excerpt(payload) or "unknown poll_index error",
+        )
+        cls._POLL_ERRORS[key] = entry
+        cls._POLL_ERRORS.move_to_end(key)
+        while len(cls._POLL_ERRORS) > cls._POLL_ERROR_MAX_ENTRIES:
+            cls._POLL_ERRORS.popitem(last=False)
+
+    @classmethod
+    def invalidate_response_cache(cls) -> None:
+        cls._RESPONSE_CACHE.clear()
+        cls._RESPONSE_CACHE_BYTES = 0
+        cls._NOT_FOUND_ATTEMPTS.clear()
+
+    def invalidate_spec_cache(self, client: McpClient | None = None) -> None:
+        """Invalidate full and prompt-facing schemas immediately."""
+        cls = self.__class__
+        cls._SPEC_CACHE = None
+        cls._SPEC_CACHE_FETCHED_AT = None
+        cls._AUTO_ALIAS_MAP = {}
+        cls._KNOWN_PARAMS = {}
+        cls._TOOL_USAGE_CACHE = None
+        cls._TOOL_USAGE_FETCHED_AT = None
+        cls._PROMPT_TOOL_NAMES = None
+        if client is not None:
+            client.invalidate_spec_cache()
+
+    def invalidate_caches(self, client: McpClient | None = None) -> None:
+        self.invalidate_spec_cache(client)
+        self.__class__.invalidate_response_cache()
+        self.__class__._POLL_ERRORS.clear()
+
+    async def _forward_impl(
+        self,
+        client: McpClient,
+        action: str | None,
+        normalized_kwargs: dict[str, Any],
+        *,
+        normalized: bool = False,
+    ) -> dict[str, Any]:
+        """Dispatch one cache-miss through the original audit middleware."""
+        if not action:
+            return await self._list_tools(client)
+        if not normalized:
+            normalized_kwargs, kw_notes = self._normalize_kwargs(
+                action, normalized_kwargs,
+            )
+            for note in kw_notes:
+                _log.info("audit_mcp_bridge %s", note)
+
+        # Bridge-side virtual tool. The outer forward owns its recorder row.
+        if action == "read_lines":
+            return await self._read_lines_local(client, normalized_kwargs)
 
         # Local kwarg validation against the live JSON Schema. Catches
         # LLM-hallucinated args and returns a structured "did you mean"
@@ -890,7 +1321,7 @@ class AuditMcpMiddleware:
         # One recorded call per forward. Heavy-tool semaphore held
         # across the POST + JSON parse -- released before the response
         # processing below runs unbounded.
-        async with client.recorder_context(action) as ctx:
+        async with client.recorder_context(action, reentrant=True) as ctx:
             sem = self.__class__._tool_semaphore(action)
             if sem is not None:
                 await sem.acquire()
@@ -898,6 +1329,15 @@ class AuditMcpMiddleware:
                 payload = await client.post(
                     action, normalized_kwargs, ctx=ctx,
                 )
+                if (
+                    action in self.__class__._HEAVY_TOOL_CAPS
+                    and current_join_keys()[0] is not None
+                    and isinstance(payload, dict)
+                    and payload.get("status") in _PENDING_STATUSES
+                ):
+                    payload = await self._await_heavy_result(
+                        client, action, payload,
+                    )
             finally:
                 if sem is not None:
                     sem.release()
@@ -905,6 +1345,17 @@ class AuditMcpMiddleware:
             if ctx.get("status") == "error" and isinstance(payload, dict):
                 err = payload.get("error")
                 if isinstance(err, str):
+                    if any(marker in err.lower() for marker in (
+                        "unknown parameter", "unexpected keyword",
+                        "missing required parameter", "unknown kwarg",
+                    )):
+                        self.invalidate_spec_cache(client)
+                        payload.setdefault("_bridge_note", (
+                            "The server rejected a schema-shaped argument. "
+                            "The local schema cache was invalidated; retry "
+                            "once with the refreshed catalog, then change "
+                            "the call instead of repeating it."
+                        ))
                     # Auto-fallback: when read_function reports
                     # "not indexed", chain: (1) class-rewrite via
                     # _read_lines_local; (2) bare-name retry via
@@ -1189,32 +1640,173 @@ class AuditMcpMiddleware:
                 payload["status"] = ctx.get("status") or "ready"
             return payload
 
+    async def _await_heavy_result(
+        self,
+        client: McpClient,
+        action: str,
+        submitted: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Turn a heavy submit/pending response into one terminal result."""
+        task_id = submitted.get("task_id") or submitted.get("id")
+        if not task_id:
+            return {
+                "status": "error",
+                "error": (
+                    f"audit_mcp.{action} returned {submitted.get('status')} "
+                    "without task_id; do not resubmit identical work"
+                ),
+                "error_kind": "protocol_error",
+            }
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._heavy_poll_timeout_s
+        attempts = 0
+        current = submitted
+        while current.get("status") in _PENDING_STATUSES:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return {
+                    "status": "error",
+                    "error": (
+                        f"audit_mcp.{action} task {task_id} remained pending "
+                        f"after {self._heavy_poll_timeout_s:.0f}s and "
+                        f"{attempts} polls. Do not resubmit; inspect the "
+                        "existing task with poll_task/list_tasks."
+                    ),
+                    "error_kind": "timeout",
+                    "task_id": task_id,
+                }
+            attempts += 1
+            await asyncio.sleep(min(self._heavy_poll_interval_s, remaining))
+            current = await client.post(
+                "poll_task", {"task_id": task_id},
+                timeout=max(0.001, min(self.default_timeout, remaining)),
+            )
+            if not isinstance(current, dict):
+                return {
+                    "status": "error",
+                    "error": (
+                        f"audit_mcp.poll_task returned a non-object for "
+                        f"task {task_id}; do not resubmit {action}"
+                    ),
+                    "error_kind": "protocol_error",
+                    "task_id": task_id,
+                }
+        current.setdefault("task_id", task_id)
+        poll_note = (
+            f"Heavy {action} submission reached {current.get('status')} "
+            f"after {attempts} poll_task call(s); no duplicate submission "
+            "was made."
+        )
+        existing_note = current.get("_bridge_note")
+        current["_bridge_note"] = (
+            f"{existing_note}\n\n{poll_note}"
+            if isinstance(existing_note, str) and existing_note else poll_note
+        )
+        return current
+
     async def list_tool_specs(
+        self, client: McpClient,
+    ) -> list[dict[str, Any]]:
+        """Return the usage-pruned prompt catalog, never the validator schema."""
+        full = await self._full_tool_specs(client)
+        if len(full) <= self.__class__._CATALOG_MAX_TOOLS:
+            return full
+        selected_names = self.__class__._PROMPT_TOOL_NAMES
+        if selected_names is not None:
+            allowed = {*selected_names, *_CATALOG_REQUIRED_TOOLS}
+            return [spec for spec in full if spec.get("name") in allowed]
+        usage = await self._recent_tool_usage()
+        if usage is None:
+            return full
+        required = [
+            spec for spec in full
+            if spec.get("name") in _CATALOG_REQUIRED_TOOLS
+        ]
+        required_names = {
+            spec.get("name") for spec in required
+        }
+        optional = [
+            spec for spec in full
+            if spec.get("name") not in required_names
+            and usage.get(str(spec.get("name") or ""), 0) > 0
+        ]
+        optional.sort(
+            key=lambda spec: (
+                -usage.get(str(spec.get("name") or ""), 0),
+                str(spec.get("name") or ""),
+            ),
+        )
+        slots = max(0, self.__class__._CATALOG_MAX_TOOLS - len(required))
+        pruned = [*required, *optional[:slots]]
+        # Stable source order makes prompt hashes independent of usage counts.
+        order = {id(spec): pos for pos, spec in enumerate(full)}
+        pruned.sort(key=lambda spec: order[id(spec)])
+        self.__class__._PROMPT_TOOL_NAMES = tuple(
+            str(spec.get("name") or "") for spec in pruned
+        )
+        _log.info(
+            "audit_mcp_bridge: usage-pruned catalog %d -> %d tools "
+            "(%d required, %d recently used optional)",
+            len(full), len(pruned), len(required), len(pruned) - len(required),
+        )
+        return pruned
+
+    async def _recent_tool_usage(self) -> dict[str, int] | None:
+        cls = self.__class__
+        now = time.monotonic()
+        if (
+            cls._TOOL_USAGE_FETCHED_AT is not None
+            and now - cls._TOOL_USAGE_FETCHED_AT < cls._TOOL_USAGE_TTL_S
+        ):
+            return cls._TOOL_USAGE_CACHE
+        try:
+            since = datetime.now(UTC) - timedelta(
+                days=cls._TOOL_USAGE_WINDOW_DAYS,
+            )
+            async with UnitOfWork() as uow:
+                rows = (await uow.session.exec(
+                    select(McpCallLogRecord.action, func.count())
+                    .where(McpCallLogRecord.server_id == self.server_id)
+                    .where(McpCallLogRecord.called_at >= since)
+                    .group_by(McpCallLogRecord.action)
+                )).all()
+            usage = {str(action): int(count) for action, count in rows if action}
+        except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            _log.info(
+                "audit_mcp_bridge: usage telemetry unavailable (%s); "
+                "serving full catalog", exc,
+            )
+            usage = None
+        cls._TOOL_USAGE_CACHE = usage
+        cls._TOOL_USAGE_FETCHED_AT = now
+        return usage
+
+    async def _full_tool_specs(
         self, client: McpClient,
     ) -> list[dict[str, Any]]:
         """Fetch + project + augment the audit-mcp tool catalogue.
 
-        Class-level TTL cache (300s). On fetch failure with a prior
-        cache, back off TTL by 30s so the next call retries sooner
-        (better stale than empty); flatten to ``[]`` only when no
-        prior cache existed. Injects the bridge-side virtual
-        ``read_lines`` spec. Derives ``_AUTO_ALIAS_MAP`` from the live
-        catalog for the shared normaliser.
+        Class-level TTL cache (300s by default, environment-configurable).
+        On fetch failure with a prior cache, back off retry by at most 30s
+        (better stale than empty); flatten to ``[]`` only when no prior cache
+        existed. Injects the bridge-side virtual ``read_lines`` spec and
+        derives alias/parameter maps from the full, unpruned catalog.
         """
         cls = self.__class__
         now = time.monotonic()
         cached_at = cls._SPEC_CACHE_FETCHED_AT
+        ttl_s = self._spec_cache_ttl_s
         if (
             cls._SPEC_CACHE is not None
             and cached_at is not None
-            and (now - cached_at) < cls._SPEC_CACHE_TTL_S
+            and (now - cached_at) < ttl_s
         ):
             return cls._SPEC_CACHE
         if cls._SPEC_CACHE is not None and cached_at is not None:
             _log.info(
                 "audit_mcp_bridge: schema cache stale (%.0fs old, TTL "
                 "%.0fs) -- refetching",
-                now - cached_at, cls._SPEC_CACHE_TTL_S,
+                now - cached_at, ttl_s,
             )
         # Force the transport client to refetch: middleware owns the
         # TTL policy, but the transport keeps a per-instance one-shot
@@ -1233,8 +1825,9 @@ class AuditMcpMiddleware:
                 cls._SPEC_CACHE = []
                 cls._SPEC_CACHE_FETCHED_AT = now
             else:
+                retry_delay = min(30.0, max(1.0, ttl_s * 0.1))
                 cls._SPEC_CACHE_FETCHED_AT = (
-                    now - (cls._SPEC_CACHE_TTL_S - 30.0)
+                    now if ttl_s <= 0 else now - ttl_s + retry_delay
                 )
             return cls._SPEC_CACHE
         # Fresh fetch OK. Copy so we don't mutate the transport's
@@ -1452,7 +2045,7 @@ class AuditMcpMiddleware:
         valid kwarg name via :func:`difflib.get_close_matches` so the
         agent's next turn can self-correct without burning a retry.
         """
-        specs = await self.list_tool_specs(client)
+        specs = await self._full_tool_specs(client)
         if not specs:
             return None
         match = next((s for s in specs if s.get("name") == action), None)
@@ -1649,15 +2242,23 @@ class AuditMcpMiddleware:
                 rp = idx.get("root_path")
                 if isinstance(iid, str) and isinstance(rp, str) and iid and rp:
                     roots[iid] = rp
-            cls._INDEX_ROOTS = roots
+            if roots != cls._INDEX_ROOTS:
+                cls._INDEX_ROOTS = roots
+                cls.invalidate_response_cache()
+                cls._POLL_ERRORS.clear()
 
     async def _read_lines_local(
         self, client: McpClient, kwargs: dict[str, Any],
+        *, _root_refreshed: bool = False,
     ) -> dict[str, Any]:
         """Read lines [start, end] (1-indexed, inclusive) from a file
         in the indexed repo. Resolves index_id via list_indexes and
         reads the file directly from disk. Bypasses every audit_mcp
-        indexer. NO recorder row: the read is local.
+        indexer. The public forward path records the local call.
+
+        A missing file triggers one list_indexes root refresh. When the root
+        changed, resolution retries once against the new root; repeated
+        identical misses are made terminal by the outer economy guard.
 
         Required kwargs: index_id, file_path, start, end.
         Optional: max_lines (cap, default 500, hard ceiling 1500).
@@ -1771,6 +2372,18 @@ class AuditMcpMiddleware:
         # them in a worker thread so the asyncio event loop doesn't
         # block on multi-MB jadx-decompiled Java files.
         if not await asyncio.to_thread(abs_path.is_file):
+            if not _root_refreshed:
+                previous_root = root
+                await self._refresh_index_roots(client)
+                refreshed_root = cls._INDEX_ROOTS.get(index_id)
+                if refreshed_root and refreshed_root != previous_root:
+                    _log.info(
+                        "read_lines STALE_ROOT_RETRY index=%s %s -> %s",
+                        index_id, previous_root, refreshed_root,
+                    )
+                    return await self._read_lines_local(
+                        client, kwargs, _root_refreshed=True,
+                    )
             swap_path: Path | None = None
             if abs_path.suffix == ".kt":
                 swap_path = abs_path.with_suffix(".java")

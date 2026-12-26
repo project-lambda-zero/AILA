@@ -7,16 +7,16 @@
 import type { WidgetKind, WidgetLayout, WidgetLayoutEntry } from "./types";
 import { WIDGET_KINDS, isWidgetKind, isWidgetSide } from "./types";
 
-/** Ships bound-case + queue-depth on the left, recent-findings + budget on the
- * right, clock bottom. mcp-health + dante-actions are catalogued but hidden by
- * default so the first-run screen stays uncluttered; the editor reveals them. */
+/** Catalog order and preferred docking sides for the explicit layout editor.
+ * Nothing is visible by default: the focused workstream stays clear until an
+ * operator saves a layout that enables one or more widget surfaces. */
 export const DEFAULT_LAYOUT: WidgetLayout = {
   version: 1,
   widgets: [
-    { id: "bound-case", kind: "bound-case", side: "left", order: 0 },
-    { id: "queue-depth", kind: "queue-depth", side: "left", order: 1 },
-    { id: "recent-findings", kind: "recent-findings", side: "right", order: 0 },
-    { id: "budget", kind: "budget", side: "right", order: 1 },
+    { id: "bound-case", kind: "bound-case", side: "left", order: 0, hidden: true },
+    { id: "queue-depth", kind: "queue-depth", side: "left", order: 1, hidden: true },
+    { id: "recent-findings", kind: "recent-findings", side: "right", order: 0, hidden: true },
+    { id: "budget", kind: "budget", side: "right", order: 1, hidden: true },
     { id: "clock", kind: "clock", side: "bottom", order: 0, hidden: true },
     { id: "mcp-health", kind: "mcp-health", side: "right", order: 2, hidden: true },
     { id: "dante-actions", kind: "dante-actions", side: "left", order: 2, hidden: true },

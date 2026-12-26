@@ -10,7 +10,7 @@ enrichment pipeline.
 Per D-52: VRTargetTagIndexRecord denormalizes tags for fast multi-tag
 filter queries from the workspace dashboard.
 
-Written by: POST /api/vr/targets, M3.T enrichment workers.
+Written by: POST /vr/targets, M3.T enrichment workers.
 Consumed by: workspace + per-target dashboards, investigation creation,
 fuzzing campaign creation, pattern retrieval applicability filter,
 disclosure orchestrator default-track suggester.

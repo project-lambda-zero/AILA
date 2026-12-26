@@ -1,11 +1,75 @@
-/** Shared page, overlay, and floating-window chrome. */
-import { useEffect, useId, useRef, useState } from "react";
-import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+/** ConsoleWindow -- the one reusable window primitive for every console
+ * surface (module pages, admin sub-views, sandbox terminal, LLM-log viewer,
+ * chat widgets). It owns the footer chrome (fullscreen / minimize / close),
+ * the window-scoped keyboard shortcuts, and -- for `floater` kind -- drag +
+ * resize. Consumers keep their own body content and hand their status strip
+ * through `footerExtras`; the primitive appends the three control buttons.
+ *
+ * Chrome uses the shared `window-footer` host hook and stock ghost icon
+ * buttons. A `can*` flag set false HIDES its button rather than rendering an
+ * inert one.
+ *
+ * Every window is a named dialog and receives DOM focus when raised. Overlay
+ * and floater windows are modal, make outside branches inert, and contain Tab
+ * focus; desktop page windows remain nonmodal. Closing or minimizing restores
+ * the invoking control.
+ * Keyboard (focused window only, captured on `window` but gated so it never
+ * fires while typing in a field or when a child already consumed the key):
+ *   - `F` toggles fullscreen (when allowed),
+ *   - `M` minimizes (when allowed),
+ *   - `Esc` closes (when allowed and no in-window modal owns the key).
+ * `F`/`M` are the SHIFTED letters, so a page's own lowercase `f`/`m` handlers
+ * (X-Ray pane-zoom) never collide. `Esc` overlaps: a consumer that owns Esc
+ * (an open palette/help) must stop it in the capture phase so the fallback
+ * close does not fire (see XRayPage). Cross-window focus cycling (Ctrl+`) is a
+ * host concern and lives in App.tsx, not here. */
 
+import { Component, useEffect, useId, useRef, useState } from "react";
+import type { CSSProperties, ErrorInfo, JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { Maximize2, Minimize2, Minus, X } from "lucide-react";
+
+import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { inertOutside } from "../useDialogFocus";
 import type { ConsoleWindowProps, WindowRect } from "./types";
-import { isEditableTarget, useModalFocus } from "./useModalFocus";
+import { isEditableTarget } from "./useModalFocus";
 
 export type { ConsoleWindowProps } from "./types";
+
+interface WindowBodyBoundaryState {
+  error: Error | null;
+}
+
+/** Contains a render error inside one window's body. The footer stays outside
+ * the boundary, so the window's controls remain usable. Suspense promises are
+ * not errors here, so the page-level `<Suspense>` still handles them. */
+class WindowBodyBoundary extends Component<{ children: ReactNode }, WindowBodyBoundaryState> {
+  state: WindowBodyBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): WindowBodyBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error("ConsoleWindow body failed to render", error, info.componentStack);
+  }
+
+  render(): ReactNode {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-6">
+        <Alert variant="destructive" className="w-auto max-w-full border-destructive/40 pr-24">
+          <AlertTitle className="font-mono text-xs font-normal">this view failed to render</AlertTitle>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" onClick={() => this.setState({ error: null })}>
+              Retry
+            </Button>
+          </AlertAction>
+        </Alert>
+      </div>
+    );
+  }
+}
 export type { WindowKind, WindowRect, WindowState } from "./types";
 
 const DEFAULT_MIN = { w: 320, h: 200 };
@@ -17,6 +81,15 @@ const GEOMETRY_DIRECTIONS: Record<string, { x: number; y: number }> = {
   ArrowUp: { x: 0, y: -1 },
   ArrowDown: { x: 0, y: 1 },
 };
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+  "[contenteditable='true']",
+].join(",");
 
 function clampRect(rect: WindowRect, minSize: { w: number; h: number }): WindowRect {
   const availableWidth = Math.max(160, window.innerWidth - VIEWPORT_GUTTER * 2);
@@ -66,71 +139,101 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     ow: number;
     oh: number;
   } | null>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const instructionsId = useId();
-  const modal = kind === "overlay" || isFullscreen;
-  const windowRef = useModalFocus<HTMLDivElement>(modal && isFocused && !isMinimized, canClose ? onClose : undefined, {
-    restoreFocus: false,
-  });
   const showFullscreen = canFullscreen && !!onToggleFullscreen;
-  const minimize = (): void => {
-    const node = windowRef.current;
-    if (node?.contains(document.activeElement)) {
-      const fallback = document.getElementById("console-content");
-      const target = invokerRef.current?.isConnected ? invokerRef.current : fallback;
-      target?.focus();
-    }
-    onMinimize();
-  };
+  const isModal = kind === "overlay" || kind === "floater";
+  const windowRef = useRef<HTMLDivElement>(null);
+  const invokerRef = useRef<HTMLElement | null>(
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  const focusedRef = useRef(isFocused);
+  focusedRef.current = isFocused;
 
+  // Only the focused, visible modal owns background inertness. Cleanup runs
+  // before the focus-restoration effects below, so their invokers are usable.
   useEffect(() => {
-    invokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!isModal || !isFocused || isMinimized) return undefined;
     const node = windowRef.current;
-    return () => {
-      const active = document.activeElement;
-      if (node && active && !node.contains(active) && active !== document.body) return;
-      const fallback = document.getElementById("console-content");
-      const target = invokerRef.current?.isConnected ? invokerRef.current : fallback;
-      target?.focus();
-    };
-  }, [id]);
+    if (!node) return undefined;
+    return inertOutside(node);
+  }, [isFocused, isMinimized, isModal]);
 
+  // Give a newly raised window a deterministic keyboard starting point without
+  // stealing focus from a child that was just clicked or auto-focused.
   useEffect(() => {
+    if (!isFocused || isMinimized) return;
     const node = windowRef.current;
-    if (!node || isMinimized || !isFocused || node.contains(document.activeElement)) return;
-    node.focus();
+    if (!node || node.contains(document.activeElement)) return;
+    node.focus({ preventScroll: true });
   }, [id, isFocused, isMinimized]);
 
   useEffect(() => {
-    if (!isMinimized || document.activeElement !== document.body) return;
-    const fallback = document.getElementById("console-content");
-    const target = invokerRef.current?.isConnected ? invokerRef.current : fallback;
-    target?.focus();
+    if (!isMinimized) return;
+    const invoker = invokerRef.current;
+    if (invoker?.isConnected && !invoker.closest("[inert]")) invoker.focus({ preventScroll: true });
   }, [isMinimized]);
 
   useEffect(() => {
-    if (!isFocused) return undefined;
-    const onKey = (event: KeyboardEvent): void => {
-      const eventWindow = event.target instanceof HTMLElement ? event.target.closest("[data-console-window]") : null;
-      if (eventWindow && eventWindow !== windowRef.current) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || isEditableTarget(event.target) || event.defaultPrevented) return;
-      if (event.key === "Escape") {
-        if (canClose && !modal) {
-          event.preventDefault();
-          onClose();
+    const invoker = invokerRef.current;
+    return () => {
+      if (focusedRef.current && invoker?.isConnected && !invoker.closest("[inert]")) {
+        invoker.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  // Window-scoped shortcuts. Only the focused window listens. Skips editable
+  // targets and any event a child already consumed (e.defaultPrevented), so a
+  // modal/palette Esc handled in the capture phase wins over the window close.
+  useEffect(() => {
+    if (!isFocused || isMinimized) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Tab" && isModal && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const node = windowRef.current;
+        if (!node) return;
+        const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (element) => !element.closest("[hidden],[inert]") && element.getAttribute("aria-hidden") !== "true",
+        );
+        if (items.length === 0) {
+          e.preventDefault();
+          node.focus({ preventScroll: true });
+          return;
         }
-      } else if (event.key === "F" && showFullscreen && onToggleFullscreen) {
-        event.preventDefault();
-        onToggleFullscreen();
-      } else if (event.key === "M" && canMinimize) {
-        event.preventDefault();
-        minimize();
+        const first = items[0]!;
+        const last = items[items.length - 1]!;
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || active === node || !node.contains(active))) {
+          e.preventDefault();
+          last.focus({ preventScroll: true });
+        } else if (!e.shiftKey && (active === last || active === node || !node.contains(active))) {
+          e.preventDefault();
+          first.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (isEditableTarget(e.target)) return;
+      if (e.key === "Escape") {
+        if (canClose) onClose();
+        return;
+      }
+      if (e.key === "F") {
+        if (showFullscreen && onToggleFullscreen) {
+          e.preventDefault();
+          onToggleFullscreen();
+        }
+      } else if (e.key === "M" && canMinimize) {
+        e.preventDefault();
+        onMinimize();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFocused, canClose, canMinimize, modal, showFullscreen, onClose, minimize, onToggleFullscreen]);
+  }, [isFocused, isMinimized, isModal, canClose, canMinimize, showFullscreen, onClose, onMinimize, onToggleFullscreen]);
 
   useEffect(() => {
     if (kind !== "floater") return undefined;
@@ -172,6 +275,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
   };
 
   const startDrag = (event: ReactMouseEvent, mode: "move" | "resize"): void => {
+    if (mode === "move" && (event.target as HTMLElement).closest("button")) return;
     event.preventDefault();
     dragRef.current = { mode, sx: event.clientX, sy: event.clientY, ox: rect.x, oy: rect.y, ow: rect.w, oh: rect.h };
     raise();
@@ -194,26 +298,52 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     raise();
   };
 
-  const fixedZ = kind === "overlay" || isFullscreen ? "var(--z-overlay)" : kind === "floater" ? "var(--z-floater)" : "var(--z-window)";
-  const wrapStyle: CSSProperties = kind === "floater" && !isFullscreen
-    ? { position: "fixed", left: rect.x, top: rect.y, width: rect.w, height: rect.h, zIndex: "var(--z-floater)", background: "var(--surface-page)", border: "1px solid var(--border)", boxShadow: "var(--shadow-window)" }
+  const fixedZ = kind === "overlay" ? 45 : isFullscreen ? 45 : kind === "floater" ? 40 : 30;
+  const wrapStyle: CSSProperties =
+    kind === "floater" && !isFullscreen
+      ? {
+          position: "fixed",
+          left: rect.x,
+          top: rect.y,
+          width: rect.w,
+          height: rect.h,
+          zIndex: fixedZ,
+          display: "flex",
+          flexDirection: "column",
+        }
+      : kind === "overlay" || isFullscreen
+        ? {
+            position: "fixed",
+            inset: 0,
+            zIndex: fixedZ,
+            display: "flex",
+            flexDirection: "column",
+          }
+        : { position: "absolute", inset: 0, zIndex: fixedZ, display: "flex", flexDirection: "column" };
+
+  const surfaceClass = kind === "floater" && !isFullscreen
+    ? "border border-border bg-background shadow-[0_24px_80px_rgba(0,0,0,0.55)]"
     : kind === "overlay" || isFullscreen
-      ? { position: "fixed", inset: 0, zIndex: fixedZ, background: "var(--surface-page)" }
-      : { position: "absolute", inset: 0, zIndex: fixedZ, background: "transparent" };
+      ? "bg-background"
+      : "bg-transparent";
+
+  const body: ReactNode = (
+    <section className="relative flex min-h-0 flex-1 flex-col">
+      <WindowBodyBoundary>{children}</WindowBodyBoundary>
+    </section>
+  );
 
   return (
     <div
       ref={windowRef}
-      className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""}`}
-      data-console-window={id}
-      role={kind === "page" && !isFullscreen ? "region" : "dialog"}
-      aria-modal={modal && isFocused ? true : undefined}
+      role="dialog"
+      className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""} ${surfaceClass}`}
       aria-labelledby={titleId}
       aria-describedby={kind === "floater" && !isFullscreen ? instructionsId : undefined}
-      style={{ ...wrapStyle, display: "flex", flexDirection: "column" }}
+      aria-modal={isModal ? true : undefined}
       tabIndex={-1}
+      style={wrapStyle}
       onMouseDownCapture={raise}
-      onFocusCapture={raise}
     >
       <span className="sr-only" id={titleId}>{title}</span>
       {kind === "floater" && !isFullscreen ? (
@@ -221,13 +351,10 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
           Use the Move and Resize buttons with arrow keys to position or size this window. Hold Shift for one-pixel adjustments.
         </span>
       ) : null}
-      <div className="console-window-body">{children}</div>
+      {body}
       <footer
-        className="console-window-footer"
-        aria-label={`${title} window controls`}
-        onMouseDown={kind === "floater" && !isFullscreen ? (event) => {
-          if (!(event.target as HTMLElement).closest("button")) startDrag(event, "move");
-        } : undefined}
+        className={`window-footer ${kind === "floater" && !isFullscreen ? "cursor-move" : "cursor-default"}`}
+        onMouseDown={kind === "floater" && !isFullscreen ? (e) => startDrag(e, "move") : undefined}
       >
         {kind === "floater" && !isFullscreen ? (
           <button
@@ -243,12 +370,6 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
             Move
           </button>
         ) : null}
-        {footerExtras ?? (
-          <>
-            <span className="console-window-title" aria-hidden="true">{title}</span>
-            <span className="console-window-spacer" />
-          </>
-        )}
         {kind === "floater" && !isFullscreen ? (
           <button
             className="window-control window-resize-control"
@@ -263,29 +384,64 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
             Resize
           </button>
         ) : null}
-        {showFullscreen ? (
-          <button
-            className="window-control"
-            type="button"
-            aria-label={isFullscreen ? `Exit fullscreen: ${title}` : `Fullscreen: ${title}`}
-            aria-pressed={isFullscreen}
-            title={isFullscreen ? "Exit fullscreen (Shift+F)" : "Fullscreen (Shift+F)"}
-            onClick={onToggleFullscreen}
-          >
-            {isFullscreen ? "⤡" : "⤢"}
-          </button>
-        ) : null}
-        {canMinimize ? (
-          <button className="window-control" type="button" aria-label={`Minimize: ${title}`} title="Minimize (Shift+M)" onClick={minimize}>
-            −
-          </button>
-        ) : null}
-        {canClose ? (
-          <button className="window-control" type="button" aria-label={`Close: ${title}`} title="Close (Escape)" onClick={onClose}>
-            ✕
-          </button>
-        ) : null}
+        {footerExtras ?? (
+          <>
+            <span className="flex items-center overflow-hidden px-3 text-ellipsis whitespace-nowrap">{title}</span>
+            <span className="flex-1" />
+          </>
+        )}
+        <div className="flex items-center gap-1">
+          {showFullscreen ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              aria-pressed={isFullscreen}
+              onClick={onToggleFullscreen}
+              title={isFullscreen ? "exit fullscreen" : "fullscreen"}
+            >
+              {isFullscreen ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+          ) : null}
+          {canMinimize ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+              aria-label="Minimize window"
+              onClick={onMinimize}
+              title="minimize"
+            >
+              <Minus />
+            </Button>
+          ) : null}
+          {canClose ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+              aria-label="Close window"
+              onClick={onClose}
+              title="close"
+            >
+              <X />
+            </Button>
+          ) : null}
+        </div>
       </footer>
+      {kind === "floater" && !isFullscreen ? (
+        <div
+          aria-hidden="true"
+          onMouseDown={(e) => startDrag(e, "resize")}
+          title="resize"
+          className="absolute right-0 bottom-7 size-4 cursor-nwse-resize"
+          style={{ zIndex: fixedZ + 1 }}
+        />
+      ) : null}
     </div>
   );
 }

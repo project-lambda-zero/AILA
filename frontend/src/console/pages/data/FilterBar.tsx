@@ -1,14 +1,20 @@
-/** The DataPage filter/toolbar bar: one control per configured filter
+/** The DataPage filter/toolbar bar: one stock control per configured filter
  * (text/select/multi-select/segmented/date-range/numeric-range), the bespoke
- * toolbar slot, page-level action buttons, and the pagination chrome. */
+ * toolbar slot, and page-level action buttons. Pagination lives below the
+ * table in DataPagination. */
 
+import { useId } from "react";
 import type { ChangeEvent, JSX, ReactNode } from "react";
 
-import { css } from "../../css";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+
 import type { FilterOptions } from "./useDataRows";
-import { asList, asRange, asScalar, filterHasValue, sentenceCase } from "./rows";
-import { actionBtn, FILTER_CTL } from "./styles";
-import { PAGE_SIZE_OPTIONS } from "./useDataRows";
+import { asList, asRange, asScalar } from "./rows";
 import type { FilterValue, PageAction, PageFilter } from "./types";
 
 export interface FilterBarProps {
@@ -17,252 +23,166 @@ export interface FilterBarProps {
   setFilter: (name: string, value: string) => void;
   toggleFilter: (name: string, value: string) => void;
   setRangeFilter: (name: string, key: "lo" | "hi", value: string) => void;
-  clearFilters: () => void;
   optionsFor: (f: PageFilter) => FilterOptions;
   toolbarExtra?: ReactNode;
   pageActions: PageAction[];
   onPageAction: (a: PageAction) => void;
   actionPending: boolean;
-  pagination: boolean;
-  paginationLabel: string;
-  page: number;
-  pageCount: number;
-  pageSize: number;
-  setPageSize: (size: number) => void;
-  total: number;
-  visibleCount: number;
-  setPage: (n: number) => void;
 }
-
-interface FilterChip {
-  key: string;
-  label: string;
-  remove: () => void;
-}
-
-const filterField = css("display:flex;flex-direction:column;gap:4px;min-width:140px;flex:1 1 160px;max-width:100%;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);");
-const filterGroup = css("display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;min-width:0;border:0;margin:0;padding:0;font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);");
-const groupLabel = css("padding:0;margin:0 0 4px;font-size:var(--text-body,14px);line-height:var(--line-height-body,1.5);color:var(--text-muted);");
-const filterButton = css("min-height:32px;padding:4px 10px;border:1px solid var(--border-soft);border-radius:2px;background:var(--surface-sunk);color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;");
 
 export function FilterBar(props: FilterBarProps): JSX.Element {
   const {
-    filters, filterVals, setFilter, toggleFilter, setRangeFilter, clearFilters, optionsFor,
+    filters, filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor,
     toolbarExtra, pageActions, onPageAction, actionPending,
-    pagination, paginationLabel, page, pageCount, pageSize, setPageSize, total, visibleCount, setPage,
   } = props;
+  const idPrefix = useId();
+  if (filters.length === 0 && !toolbarExtra && pageActions.length === 0) return <></>;
 
-  const renderFilter = (filter: PageFilter): JSX.Element => {
-    const filterLabel = sentenceCase(filter.label);
-    if (filter.type === "date-range" || filter.type === "numeric-range") {
-      const range = asRange(filterVals[filter.name]);
-      const inputType = filter.type === "date-range" ? "date" : "number";
+  const renderFilter = (f: PageFilter): JSX.Element => {
+    const controlId = `${idPrefix}-${f.name}`;
+    if (f.type === "date-range" || f.type === "numeric-range") {
+      const r = asRange(filterVals[f.name]);
+      const inputType = f.type === "date-range" ? "date" : "number";
       return (
-        <fieldset key={filter.name} style={filterGroup}>
-          <legend style={groupLabel}>{filterLabel}</legend>
-          <label style={filterField}>
-            <span>From</span>
-            <input
-              type={inputType}
-              value={range.lo}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(filter.name, "lo", event.target.value)}
-              style={css(FILTER_CTL + "min-height:36px;width:100%;")}
-            />
-          </label>
-          <label style={filterField}>
-            <span>To</span>
-            <input
-              type={inputType}
-              value={range.hi}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(filter.name, "hi", event.target.value)}
-              style={css(FILTER_CTL + "min-height:36px;width:100%;")}
-            />
-          </label>
-        </fieldset>
+        <div key={f.name} className="data-filter-range data-filter-range-stacked" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          <div className="data-filter-range-endpoints">
+            <div className="data-filter-endpoint grid min-w-0 gap-1">
+              <Label htmlFor={`${controlId}-from`}>From</Label>
+              <Input
+                id={`${controlId}-from`}
+                type={inputType}
+                aria-label={`${f.label} from`}
+                value={r.lo}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "lo", event.target.value)}
+              />
+            </div>
+            <span className="data-filter-range-separator self-end pb-2" aria-hidden="true">–</span>
+            <div className="data-filter-endpoint grid min-w-0 gap-1">
+              <Label htmlFor={`${controlId}-to`}>To</Label>
+              <Input
+                id={`${controlId}-to`}
+                type={inputType}
+                aria-label={`${f.label} to`}
+                value={r.hi}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setRangeFilter(f.name, "hi", event.target.value)}
+              />
+            </div>
+          </div>
+        </div>
       );
     }
-    if (filter.type === "segmented") {
-      const { options } = optionsFor(filter);
-      const current = asScalar(filterVals[filter.name]);
+    if (f.type === "segmented") {
+      const { options } = optionsFor(f);
+      const cur = asScalar(filterVals[f.name]);
       return (
-        <fieldset key={filter.name} style={filterGroup}>
-          <legend style={groupLabel}>{filterLabel}</legend>
-          <div style={css("display:flex;gap:4px;flex-wrap:wrap;")}>
+        <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          <ButtonGroup className="data-filter-options max-w-full flex-wrap" aria-label={`${f.label} options`}>
             {options.map((option) => {
-              const on = current === option.value;
+              const on = cur === option.value;
               return (
-                <button
+                <Button
                   key={option.value}
                   type="button"
+                  variant={on ? "default" : "outline"}
                   aria-pressed={on}
-                  onClick={() => setFilter(filter.name, on ? "" : option.value)}
-                  style={css(`min-height:36px;padding:4px 10px;border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;background:${on ? "color-mix(in srgb,var(--accent) 18%,transparent)" : "var(--surface-sunk)"};color:${on ? "var(--accent)" : "var(--text-muted)"};font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;`)}
+                  onClick={() => setFilter(f.name, on ? "" : option.value)}
                 >
                   {option.label}
-                </button>
+                </Button>
               );
             })}
-          </div>
-        </fieldset>
+          </ButtonGroup>
+        </div>
       );
     }
-    if (filter.type === "multi-select") {
-      const { options, loading } = optionsFor(filter);
-      const selected = asList(filterVals[filter.name]);
+    if (f.type === "multi-select") {
+      const { options, loading } = optionsFor(f);
+      const sel = asList(filterVals[f.name]);
       return (
-        <fieldset key={filter.name} style={filterGroup}>
-          <legend style={groupLabel}>{filterLabel}</legend>
-          {loading ? <span style={css("font-size:var(--text-meta,12px);color:var(--text-faint);")}>Loading options…</span> : null}
-          <div style={css("display:flex;gap:4px;flex-wrap:wrap;")}>
+        <div key={f.name} className="data-filter-range" role="group" aria-label={f.label}>
+          <span className="data-filter-label">{f.label}</span>
+          {loading ? <span className="data-filter-loading inline-flex min-h-8 items-center gap-2 text-sm text-muted-foreground" role="status"><Spinner aria-hidden="true" />Loading…</span> : null}
+          <ButtonGroup className="data-filter-options max-w-full flex-wrap" aria-label={`${f.label} options`}>
             {options.map((option) => {
-              const on = selected.includes(option.value);
+              const on = sel.includes(option.value);
               return (
-                <button
+                <Button
                   key={option.value}
                   type="button"
+                  variant={on ? "default" : "outline"}
                   aria-pressed={on}
-                  onClick={() => toggleFilter(filter.name, option.value)}
-                  style={css(`min-height:36px;padding:4px 10px;border:1px solid ${on ? "var(--accent)" : "var(--border-soft)"};border-radius:2px;background:${on ? "color-mix(in srgb,var(--accent) 18%,transparent)" : "var(--surface-sunk)"};color:${on ? "var(--accent)" : "var(--text-muted)"};font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;`)}
+                  onClick={() => toggleFilter(f.name, option.value)}
                 >
                   {option.label}
-                </button>
+                </Button>
               );
             })}
-          </div>
-        </fieldset>
+          </ButtonGroup>
+        </div>
       );
     }
-    if (filter.type === "select") {
-      const { options, loading } = optionsFor(filter);
+    if (f.type === "select") {
+      const { options, loading } = optionsFor(f);
+      const allLabel = loading ? "Loading…" : `All ${f.label}`;
       return (
-        <label key={filter.name} style={filterField}>
-          <span>{filterLabel}</span>
-          <select
-            value={asScalar(filterVals[filter.name])}
-            onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(filter.name, event.target.value)}
-            style={css(FILTER_CTL + "min-height:36px;width:100%;cursor:pointer;")}
+        <div key={f.name} className="data-filter-label data-filter-field grid min-w-0 gap-1">
+          <Label htmlFor={controlId}>{f.label}</Label>
+          <Select
+            items={[{ value: "", label: allLabel }, ...options]}
+            value={asScalar(filterVals[f.name])}
+            onValueChange={(value: string | null) => setFilter(f.name, value ?? "")}
           >
-            <option value="">{loading ? "Loading\u2026" : "All"}</option>
-            {options.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-        </label>
+            <SelectTrigger id={controlId} aria-label={f.label} className="data-filter-control w-full min-w-36">
+              <SelectValue placeholder={allLabel} />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="">{allLabel}</SelectItem>
+              {options.map((option) => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       );
     }
     return (
-      <label key={filter.name} style={filterField}>
-        <span>{filterLabel}</span>
-        <input
-          type="search"
-          value={asScalar(filterVals[filter.name])}
-          onChange={(event: ChangeEvent<HTMLInputElement>) => setFilter(filter.name, event.target.value)}
-          placeholder="Contains…"
-          style={css(FILTER_CTL + "min-height:36px;width:100%;")}
+      <div key={f.name} className="data-filter-label data-filter-field grid min-w-0 gap-1">
+        <Label htmlFor={controlId}>{f.label}</Label>
+        <Input
+          id={controlId}
+          type="text"
+          aria-label={f.label}
+          value={asScalar(filterVals[f.name])}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => setFilter(f.name, event.target.value)}
+          placeholder={f.label}
         />
-      </label>
+      </div>
     );
   };
 
-  const chips: FilterChip[] = filters.flatMap((filter): FilterChip[] => {
-    const filterLabel = sentenceCase(filter.label);
-    const value = filterVals[filter.name];
-    if (!filterHasValue(filter, value)) return [];
-    if (filter.type === "multi-select") {
-      const options = optionsFor(filter).options;
-      return asList(value).map((item) => ({
-        key: `${filter.name}:${item}`,
-        label: `${filterLabel}: ${options.find((option) => option.value === item)?.label ?? item}`,
-        remove: () => toggleFilter(filter.name, item),
-      }));
-    }
-    if (filter.type === "date-range" || filter.type === "numeric-range") {
-      const range = asRange(value);
-      return [{
-        key: filter.name,
-        label: `${filterLabel}: ${range.lo || "any"} \u2013 ${range.hi || "any"}`,
-        remove: () => {
-          setRangeFilter(filter.name, "lo", "");
-          setRangeFilter(filter.name, "hi", "");
-        },
-      }];
-    }
-    const scalar = asScalar(value);
-    const optionLabel = optionsFor(filter).options.find((option) => option.value === scalar)?.label ?? scalar;
-    return [{ key: filter.name, label: `${filterLabel}: ${optionLabel}`, remove: () => setFilter(filter.name, "") }];
-  });
-
-  const start = total === 0 || visibleCount === 0 ? 0 : pagination ? (page - 1) * pageSize + 1 : 1;
-  const end = total === 0 ? 0 : pagination ? Math.min(total, (page - 1) * pageSize + visibleCount) : visibleCount;
-
   return (
-    <section aria-label="Record filters and pagination" style={css("flex:0 0 auto;display:flex;flex-direction:column;border-bottom:1px solid var(--border-soft);font-family:var(--font-sans);")}>
-      {filters.length > 0 || toolbarExtra || pageActions.length > 0 ? (
-      <div style={css("display:flex;align-items:flex-end;gap:12px;padding:12px;flex-wrap:wrap;")}>
-        {filters.map(renderFilter)}
-        {toolbarExtra ? <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>{toolbarExtra}</div> : null}
-        {pageActions.length > 0 ? (
-          <div role="group" aria-label="Page actions" style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-            {pageActions.map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                onClick={() => onPageAction(action)}
-                disabled={actionPending}
-                style={actionBtn(action, "6px 12px")}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
-      ) : null}
-      {chips.length > 0 ? (
-        <div style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 12px 12px;")}>
-          <span style={css("font-size:var(--text-meta,12px);color:var(--text-faint);")}>Active filters</span>
-          {chips.map((chip) => (
-            <button
-              key={chip.key}
+    <div className="data-filter-bar">
+      {filters.length > 0 ? <span className="data-filter-label">Filter</span> : null}
+      {filters.map(renderFilter)}
+      <span aria-hidden="true" className="flex-1" />
+      {toolbarExtra}
+      {pageActions.length > 0 ? (
+        <ButtonGroup className="data-page-actions max-w-full flex-wrap" aria-label="Page actions">
+          {pageActions.map((action) => (
+            <Button
+              key={action.label}
               type="button"
-              onClick={chip.remove}
-              aria-label={`Remove filter ${chip.label}`}
-              style={css("min-height:32px;display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border:1px solid var(--accent);border-radius:2px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--text-primary);font-size:var(--text-body,14px);cursor:pointer;overflow-wrap:anywhere;text-align:left;")}
+              variant={action.destructive ? "destructive" : "outline"}
+              onClick={() => onPageAction(action)}
+              disabled={actionPending}
             >
-              <span>{chip.label}</span><span aria-hidden="true">×</span>
-            </button>
+              {action.label}
+            </Button>
           ))}
-          <button type="button" onClick={clearFilters} style={filterButton}>Clear all</button>
-        </div>
+        </ButtonGroup>
       ) : null}
-      <div style={css("display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:8px 12px;border-top:1px solid var(--border-faint);")}>
-        <span role="status" aria-live="polite" style={css("font-size:var(--text-body,14px);color:var(--text-muted);font-variant-numeric:tabular-nums;")}>
-          {total === 0 ? "0 results" : `Showing ${start}\u2013${end} of ${total}`}
-        </span>
-        {pagination ? (
-          <nav aria-label={paginationLabel} style={css("display:flex;align-items:center;gap:8px;flex-wrap:wrap;")}>
-            <label style={css("display:flex;align-items:center;gap:8px;font-size:var(--text-body,14px);color:var(--text-muted);")}>
-              <span>Rows per page</span>
-              <select
-                value={pageSize}
-                onChange={(event: ChangeEvent<HTMLSelectElement>) => setPageSize(Number(event.target.value))}
-                style={css(FILTER_CTL + "min-height:36px;cursor:pointer;")}
-              >
-                {PAGE_SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size}</option>)}
-              </select>
-            </label>
-            <button type="button" onClick={() => setPage(Math.max(1, page - 1))} disabled={page <= 1} style={filterButton}>
-              Previous page
-            </button>
-            <span style={css("font-size:var(--text-body,14px);color:var(--text-muted);font-variant-numeric:tabular-nums;")}>
-              Page {page} of {pageCount}
-            </span>
-            <button type="button" onClick={() => setPage(Math.min(pageCount, page + 1))} disabled={page >= pageCount} style={filterButton}>
-              Next page
-            </button>
-          </nav>
-        ) : null}
-      </div>
-    </section>
+    </div>
   );
 }

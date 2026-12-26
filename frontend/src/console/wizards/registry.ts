@@ -1,8 +1,8 @@
 /** The one wizard catalog.
  *
- * The chat `+ open wizard` picker and dante's `open_wizard` action both
- * resolve through this list, so the chat can never offer a wizard that has no
- * working implementation. Every entry maps to a surface that exists today:
+ * The chat `+ open wizard` picker and confirmed generic wizard operation
+ * bindings resolve through this list, so the chat can never offer a wizard
+ * that has no working implementation. Every entry maps to a surface that exists today:
  *   - `intake` -> the IntakeWizard window host (module-aware: vr / malware /
  *     forensics),
  *   - `page`   -> a registered page window opened via openNamedPage
@@ -106,11 +106,11 @@ export function resolveWizard(id: string): WizardDef | null {
   return WIZARDS.find((w) => w.id === id) ?? null;
 }
 
-/** The wizard a bare `+ new investigation` or a dante `open_wizard` action
- * opens for a module. vr / malware / forensics resolve to their intake flow;
- * vulnerability has no intake flow from chat, so it maps to the register-
- * system form -- matching the host's existing requestIntake behavior. Returns
- * null for an unknown module. */
+/** The default wizard for a bare `+ new investigation` request or another
+ * caller that needs a module-level default. vr / malware / forensics resolve
+ * to their intake flow; vulnerability has no intake flow from chat, so it maps
+ * to the register-system form -- matching the host's existing requestIntake
+ * behavior. Returns null for an unknown module. */
 export function primaryWizardIdForModule(moduleId: string): string | null {
   if (moduleId === "vr" || moduleId === "malware") return `${moduleId}-intake`;
   if (moduleId === "forensics") return "forensics-intake";

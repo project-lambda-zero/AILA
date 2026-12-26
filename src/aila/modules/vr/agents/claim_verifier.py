@@ -541,10 +541,15 @@ class ClaimVerifierAgent(ClaimVerifierAgentBase):
         )).first()
         if inv is None:
             return
-        inv.primary_outcome_polarity = derive_outcome_polarity(
-            outcome_row.outcome_kind, payload,
-        )
-        inv.verifier_verdict = derive_verifier_verdict(payload)
+        no_finding = payload.get("no_finding_settlement")
+        if isinstance(no_finding, dict) and no_finding.get("state") == "settled":
+            inv.primary_outcome_polarity = "no_finding"
+            inv.verifier_verdict = None
+        else:
+            inv.primary_outcome_polarity = derive_outcome_polarity(
+                outcome_row.outcome_kind, payload,
+            )
+            inv.verifier_verdict = derive_verifier_verdict(payload)
         uow.session.add(inv)
 
     # ----- VR-truth issues #249 / #271 support: inline verify entrypoint -----

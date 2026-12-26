@@ -108,7 +108,9 @@ async def test_health_returns_200(async_client):
     """GET /health returns 200 with status and checks fields (HEALTH-01)."""
     response = await async_client.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    assert set(response.json()) == {"data", "error", "meta"}
+    assert response.json()["error"] is None
+    body = response.json()["data"]
     assert "status" in body
     assert "checks" in body
 
@@ -117,7 +119,7 @@ async def test_health_database_check_present(async_client):
     """GET /health response contains a 'database' key in checks (HEALTH-01)."""
     response = await async_client.get("/health")
     assert response.status_code == 200
-    checks = response.json()["checks"]
+    checks = response.json()["data"]["checks"]
     assert "database" in checks, f"'database' key missing from checks: {list(checks.keys())}"
     db_check = checks["database"]
     assert "status" in db_check
@@ -128,7 +130,7 @@ async def test_health_top_level_status_valid(async_client):
     """GET /health top-level status is one of healthy/degraded/unhealthy (D-15)."""
     response = await async_client.get("/health")
     assert response.status_code == 200
-    status = response.json()["status"]
+    status = response.json()["data"]["status"]
     assert status in ("healthy", "degraded", "unhealthy"), f"Unexpected status: {status!r}"
 
 
@@ -145,7 +147,7 @@ async def test_status_returns_200(async_client):
     """GET /status returns 200 with version and uptime_seconds (HEALTH-02)."""
     response = await async_client.get("/status")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert "version" in body
     assert "uptime_seconds" in body
     assert isinstance(body["version"], str)
@@ -175,7 +177,7 @@ async def test_health_aggregation_all_up(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert body["status"] == "healthy"
     assert "testmod_ping" in body["checks"]
     assert body["checks"]["testmod_ping"]["status"] == "up"
@@ -193,7 +195,7 @@ async def test_health_aggregation_degraded(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert body["status"] == "degraded"
     assert body["checks"]["testmod_svc"]["status"] == "degraded"
     assert body["checks"]["testmod_svc"]["message"] == "slow"
@@ -215,7 +217,7 @@ async def test_health_aggregation_module_down_db_up(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert body["status"] == "degraded"
     assert body["checks"]["testmod_db"]["status"] == "down"
     assert "connection refused" in body["checks"]["testmod_db"]["message"]
@@ -236,7 +238,7 @@ async def test_health_module_health_checks_raises(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert "broken_health" in body["checks"]
     check = body["checks"]["broken_health"]
     assert check["status"] == "down"
@@ -262,7 +264,7 @@ async def test_health_check_callable_raises(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert "netmod_ssh" in body["checks"]
     check = body["checks"]["netmod_ssh"]
     assert check["status"] == "down"
@@ -280,7 +282,7 @@ async def test_health_check_not_callable(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert "badmod_bad" in body["checks"]
     check = body["checks"]["badmod_bad"]
     assert check["status"] == "down"
@@ -299,7 +301,7 @@ async def test_health_check_latency_preserved(async_client_with_modules):
 
     response = await async_client_with_modules.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     assert "latmod_api" in body["checks"]
     check = body["checks"]["latmod_api"]
     assert check["status"] == "up"
@@ -317,7 +319,7 @@ async def test_health_platform_none(async_client):
     """
     response = await async_client.get("/health")
     assert response.status_code == 200
-    body = response.json()
+    body = response.json()["data"]
     # D-14 core critical checks always present, regardless of platform
     for core_name in ("database", "redis", "workers"):
         assert core_name in body["checks"], f"Missing core check {core_name!r}"

@@ -36,17 +36,19 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope
 from aila.platform.contracts.auth import AuthContext, require_auth
 from aila.platform.contracts.enums import BranchStatus
+from aila.platform.services.audit import AuditActor
 from aila.platform.services.investigation_cost import (
     compute_live_investigation_cost,
 )
 from aila.platform.services.investigation_lifecycle import (
     PauseInvestigationError,
+    PreparedSubmit,
     ReenqueueInvestigationError,
     ResumeInvestigationError,
     pause_investigation,
@@ -120,6 +122,11 @@ def create_template_router() -> APIRouter:
                 branch_table=_TEMPLATE_BRANCH_TABLE,
                 track=_TEMPLATE_TRACK,
                 pause_reason=_DEFAULT_PAUSE_REASON,
+                actor=AuditActor(
+                    stage=_TEMPLATE_TRACK,
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                ),
                 user_id=auth.user_id,
             )
         except PauseInvestigationError as exc:
@@ -138,6 +145,7 @@ def create_template_router() -> APIRouter:
     async def resume_template_investigation(
         request: Request,
         investigation_id: str,
+        icuhub_grant_id: str | None = Body(default=None, embed=True),
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[dict[str, Any]]:
         """Dispatch resume straight through to the platform lifecycle service.
@@ -149,6 +157,7 @@ def create_template_router() -> APIRouter:
         it is non-None.
         """
         from aila.api.deps import get_task_queue
+        from aila.platform.services.icuhub import IcuHubPrincipalError
 
         from .workflow.task import run_template_investigate
 
@@ -159,13 +168,24 @@ def create_template_router() -> APIRouter:
                 branch_model=TemplateInvestigationBranchRecord,
                 branch_table=_TEMPLATE_BRANCH_TABLE,
                 track=_TEMPLATE_TRACK,
+                actor=AuditActor(
+                    stage=_TEMPLATE_TRACK,
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                ),
                 task_fn=run_template_investigate,
                 task_queue=get_task_queue(_TEMPLATE_TRACK, request),
                 user_id=auth.user_id,
                 auth_user_id=auth.user_id,
                 auth_role=auth.role,
                 auth_team_id=auth.team_id,
+                icuhub_grant_id=icuhub_grant_id,
             )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
         except ResumeInvestigationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -182,21 +202,42 @@ def create_template_router() -> APIRouter:
     async def reenqueue_template_investigation(
         request: Request,
         investigation_id: str,
+        icuhub_grant_id: str | None = Body(default=None, embed=True),
         auth: AuthContext = Depends(require_auth),
     ) -> DataEnvelope[dict[str, Any]]:
         """Reset the row to CREATED and submit one worker task per branch.
 
         The reset (status flip, stale-task cancel, ``__crashed__``
         cursor wipe) lives on the platform. The module supplies a
-        ``submit_one`` primitive that submits exactly one task; the
-        platform fan-out iterates active branches or submits once when
-        no branch is active.
+        ``prepare_submit`` coroutine that runs before the reset, does
+        every lookup and validation, and returns a zero-argument send
+        closure (raising ``ReenqueueInvestigationError`` leaves the row
+        unreset). The platform calls it once per active branch, or once
+        with no branch when none is active, and awaits each send after
+        the reset commits.
         """
         del request
-        del auth
+        from aila.platform.services.icuhub import IcuHubPrincipalError
+        from aila.platform.tasks.queue import resolve_root_icuhub_grant
+
+        try:
+            root_icuhub_grant = await resolve_root_icuhub_grant(
+                auth_type=auth.auth_type,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                grant_id=icuhub_grant_id,
+            )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
+
         from .workflow.task import run_template_investigate
 
-        async def _submit_one(inv_id: str, branch_id: str | None) -> None:
+        async def _prepare_submit(
+            inv_id: str, branch_id: str | None,
+        ) -> PreparedSubmit:
             # A real module dispatches via its own ``default_task_queue``
             # so the submit picks up the module's config-driven Redis
             # binding + team-id inheritance. This scaffold constructs
@@ -210,24 +251,37 @@ def create_template_router() -> APIRouter:
                 config_registry=ConfigRegistry(),
                 module_id="template",
             )
-            await queue.submit(
-                track=_TEMPLATE_TRACK,
-                fn=run_template_investigate,
-                kwargs={
-                    "investigation_id": inv_id,
-                    "branch_id": branch_id,
-                },
-            )
+
+            async def _send() -> None:
+                await queue.submit(
+                    track=_TEMPLATE_TRACK,
+                    fn=run_template_investigate,
+                    kwargs={
+                        "investigation_id": inv_id,
+                        "branch_id": branch_id,
+                    },
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                    icuhub_grant_id=root_icuhub_grant,
+                    bypass_dedup=True,
+                )
+
+            return _send
 
         try:
             summary = await reenqueue_investigation(
                 investigation_id,
                 inv_model=TemplateInvestigationRecord,
                 fn_path_pattern="%run_template_investigate%",
-                submit_one=_submit_one,
+                prepare_submit=_prepare_submit,
                 branch_model=TemplateInvestigationBranchRecord,
                 branch_status_active=BranchStatus.ACTIVE.value,
             )
+        except IcuHubPrincipalError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
         except ReenqueueInvestigationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

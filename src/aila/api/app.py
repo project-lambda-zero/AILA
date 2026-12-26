@@ -238,8 +238,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # 2. Redis connectivity (non-fatal if pool not configured)
     from aila.platform.services.redis_pool import pool_available
 
+    app.state.icuhub_invalidation_task = None
     if pool_available():
         _log.info("Startup check: Redis OK (pool initialized)")
+        from aila.platform.mcp.icuhub_gateway import start_icuhub_invalidation_listener
+
+        app.state.icuhub_invalidation_task = start_icuhub_invalidation_listener()
     else:
         _log.warning("Startup check: Redis unavailable (non-fatal)")
 
@@ -259,32 +263,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # runtime surfaces, not platform API startup. Keep startup truthful and module-agnostic.
     _log.info("Startup check: provider credentials checked")
 
-    # AUTO-03/AUTO-06: Initialize automation registry and runner.
-    # Registry holds action descriptors; runner evaluates cron schedules via tick().
-    # Platform maintenance actions (health check etc.) run with team_id=None.
-    try:
-        from aila.api.constants import MODULE_ID_PLATFORM
-        from aila.platform.automation.maintenance import register_maintenance_actions
-        from aila.platform.automation.registry import AutomationRegistry
-        from aila.platform.automation.runner import AutomationRunner
-        from aila.platform.tasks.queue import TaskQueue
+    # AUTO-03/AUTO-06: one discovery path for API and workers. Invalid or
+    # duplicate module descriptors fail startup rather than silently dropping
+    # security schedules from the API registry.
+    from aila.api.constants import MODULE_ID_PLATFORM
+    from aila.platform.automation.registration import build_automation_registry
+    from aila.platform.automation.runner import AutomationRunner
+    from aila.platform.tasks.queue import TaskQueue
 
-        automation_registry = AutomationRegistry()
-        register_maintenance_actions(automation_registry)
-        app.state.automation_registry = automation_registry
-
-        # Platform-level TaskQueue for automation submissions (no module boundary)
-        platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
-        automation_runner = AutomationRunner(
-            registry=automation_registry,
-            task_queue=platform_task_queue,
-        )
-        app.state.automation_runner = automation_runner
-        _log.info("Automation registry and runner initialized")
-    except Exception:
-        _log.warning("Automation subsystem init failed -- scheduling unavailable", exc_info=True)
-        app.state.automation_registry = None
-        app.state.automation_runner = None
+    automation_registry = build_automation_registry()
+    app.state.automation_registry = automation_registry
+    platform_task_queue = TaskQueue(config_registry=None, module_id=MODULE_ID_PLATFORM)  # type: ignore[arg-type]
+    automation_runner = AutomationRunner(
+        registry=automation_registry,
+        task_queue=platform_task_queue,
+    )
+    app.state.automation_runner = automation_runner
+    _log.info("Automation registry and runner initialized")
 
     # RFC-08 Tier D activation: seed the platform-scoped calibration
     # sweep schedules if the operator has not already inserted them.
@@ -379,6 +374,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     install_investigation_status_forwarder()
 
+    # Campaign event outbox relay. It idles while the Redis pool is unavailable
+    # and publishes committed outbox rows once Redis is reachable.
+    from aila.platform.events.outbox import EventOutboxRelay
+
+    event_relay = EventOutboxRelay()
+    event_relay.start()
+
     yield
 
     uninstall_investigation_status_forwarder()
@@ -393,6 +395,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except asyncio.CancelledError:
             pass
 
+    # Stop the campaign event relay before the shared Redis pool closes.
+    try:
+        await event_relay.stop()
+    except (OSError, RuntimeError):
+        _log.warning("Campaign event relay stop failed", exc_info=True)
+
     # #106 -- stop the DomainEvent Redis bridge consumer before we
     # close the shared Redis pool below. Silent when never started.
     try:
@@ -403,6 +411,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         _log.warning(
             "DomainEvent Redis bridge stop failed", exc_info=True,
         )
+
+    # Stop peer-process principal invalidation before closing its Redis pool.
+    invalidation_task = getattr(app.state, "icuhub_invalidation_task", None)
+    if invalidation_task is not None:
+        invalidation_task.cancel()
+        try:
+            await invalidation_task
+        except asyncio.CancelledError:
+            pass
 
     # --- Shutdown (OPS-03) ---
     _log.info("Shutting down AILA platform...")
@@ -557,9 +574,62 @@ def create_app() -> FastAPI:
         description="AI Lab Assistant -- modular security platform REST API",
         version=_importlib_metadata.version("aila"),
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    from functools import partial
+
+    from fastapi.openapi.docs import (
+        get_redoc_html,
+        get_swagger_ui_html,
+        get_swagger_ui_oauth2_redirect_html,
+    )
+
+    from aila.api.auth import require_user_or_api_key
+
+    documentation_dependencies = [Depends(require_user_or_api_key)]
+    swagger_ui = partial(
+        get_swagger_ui_html,
         openapi_url="/openapi.json",
+        title=f"{application.title} - Swagger UI",
+    )
+    swagger_ui.__name__ = "swagger_ui"
+    redoc = partial(
+        get_redoc_html,
+        openapi_url="/openapi.json",
+        title=f"{application.title} - ReDoc",
+    )
+    redoc.__name__ = "redoc"
+
+    application.add_api_route(
+        "/openapi.json",
+        application.openapi,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs",
+        swagger_ui,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/docs/oauth2-redirect",
+        get_swagger_ui_oauth2_redirect_html,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
+    )
+    application.add_api_route(
+        "/redoc",
+        redoc,
+        methods=["GET"],
+        include_in_schema=False,
+        dependencies=documentation_dependencies,
     )
 
     # CORS: load from env var -- never hardcode wildcard (RESEARCH Pitfall 11)
@@ -701,6 +771,10 @@ def create_app() -> FastAPI:
     from aila.api.routers.users import router as users_router
     application.include_router(users_router)
 
+    # Personal ICUHUB account links and deployment-client administration.
+    from aila.api.routers.icuhub import router as icuhub_router
+    application.include_router(icuhub_router)
+
     # OIDC router: /auth/oidc/authorize, /auth/oidc/callback (public) + /auth/oidc/providers (admin)
     from aila.api.routers.oidc import router as oidc_router
     application.include_router(oidc_router)
@@ -793,6 +867,11 @@ def create_app() -> FastAPI:
     from aila.api.routers.tools import router as tools_router
     application.include_router(tools_router)
 
+    # Universal caller-scoped operation discovery. Invocation remains in the
+    # durable session-action flow; these routes expose search and describe only.
+    from aila.api.routers.operations import router as operations_router
+    application.include_router(operations_router)
+
     # Issue #147: platform sandbox exec (god-tier admin, rate-limited).
     # Drives SandboxService directly for operator ops -- module callers
     # reach the sandbox through the ``sandbox_exec`` tool instead.
@@ -810,11 +889,6 @@ def create_app() -> FastAPI:
     # Platform tasks router: /tasks (Phase 54 plan 05 -- task queue API surface)
     from aila.api.routers.tasks import router as tasks_router
     application.include_router(tasks_router)
-
-    # Standalone POST /task -- freeform task submission (TASK-01, D-09)
-    # Separate from /tasks/ prefix router to keep the route at /task (not /tasks/).
-    from aila.api.routers.tasks import task_submit_router
-    application.include_router(task_submit_router)
 
     # Sessions router: /sessions (Phase 55 plan 04 -- conversation session persistence)
     from aila.api.routers.sessions import router as sessions_router

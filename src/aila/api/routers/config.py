@@ -1,7 +1,10 @@
 """Config router for AILA REST API.
 
 Provides read/write access to module configuration via ConfigRegistry.
-PUT /config/{namespace}/{key} requires admin role (D-11).
+PUT /config/{namespace}/{key} requires a platform admin
+(``is_platform_admin=True``): config entries carry no team column, so every
+write applies to every team (#433). Selecting an effective team does not
+remove that global privilege.
 
 Note: ConfigRegistry does not expose a list() method; we query ConfigEntryRecord
 directly via session_scope for list endpoints, and use registry.set() only for
@@ -14,11 +17,10 @@ import math
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlmodel import select
 
-from aila.api.auth import AuthContext, require_role, require_user_or_api_key
+from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import (
     AUDIT_ACTION_CONFIG_UPDATE,
     AUDIT_STAGE_CONFIG,
-    AUDIT_STATUS_COMPLETED,
     ROLE_ADMIN,
 )
 from aila.api.deps import get_config_registry
@@ -30,6 +32,7 @@ from aila.api.schemas.config import (
     ConfigUpdateRequest,
     PlatformSchemaResponse,
 )
+from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import ConfigEntryRecord
@@ -45,6 +48,7 @@ router = APIRouter(
 
 
 _REDACTED_CONFIG_VALUE = "[REDACTED]"
+_SECRET_REFERENCE_LABEL = "Stored secret reference"
 
 
 def _entry_to_response(
@@ -54,15 +58,22 @@ def _entry_to_response(
     redact: bool = False,
 ) -> ConfigEntryResponse:
     res = registry.describe_resolution(record.namespace, record.key, db_value=record.value)
+    secret_ref = record.key.endswith("_secret_ref")
     secret = redact and is_secret_config_key(record.key)
-    value = _REDACTED_CONFIG_VALUE if secret else record.value
+    value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE if secret else record.value
     env_value = res.env_value
-    if secret and env_value is not None:
-        env_value = _REDACTED_CONFIG_VALUE
+    if (secret or secret_ref) and env_value is not None:
+        env_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
     default_value = res.default_value
-    if secret and default_value is not None:
-        default_value = _REDACTED_CONFIG_VALUE
-    effective_value = _REDACTED_CONFIG_VALUE if secret else res.effective_value
+    if (secret or secret_ref) and default_value is not None:
+        default_value = _SECRET_REFERENCE_LABEL if secret_ref else _REDACTED_CONFIG_VALUE
+    effective_value = (
+        _SECRET_REFERENCE_LABEL
+        if secret_ref
+        else _REDACTED_CONFIG_VALUE
+        if secret
+        else res.effective_value
+    )
     return ConfigEntryResponse(
         namespace=record.namespace,
         key=record.key,
@@ -146,16 +157,18 @@ async def list_namespace_config(
 async def _require_platform_admin(
     ctx: AuthContext = Depends(require_user_or_api_key),
 ) -> AuthContext:
-    """Platform onboarding spans every team; god-tier administrators only."""
+    """Config entries and the onboarding schema are deployment-wide (no team
+    column), so permanent team admins are refused. Explicit platform-admin
+    identity survives effective team selection."""
     if ctx.role != ROLE_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Requires '{ROLE_ADMIN}' role; current role: '{ctx.role}'",
         )
-    if ctx.team_id is not None:
+    if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Platform onboarding is restricted to god-tier administrators.",
+            detail="Platform configuration is restricted to god-tier administrators.",
         )
     return ctx
 
@@ -204,18 +217,18 @@ async def get_config_value(
     return _entry_to_response(record, registry=registry, redact=redact)
 
 
-@limiter.limit("60/minute")
 @router.put(
     "/{namespace}/{key}",
     response_model=ConfigEntryResponse,
     summary="Update a config value (admin only)",
 )
+@limiter.limit("60/minute")
 async def update_config_value(
     namespace: str,
     key: str,
     body: ConfigUpdateRequest,
     request: Request,
-    admin: AuthContext = Depends(require_role(ROLE_ADMIN)),
+    admin: AuthContext = Depends(_require_platform_admin),
 ) -> ConfigEntryResponse:
     """Write through ConfigRegistry to ensure type validation on the new value."""
     registry = get_config_registry(request)

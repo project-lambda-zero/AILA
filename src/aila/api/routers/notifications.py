@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func
 from sqlmodel import or_, select
 
@@ -62,8 +62,8 @@ def _record_to_response(r: NotificationRecord) -> NotificationResponse:
 async def list_notifications(
     request: Request,
     is_read: bool | None = None,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[list[NotificationResponse]]:
     """List notifications visible to the current user: their own rows plus

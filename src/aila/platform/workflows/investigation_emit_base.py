@@ -10,10 +10,9 @@ pattern extraction, and the finalize chokepoint -- is platform-owned.
 The one behavioral divergence RFC-02 resolves here: vr read its caps from
 module-load ``os.environ`` constants (the os.getenv anti-pattern), while
 malware read the same caps live from ``ConfigRegistry``. Both now read
-live via the module ``get_int`` / ``get_float`` bindings; the default cap
-values are unchanged (overall 500, investigation 300 turns / 1000 msgs /
-6.0h / 900s idle grace), so a non-overriding operator sees identical
-behavior while vr gains live tunability.
+live via the module ``get_int`` / ``get_float`` bindings. VR auto-continuation
+and terminalization use the shared investigation cap predicate; malware and
+the template retain their existing branch-scoped overall cap as well.
 
 The module binds its record models, task functions (investigate /
 synthesis / claim-verifier), ARQ track, config readers, outcome
@@ -27,18 +26,21 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from datetime import UTC
 from typing import Any
 
-from sqlalchemy import func as _func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select as _select
 
+from aila.platform.agents.synthesis_runner import reserve_synthesis_attempt
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
 from aila.platform.llm.client import is_llm_recently_unhealthy
 from aila.platform.services.branch_cleanup import close_orphan_branches_on_terminal
 from aila.platform.services.factory import ServiceFactory
+from aila.platform.services.investigation_caps import evaluate_investigation_caps
+from aila.platform.services.investigation_lifecycle import (
+    merge_branch_recovery_state,
+)
 from aila.platform.services.ledger import LedgerService
 from aila.platform.services.outcome_review import summarize_outcome_for_review
 from aila.platform.tasks.arq_purge import purge_arq_jobs_for_investigation
@@ -100,6 +102,28 @@ _RECON_REENQUEUE_SOFT_CAP: int = 3
 # must sit ALIVE on the queue waiting rather than be failed early.
 _MAX_INDEX_WAIT_CYCLES: int = 5760
 
+# Gate bookkeeping is control-plane churn, never evidence progress. Keep this
+# contract aligned with the researcher gates so alternating submit/re-vote
+# rejections cannot reset stagnation merely by changing counters or IDs.
+_STAGNATION_IGNORED_PREFIXES = (
+    "_directive.",
+    "_gate.",
+    "_stagnation_",
+    "_reserve_",
+    "_draft_pending_",
+    "_already_voted_",
+)
+_STAGNATION_IGNORED_KEYS = frozenset({
+    "_acked_operator_messages",
+    "mandatory_next",
+    "_unresolved_hyp_submit_rejected_count",
+    "_promote_confirmed_submit_rejected_count",
+    "_sibling_open_hyp_reject_count",
+    "_pending_draft_blocked_submit",
+    "_tool_hard_block_streak",
+    "_decision_signature_history",
+})
+
 # RFC-13 wiring audit: exit_reasons that mean "the branch or hub is DONE,
 # do NOT auto-continue". phase_graph.make_dispatch_router emits the four
 # ``hub_*`` reasons at hub->emit transitions; ``tool_loop_blocked`` is the
@@ -120,6 +144,7 @@ _NON_CONTINUE_EXIT_REASONS: frozenset[str] = frozenset({
     "hub_stalled_timeout",
     "hub_budget_exhausted",
     "tool_loop_blocked",
+    "idle_loop",
 })
 
 
@@ -202,6 +227,61 @@ def resolve_final_status(exit_reason: str, has_outcome: bool = False) -> str | N
     return InvestigationStatus.COMPLETED.value
 
 
+def _case_state_signature(case_state_json: str | None) -> str:
+    """Hash only evidence/hypothesis progress, never gate bookkeeping."""
+    try:
+        state = json.loads(case_state_json or "{}")
+    except (ValueError, TypeError):
+        _log.debug(
+            "stagnation signature: undecodable case_state_json -- "
+            "empty signature forces a non-stagnant reading",
+        )
+        return ""
+    if not isinstance(state, dict):
+        return ""
+    obs_raw = state.get("observables")
+    obs_filtered: dict[str, Any] = {}
+    if isinstance(obs_raw, dict):
+        for key, val in obs_raw.items():
+            if not isinstance(key, str):
+                continue
+            if key.startswith(_STAGNATION_IGNORED_PREFIXES):
+                continue
+            if key in _STAGNATION_IGNORED_KEYS:
+                continue
+            obs_filtered[key] = val
+    hypos_summary: list[tuple[str, str, str, str]] = []
+    for hypothesis in state.get("hypotheses", []) or []:
+        if not isinstance(hypothesis, dict):
+            continue
+        hypos_summary.append((
+            str(hypothesis.get("id") or ""),
+            str(hypothesis.get("status") or ""),
+            str(hypothesis.get("confirmed_by") or ""),
+            str(hypothesis.get("kill_criterion") or ""),
+        ))
+    hypos_summary.sort()
+    rejected = sorted(
+        str(row.get("id") or "") for row in (state.get("rejected") or [])
+        if isinstance(row, dict)
+    )
+    resolved = sorted(
+        str(row.get("id") or "") for row in (state.get("resolved") or [])
+        if isinstance(row, dict)
+    )
+    payload = json.dumps(
+        {
+            "obs": obs_filtered,
+            "hypos": hypos_summary,
+            "rejected": rejected,
+            "resolved": resolved,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def state_investigation_emit(
     bindings: InvestigationStateBindings,
     hooks: InvestigationStateHooks,
@@ -212,73 +292,6 @@ def state_investigation_emit(
     The nested helpers close over *bindings* / *hooks*; they call each
     other at run time, so definition order does not matter.
     """
-
-
-
-    def _case_state_signature(case_state_json: str | None) -> str:
-        """Return a stable hash of the productive slice of case_state.
-
-        Issue .run/issues/09_turn_tool_machine.md ``## Fix`` bullet 2:
-        the stagnation detector keys on the observation / hypothesis
-        surface, not on the whole case_state dict. Internal scratchpad
-        keys the agent likes to churn each turn (``_directive.*``,
-        ``_acked_operator_messages``, ``_stagnation_*``, ``_reserve_*``,
-        ``mandatory_*``) are stripped so they never mask a real
-        no-delta run. Hypotheses collapse to ``(id, status,
-        confirmed_by, kill_criterion)`` so a cosmetic prose edit does
-        not count as progress.
-        """
-        try:
-            state = json.loads(case_state_json or "{}")
-        except (ValueError, TypeError):
-            _log.debug(
-                "stagnation signature: undecodable case_state_json -- "
-                "empty signature forces a non-stagnant reading",
-            )
-            return ""
-        if not isinstance(state, dict):
-            return ""
-        obs_raw = state.get("observables") if isinstance(state, dict) else None
-        obs_filtered: dict[str, Any] = {}
-        if isinstance(obs_raw, dict):
-            for key, val in obs_raw.items():
-                if not isinstance(key, str):
-                    continue
-                if key.startswith(("_directive.", "_stagnation_", "_reserve_")):
-                    continue
-                if key in {"_acked_operator_messages", "mandatory_next"}:
-                    continue
-                obs_filtered[key] = val
-        hypos_summary: list[tuple[str, str, str, str]] = []
-        for h in state.get("hypotheses", []) or []:
-            if not isinstance(h, dict):
-                continue
-            hypos_summary.append((
-                str(h.get("id") or ""),
-                str(h.get("status") or ""),
-                str(h.get("confirmed_by") or ""),
-                str(h.get("kill_criterion") or ""),
-            ))
-        hypos_summary.sort()
-        rejected = sorted(
-            str(r.get("id") or "") for r in (state.get("rejected") or [])
-            if isinstance(r, dict)
-        )
-        resolved = sorted(
-            str(r.get("id") or "") for r in (state.get("resolved") or [])
-            if isinstance(r, dict)
-        )
-        payload = json.dumps(
-            {
-                "obs": obs_filtered,
-                "hypos": hypos_summary,
-                "rejected": rejected,
-                "resolved": resolved,
-            },
-            sort_keys=True,
-            default=str,
-        )
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     async def _should_auto_continue(
         investigation_id: str,
@@ -292,14 +305,10 @@ def state_investigation_emit(
     ) -> tuple[bool, int, bool, str, int]:
         """Decide whether to auto-re-enqueue + return the branch turn count.
 
-        True when the loop hit max_turns without a terminal outcome and the
-        branch's cumulative turn_count is still under overall_turn_cap.
-        Branch-scoped: when ``branch_id`` is passed (always, from a real
-        loop exit), we check THAT branch's turn count, not the primary's.
-        Without the branch-scoping, the previous implementation always
-        looked at the primary, decided based on its turn count, and the
-        sibling auto-continue then enqueued without branch_id \u2192 setup
-        defaulted to primary \u2192 siblings starved.
+        VR uses the unified investigation turn/message/cost/lifetime cap.
+        Malware/template retain their branch-scoped ``overall_turn_cap``.
+        Branch-scoped loading still selects the actual sibling, never the
+        primary by default, so sibling auto-continuation cannot starve.
 
         RFC-13 wiring audit -- two extra guards land here:
           1. ``exit_reason`` in _NON_CONTINUE_EXIT_REASONS (hub_complete /
@@ -332,12 +341,30 @@ def state_investigation_emit(
         is_any_researcher_error = exit_reason.startswith("researcher_error")
         if (exit_reason != "max_turns" and not is_any_researcher_error) or outcome_id is not None:
             return False, 0, False, prev_signature, stagnation_count
+        vr_cap_breach: str | None = None
         async with UnitOfWork() as uow:
             inv = (await uow.session.exec(
                 _select(bindings.inv_model).where(
                     bindings.inv_model.id == investigation_id,
                 )
             )).first()
+            if (
+                inv is not None
+                and inv.status == InvestigationStatus.RUNNING.value
+                and bindings.track == "vr"
+            ):
+                decision = await evaluate_investigation_caps(
+                    uow.session,
+                    investigation=inv,
+                    branch_model=bindings.branch_model,
+                    message_model=bindings.message_model,
+                    turn_cap=await bindings.get_int("investigation_turn_cap"),
+                    message_cap=await bindings.get_int("investigation_message_cap"),
+                    wallclock_hours=await bindings.get_float(
+                        "investigation_wall_clock_hours",
+                    ),
+                )
+                vr_cap_breach = decision.reason
         if inv is not None:
             inv_status = str(getattr(inv, "status", "") or "")
             if inv_status != InvestigationStatus.RUNNING.value:
@@ -353,8 +380,7 @@ def state_investigation_emit(
             _log.warning(
                 "investigation_emit AUTO_CONTINUE_CAP_EXCEEDED inv=%s "
                 "branch=%s cycles=%d cap=%d exit_reason=%s -- refusing "
-                "further re-enqueues; branch stops here even though "
-                "turn_count is under overall_turn_cap.",
+                "further re-enqueues; bounded retry chain stops here.",
                 investigation_id, branch_id, auto_continue_count,
                 _MAX_AUTO_CONTINUE_CYCLES, exit_reason,
             )
@@ -396,7 +422,19 @@ def state_investigation_emit(
         recon_soft_cap = min(
             _RECON_REENQUEUE_SOFT_CAP, _MAX_STAGNANT_AUTO_CONTINUE_CYCLES,
         )
-        overall_cap = await bindings.get_int("overall_turn_cap")
+        overall_cap: int | None = None
+        if bindings.track != "vr":
+            # Malware/template retain their branch-scoped schema contract.
+            overall_cap = await bindings.get_int("overall_turn_cap")
+
+        if vr_cap_breach is not None:
+            _log.info(
+                "investigation_emit AUTO_CONTINUE INVESTIGATION_CAP inv=%s "
+                "branch=%s reason=%s -- unified turn/message/cost/lifetime "
+                "predicate refused another VR task",
+                investigation_id, branch_id, vr_cap_breach,
+            )
+            return False, turn_count, False, current_signature, new_stagnation
 
         if new_stagnation >= _MAX_STAGNANT_AUTO_CONTINUE_CYCLES:
             if (
@@ -443,7 +481,7 @@ def state_investigation_emit(
             )
             return True, turn_count, True, current_signature, new_stagnation
 
-        if turn_count >= overall_cap:
+        if overall_cap is not None and turn_count >= overall_cap:
             # Stream C reserve emit/verify. A max_turns exit at cap with
             # NO outcome would otherwise close blind -- the branch never
             # reaches one more emit+verify sweep even though the cap
@@ -531,12 +569,28 @@ def state_investigation_emit(
             kwargs["_stagnation_count"] = int(stagnation_count)
         if prev_signature:
             kwargs["_stagnation_prev_signature"] = str(prev_signature)
+        if branch_id:
+            # Persist every brake BEFORE Redis accepts the next job. A worker
+            # crash after submit must let stalled recovery reconstruct the
+            # same counters/history instead of reviving stale branch columns.
+            async with UnitOfWork() as uow:
+                branch = (await uow.session.exec(
+                    _select(bindings.branch_model).where(
+                        bindings.branch_model.id == branch_id,
+                    ).with_for_update()
+                )).first()
+                if branch is None:
+                    raise RuntimeError(
+                        f"Auto-continue branch {branch_id!r} not found.",
+                    )
+                kwargs.update(merge_branch_recovery_state(branch, kwargs))
+                uow.session.add(branch)
+                await uow.commit()
         task_queue = bindings.task_queue_factory()
         await task_queue.submit(
             track=bindings.track,
             fn=bindings.task_fn,
             kwargs=kwargs,
-            user_id="system",
             group_id=f"{bindings.track}_auto_continue",
             team_id=team_id,
             bypass_dedup=True,
@@ -709,12 +763,19 @@ def state_investigation_emit(
                         "error_class": type(exc).__name__,
                     },
                 )
-            overall_cap_log = await bindings.get_int("overall_turn_cap")
-            _log.info(
-                "investigation_emit AUTO_CONTINUE investigation_id=%s turn_count=%d "
-                "cap=%d (re-enqueued the investigate task)",
-                investigation_id, turn_count, overall_cap_log,
-            )
+            if bindings.track == "vr":
+                _log.info(
+                    "investigation_emit AUTO_CONTINUE investigation_id=%s "
+                    "turn_count=%d cap_policy=investigation_unified",
+                    investigation_id, turn_count,
+                )
+            else:
+                overall_cap_log = await bindings.get_int("overall_turn_cap")
+                _log.info(
+                    "investigation_emit AUTO_CONTINUE investigation_id=%s "
+                    "turn_count=%d cap=%d (branch-scoped)",
+                    investigation_id, turn_count, overall_cap_log,
+                )
             return StateResult(
                 next_state=RESERVED_SUCCEEDED,
                 output={
@@ -798,142 +859,30 @@ def state_investigation_emit(
                     )
                 )).first()
                 if inv is not None and inv.status == InvestigationStatus.RUNNING.value:
-                    # Cap math counts ONLY turns/messages from branches that
-                    # are still live (ACTIVE or PAUSED). Abandoned and
-                    # completed branches are sunk cost -- their work has
-                    # already happened, their cost has already been paid,
-                    # and counting them against the live cap permanently
-                    # locks out any operator reopen.
-                    #
-                    # Observed live on PRIVACY-1 (5a358890): original run
-                    # burned 305 turns / 1641 messages with all 6 branches
-                    # OOM-stalled and auto-abandoned. Every operator-reopen
-                    # then spawned 6 fresh branches at turn_count=0, but
-                    # the cap query summed across ALL branches (including
-                    # the 5 abandoned ones at 25-84 turns each) and
-                    # CAP_EXCEEDED fired within 7 seconds, ARQ-purging the
-                    # fresh branches before they could make a single LLM
-                    # call. The investigation was permanently dead because
-                    # the cap counter never reset.
-                    #
-                    # Filtering to live branches makes reopen actually
-                    # work: the fresh batch starts with 0 inherited turns,
-                    # has the full 300-turn / 1000-message budget, and
-                    # only re-trips the cap when the NEW round itself
-                    # exceeds it.
-                    _live_statuses = ("active", "paused")
-                    total_turns_row = await uow.session.exec(
-                        _select(_func.coalesce(_func.sum(bindings.branch_model.turn_count), 0))
-                        .where(bindings.branch_model.investigation_id == investigation_id)
-                        .where(bindings.branch_model.status.in_(_live_statuses))  # type: ignore[attr-defined]
-                    )
-                    total_turns = int(total_turns_row.first() or 0)
-                    msg_count_row = await uow.session.exec(
-                        _select(_func.count(bindings.message_model.id))
-                        .where(bindings.message_model.investigation_id == investigation_id)
-                        .where(bindings.message_model.branch_id.in_(  # type: ignore[attr-defined]
-                            _select(bindings.branch_model.id).where(
-                                bindings.branch_model.investigation_id == investigation_id,
-                                bindings.branch_model.status.in_(_live_statuses),  # type: ignore[attr-defined]
-                            )
-                        ))
-                        .where(bindings.message_model.superseded_at.is_(None))
-                    )
-                    total_messages = int(msg_count_row.first() or 0)
-                    # Clock the wall-clock cap from when work ACTUALLY began
-                    # (started_at, set on first turn) -- falling back to
-                    # created_at when started_at is NULL (very early in the
-                    # lifecycle, before the first investigation_setup commit).
-                    # Using created_at directly would punish investigations
-                    # that sat queued during a long target ingestion: the
-                    # moment a worker picked them up they'd insta-cap with
-                    # zero actual execution time. See the observed incident
-                    # (32h queue wait, all branches cap-killed on turn 1).
-                    clock_start = inv.started_at or inv.created_at
-                    if clock_start.tzinfo is None:
-                        clock_start = clock_start.replace(tzinfo=UTC)
-                    age_hours = (
-                        utc_now() - clock_start
-                    ).total_seconds() / 3600.0
-
                     investigation_turn_cap = await bindings.get_int("investigation_turn_cap")
                     investigation_message_cap = await bindings.get_int("investigation_message_cap")
                     investigation_wall_clock_hours = await bindings.get_float("investigation_wall_clock_hours")
-                    breach: str | None = None
-                    if total_turns >= investigation_turn_cap:
-                        breach = (
-                            f"investigation_turn_cap:"
-                            f"{total_turns}/{investigation_turn_cap}"
-                        )
-                    elif total_messages >= investigation_message_cap:
-                        breach = (
-                            f"investigation_message_cap:"
-                            f"{total_messages}/{investigation_message_cap}"
-                        )
-                    elif age_hours >= investigation_wall_clock_hours:
-                        # Don't kill an investigation that's actively
-                        # producing work just because the calendar says
-                        # >24h since first turn. The wall-clock cap is a
-                        # safety net against zombie state (branches that
-                        # got stuck mid-run and now waste worker pool),
-                        # not a guillotine for live audits.
-                        #
-                        # Check the freshest branch updated_at against
-                        # NOW; if anything wrote within IDLE_GRACE_S
-                        # (default 15 min), the audit is alive and the
-                        # cap holds off. Worker activity (every tool
-                        # call) bumps updated_at, so a branch mid-tool-
-                        # call always trips this grace.
-                        #
-                        # Observed live on e1a9e13c: 25.9h/24h cap killed
-                        # 7 branches with the most-recent updated_at 30s
-                        # AFTER stopped_at -- renzo was running
-                        # taint_paths_to and got mid-call killed.
-                        idle_grace_s = await bindings.get_float("wall_clock_idle_grace_s")
-                        latest_act_row = (
-                            await uow.session.exec(
-                                _select(_func.max(bindings.branch_model.updated_at))
-                                .where(bindings.branch_model.investigation_id == investigation_id)
-                                .where(bindings.branch_model.status == "active"),
-                            )
-                        ).first()
-                        if latest_act_row is not None:
-                            latest_act = (
-                                latest_act_row
-                                if not hasattr(latest_act_row, "__getitem__")
-                                else latest_act_row[0]
-                            )
-                            if latest_act is not None:
-                                if latest_act.tzinfo is None:
-                                    latest_act = latest_act.replace(tzinfo=UTC)
-                                idle_s = (utc_now() - latest_act).total_seconds()
-                                if idle_s < idle_grace_s:
-                                    breach = None
-                                else:
-                                    breach = (
-                                        f"investigation_wall_clock:"
-                                        f"{age_hours:.1f}h/"
-                                        f"{investigation_wall_clock_hours:.1f}h"
-                                        f"_idle{idle_s:.0f}s"
-                                    )
-                            else:
-                                breach = (
-                                    f"investigation_wall_clock:"
-                                    f"{age_hours:.1f}h/"
-                                    f"{investigation_wall_clock_hours:.1f}h"
-                                )
-                        else:
-                            breach = (
-                                f"investigation_wall_clock:"
-                                f"{age_hours:.1f}h/"
-                                f"{investigation_wall_clock_hours:.1f}h"
-                            )
+                    decision = await evaluate_investigation_caps(
+                        uow.session,
+                        investigation=inv,
+                        branch_model=bindings.branch_model,
+                        message_model=bindings.message_model,
+                        turn_cap=investigation_turn_cap,
+                        message_cap=investigation_message_cap,
+                        wallclock_hours=investigation_wall_clock_hours,
+                    )
+                    total_turns = decision.total_turns
+                    total_messages = decision.total_messages
+                    age_hours = decision.age_hours
+                    breach = decision.reason
 
                     if breach is not None:
                         actives = (await uow.session.exec(
                             _select(bindings.branch_model).where(
                                 bindings.branch_model.investigation_id == investigation_id,
-                                bindings.branch_model.status == "active",
+                                bindings.branch_model.status.in_(
+                                    (BranchStatus.ACTIVE.value, BranchStatus.PAUSED.value),
+                                ),
                             )
                         )).all()
                         halt_now = utc_now()
@@ -1133,6 +1082,7 @@ def state_investigation_emit(
                 if (
                     bindings.record_experience is not None
                     and quorum.transition_occurred
+                    and quorum.new_state in (bindings.approved_state, "rejected")
                     and outcome_row is not None
                 ):
                     try:
@@ -1529,49 +1479,30 @@ def state_investigation_emit(
             )).first()
             if inv is None:
                 return
-            # Skip only when the primary outcome row IS already a synthesis
-            # output. Without this distinction, the legacy 'first terminal
-            # wins primary_outcome_id' path (investigation_emit body line
-            # ~170) blocks synthesis forever, because primary_outcome_id
-            # gets set on the first persona's submission before siblings
-            # exist. Real synthesis outcomes carry a 'panel_summary' field
-            # populated by SynthesisAgent -- use that as the unique marker.
+            # D-101 stores all persona contributions on the primary canonical
+            # statement. Never let an older ledger projection consume the run.
+            canonical_query = _select(bindings.outcome_model).where(
+                bindings.outcome_model.investigation_id == investigation_id,
+                bindings.outcome_model.superseded_at.is_(None),
+                bindings.outcome_model.id.not_like("ledger-discovery-%"),
+            )
             if inv.primary_outcome_id:
-                primary_outcome = (await uow.session.exec(
-                    _select(bindings.outcome_model).where(
-                        bindings.outcome_model.id == inv.primary_outcome_id,
-                    )
-                )).first()
-                if primary_outcome is not None:
-                    try:
-                        primary_payload = json.loads(primary_outcome.payload_json or "{}")
-                    except (ValueError, TypeError):
-                        primary_payload = {}
-                    if "panel_summary" in primary_payload:
-                        # Real synthesis already ran -- nothing to do.
-                        return
-
-            # Per D-101: ONE canonical outcome row, panel_contributions[]
-            # tracks each persona's submission. Synthesis fires when every
-            # branch that's expected to submit (status ACTIVE or COMPLETED;
-            # PAUSED/MERGED/ABANDONED don't contribute) has at least one
-            # entry in panel_contributions. Without this check the trigger
-            # relied on per-branch outcome rows that no longer exist --
-            # synthesis NEVER fired in the new architecture, leaving the
-            # investigation status stuck at RUNNING forever.
-
-            canonical = (await uow.session.exec(
-                _select(bindings.outcome_model)
-                .where(bindings.outcome_model.investigation_id == investigation_id)
-                .order_by(bindings.outcome_model.created_at.asc())
-                .limit(1),
-            )).first()
+                canonical_query = canonical_query.where(
+                    bindings.outcome_model.id == inv.primary_outcome_id,
+                )
+            else:
+                canonical_query = canonical_query.order_by(
+                    bindings.outcome_model.created_at.desc(),
+                ).limit(1)
+            canonical = (await uow.session.exec(canonical_query)).first()
             if canonical is None:
                 return  # no terminal submissions yet
             try:
                 canonical_payload = json.loads(canonical.payload_json or "{}")
             except (ValueError, TypeError):
                 canonical_payload = {}
+            if "panel_summary" in canonical_payload:
+                return
             contributions = canonical_payload.get("panel_contributions") or []
             contributed_branch_ids = {
                 (c.get("branch_id") or "") for c in contributions if isinstance(c, dict)
@@ -1600,12 +1531,26 @@ def state_investigation_emit(
                 return
             team_id = inv.team_id
 
+        reservation = await reserve_synthesis_attempt(
+            investigation_id,
+            investigation_model=bindings.inv_model,
+            outcome_model=bindings.outcome_model,
+        )
+        if not reservation.get("allowed"):
+            if reservation.get("exhausted"):
+                # The finalize chokepoint converts an exhausted panel into the
+                # deterministic ALL_TERMINAL_NO_OUTCOME settlement.
+                await bindings.finalize(investigation_id)
+            _log.info(
+                "investigation_emit SYNTHESIS disarmed inv=%s reason=%s attempts=%s",
+                investigation_id, reservation.get("reason"), reservation.get("count"),
+            )
+            return
         task_queue = bindings.task_queue_factory()
         await task_queue.submit(
             track=bindings.track,
             fn=bindings.synthesis_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_synthesis",
             team_id=team_id,
         )
@@ -1658,20 +1603,28 @@ def state_investigation_emit(
                 InvestigationStatus.FAILED.value,
             ):
                 return  # still running -- sibling branches not done yet
-            canonical = (await uow.session.exec(
-                _select(bindings.outcome_model)
-                .where(bindings.outcome_model.investigation_id == investigation_id)
-                .order_by(bindings.outcome_model.created_at.asc())
-                .limit(1),
-            )).first()
+            canonical_query = _select(bindings.outcome_model).where(
+                bindings.outcome_model.investigation_id == investigation_id,
+                bindings.outcome_model.superseded_at.is_(None),
+                bindings.outcome_model.id.not_like("ledger-discovery-%"),
+            )
+            if inv.primary_outcome_id:
+                canonical_query = canonical_query.where(
+                    bindings.outcome_model.id == inv.primary_outcome_id,
+                )
+            else:
+                canonical_query = canonical_query.order_by(
+                    bindings.outcome_model.created_at.desc(),
+                ).limit(1)
+            canonical = (await uow.session.exec(canonical_query)).first()
             if canonical is None:
                 return  # nothing to verify
             try:
                 payload = json.loads(canonical.payload_json or "{}")
             except (ValueError, TypeError):
                 payload = {}
-            if payload.get("verifier_report"):
-                return  # already verified -- agent gate would skip too
+            if payload.get("verifier_report") or payload.get("verifier_skipped"):
+                return  # terminal verifier disposition already persisted
             team_id = inv.team_id
 
         task_queue = bindings.task_queue_factory()
@@ -1679,7 +1632,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.verifier_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_claim_verifier",
             team_id=team_id,
         )
@@ -1776,7 +1728,6 @@ def state_investigation_emit(
             track=bindings.track,
             fn=bindings.patcher_task_fn,
             kwargs={"investigation_id": investigation_id},
-            user_id="system",
             group_id=f"{bindings.track}_auto_patch",
             team_id=team_id,
         )

@@ -148,7 +148,7 @@ async def test_health_module_checks_present(
     """
     resp = await async_client_with_modules.get("/health")
     assert resp.status_code == 200
-    data = resp.json()
+    data = resp.json()["data"]
     checks = data["checks"]
 
     # vuln module's good check should be 'up'
@@ -183,7 +183,7 @@ async def test_health_aggregation_degraded_with_module_down(
     """
     resp = await async_client_with_modules.get("/health")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "degraded"
+    assert resp.json()["data"]["status"] == "degraded"
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +229,7 @@ async def test_health_noncallable_check_returns_down(
     """
     resp = await async_client_with_noncallable_check.get("/health")
     assert resp.status_code == 200
-    checks = resp.json()["checks"]
+    checks = resp.json()["data"]["checks"]
     assert "bad_check_a" in checks
     assert checks["bad_check_a"]["status"] == "down"
     assert "not callable" in checks["bad_check_a"]["message"].lower()
@@ -263,7 +263,7 @@ async def test_health_database_down(
         resp = await async_client_with_modules.get("/health")
 
     assert resp.status_code == 200
-    body = resp.json()
+    body = resp.json()["data"]
     checks = body["checks"]
     assert "database" in checks
     assert checks["database"]["status"] == "down"
@@ -319,7 +319,7 @@ async def test_health_check_no_status_attr_returns_up(
     """
     resp = await async_client_with_statusless_check.get("/health")
     assert resp.status_code == 200
-    checks = resp.json()["checks"]
+    checks = resp.json()["data"]["checks"]
     assert "plain_simple" in checks
     assert checks["plain_simple"]["status"] == "up"
 

@@ -1,155 +1,67 @@
-# AILA Frontend Workspace Rules
+# AILA frontend workspace rules
 
-The frontend is a pnpm workspace at the repo root. Every module's frontend is its own workspace package; the shell consumes them as `workspace:*` deps and bundles into a single SPA.
+The JavaScript workspace is rooted at the repository and managed only by pnpm. It contains one runtime frontend application, `@aila/shell`, plus shared tooling. Module UI does not have its own package, build, or frontend manifest.
 
-## Package layout
+## Current packages
 
-| Package                          | Path                                       | Type   |
-|----------------------------------|--------------------------------------------|--------|
-| `@aila/shell`                    | `frontend/`                                | App    |
-| `@aila/typescript-config`        | `packages/typescript-config/`              | Config |
-| `@aila/<module>-frontend`        | `src/aila/modules/<module>/frontend/`      | Module |
+| Package | Path | Role |
+|---|---|---|
+| `@aila/shell` | `frontend/` | React 19 SPA, all module pages and wizards, API client, and frontend tests |
+| `@aila/typescript-config` | `packages/typescript-config/` | Shared `base`, `react-vite`, and `react-module` tsconfigs |
+| `@aila/oxlint-config` | `tools/oxlint/` | oxlint anti-slop plugin and rules |
+| `@aila/promptfoo-runner` | `tools/promptfoo-runner/` | Isolated Promptfoo evaluation dependencies |
 
-Module package names use kebab-case: `hello_world` → `@aila/hello-world-frontend`. The conversion is `s/_/-/g`.
+Root manifests require Node.js 22.22.0+ and pnpm 10.30.0+. `packageManager` selects the pnpm release through Corepack.
 
-## Hard rules
+## Dependency ownership
 
-### 1. Every bare import declared in package.json
-A module's source can only import packages that appear in that module's `package.json` `dependencies`, `peerDependencies`, or `devDependencies`. pnpm strict mode (`strict-peer-dependencies=true` in `.npmrc`) enforces this at install time -- install fails if a module imports a package it didn't declare.
+1. `@aila/shell` owns every runtime dependency imported by `frontend/src`. Declare runtime imports in `dependencies` and build, lint, or test tools in `devDependencies`.
+2. Do not create `src/aila/modules/<module>/frontend/package.json` or add `@aila/<module>-frontend` workspace packages. That layout was removed.
+3. Do not add a dependency to the shell for an unrelated tool. Promptfoo remains in `@aila/promptfoo-runner`.
+4. Shared versions use the default catalog or a named catalog in `pnpm-workspace.yaml`. Reference them as `catalog:` or `catalog:<name>` instead of adding competing literal versions.
+5. Workspace-internal dependencies use `workspace:*` where required.
+6. Run `pnpm install` after dependency changes. Never hand-edit `pnpm-lock.yaml`, and do not mix npm or yarn lockfiles into the workspace.
 
-When adding a new bare import, ALSO add the dep to the module's `package.json` and run `pnpm install` before committing.
-
-### 2. No cross-module imports
-A module MUST NOT import from another `@aila/<module>-frontend` package. Cross-module communication goes through the shell's extension registry (`frontend/src/platform/extension-registry/`).
-
-### 3. Catalogs over literal versions
-Shared deps reference pnpm catalogs, never literal versions:
-
-```jsonc
-// CORRECT
-{
-  "peerDependencies": {
-    "react": "catalog:react19",
-    "@tanstack/react-query": "catalog:query"
-  }
-}
-
-// WRONG
-{
-  "peerDependencies": {
-    "react": "^19.2.4"
-  }
-}
-```
-
-Module-specific deps may use literals only if they're truly used by ONE module. As soon as a second consumer appears, promote the version into a catalog group in `pnpm-workspace.yaml`.
-
-### 4. Framework deps are peerDependencies, not direct deps
-Modules declare `react`, `react-dom`, `react-router`, `@tanstack/react-query`, and any shell-owned design-system package (`@phosphor-icons/react`, `motion`, `sonner`, etc.) as `peerDependencies`. The shell provides the single canonical copy. Direct deps would create duplicate React instances and break rules-of-hooks.
-
-### 5. Module-specific deps are direct dependencies
-Packages that only one module uses (e.g., `@dnd-kit/*` for vulnerability) live in that module's `dependencies`. The shell does NOT carry them.
-
-### 6. Dev/test deps are devDependencies
-`@testing-library/*`, `@storybook/*`, `vitest` go in `devDependencies` of each module that uses them.
-
-### 7. tsconfig extends shared config
-Every module's `tsconfig.json`:
-
-```json
-{
-  "extends": "@aila/typescript-config/react-module",
-  "compilerOptions": {
-    "baseUrl": ".",
-    "paths": {
-      "@/*": ["../../../../../frontend/src/*"],
-      "@app/*": ["../../../../../frontend/src/app/*"],
-      "@platform/*": ["../../../../../frontend/src/platform/*"]
-    }
-  },
-  "include": ["**/*.ts", "**/*.tsx"]
-}
-```
-
-The shell uses `@aila/typescript-config/react-vite` (includes `vite/client` types). Modules use `react-module` (includes vite/client because they transitively consume shell code that uses `import.meta.env`).
-
-### 8. Module package.json shape
-Every module's `package.json`:
-
-```json
-{
-  "name": "@aila/<module>-frontend",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "main": "./spec.ts",
-  "types": "./spec.ts",
-  "exports": { ".": "./spec.ts" },
-  "scripts": {
-    "type-check": "tsc --noEmit",
-    "test": "vitest run",
-    "clean": "rm -rf node_modules"
-  },
-  "dependencies": { /* module-specific runtime deps via catalog refs */ },
-  "peerDependencies": { /* shell-owned deps via catalog refs */ },
-  "devDependencies": {
-    "@aila/typescript-config": "workspace:*",
-    "@types/react": "catalog:react19",
-    "typescript": "catalog:"
-    /* plus test deps if applicable */
-  }
-}
-```
-
-Modules ship as TS source (no build step). Vite handles them through workspace symlinks.
-
-### 9. Shell registers modules by name
-`frontend/src/platform/extension-registry/loadModuleSpecs.ts` imports each module's `frontendSpec` by package name:
-
-```ts
-import { frontendSpec as forensicsSpec } from "@aila/forensics-frontend";
-import { frontendSpec as helloWorldSpec } from "@aila/hello-world-frontend";
-// etc.
-```
-
-When adding a new module, add a named import here AND add the workspace dep in `frontend/package.json`.
-
-### 10. react-router, not react-router-dom
-React Router v7 unified the two packages. The codebase canonicalizes on `react-router`. Never import from `react-router-dom`.
-
-## Anti-patterns
-
-### Adding a dep to the shell to "make it available everywhere"
-WRONG. If only one module uses it, declare it in that module's `package.json`. The shell only carries deps it itself imports.
-
-### Editing `pnpm-lock.yaml` by hand
-WRONG. Always re-run `pnpm install`. A hand-edited lockfile silently corrupts resolution.
-
-### Using `npm` or `yarn`
-WRONG. The repo is a pnpm workspace. Mixing tools breaks the symlink layout and the catalog system.
-
-## Adding a new module's frontend
-
-1. Create `src/aila/modules/<name>/frontend/package.json` (use hello_world as template)
-2. Create `src/aila/modules/<name>/frontend/tsconfig.json` extending the shared config
-3. Create `spec.ts` exporting `frontendSpec: ModuleFrontendSpec`
-4. Add `"@aila/<name>-frontend": "workspace:*"` to `frontend/package.json` deps
-5. Import the spec in `frontend/src/platform/extension-registry/loadModuleSpecs.ts`
-6. Run `pnpm install` to wire symlinks
-7. Verify: `pnpm -r run type-check && pnpm dev`
-
-## Adding a dep to an existing module
+Examples:
 
 ```bash
-# Module-specific dep:
-pnpm add <pkg> --filter @aila/<module>-frontend
-
-# Shared dep (must exist in a catalog already):
-# Edit module's package.json directly, add "<pkg>": "catalog:<group>"
-# Then: pnpm install
-
-# Bumping a shared version:
-# Edit pnpm-workspace.yaml catalog entry, then: pnpm install
+corepack enable
+pnpm install
+pnpm add <package> --filter @aila/shell
+pnpm add -D <test-package> --filter @aila/shell
+pnpm --filter @aila/shell exec <command>
 ```
 
-After adding, re-run `pnpm install` (strict mode will reject undeclared imports).
+When a newly shared dependency has no suitable catalog, add its catalog entry once and reference it from each consumer. Regenerate the lockfile with pnpm and review the resulting resolution.
+
+## Add or change a module page
+
+1. Add the module or page to `MODULES` in `frontend/src/console/nav.ts`.
+2. Add the corresponding `<moduleId>:<pageId>` entry to `PAGE_REGISTRY` through `frontend/src/console/pages/registry.tsx`.
+3. For a standard data page, add a `PAGE_CONFIGS` entry in `frontend/src/console/pages/configs.ts`. For a bespoke surface, lazy-load a component that accepts `ModulePageProps` from `frontend/src/console/contract.ts`.
+4. Add typed transport and query hooks under `frontend/src/api/` using the existing API client.
+5. Add or update any wizard through the console wizard registry rather than creating a parallel navigation path.
+6. Test deep links, row or entity handoff, loading and error states, authorization behavior, keyboard operation, and narrow layouts as applicable.
+
+A navigation item without a registry entry does not open a usable page. Keep navigation ids, page configs, lazy imports, and backend endpoint contracts synchronized.
+
+## Styling and application conventions
+
+- Use the existing Tailwind 4 and shadcn-based primitives. The old plain-CSS-only rule no longer applies.
+- Use `@/*` for shell imports. Module-local frontend code is simply shell code and should not climb through relative paths into another module's surface.
+- Use TanStack Query for server state and the existing client for bearer renewal, CSRF/session behavior, and team-scope headers.
+- Use the console's History API and query-string helpers for deep links. Do not introduce React Router packages.
+- Follow the existing assistant-ui chat shell and shared page/window primitives instead of building duplicate module-specific shells.
+
+## Verification
+
+After relevant changes, run focused tests and then:
+
+```bash
+pnpm -r run type-check
+pnpm --filter @aila/shell run lint
+pnpm --filter @aila/shell test
+pnpm --filter @aila/shell run build
+```
+
+`pnpm dev` starts the SPA on port `3000`; `pnpm build` builds the same application for production. `pnpm preview` serves the production build on port `4173`. The build also runs the entry-bundle size check.

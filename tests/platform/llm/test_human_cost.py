@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
@@ -95,8 +96,10 @@ async def hc_test_db(_hc_session_engine):
         for table in reversed(SQLModel.metadata.sorted_tables):
             try:
                 await conn.execute(table.delete())
-            except Exception:  # noqa: BLE001
-                pass
+            except DBAPIError as exc:
+                sqlstate = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
+                if sqlstate != "42P01":
+                    raise
 
     if old_db_url is None:
         os.environ.pop("AILA_DATABASE_URL", None)

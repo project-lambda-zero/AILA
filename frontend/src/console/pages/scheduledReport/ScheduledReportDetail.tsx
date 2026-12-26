@@ -1,144 +1,187 @@
-/** Scheduled-report DataPage detail with manual trigger and live run state. */
+/** Detail body for the `admin:scheduled-reports` DataPage, rendered in place
+ * of its generic grid. Shows the last run, a manual trigger + live task
+ * status, then a 140px/1fr field grid. */
 
 import { useEffect, useState } from "react";
 import type { JSX } from "react";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+
 import { apiFetch } from "../../../api/client";
 import type { ScheduledReportTriggerResponse } from "../../../api/scheduledReports";
-import { TASK_TERMINAL, useTaskStatus } from "../../../api/tasks";
-import { Panel } from "../../ui";
-import { css } from "../../css";
+import { TASK_TERMINAL, useScheduledReportTask } from "../../../api/scheduledReports";
 import { apiErrMessage } from "../../wizards";
 import { humanizeCron } from "../cronPreview";
 import { StructuredValue } from "../StructuredValue";
 
-const actionButton = css(
-  "min-height:44px;padding:8px 14px;border:1px solid var(--accent);border-radius:4px;background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;",
-);
-
 export function ScheduledReportDetail({ row }: { row: Record<string, unknown> }): JSX.Element {
   const id = String(row["id"] ?? "");
-  const name = String(row["name"] ?? "Scheduled report");
   const reportType = String(row["report_type"] ?? "");
   const cronExpr = String(row["cron_expression"] ?? "");
   const isActive = row["is_active"] === true;
-  const queryClient = useQueryClient();
+  const lastRunAt = row["last_run_at"] ? String(row["last_run_at"]) : null;
+  const createdAt = String(row["created_at"] ?? "");
+  const updatedAt = String(row["updated_at"] ?? "");
+
+  const qc = useQueryClient();
   const [taskId, setTaskId] = useState<string | null>(null);
-  const [manualQueued, setManualQueued] = useState(false);
+  const [manualQueued, setManualQueued] = useState<boolean>(false);
   const [runOutcome, setRunOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
+  // The caller keys this component per row; also guard in an effect so a new
+  // selection never inherits the previous row's trigger/task state.
   useEffect(() => {
     setTaskId(null);
     setManualQueued(false);
     setRunOutcome(null);
     setTriggerError(null);
+    setConfirmOpen(false);
   }, [id]);
 
   const triggerMut = useMutation({
-    mutationFn: () => apiFetch<ScheduledReportTriggerResponse>(`/scheduled-reports/${encodeURIComponent(id)}/trigger`, { method: "POST" }),
-    onSuccess: (response) => {
+    mutationFn: () =>
+      apiFetch<ScheduledReportTriggerResponse>(
+        `/scheduled-reports/${encodeURIComponent(id)}/trigger`,
+        { method: "POST" },
+      ),
+    onSuccess: (resp) => {
       setTriggerError(null);
       setRunOutcome(null);
-      if (response.task_id === "manual") {
+      if (resp.task_id === "manual") {
+        // No worker attached: the run happens on the next worker cycle, so
+        // there is nothing to poll.
         setManualQueued(true);
         setTaskId(null);
         return;
       }
       setManualQueued(false);
-      setTaskId(response.task_id);
+      setTaskId(resp.task_id);
     },
-    onError: (error) => setTriggerError(`Could not trigger ${name}: ${apiErrMessage(error)}. The report schedule and configuration are unchanged.`),
+    onError: (err) => setTriggerError(apiErrMessage(err)),
   });
 
-  const taskQuery = useTaskStatus(taskId);
+  const taskQ = useScheduledReportTask(taskId);
+
+  // When the polled task reaches a terminal state, stop and surface the
+  // result; a done run refreshes the row so `last_run_at` updates.
   useEffect(() => {
-    const task = taskQuery.data;
+    const task = taskQ.data;
     if (taskId === null || !task || !TASK_TERMINAL[task.status]) return;
     if (task.status === "done") {
-      void queryClient.invalidateQueries({ queryKey: ["datapage", "/scheduled-reports"] });
-      setRunOutcome({ ok: true, text: "Run finished. The last-run timestamp refreshes on this row." });
+      void qc.invalidateQueries({ queryKey: ["datapage", "/scheduled-reports"] });
+      setRunOutcome({ ok: true, text: "run finished -- last_run_at refreshes on the row" });
     } else {
-      setRunOutcome({ ok: false, text: `Run ${task.status}${task.error ? `: ${task.error}` : ""}` });
+      setRunOutcome({ ok: false, text: `run ${task.status}${task.error ? ` \u2014 ${task.error}` : ""}` });
     }
     setTaskId(null);
-  }, [taskQuery.data, taskId, queryClient]);
+  }, [taskQ.data, taskId, qc]);
 
   const onTrigger = (): void => {
-    if (!id || triggerMut.isPending) return;
-    const recipientsRaw = String(row["recipient_emails_json"] ?? "");
-    let count = 0;
-    try {
-      const parsed: unknown = JSON.parse(recipientsRaw);
-      if (Array.isArray(parsed)) count = parsed.length;
-    } catch {
-      count = 0;
-    }
-    if (!window.confirm(`Trigger “${name}” now? This queues delivery to ${count} recipient${count === 1 ? "" : "s"}.`)) return;
+    setConfirmOpen(false);
     setTriggerError(null);
     setManualQueued(false);
     setRunOutcome(null);
     triggerMut.mutate();
   };
 
+  const pollStatus = taskId !== null ? (taskQ.data?.status ?? "queued") : null;
+
+  /* ---- parsed row fields ------------------------------------------------ */
+
   const recipientsRaw = String(row["recipient_emails_json"] ?? "");
-  let recipients: unknown = recipientsRaw;
+  let recipientList: string[] | null = null;
   try {
     const parsed: unknown = JSON.parse(recipientsRaw);
-    if (Array.isArray(parsed)) recipients = parsed.map(String);
+    if (Array.isArray(parsed)) recipientList = parsed.map(String);
   } catch {
-    // Preserve the stored string for diagnosis instead of presenting it as an empty list.
+    recipientList = null;
   }
 
   const configRaw = row["config_json"];
-  let configuration: unknown = configRaw ?? null;
-  if (typeof configRaw === "string" && configRaw !== "") {
+  let configParsed: unknown = null;
+  let configRawStr = "";
+  if (configRaw !== undefined && configRaw !== null) {
+    configRawStr = String(configRaw);
     try {
-      configuration = JSON.parse(configRaw);
+      configParsed = JSON.parse(configRawStr);
     } catch {
-      // Preserve an invalid stored payload verbatim in the structured detail.
+      configParsed = null;
     }
   }
 
-  const pollStatus = taskId !== null ? taskQuery.data?.status ?? "queued" : null;
-  const detail = {
-    id,
-    reportType,
-    recipients,
-    configuration,
-    schedule: { expression: cronExpr, description: cronExpr ? humanizeCron(cronExpr) : "—" },
-    active: isActive,
-    lastRun: row["last_run_at"] ?? "Never",
-    createdAt: row["created_at"],
-    updatedAt: row["updated_at"],
-  };
+  /* ---- render ----------------------------------------------------------- */
 
   return (
-    <Panel
-      title={name}
-      eyebrow="Scheduled report"
-      status={<span style={css(`font-size:14px;color:${isActive ? "var(--status-ok)" : "var(--text-muted)"};`)}>{isActive ? "Active" : "Paused"}</span>}
-      actions={<button type="button" onClick={onTrigger} disabled={id === "" || triggerMut.isPending} style={actionButton}>{triggerMut.isPending ? "Triggering…" : "Trigger now"}</button>}
-    >
-      <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
-        <section aria-label="Manual run status" style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;font-size:14px;")}>
-          {triggerError ? (
-            <div role="alert" style={css("display:flex;flex-direction:column;align-items:flex-start;gap:8px;color:var(--status-warn);")}>
-              <span>{triggerError}</span>
-              <button type="button" style={actionButton} disabled={triggerMut.isPending} onClick={() => triggerMut.mutate()}>Retry trigger</button>
-            </div>
-          ) : null}
-          {manualQueued ? <span role="status">Queued. No worker is attached; the run happens on the next worker cycle.</span> : null}
-          {pollStatus !== null ? <span role="status" aria-live="polite">Manual run: {pollStatus}</span> : null}
-          {taskQuery.isError ? (
-            <span role="alert" style={css("color:var(--status-warn);")}>Could not refresh the manual run: {apiErrMessage(taskQuery.error)}. <button type="button" onClick={() => void taskQuery.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry status refresh</button></span>
-          ) : null}
-          {runOutcome ? <span role={runOutcome.ok ? "status" : "alert"} style={css(`color:${runOutcome.ok ? "var(--status-ok)" : "var(--status-warn)"};`)}>{runOutcome.text}</span> : null}
-        </section>
-        <StructuredValue value={detail} />
+    <div className="flex min-w-0 flex-col gap-3">
+      <section className="flex flex-col gap-1 rounded-md border border-border bg-muted/30 p-3">
+        <h3 className="text-xs uppercase tracking-[0.14em] text-muted-foreground">last run</h3>
+        <span className="font-mono text-[13px]">{lastRunAt ?? "never"}</span>
+      </section>
+
+      <div className="flex flex-col items-start gap-2">
+        <Button onClick={() => setConfirmOpen(true)} disabled={id === "" || triggerMut.isPending}>
+          trigger now
+        </Button>
+        <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Trigger this report now?</AlertDialogTitle>
+              <AlertDialogDescription>
+                The report will be queued for immediate execution in addition to its cron schedule.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={onTrigger}>Trigger report</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+        {triggerError ? <Alert variant="destructive"><AlertDescription>{triggerError}</AlertDescription></Alert> : null}
+        {manualQueued ? (
+          <Alert role="status"><AlertDescription>queued -- no worker attached; the run happens on the next worker cycle</AlertDescription></Alert>
+        ) : null}
+        {pollStatus !== null ? <Badge variant="outline" role="status">{pollStatus}</Badge> : null}
+        {runOutcome ? (
+          <Alert variant={runOutcome.ok ? "default" : "destructive"} role={runOutcome.ok ? "status" : "alert"}>
+            <AlertDescription>{runOutcome.text}</AlertDescription>
+          </Alert>
+        ) : null}
       </div>
-    </Panel>
+
+      <dl className="grid grid-cols-[140px_1fr] content-start gap-x-3 gap-y-1.5 text-[13px]">
+        <dt className="text-xs text-muted-foreground">name</dt><dd className="min-w-0 break-words">{String(row["name"] ?? "—")}</dd>
+        <dt className="text-xs text-muted-foreground">report type</dt><dd className="min-w-0 font-mono break-words">{reportType || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">recipients</dt>
+        <dd className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+          {recipientList !== null ? recipientList.length > 0 ? recipientList.map((recipient) => <Badge key={recipient} variant="secondary">{recipient}</Badge>) : "—" : recipientsRaw}
+        </dd>
+        <dt className="text-xs text-muted-foreground">options</dt>
+        <dd className="min-w-0 break-words">{configParsed !== null ? <StructuredValue value={configParsed} /> : configRawStr || "—"}</dd>
+        <dt className="text-xs text-muted-foreground">cron</dt>
+        <dd className="flex min-w-0 flex-wrap items-center gap-1.5 break-words">
+          <span className="font-mono">{cronExpr || "—"}</span>
+          {cronExpr ? <span className="text-xs text-muted-foreground">{humanizeCron(cronExpr)}</span> : null}
+        </dd>
+        <dt className="text-xs text-muted-foreground">active</dt><dd>{isActive ? "yes" : "no"}</dd>
+        <dt className="text-xs text-muted-foreground">created</dt><dd className="break-words">{createdAt}</dd>
+        <dt className="text-xs text-muted-foreground">updated</dt><dd className="break-words">{updatedAt}</dd>
+      </dl>
+    </div>
   );
 }

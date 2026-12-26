@@ -10,8 +10,10 @@ un-isolated fallback -- a fallback would defeat the whole point.
 Policy the service enforces before dispatch:
 
 * ``spec.timeout_s`` is clamped to ``platform.sandbox_max_timeout_s``.
-* ``spec.network`` is forced to ``False`` unless
-  ``platform.sandbox_allow_network`` is enabled at the platform level.
+* ``spec.network`` is rejected with :class:`SandboxPolicyError` unless
+  ``platform.sandbox_allow_network`` is enabled and the backend both supports
+  network access and enforces the requested egress. A refused spec is never
+  silently run offline.
 * When ``spec.vcpu`` / ``spec.mem_mb`` were left at their SandboxSpec
   defaults, the platform defaults from config take precedence so an
   operator can tune every run's ceilings without touching module code.
@@ -36,13 +38,17 @@ from ...config import PlatformSettings
 from ...contracts.platform import SSHIntegrationInput
 from ...exceptions import AILATimeoutError, AuthenticationError, UpstreamError, ValidationError
 from ..ssh import SSHService
-from .backends import FirecrackerBackend, NsjailBackend
+from .backends import FirecrackerBackend, NsjailBackend, OciBackend
+from .backends.oci_flow import OciFlowTelemetry
 from .contracts import (
+    CancelCheck,
     SandboxBackend,
     SandboxExecutionError,
+    SandboxPolicyError,
     SandboxResult,
     SandboxSpec,
     SandboxUnavailableError,
+    StreamCallback,
 )
 
 __all__ = ["SandboxBootstrapResult", "SandboxConfig", "SandboxProbe", "SandboxService"]
@@ -55,6 +61,8 @@ _log = logging.getLogger(__name__)
 # the policy cap.
 _SPEC_DEFAULT_VCPU = 1
 _SPEC_DEFAULT_MEM_MB = 512
+_SPEC_DEFAULT_PIDS_LIMIT = 4096
+_MAX_PIDS_LIMIT = 8192
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +92,8 @@ class SandboxConfig:
     kernel_path: str
     system_name: str = ""
     system_id: int | None = None
+    oci_bin: str = "docker"
+    default_pids_limit: int = _SPEC_DEFAULT_PIDS_LIMIT
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,16 +134,42 @@ class SandboxService:
         ssh_service: SSHService | None = None,
         config_registry: ConfigRegistry | None = None,
         backends: dict[str, SandboxBackend] | None = None,
+        oci_flow_telemetry: OciFlowTelemetry | None = None,
     ) -> None:
         self._settings = settings
         self._ssh = ssh_service or SSHService(settings)
         self._registry = config_registry or ConfigRegistry()
         # Tests may inject a fake backend map; production uses the real
-        # nsjail + firecracker backends.
+        # nsjail, firecracker, and oci backends. ``oci_flow_telemetry`` is
+        # the per-run flow sink the caller builds for a leased action; None
+        # keeps OCI network runs telemetry-off.
         self._backends: dict[str, SandboxBackend] = backends or {
             NsjailBackend.name: NsjailBackend(),
             FirecrackerBackend.name: FirecrackerBackend(),
+            OciBackend.name: OciBackend(flow_telemetry=oci_flow_telemetry),
         }
+
+    async def run_streaming(
+        self,
+        spec: SandboxSpec,
+        *,
+        on_stdout: StreamCallback | None = None,
+        on_stderr: StreamCallback | None = None,
+        cancel_requested: CancelCheck | None = None,
+    ) -> SandboxResult:
+        """Execute ``spec`` and push decoded stdout/stderr chunks to the callbacks as they arrive.
+
+        Same contract as :meth:`run`. ``cancel_requested`` is polled between
+        chunks; a True answer kills the guest and raises
+        :class:`SandboxExecutionError`. Backends that cannot stream (firecracker)
+        reject the call instead of silently dropping the callbacks.
+        """
+        return await self._run_dispatch(
+            spec,
+            on_stdout=on_stdout,
+            on_stderr=on_stderr,
+            cancel_requested=cancel_requested,
+        )
 
     async def run(self, spec: SandboxSpec) -> SandboxResult:
         """Execute ``spec`` in a sandbox and return the result.
@@ -144,12 +180,22 @@ class SandboxService:
         un-isolated on the local host: the sandbox is the primitive,
         not a nice-to-have.
         """
+        return await self._run_dispatch(spec)
+
+    async def _run_dispatch(
+        self,
+        spec: SandboxSpec,
+        *,
+        on_stdout: StreamCallback | None = None,
+        on_stderr: StreamCallback | None = None,
+        cancel_requested: CancelCheck | None = None,
+    ) -> SandboxResult:
         cfg = await self._load_config()
 
         if cfg.backend == "none" or not cfg.backend.strip():
             raise SandboxUnavailableError(
                 "platform sandbox backend not configured; set "
-                "platform.sandbox_backend to 'nsjail' or 'firecracker' "
+                "platform.sandbox_backend to 'nsjail', 'firecracker' or 'oci' "
                 "and platform.sandbox_ssh_host to a Linux host."
             )
         if not cfg.ssh_host.strip():
@@ -168,7 +214,19 @@ class SandboxService:
                 f"backend (supported: {sorted(self._backends)})."
             )
 
-        normalized = self._apply_policy(spec, cfg)
+        normalized = self._apply_policy(spec, cfg, backend)
+
+        # The image is a backend-specific contract: the oci backend must get
+        # one, and no other backend may silently ignore one.
+        if backend.name == OciBackend.name and spec.image is None:
+            raise SandboxExecutionError(
+                "oci backend requires SandboxSpec.image set to an immutable 'name@sha256:<digest>' reference."
+            )
+        if backend.name != OciBackend.name and spec.image is not None:
+            raise SandboxExecutionError(
+                f"SandboxSpec.image is only supported by the oci backend; "
+                f"platform.sandbox_backend={cfg.backend!r} would ignore it."
+            )
         managed_sys = await self._resolve_managed_system(
             system_name=cfg.system_name,
             system_id=cfg.system_id,
@@ -183,9 +241,21 @@ class SandboxService:
             normalized.timeout_s,
             normalized.network,
         )
+        # Streaming kwargs are forwarded only when supplied, so backends that
+        # never stream keep their plain signature.
+        stream_kwargs: dict[str, Any] = {
+            name: value
+            for name, value in (
+                ("on_stdout", on_stdout),
+                ("on_stderr", on_stderr),
+                ("cancel_requested", cancel_requested),
+            )
+            if value is not None
+        }
         try:
             result = await backend.run(
                 normalized, ssh=self._ssh, host_payload=host_payload, cfg=cfg,
+                **stream_kwargs,
             )
         except SandboxExecutionError:
             # Backend already produced the right taxonomy; do not
@@ -216,22 +286,44 @@ class SandboxService:
     # Helpers -- kept package-private so tests can call them directly.
     # ------------------------------------------------------------------
 
-    def _apply_policy(self, spec: SandboxSpec, cfg: SandboxConfig) -> SandboxSpec:
-        """Return a copy of ``spec`` with the platform policy applied."""
+    def _apply_policy(
+        self, spec: SandboxSpec, cfg: SandboxConfig, backend: SandboxBackend
+    ) -> SandboxSpec:
+        """Return a copy of ``spec`` with the platform policy applied.
+
+        A networked spec is refused, never clamped to offline: it must be
+        allowed by ``platform.sandbox_allow_network``, the backend must support
+        network access, and the backend must enforce the requested egress.
+        """
+        if spec.network:
+            if not cfg.allow_network:
+                raise SandboxPolicyError(
+                    "networked sandbox run refused: platform.sandbox_allow_network is disabled"
+                )
+            if not backend.supports_network:
+                raise SandboxPolicyError(
+                    f"networked sandbox run refused: backend {backend.name!r} does not support network access"
+                )
+            if not backend.enforces_egress:
+                raise SandboxPolicyError(
+                    f"networked sandbox run refused: backend {backend.name!r} cannot enforce per-run egress"
+                )
         effective_timeout = min(float(spec.timeout_s), float(cfg.max_timeout_s))
         if effective_timeout <= 0.0:
             # A misconfigured max_timeout_s of 0 would otherwise clamp
             # every dispatch to 0s; keep at least 1s so the backend can
             # produce a coherent timeout result.
             effective_timeout = max(1.0, float(cfg.default_timeout_s))
-        effective_network = bool(spec.network) if cfg.allow_network else False
         effective_vcpu = spec.vcpu if spec.vcpu != _SPEC_DEFAULT_VCPU else cfg.default_vcpu
         effective_mem = spec.mem_mb if spec.mem_mb != _SPEC_DEFAULT_MEM_MB else cfg.default_mem_mb
+        effective_pids = (
+            spec.pids_limit if spec.pids_limit != _SPEC_DEFAULT_PIDS_LIMIT else cfg.default_pids_limit
+        )
         return spec.model_copy(update={
             "timeout_s": effective_timeout,
-            "network": effective_network,
             "vcpu": max(1, int(effective_vcpu)),
             "mem_mb": max(1, int(effective_mem)),
+            "pids_limit": min(max(1, int(effective_pids)), _MAX_PIDS_LIMIT),
         })
 
     async def _resolve_managed_system(
@@ -286,12 +378,22 @@ class SandboxService:
         (:class:`ManagedSystemRecord`) is resolved, its stored credentials,
         private key secret, and known host keys are passed directly so
         operators configure SSH authentication once in the fleet registry.
+        Every SSH backend requires an explicitly configured non-root user.
         """
+        configured_user = (managed_sys.username if managed_sys is not None else None) or cfg.ssh_user
+        username = str(configured_user or "").strip()
+        if not username or username == "root":
+            raise SandboxUnavailableError(
+                "platform sandbox SSH user is not safely configured; set "
+                "platform.sandbox_ssh_user or the selected managed system "
+                "username to a non-root account."
+            )
+
         if managed_sys is not None:
             return SSHIntegrationInput(
                 name=managed_sys.name or "sandbox-host",
                 host=managed_sys.host,
-                username=managed_sys.username or cfg.ssh_user or "root",
+                username=username,
                 port=managed_sys.port or cfg.ssh_port or 22,
                 distro=managed_sys.distro or "linux",
                 description=managed_sys.description or "Platform managed sandbox host.",
@@ -305,7 +407,7 @@ class SandboxService:
         return SSHIntegrationInput(
             name="sandbox-host",
             host=cfg.ssh_host,
-            username=cfg.ssh_user or "root",
+            username=username,
             port=cfg.ssh_port,
             distro="linux",
             description="Platform sandbox host (issue #147).",
@@ -347,8 +449,8 @@ class SandboxService:
             return SandboxProbe(
                 ok=False,
                 detail=(
-                    "sandbox_backend is 'none'; set it to 'nsjail' or "
-                    "'firecracker' and select a registered system or set sandbox_ssh_host."
+                    "sandbox_backend is 'none'; set it to 'nsjail', 'firecracker' or "
+                    "'oci' and select a registered system or set sandbox_ssh_host."
                 ),
                 duration_ms=0,
                 tool_installed=False,
@@ -367,7 +469,16 @@ class SandboxService:
             system_id=cfg.system_id,
             host=cfg.ssh_host,
         )
-        payload = self._build_host_payload(cfg, managed_sys)
+        try:
+            payload = self._build_host_payload(cfg, managed_sys)
+        except SandboxUnavailableError as exc:
+            return SandboxProbe(
+                ok=False,
+                detail=str(exc),
+                duration_ms=0,
+                tool_installed=False,
+                tool_missing=False,
+            )
         start = time.monotonic()
         try:
             # 1. Test basic reachability
@@ -399,8 +510,13 @@ class SandboxService:
             )
 
         # 2. Test if the configured sandboxing tool is installed on the host
-        target_bin = cfg.nsjail_bin if cfg.backend == "nsjail" else cfg.firecracker_bin
-        target_bin = target_bin.strip() or ("nsjail" if cfg.backend == "nsjail" else "firecracker")
+        if cfg.backend == OciBackend.name:
+            target_bin, default_bin = cfg.oci_bin, "docker"
+        elif cfg.backend == NsjailBackend.name:
+            target_bin, default_bin = cfg.nsjail_bin, "nsjail"
+        else:
+            target_bin, default_bin = cfg.firecracker_bin, "firecracker"
+        target_bin = target_bin.strip() or default_bin
         check_cmd = (
             f"command -v {target_bin} || which {target_bin} || "
             f"ls -1 /usr/local/bin/{target_bin} /usr/bin/{target_bin} ~/.local/bin/{target_bin} 2>/dev/null | head -n 1"
@@ -462,7 +578,15 @@ class SandboxService:
             system_id=cfg.system_id,
             host=cfg.ssh_host,
         )
-        payload = self._build_host_payload(cfg, managed_sys)
+        try:
+            payload = self._build_host_payload(cfg, managed_sys)
+        except SandboxUnavailableError as exc:
+            return SandboxBootstrapResult(
+                ok=False,
+                detail=str(exc),
+                output="",
+                duration_ms=0,
+            )
         start = time.monotonic()
 
         # Privilege detection preamble
@@ -630,6 +754,11 @@ class SandboxService:
         except (TypeError, ValueError):
             default_mem_mb = 512
         try:
+            default_pids_limit = int(await _get("sandbox_pids_limit", _SPEC_DEFAULT_PIDS_LIMIT))
+        except (TypeError, ValueError):
+            default_pids_limit = _SPEC_DEFAULT_PIDS_LIMIT
+        default_pids_limit = min(max(1, default_pids_limit), _MAX_PIDS_LIMIT)
+        try:
             output_max_bytes = int(await _get("sandbox_output_max_bytes", 1_048_576))
         except (TypeError, ValueError):
             output_max_bytes = 1_048_576
@@ -637,6 +766,7 @@ class SandboxService:
         nsjail_bin = str(await _get("sandbox_nsjail_bin", "nsjail")).strip() or "nsjail"
         firecracker_bin = str(await _get("sandbox_firecracker_bin", "firecracker")).strip() or "firecracker"
         jailer_bin = str(await _get("sandbox_jailer_bin", "jailer")).strip() or "jailer"
+        oci_bin = str(await _get("sandbox_oci_bin", "docker")).strip() or "docker"
         rootfs_path = str(await _get("sandbox_rootfs_path", "")).strip()
         kernel_path = str(await _get("sandbox_kernel_path", "")).strip()
 
@@ -649,7 +779,7 @@ class SandboxService:
             )
             if managed_sys is not None:
                 ssh_host = managed_sys.host or ssh_host
-                ssh_user = managed_sys.username or ssh_user or "root"
+                ssh_user = managed_sys.username or ssh_user
                 ssh_port = managed_sys.port or ssh_port or 22
                 system_name = managed_sys.name or system_name
                 system_id = managed_sys.id or system_id
@@ -664,6 +794,7 @@ class SandboxService:
             allow_network=allow_network,
             default_vcpu=default_vcpu,
             default_mem_mb=default_mem_mb,
+            default_pids_limit=default_pids_limit,
             output_max_bytes=output_max_bytes,
             nsjail_bin=nsjail_bin,
             firecracker_bin=firecracker_bin,
@@ -672,4 +803,5 @@ class SandboxService:
             kernel_path=kernel_path,
             system_name=system_name,
             system_id=system_id,
+            oci_bin=oci_bin,
         )

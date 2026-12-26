@@ -2,24 +2,24 @@
  * CostReportingPage -- bespoke admin window merging the former cost / cost-roi /
  * executive views into one page (req 47).
  *
- * Four peer destinations use labelled navigation links and shell-owned
- * `ModulePageProps.section` state:
- *   - overview:  spend-over-time chart (/cost/history) + per-model / per-task /
+ * Three in-page segments exposed through an accessible tab strip (not by module nav):
+ *   - overview: spend-over-time chart (/cost/history) + per-model / per-task /
  *     per-module breakdowns + the ROI trio (/cost/roi).
- *   - estimates: team-history pre-scan estimates and completed-run human costs.
- *   - detail:    filterable, paginated LLM interaction log (/admin/llm-log) with
+ *   - detail:   filterable, paginated LLM interaction log (/admin/llm-log) with
  *     a per-run cost drill-in (/cost/runs/{id}).
- *   - configs:   inline editors for the cost-family ConfigRegistry keys.
+ *   - configs:  inline editors for the cost-family ConfigRegistry keys.
  *
- * The active section is bookmarkable through the shell's existing window
- * section state, so returning to the window preserves the selected panel.
+ * The active segment deep-links via the `?segment=` query string (the SPA has
+ * no router, so the param is seeded on mount and mirrored with replaceState).
  * Clicking a breakdown slice in the overview sets a shared dimension that both
  * re-series the chart AND seeds the detail segment's filters.
  */
 import { useState } from "react";
 import type { JSX } from "react";
 
-import type { ModulePageProps } from "../../contract";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { WindowChromeProps } from "../../contract";
 import { ConsoleWindow } from "../../window";
 import CostConfigs from "./CostConfigs";
 import CostDetail from "./CostDetail";
@@ -28,27 +28,28 @@ import CostOverview from "./CostOverview";
 import { EMPTY_DETAIL_FILTERS, SEGMENTS } from "./kit";
 import type { DetailFilters, Dim, Segment } from "./kit";
 
-import "./cost.css";
-
 const SEGMENT_LABEL: Record<Segment, string> = {
-  overview: "Overview",
-  estimates: "Estimates",
-  detail: "Interaction detail",
-  configs: "Configuration",
+  overview: "overview",
+  estimates: "estimates",
+  detail: "detail",
+  configs: "configs",
 };
-const SEGMENT_ITEMS = SEGMENTS.map((id) => ({ id, label: SEGMENT_LABEL[id] }));
 
-export default function CostReportingPage(props: ModulePageProps): JSX.Element {
+export default function CostReportingPage(props: WindowChromeProps): JSX.Element {
   const { windowId, title, isFocused, onFocus, onBack, onMinimize, isFullscreen, onToggleFullscreen } = props;
 
-  const segment: Segment = SEGMENTS.includes(props.section as Segment)
-    ? (props.section as Segment)
-    : "overview";
+  const [segment, setSegment] = useState<Segment>(() => {
+    const raw = new URLSearchParams(window.location.search).get("segment");
+    return SEGMENTS.includes(raw as Segment) ? (raw as Segment) : "overview";
+  });
   const [dim, setDim] = useState<Dim | null>(null);
   const [detailFilters, setDetailFilters] = useState<DetailFilters>(EMPTY_DETAIL_FILTERS);
 
-  const goSegment = (next: string) => {
-    if (SEGMENTS.includes(next as Segment)) props.onNavigate(next);
+  const goSegment = (next: Segment) => {
+    setSegment(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("segment", next);
+    window.history.replaceState(null, "", url);
   };
 
   // A breakdown drill-in sets the overview highlight (re-series the chart) AND
@@ -71,12 +72,11 @@ export default function CostReportingPage(props: ModulePageProps): JSX.Element {
 
   const statusStrip = (
     <>
-      <span className="cost-status-label">admin</span>
-      <span className="cost-status-item">cost</span>
-      <span className="cost-status-item"><code>/cost/*</code></span>
-      <span className="cost-status-item"><code>/admin/llm-log</code></span>
-      <span className="cost-status-item"><code>/config/platform</code></span>
-      <span style={{ flex: 1 }} />
+      <Badge className="h-full rounded-none px-3 tracking-[0.14em]">admin · cost</Badge>
+      <span className="flex items-center px-3 text-muted-foreground">
+        /cost/* · /admin/llm-log · /config/platform
+      </span>
+      <span className="flex-1" />
     </>
   );
 
@@ -93,40 +93,36 @@ export default function CostReportingPage(props: ModulePageProps): JSX.Element {
       onToggleFullscreen={onToggleFullscreen}
       footerExtras={statusStrip}
     >
-      <header className="cost-page-header">
-        <h1 data-page-heading>Cost and reporting</h1>
-        <p>Spend, estimates, breakdowns, return on investment, and cost configuration</p>
+      <header className="flex flex-none flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
+        <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
+        <span className="font-medium tracking-[0.16em] text-foreground">admin · cost &amp; reporting</span>
+        <span className="normal-case tracking-[0.04em]">spend, estimates, breakdowns, ROI, and cost configuration</span>
       </header>
 
-      <div className="cost-sections">
-        <nav className="cost-section-nav" aria-label="Cost reporting sections">
-          {SEGMENT_ITEMS.map(({ id, label }) => (
-            <a
-              key={id}
-              href={`#cost-${id}`}
-              className="cost-section-link"
-              aria-current={segment === id ? "page" : undefined}
-              onClick={(event) => {
-                event.preventDefault();
-                goSegment(id);
-              }}
-            >
-              {label}
-            </a>
-          ))}
+      <Tabs value={segment} onValueChange={(value) => goSegment(value as Segment)} className="min-h-0 flex-1 gap-0">
+        <nav aria-label="cost page segments" className="flex flex-none border-b border-border bg-muted/30 px-4 py-2">
+          <TabsList variant="line">
+            {SEGMENTS.map((item) => (
+              <TabsTrigger key={item} value={item}>{SEGMENT_LABEL[item]}</TabsTrigger>
+            ))}
+          </TabsList>
         </nav>
-        <div className={`cost-segment${segment === "overview" || segment === "estimates" ? " cost-scroll" : ""}`}>
-          {segment === "overview" ? (
+
+        <main className="flex min-h-0 flex-1 flex-col p-3">
+          <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
             <CostOverview dim={dim} onDim={applyDim} />
-          ) : segment === "estimates" ? (
+          </TabsContent>
+          <TabsContent value="estimates" className="flex min-h-0 flex-1 flex-col">
             <CostEstimates onViewRoi={() => goSegment("overview")} />
-          ) : segment === "detail" ? (
+          </TabsContent>
+          <TabsContent value="detail" className="flex min-h-0 flex-1 flex-col">
             <CostDetail filters={detailFilters} onFilters={setDetailFilters} />
-          ) : (
+          </TabsContent>
+          <TabsContent value="configs" className="flex min-h-0 flex-1 flex-col">
             <CostConfigs />
-          )}
-        </div>
-      </div>
+          </TabsContent>
+        </main>
+      </Tabs>
     </ConsoleWindow>
   );
 }

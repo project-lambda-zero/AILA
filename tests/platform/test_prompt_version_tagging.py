@@ -37,7 +37,7 @@ async def test_content_hash_tagged_from_correlation(test_db) -> None:
     ):
         await persist_cost_record(
             run_id=run_id, model_id="m", task_type="scoring", team_id=None,
-            prompt_tokens=1, completion_tokens=1, cost_usd=0.0,
+            prompt_tokens=1, completion_tokens=1, cost_usd=0.0, pricing_configured=True,
         )
     row = _read(run_id)
     assert row.prompt_content_hash == "deadbeefhash"
@@ -51,7 +51,7 @@ async def test_content_hash_none_without_scope(test_db) -> None:
     run_id = f"run-{uuid4().hex[:8]}"
     await persist_cost_record(
         run_id=run_id, model_id="m", task_type="scoring", team_id=None,
-        prompt_tokens=1, completion_tokens=1, cost_usd=0.0,
+        prompt_tokens=1, completion_tokens=1, cost_usd=0.0, pricing_configured=True,
     )
     row = _read(run_id)
     assert row.prompt_content_hash is None

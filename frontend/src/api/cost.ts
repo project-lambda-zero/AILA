@@ -29,6 +29,8 @@ export interface ModelCostEntry {
   completion_tokens: number;
   total_tokens: number;
   cost_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
   call_count: number;
 }
 
@@ -36,6 +38,8 @@ export interface ModelCostEntry {
 export interface MonthlyCostEntry {
   year_month: string; // "2026-04"
   total_cost_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
   total_tokens: number;
   models: ModelCostEntry[];
 }
@@ -44,6 +48,10 @@ export interface MonthlyCostEntry {
 export interface CostHistory {
   months: MonthlyCostEntry[];
   grand_total_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
+  unpriced_count: number;
+  unknown_pricing_count: number;
 }
 
 /** GET /cost/roi (ROIResponse). */
@@ -51,18 +59,26 @@ export interface CostRoi {
   period_start: string;
   period_end: string;
   llm_cost_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
   human_equivalent_cost_usd: number;
   human_equivalent_hours: number;
   roi_percentage: number;
   run_count: number;
+  unpriced_count: number;
+  unknown_pricing_count: number;
 }
 
 /** GET /cost/runs/{run_id} (CostBreakdownResponse). */
 export interface CostBreakdown {
   run_id: string;
   total_cost_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
   total_tokens: number;
   models: ModelCostEntry[];
+  unpriced_count: number;
+  unknown_pricing_count: number;
   cache_hit_rate: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
@@ -114,7 +130,8 @@ export interface LlmLogEntry {
   task_type: string;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: number;
+  cost_usd: number | null;
+  pricing_status: "configured" | "unpriced" | "unknown";
   duration_ms: number | null;
   status: string;
   run_id: string;
@@ -124,14 +141,19 @@ export interface LlmLogEntry {
   response_preview: string | null;
 }
 
-/** Paginated llm-log page (LLMLogResponse). `total` and `total_cost_usd`
- *  are summed across ALL matching rows (SQL aggregate), not just this page. */
+/** Paginated llm-log page (LLMLogResponse). `total` counts all matching rows;
+ * `total_cost_usd` sums configured spend only. Unpriced and legacy-unknown
+ * rows carry null costs and are counted separately. */
 export interface LlmLogPage {
   items: LlmLogEntry[];
   total: number;
   limit: number;
   offset: number;
   total_cost_usd: number;
+  known_legacy_cost_usd: number;
+  known_cost_usd: number;
+  unpriced_count: number;
+  unknown_pricing_count: number;
 }
 
 /** Query for GET /admin/llm-log. `model`/`task_type`/`status` repeat as

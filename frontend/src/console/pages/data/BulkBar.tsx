@@ -1,10 +1,13 @@
-/** The DataPage bulk-selection bar: shown when rows are selected on a config
- * with bulkActions; fires each action once per selected row. */
+/** The DataPage bulk-selection bar: shown for selected rows or the latest
+ * result on a config with bulkActions. DataPage submits once per eligible,
+ * loaded row and reports every other selected ID as skipped. */
 
 import type { JSX } from "react";
 
-import { css } from "../../css";
-import { actionBtn } from "./styles";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ButtonGroup } from "@/components/ui/button-group";
+
 import type { PageAction } from "./types";
 
 export interface BulkBarProps {
@@ -18,36 +21,34 @@ export interface BulkBarProps {
 
 export function BulkBar(props: BulkBarProps): JSX.Element | null {
   const { selectedCount, bulkActions, actionPending, onBulk, onClear, results } = props;
-  if (bulkActions.length === 0) return null;
-  if (selectedCount === 0) {
-    return results ? (
-      <div style={css("padding:8px 12px;border-bottom:1px solid var(--border-soft);font-family:var(--font-sans);font-size:var(--text-body,14px);color:var(--text-muted);")} role="status">
-        {results}
-      </div>
-    ) : null;
-  }
+  if (bulkActions.length === 0 || (selectedCount === 0 && !results)) return null;
   return (
-    <div style={css("display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--border-soft);background:color-mix(in srgb,var(--accent) 6%,transparent);flex-wrap:wrap;font-family:var(--font-sans);font-size:var(--text-body,14px);")}>
-      <span style={css("color:var(--accent);")}>{selectedCount} selected</span>
-      {bulkActions.map((a) => (
-        <button
-          key={a.label}
+    <div className="bulk-bar flex flex-wrap items-center gap-2">
+      <Badge variant="secondary">{selectedCount} selected</Badge>
+      <ButtonGroup className="max-w-full flex-wrap" aria-label="Bulk actions">
+        {bulkActions.map((action) => (
+          <Button
+            key={action.label}
+            type="button"
+            variant={action.destructive ? "destructive" : "outline"}
+            size="sm"
+            onClick={() => onBulk(action)}
+            disabled={actionPending || selectedCount === 0}
+          >
+            {action.label}
+          </Button>
+        ))}
+        <Button
           type="button"
-          onClick={() => onBulk(a)}
+          variant="ghost"
+          size="sm"
+          onClick={onClear}
           disabled={actionPending}
-          style={actionBtn(a, "4px 10px")}
         >
-          {a.label}
-        </button>
-      ))}
-      <button
-        type="button"
-        onClick={onClear}
-        style={css("min-height:32px;padding:4px 10px;border:1px solid var(--border-soft);border-radius:2px;background:transparent;color:var(--text-muted);font-family:var(--font-sans);font-size:var(--text-body,14px);cursor:pointer;")}
-      >
-        Clear selection
-      </button>
-      {results ? <span role="status" style={css("font-size:var(--text-body,14px);color:var(--text-muted);")}>{results}</span> : null}
+          clear
+        </Button>
+      </ButtonGroup>
+      {results ? <span className="text-sm text-muted-foreground" role="status" aria-live="polite">{results}</span> : null}
     </div>
   );
 }
